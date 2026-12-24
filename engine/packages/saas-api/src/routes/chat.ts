@@ -336,9 +336,9 @@ export function createChatRoutes(
   const createConversation = async (tenantId: string, sessionId: string) =>
     asyncDb ? conversationRepo.createAsync(asyncDb, tenantId, sessionId)
             : conversationRepo.create(tenantId, sessionId);
-  const incrementMessageCount = async (id: string) => {
-    if (asyncDb) await conversationRepo.incrementMessageCountAsync(asyncDb, id);
-    else conversationRepo.incrementMessageCount(id);
+  const incrementMessageCount = async (id: string, amount = 1) => {
+    if (asyncDb) await conversationRepo.incrementMessageCountAsync(asyncDb, id, amount);
+    else conversationRepo.incrementMessageCount(id, amount);
   };
   const createMessage = async (data: Parameters<MessageRepository['create']>[0]) =>
     asyncDb ? messageRepo.createAsync(asyncDb, data) : messageRepo.create(data);
@@ -591,8 +591,7 @@ export function createChatRoutes(
               conversationId: conversation.id, tenantId: tenantId!, role: 'assistant',
               content: crisis.reply, sequenceNumber: conversation.messageCount + 2,
             });
-            await incrementMessageCount(conversation.id);
-            await incrementMessageCount(conversation.id);
+            await incrementMessageCount(conversation.id, 2);
           } catch { /* answer still returned */ }
         }
         if (stream && !String(req.headers.accept || '').includes('application/json')) {
@@ -643,8 +642,7 @@ export function createChatRoutes(
           try {
             await createMessage({ conversationId: conversation.id, tenantId: tenantId!, role: 'user', content: normalizedText, sequenceNumber: conversation.messageCount + 1, idempotencyKey: idempotencyKey || undefined });
             await createMessage({ conversationId: conversation.id, tenantId: tenantId!, role: 'assistant', content: STOP_REPLY, sequenceNumber: conversation.messageCount + 2 });
-            await incrementMessageCount(conversation.id);
-            await incrementMessageCount(conversation.id);
+            await incrementMessageCount(conversation.id, 2);
           } catch { /* answer still returned */ }
         }
         if (stream && !String(req.headers.accept || '').includes('application/json')) {
@@ -846,8 +844,7 @@ export function createChatRoutes(
               conversationId: conversation.id, tenantId: tenantId!, role: 'assistant',
               content: EMERGENCY_REPLY, sequenceNumber: conversation.messageCount + 2,
             });
-            await incrementMessageCount(conversation.id);
-            await incrementMessageCount(conversation.id);
+            await incrementMessageCount(conversation.id, 2);
           } catch { /* answer still returned */ }
         }
         if (stream && !String(req.headers.accept || '').includes('application/json')) {
@@ -901,8 +898,7 @@ export function createChatRoutes(
               conversationId: conversation.id, tenantId: tenantId!, role: 'assistant',
               content: diagnosisReply, sequenceNumber: conversation.messageCount + 2,
             });
-            await incrementMessageCount(conversation.id);
-            await incrementMessageCount(conversation.id);
+            await incrementMessageCount(conversation.id, 2);
           } catch { /* answer still returned */ }
         }
         if (stream && !String(req.headers.accept || '').includes('application/json')) {
@@ -956,8 +952,7 @@ export function createChatRoutes(
               conversationId: conversation.id, tenantId: tenantId!, role: 'assistant',
               content: storeBlockedReply, sequenceNumber: conversation.messageCount + 2,
             });
-            await incrementMessageCount(conversation.id);
-            await incrementMessageCount(conversation.id);
+            await incrementMessageCount(conversation.id, 2);
           } catch { /* answer still returned */ }
         }
         try { await incrementUsageMessages(tenantId!, period); } catch { /* non-critical */ }
@@ -1116,8 +1111,7 @@ export function createChatRoutes(
                 conversationId: conversation.id, tenantId: tenantId!, role: 'assistant',
                 content: reply, sequenceNumber: conversation.messageCount + 2,
               });
-              await incrementMessageCount(conversation.id);
-              await incrementMessageCount(conversation.id);
+              await incrementMessageCount(conversation.id, 2);
             } catch { /* answer still returned */ }
           }
           try { await incrementUsageMessages(tenantId!, period); } catch { /* non-critical */ }
@@ -1216,8 +1210,7 @@ export function createChatRoutes(
                       conversationId: conversation.id, tenantId: tenantId!, role: 'assistant',
                       content: reply, sequenceNumber: conversation.messageCount + 2,
                     });
-                    await incrementMessageCount(conversation.id);
-                    await incrementMessageCount(conversation.id);
+                    await incrementMessageCount(conversation.id, 2);
                   } catch { /* answer still returned */ }
                 }
                 try { await incrementUsageMessages(tenantId!, period); } catch { /* non-critical */ }
@@ -1327,6 +1320,7 @@ export function createChatRoutes(
       // lock), the visitor always gets a JSON answer instead of an
       // empty bubble. Brain ceiling is 10s; 18s leaves room for it.
       const CHAT_DEADLINE_MS = 12_000;
+      const pipelineStartedAt = Date.now();
       let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
       const pipelineResult = await Promise.race([
         executePipeline({
@@ -1501,8 +1495,7 @@ export function createChatRoutes(
               content: finalResponse,
               sequenceNumber: conversation.messageCount + 2,
             });
-            await incrementMessageCount(conversation.id);
-            await incrementMessageCount(conversation.id);
+            await incrementMessageCount(conversation.id, 2);
           } catch (err: any) {
             createContextLogger(logger).error({ err }, 'Assistant message persistence failed — answer still returned');
           }
@@ -1530,7 +1523,7 @@ export function createChatRoutes(
 
       console.log(`[TRACE:${traceId}] Pipeline strategy=${strategy} mood=${mood} trust=${trustScore} buying=${buyingIntentScore} stage=${stage}`);
 
-      (logger as any).info({ event: 'chat_message', tenantId, conversationId: conversation.id, latencyMs, strategy, mood, trustScore }, 'Chat message processed');
+      (logger as any).info({ event: 'chat_message', tenantId, conversationId: conversation.id, latencyMs, prePipelineMs: pipelineStartedAt - startTime, pipelineMs: Math.max(0, latencyMs - (pipelineStartedAt - startTime)), strategy, mood, trustScore }, 'Chat message processed');
 
       if (stream) {
         const acceptHeader = String(req.headers.accept || '');

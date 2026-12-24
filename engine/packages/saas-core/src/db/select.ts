@@ -39,7 +39,13 @@ export interface CreatePrimaryDatabaseOptions {
 }
 
 export function createPrimaryDatabase(opts: CreatePrimaryDatabaseOptions): SqlDatabase {
-  const { databaseUrl, sqlitePath } = opts;
+  const { sqlitePath } = opts;
+  // Surrounding whitespace (pasted trailing newline) used to pass
+  // preflight — which trims — then fail the postgres:// shape check
+  // here and crash-loop boot; whitespace-only read as "set" and
+  // crashed instead of the clear production-required error. Trim:
+  // blank is unset (fail closed in production, SQLite locally).
+  const databaseUrl = (opts.databaseUrl || '').trim() || undefined;
 
   const normalizedEnv = (opts.nodeEnv || '').trim().toLowerCase();
   if (normalizedEnv !== 'development' && normalizedEnv !== 'test' && !databaseUrl) {
@@ -153,7 +159,7 @@ export interface CreateAsyncDatabaseOptions {
  */
 export function createAsyncDatabase(opts: CreateAsyncDatabaseOptions): AsyncSqlDatabase | null {
   const env = opts.env ?? process.env;
-  const databaseUrl = opts.databaseUrl || env.DATABASE_URL || undefined;
+  const databaseUrl = (opts.databaseUrl || env.DATABASE_URL || '').trim() || undefined;
   if (!isAsyncDbPoolEnabled({ ...env, DATABASE_URL: databaseUrl })) return null;
 
   if (databaseUrl) {

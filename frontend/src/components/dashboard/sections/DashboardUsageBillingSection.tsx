@@ -42,7 +42,7 @@ export function DashboardUsageBillingSection({
         <div>
           <div className="mb-1.5 flex items-center justify-between text-xs">
             <span className="text-muted-foreground">
-              <Zap className="mr-1 inline h-3 w-3" />
+              <Zap aria-hidden="true" className="mr-1 inline h-3 w-3" />
               Monthly usage
             </span>
             <span className={cn('font-medium tabular-nums', usagePct !== null && usagePct >= 90 ? 'text-destructive' : usagePct !== null && usagePct >= 75 ? 'text-warning' : 'text-foreground/80')}>
@@ -57,23 +57,23 @@ export function DashboardUsageBillingSection({
               />
             )}
           </div>
-          <p className="mt-1 text-[10px] text-muted-foreground">{usagePct === null ? 'Usage unavailable' : `${usagePct}% consumed`}</p>
+          <p className="mt-1 text-[10px] text-muted-foreground">{usagePct === null ? 'Usage unavailable' : `${usagePct}% consumed${usagePct >= 90 ? ' \u00b7 near limit' : usagePct >= 75 ? ' \u00b7 approaching limit' : ''}`}</p>
         </div>
 
         {/* Stats grid */}
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
           <div className="rounded-xl bg-surface-2/60 p-3 text-center">
-            <BarChart3 className="mx-auto mb-1 h-4 w-4 text-muted-foreground" />
+            <BarChart3 aria-hidden="true" className="mx-auto mb-1 h-4 w-4 text-muted-foreground" />
             <p className="text-sm font-bold tabular-nums text-foreground">{totalConversations ?? '—'}</p>
             <p className="text-[10px] text-muted-foreground">Conversations</p>
           </div>
           <div className="rounded-xl bg-surface-2/60 p-3 text-center">
-            <Zap className="mx-auto mb-1 h-4 w-4 text-muted-foreground" />
+            <Zap aria-hidden="true" className="mx-auto mb-1 h-4 w-4 text-muted-foreground" />
             <p className="text-sm font-bold tabular-nums text-foreground">{avgConfidence != null ? `${avgConfidence}%` : '—'}</p>
             <p className="text-[10px] text-muted-foreground">Confidence</p>
           </div>
           <div className="rounded-xl bg-surface-2/60 p-3 text-center">
-            <CalendarDays className="mx-auto mb-1 h-4 w-4 text-muted-foreground" />
+            <CalendarDays aria-hidden="true" className="mx-auto mb-1 h-4 w-4 text-muted-foreground" />
             <p className="text-sm font-bold tabular-nums text-foreground">{resolutionRate != null ? `${resolutionRate}%` : '—'}</p>
             <p className="text-[10px] text-muted-foreground">Qualification</p>
           </div>
@@ -82,12 +82,12 @@ export function DashboardUsageBillingSection({
         {/* Actions */}
         <div className="flex items-center gap-2">
           {plan.onTrial && onUpgrade && (
-            <button onClick={onUpgrade} className="flex-1 rounded-full bg-primary py-2.5 text-xs font-semibold text-primary-foreground shadow-soft transition hover:-translate-y-0.5 hover:shadow-lift focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring text-center">
+            <button type="button" onClick={onUpgrade} className="flex-1 rounded-full bg-primary py-2.5 text-xs font-semibold text-primary-foreground shadow-soft transition hover:-translate-y-0.5 hover:shadow-lift focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring text-center">
               Upgrade plan
             </button>
           )}
           {onBilling && (
-            <button onClick={onBilling} className="flex-1 rounded-xl border border-hairline py-2 text-xs text-foreground transition hover:bg-surface-2 text-center">
+            <button type="button" onClick={onBilling} className="flex-1 rounded-xl border border-hairline py-2 text-xs text-foreground transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring text-center">
               View billing
             </button>
           )}

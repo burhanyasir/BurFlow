@@ -20,7 +20,6 @@ test('other stages unchanged for every kind', () => {
   for (const kind of ['store', 'booking', 'saas', 'unknown'] as const) {
     assert.equal(funnelLabel('greeting', kind), 'Greeting');
     assert.equal(funnelLabel('evaluation', kind), 'Evaluation');
-    assert.equal(funnelLabel('customer', kind), 'Customer');
     assert.equal(funnelLabel('support', kind), 'Support');
     assert.equal(funnelLabel('something_new', kind), 'something_new');
   }

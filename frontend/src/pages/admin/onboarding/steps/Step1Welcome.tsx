@@ -6,7 +6,7 @@ const OVERVIEW = [
   { num: 3, title: 'Optional Documents', desc: 'Add supporting files only when you need extra depth', time: '2 min' },
   { num: 4, title: 'Make it yours', desc: 'Choose the look and greeting', time: '2 min' },
   { num: 5, title: "Install & check it's live", desc: 'Put the chat on your website', time: '2 min' },
-  { num: 6, title: 'Try it & go live', desc: 'Ask it a question like a customer would', time: '1 min' },
+  { num: 6, title: 'Try it & go live', desc: 'Ask it a question like a visitor would', time: '1 min' },
 ];
 
 export function Step1Welcome({ onStart }: { onStart: () => void }) {

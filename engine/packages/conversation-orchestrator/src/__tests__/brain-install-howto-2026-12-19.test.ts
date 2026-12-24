@@ -55,7 +55,10 @@ describe('install / setup / get-started how-to (live fail)', () => {
     // its embed steps in the identity-gated product knowledge,
     // same class as platform/steps/chat-button asks (brain19/20).
     'websit par lagana kase hai',
-    'instal kaise karun?',
+    // 'instal kaise karun?' moved out (brain132): an explicit
+    // install-verb ask is a steps ask in either language —
+    // live PR #213 EN install declined steps while the RU
+    // "steps batao" ask got full snippet steps (parity fix).
     'ise apni website pe kaise lagayen?',
     'account kaise banaon?',
   ])('homepage "%s" grounded next step in Roman Urdu, never canned decline', async (q) => {
@@ -66,8 +69,20 @@ describe('install / setup / get-started how-to (live fail)', () => {
     expect(out.responseText).not.toMatch(INVENTED_STEPS);
   });
 
+  // Team4 2026-12-24: plain explicit install verb joins the
+  // widget/steps shapes (brain44/54) — homepage supplement is
+  // BurFlow's own listed embed setup, so numbered steps are
+  // grounded, not invented; it was the live English partial.
+  it('homepage plain install verb: grounded embed steps', async () => {
+    const out = await askBrain('how do I install this on my website?', SAAS_KB, SAAS);
+    expect(out.responseText).not.toMatch(CANNED);
+    expect(out.responseText).toMatch(/^1\. /m);
+    expect(out.responseText).toMatch(/embed snippet/i);
+  });
+
   it.each([
-    'how do I install this on my website?',
+    // 'how do I install this on my website?' moved out
+    // (brain132, same parity fix as above).
     'how do I add this to my website?',
     'how do I set this up?',
     'how do I get started?',
@@ -78,6 +93,18 @@ describe('install / setup / get-started how-to (live fail)', () => {
     expect(out.responseText).not.toMatch(CANNED);
     expect(out.responseText).toMatch(/account|start free|demo|team/i);
     expect(out.responseText).not.toMatch(INVENTED_STEPS);
+  });
+
+  it.each([
+    'instal kaise karun?',
+    'how do I install this on my website?',
+    'How do I install BurFlow on my website?',
+  ])('explicit install-verb homepage "%s": grounded embed steps EN/RU parity (brain132)', async (q) => {
+    const out = await askBrain(q, SAAS_KB, SAAS);
+    expect(out.responseText).not.toMatch(CANNED);
+    expect(out.responseText).toMatch(/embed snippet/i);
+    expect(out.responseText).toMatch(/1[.)]/);
+    expect(out.responseText).toMatch(/paste/i);
   });
 
   it('widget-named install on homepage: grounded embed steps (brain44)', async () => {

@@ -44,7 +44,7 @@ export function DashboardActivityTimelineSection({
       title: `${s.persona} — ${funnelLabel(s.funnelStage, kind)}`,
       description: s.buyingIntentDetected ? `${intentLabel(kind)} detected` : undefined,
       timestamp: s.createdAt,
-      onClick: () => onSessionClick?.(s.sessionId),
+      onClick: onSessionClick ? () => onSessionClick(s.sessionId) : undefined,
       variant: s.buyingIntentDetected ? 'success' as const : 'default' as const,
     }));
   }, [sessions, kind, maxItems, onSessionClick]);

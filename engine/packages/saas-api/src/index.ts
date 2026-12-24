@@ -188,7 +188,12 @@ if (PRODUCTION_HARDENING && !process.env.OPENROUTER_API_KEY && !process.env.OPEN
 // Resend is the transactional email provider. RESEND_API_KEY is preferred;
 // SENDGRID_API_KEY is accepted as a legacy fallback so existing deployments
 // keep working (its value is used as the Resend API key).
-const RESEND_API_KEY = process.env.RESEND_API_KEY || process.env.SENDGRID_API_KEY;
+// First NON-BLANK key, trimmed (mirrors MailerService.fromEnv): a
+// whitespace-only RESEND_API_KEY used to shadow the SENDGRID alias,
+// boot production without the required-key throw, and fail provider
+// auth per-email; surrounding whitespace did the same per-email.
+const RESEND_API_KEY = [process.env.RESEND_API_KEY, process.env.SENDGRID_API_KEY]
+  .map((v) => (v || '').trim()).find(Boolean);
 if (RESEND_API_KEY) {
   setEmailProvider(new ResendEmailProvider(RESEND_API_KEY));
   logger.info('Resend email provider configured');

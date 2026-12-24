@@ -33,7 +33,7 @@ function sanitizedTarget(url) {
 }
 
 async function main() {
-  const url = process.env.DATABASE_URL;
+  const url = (process.env.DATABASE_URL || '').trim() || undefined;
   if (!url || !url.startsWith('postgres')) {
     console.error('db:migrate: DATABASE_URL is not set (expected a postgres:// or postgresql:// URL)');
     process.exit(1);

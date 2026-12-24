@@ -3,6 +3,12 @@ import { AlertTriangle, Database, RefreshCw } from 'lucide-react';
 import { DashboardLayout } from '../../../components/dashboard';
 import { PageHead, DashButton, Panel, EmptyState } from '../../../components/dash/ui';
 import { apiClient } from '../../../lib/api-client';
+import {
+  useBusinessKind,
+  dataSourceRecordsPhrase,
+  dataSourceAllowlistPlaceholder,
+  dataSourceQuotedHint,
+} from '../../../lib/business-kind';
 
 // API contract (backend): apiClient prefixes paths with API_BASE, which
 // already includes the /api suffix, and adds the Bearer auth header.
@@ -143,6 +149,7 @@ function parseAllowlist(text: string): { allowlist: AllowlistEntry[]; error?: st
 }
 
 export default function DataSourcesPage() {
+  const { kind } = useBusinessKind();
   const [sources, setSources] = useState<DataSource[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -318,15 +325,13 @@ export default function DataSourcesPage() {
             rows={4}
             value={allowlistText}
             onChange={(e) => setAllowlistText(e.target.value)}
-            placeholder={'products: id, name, price, stock'}
+            placeholder={dataSourceAllowlistPlaceholder(kind)}
             disabled={submitting}
           />
           <p id="ds-allowlist-hint" className={hintClass}>
             One table per line, in the format <span className="font-mono">table: col1, col2</span>.
             Only these details are read — leave out anything sensitive.
-            Names, prices and stock you connect here may be quoted to visitors
-            on your website, so only connect customer-facing records
-            (not orders, customers or internal costs).
+            {' '}{dataSourceQuotedHint(kind)}
           </p>
         </div>
 
@@ -423,7 +428,7 @@ export default function DataSourcesPage() {
           <EmptyState
             icon={<Database className="size-6" />}
             title="No records connected"
-            body="You do not need this to get started — your business info is enough for most questions. Connect live records above only if your agent must answer from changing stock, orders or bookings."
+            body={`You do not need this to get started — your business info is enough for most questions. Connect live records above only if your agent must answer from changing ${dataSourceRecordsPhrase(kind)}.`}
           />
         ) : (
           <>
@@ -516,7 +521,7 @@ export default function DataSourcesPage() {
     <DashboardLayout>
       <PageHead
         title="Connect your records"
-        sub="Optional: let your agent answer from live records like stock, orders or bookings. Most businesses do not need this to start."
+        sub={`Optional: let your agent answer from live records like ${dataSourceRecordsPhrase(kind)}. Most businesses do not need this to start.`}
       />
       <div className="space-y-6">
         {formFirst ? (<>{formPanel}{listPanel}</>) : (<>{listPanel}{formPanel}</>)}

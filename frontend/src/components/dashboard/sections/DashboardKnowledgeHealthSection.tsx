@@ -78,21 +78,24 @@ export function DashboardKnowledgeHealthSection({
             {sources.map((s, i) => {
               const meta = statusMeta[s.status];
               const Icon = meta.icon;
+              // Real button when clickable (keyboard + AT name/role);
+              // plain div when there is no handler.
+              const RowTag = onSourceClick ? 'button' : 'div';
               return (
-                <div
+                <RowTag
                   key={`${s.name}-${i}`}
-                  onClick={() => onSourceClick?.(s)}
+                  {...(onSourceClick ? { type: 'button' as const, onClick: () => onSourceClick?.(s) } : {})}
                   className={cn(
-                    'flex items-center justify-between rounded-xl px-3 py-2 transition',
-                    onSourceClick && 'cursor-pointer hover:bg-surface-2/70',
+                    'flex w-full items-center justify-between rounded-xl px-3 py-2 text-left transition',
+                    onSourceClick && 'cursor-pointer hover:bg-surface-2/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
                   )}
                 >
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <Icon className={cn('h-3.5 w-3.5 shrink-0', meta.color)} />
+                  <span className="flex items-center gap-2.5 min-w-0">
+                    <Icon aria-hidden="true" className={cn('h-3.5 w-3.5 shrink-0', meta.color)} />
                     <span className="text-sm text-foreground/80 truncate">{s.name}</span>
-                  </div>
+                  </span>
                   <span className="shrink-0 text-xs text-muted-foreground tabular-nums">{s.citationCount === undefined ? meta.label : `${s.citationCount} citation${s.citationCount !== 1 ? 's' : ''}`}</span>
-                </div>
+                </RowTag>
               );
             })}
           </div>

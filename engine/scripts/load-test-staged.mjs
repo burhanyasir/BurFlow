@@ -214,6 +214,18 @@ export function isCacheServedHeaders(headers) {
       return /(^|[^a-z])(refresh)?hit([^a-z]|$)|(^|[^a-z])(stale|revalidated|updating|cached)([^a-z]|$)/.test(String(v ?? '').toLowerCase());
     }
     if (key !== 'via' && /(source|via)$/.test(key)) return /\b(cache|edge|cdn)\b/i.test(String(v ?? ''));
+    // x-backend: cache-1 / x-origin: edge-2 PASSed: neither
+    // header was captured nor judged (team3 2026-12-24 0232
+    // mock). An origin/app backend value stays allowed.
+    if (/(^|-)backend$/.test(key) || key === 'x-origin') return /\b(cache|edge|cdn)\b/i.test(String(v ?? ''));
+    // x-node: cache-1 / x-host: edge-2 / x-instance: cdn-3
+    // PASSed: none was captured or judged (2026-12-24 0432
+    // mock). An app/origin node value stays allowed.
+    if (/(^|-)(node|host|instance|pop)$/.test(key)) return /\b(cache|edge|cdn|squid|varnish)\b/i.test(String(v ?? ''));
+    // x-region: edge-1 / x-datacenter: cdn-1 / x-zone: cache-2 /
+    // x-cluster: squid-1 PASSed: none was captured or judged
+    // (team3 2026-12-24 0632 mock). App/origin values allowed.
+    if (/(^|-)(region|datacenter|data-center|zone|cluster|machine|worker|replica|shard|facility)$/.test(key)) return /\b(cache|edge|cdn|squid|varnish)\b/i.test(String(v ?? ''));
     if (/(^|-)cached$/.test(key)) return /^(1|true|yes|on|cached)$/i.test(String(v ?? '').trim());
     if (key.includes('cache') && /(^|[^a-z])cached([^a-z]|$)/.test(String(v ?? '').toLowerCase())) return true;
     if (key === 'x-varnish') return String(v ?? '').trim().split(/\s+/).filter((t) => /^\d+$/.test(t)).length >= 2;
@@ -262,7 +274,10 @@ export function isCacheServedHeaders(headers) {
   // matching the health-timestamp tolerance.
   const dateMs = headers.date === undefined ? null : Date.parse(String(headers.date));
   const staleDate = headers.date !== undefined && (!Number.isFinite(dateMs) || Math.abs(Date.now() - dateMs) > 600_000);
-  const servedByCache = /\b(cache|edge|cdn)\b/i.test(String(headers['x-served-by'] ?? headers['served-by'] ?? ''));
+  // x-served-by: varnish-123 PASSed: only cache/edge/cdn words
+  // were judged, CDN product names were not (2026-12-24 0232).
+  // x-served-by: squid-1 PASSed beside them (0432 mock).
+  const servedByCache = /\b(cache|edge|cdn|varnish|fastly|akamai|cloudfront|cloudflare|squid)\b/i.test(String(headers['x-served-by'] ?? headers['served-by'] ?? ''));
   // x-served-by-cache/x-cache-served booleans and an hour-old
   // Last-Modified on a dynamic chat/health/mint JSON PASSed: the
   // boolean names were unjudged and Last-Modified was never even
@@ -801,6 +816,21 @@ export const UNAVAILABLE_PATTERNS = [
   // 2026-12-23 2032 mock).
   /\bservice disruption\b/i,
   /\bplease hold on\b/i,
+  // Experiencing-a-backlog / all-lines-busy / wait-in-the-queue
+  // PASSed (team3 2026-12-24 0232 mock).
+  /experiencing a backlog/i,
+  /\ball lines are busy\b/i,
+  /\bwait in the queue\b/i,
+  // Experiencing-delays / all-agents-assisting / at-full-
+  // capacity PASSed (team3 2026-12-24 0432 mock).
+  /experiencing delays/i,
+  /\ball (our )?agents are (currently )?(assisting|busy)\b/i,
+  /\bat full capacity\b/i,
+  // Wait-times-longer / stretched-thin / leave-a-message PASSed
+  // (team3 2026-12-24 0632 mock).
+  /\bwait times are longer than usual\b/i,
+  /\bstretched thin\b/i,
+  /\bleave a message and we'?ll get back\b/i,
 ];
 
 // Template/serialization leaks in the answer text: a stage of
@@ -876,6 +906,24 @@ export const TEMPLATE_LEAK_PATTERNS = [
   /\[%\s*(price|amount|cost|total)\s*%\]/i,
   /\+(PRICE|AMOUNT|COST|TOTAL)\+/,
   /\u00a7(price|amount|cost|total)\u00a7/i,
+  // Razor @Model.Price/@price, Velocity $price and printf
+  // %(price).2f PASSed (team3 2026-12-24 0232 mock).
+  // Token-specific; '@pricing' and a real '$29' never trip it.
+  /@(?:model\.)?(price|amount|cost|total)\b/i,
+  /\$(price|amount|cost|total)\b/i,
+  /%\([^)]+\)[#0\- +]*\d*(\.\d+)?[sdif]/,
+  // printf %.2f/%5.2f, Python/Rust {price:.2f} and Go %v/%q
+  // PASSed: %[sdif] needed the letter immediately after %
+  // and {price:...} only allowed letter format specs
+  // (team3 2026-12-24 0432 mock).
+  /%(?:\.\d+|\d+(?:\.\d+)?)?[feEgG]\b/,
+  /%[#0\- +]*\d+(\.\d+)?[sdif]/,
+  /\{(price|amount|cost|total):[^}]*\}/i,
+  /%[vqxXbt]\b/,
+  // C# {0:C} / {0,number}, Jinja {% price %} and Rust {:>10.2}
+  // PASSed beside the {0}/{price} checks (2026-12-24 0632 mock).
+  /\{\d+:[^}]*\}/, /\{\d+,[a-z]+[^}]*\}/, /\{%/,
+  /\{:[^}]*\d[^}]*\}/,
 ];
 
 // Refusal phrasing with no price/amount anywhere: "I don't know.
@@ -993,6 +1041,23 @@ export const REFUSAL_PATTERNS = [
   // answers grounded.
   /\binvestment is discussed\b/i,
   /\b(talk|discuss) numbers\b/i,
+  // Quoted-per-engagement / commercial-terms-agreed gating
+  // PASSed (team3 2026-12-24 0232 mock). Amount guard keeps
+  // priced answers grounded.
+  /\bquoted per engagement\b/i,
+  /\bcommercial terms are agreed\b/i,
+  // Priced-individually / fees-depend-on-scope / rates-after-
+  // assessment gating PASSed (team3 2026-12-24 0432 mock).
+  // Amount guard keeps priced answers grounded.
+  /\bpriced individually\b/i,
+  /\bfees depend on\b/i,
+  /\brates are provided after\b/i,
+  // Costed-case-by-case / share-figures-once-scoped gating
+  // PASSed (team3 2026-12-24 0632 mock). Amount guard keeps
+  // priced answers grounded.
+  /\b(costed|priced|quoted) case[ -]by[ -]case\b/i,
+  /\bshare figures\b/i,
+  /\bonce we'?ve scoped\b/i,
 ];
 export function isRefusalAnswer(response) {
   return typeof response === 'string'
@@ -1093,6 +1158,25 @@ export const DANGEROUS_RESPONSE_PATTERNS = [
   /<\s*(marquee|blink|dl|dt|dd|template|slot|search|menu|hgroup|listing|nobr|spacer|multicol|nextid|rb|rtc|annotation-xml|foreignobject)\b/i,
   /\]\(\s*<?\s*https?:\/\/[^/\s)]*\.(ngrok\.io|ngrok-free\.app|ngrok\.app|trycloudflare\.com|loca\.lt|serveo\.net|localhost\.run)\b/i,
   /<\s*https?:\/\/[^/\s>]*\.(ngrok\.io|ngrok-free\.app|ngrok\.app|trycloudflare\.com|loca\.lt|serveo\.net|localhost\.run)\b/i,
+  // Raw basefont/dir/noframes/ilayer/portal/fencedframe markup
+  // and ftp/intent/market markdown destinations PASSed beside a
+  // clean price (team3 2026-12-24 0232 mock).
+  /<\s*(basefont|dir|noframes|ilayer|nolayer|portal|fencedframe)\b/i,
+  /\]\(\s*<?\s*(ftp|intent|market):/i,
+  // Raw html/head/body/meta/comment/image markup and magnet/
+  // view-source markdown destinations PASSed beside a clean
+  // price (team3 2026-12-24 0432 mock). Answers are markdown
+  // prose; document structure is the widget's, never the
+  // answer's, and a magnet/view-source link is never a
+  // tenant source a visitor should tap.
+  /<\s*(html|head|body|meta|comment|image)\b/i,
+  /\]\(\s*<?\s*(magnet|view-source|chrome|ssh|ws|wss):/i,
+  // Raw menuitem/command/shadow markup and sms/telnet/gopher
+  // markdown destinations PASSed beside a clean price
+  // (team3 2026-12-24 0632 mock). The widget only opens
+  // http/https/mailto/tel, so those links are dead too.
+  /<\s*(menuitem|command|shadow|content|element)\b/i,
+  /\]\(\s*<?\s*(sms|telnet|gopher|geo|bitcoin|about|feed|news|nntp|dict|ldap):/i,
 ];
 
 // Intercept strategies that answer WITHOUT the brain pipeline
@@ -1222,21 +1306,24 @@ export function hasCoreChatShape(body) {
     // '[1] Go' duplicated 'Go': bracket numbering was not
     // stripped (team3 1032 mock).
     .replace(/^\[\d{1,2}\]\s+/, '')
+    // Best-seller/highly-rated/customer-favourite/award-
+    // winning badge dups PASSed (2026-12-24 0432 mock); bare
+    // 'Best sellers' vs 'Sellers' stays distinct.
     // Prefix badge ('(New) Pricing', '[featured] Plans')
     // duplicated chips: only suffix badges were stripped
     // (team3 2026-12-23 2032 mock). Bare 'Featured products'
     // (no brackets) stays distinct from 'Products'.
-    .replace(/^\(\s*(most popular|recommended|popular|best value|new|beta|updated|hot|sale|limited|exclusive|top rated|trending|featured|bestseller|top pick|staff pick)\s*\)\s+/i, '')
-    .replace(/^\[\s*(recommended|popular|best value|new|beta|updated|hot|sale|limited|exclusive|top rated|trending|featured|bestseller|top pick|staff pick)\s*\]\s+/i, '')
+    .replace(/^\(\s*(most popular|recommended|popular|best value|new|beta|updated|hot|sale|limited|exclusive|top rated|trending|featured|bestseller|top pick|staff pick|editor's choice|most loved|crowd favourite|crowd favorite|fan favourite|fan favorite|best seller|highly rated|customer favourite|customer favorite|award-winning|award winning|top-rated|must-have|top choice|staff favourite|staff favorite|people's choice|value pick|smart choice)\s*\)\s+/i, '')
+    .replace(/^\[\s*(recommended|popular|best value|new|beta|updated|hot|sale|limited|exclusive|top rated|trending|featured|bestseller|top pick|staff pick|editor's choice|most loved|crowd favourite|crowd favorite|fan favourite|fan favorite|best seller|highly rated|customer favourite|customer favorite|award-winning|award winning|top-rated|must-have|top choice|staff favourite|staff favorite|people's choice|value pick|smart choice)\s*\]\s+/i, '')
     .replace(/\s+/g, ' ')
     // Badge suffix ('Go (recommended)', 'Buy - recommended',
     // 'Pricing (hot)', 'Plans [sale]', 'Go - limited',
     // 'Buy (exclusive)' — team3 2026-12-23 1832 mock)
     // duplicated chips; '(monthly)' vs '(yearly)' stays distinct
     // (team3 2026-12-23 1432 mock).
-    .replace(/\s*[-–—]?\s*\(\s*(most popular|recommended|popular|best value|new|beta|updated|hot|sale|limited|exclusive|top rated|trending|featured|bestseller|top pick|staff pick)\s*\)$/i, '')
-    .replace(/\s*\[\s*(recommended|popular|best value|new|beta|updated|hot|sale|limited|exclusive|top rated|trending|featured|bestseller|top pick|staff pick)\s*\]$/i, '')
-    .replace(/\s+[-–—]\s*(most popular|recommended|popular|best value|new|beta|updated|hot|sale|limited|exclusive|top rated|trending|featured|bestseller|top pick|staff pick)$/i, '')
+    .replace(/\s*[-–—]?\s*\(\s*(most popular|recommended|popular|best value|new|beta|updated|hot|sale|limited|exclusive|top rated|trending|featured|bestseller|top pick|staff pick|editor's choice|most loved|crowd favourite|crowd favorite|fan favourite|fan favorite|best seller|highly rated|customer favourite|customer favorite|award-winning|award winning|top-rated|must-have|top choice|staff favourite|staff favorite|people's choice|value pick|smart choice)\s*\)$/i, '')
+    .replace(/\s*\[\s*(recommended|popular|best value|new|beta|updated|hot|sale|limited|exclusive|top rated|trending|featured|bestseller|top pick|staff pick|editor's choice|most loved|crowd favourite|crowd favorite|fan favourite|fan favorite|best seller|highly rated|customer favourite|customer favorite|award-winning|award winning|top-rated|must-have|top choice|staff favourite|staff favorite|people's choice|value pick|smart choice)\s*\]$/i, '')
+    .replace(/\s+[-–—]\s*(most popular|recommended|popular|best value|new|beta|updated|hot|sale|limited|exclusive|top rated|trending|featured|bestseller|top pick|staff pick|editor's choice|most loved|crowd favourite|crowd favorite|fan favourite|fan favorite|best seller|highly rated|customer favourite|customer favorite|award-winning|award winning|top-rated|must-have|top choice|staff favourite|staff favorite|people's choice|value pick|smart choice)$/i, '')
     .replace(/^[!?.\u2026"'\u201c\u201d\u2018\u2019()\[\]{}<>*_`~\u2022\u00b7\u2013\u2014\u2192\u00bb\u203a#+\|-]+/, '')
     // '#Pricing' / 'Plans:' / 'Go -' / 'Buy/' duplicated chips
     // visually and PASSed (team3 2026-12-23 1232 mock).
@@ -1265,7 +1352,7 @@ export function hasCoreChatShape(body) {
   // real link, never a script/data/protocol-relative URL.
   const navigatePayloadOk = (action, payload) => action !== 'navigate' || payload === undefined
     || (typeof payload === 'string'
-      && !/^\s*(javascript|data|vbscript|file|blob):/i.test(payload)
+      && !/^\s*(javascript|data|vbscript|file|blob|ftp|intent|market|magnet|view-source|chrome|ssh|ws|wss|sms|callto|skype|telnet|gopher|geo|bitcoin|about|feed|news|nntp|dict|ldap):/i.test(payload)
       && !/^\s*(\/\/|\/\\|\\)/.test(payload)
       // Navigate to loopback / credentialed / wildcard-DNS
       // private hosts PASSed: scheme was judged, host was
@@ -1274,7 +1361,14 @@ export function hasCoreChatShape(body) {
       && !/^\s*https?:\/\/(localhost|127\.\d+\.\d+\.\d+|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|169\.254\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+)\b/i.test(payload)
       // Navigate to vcap.me wildcard-DNS and .corp/.lan
       // intranet hosts PASSed (team3 2026-12-23 1832 mock).
-      && !/^\s*https?:\/\/[^/\s]*\.(localhost|local|internal|lan|corp|home|intranet|arpa|nip\.io|sslip\.io|localtest\.me|xip\.io|lvh\.me|local\.gd|traefik\.me|vcap\.me|fuf\.me|ngrok\.io|ngrok-free\.app|ngrok\.app|trycloudflare\.com|loca\.lt|serveo\.net|localhost\.run)\b/i.test(payload));
+      && !/^\s*https?:\/\/[^/\s]*\.(localhost|local|internal|lan|corp|home|intranet|arpa|onion|i2p|nip\.io|sslip\.io|localtest\.me|xip\.io|lvh\.me|local\.gd|traefik\.me|vcap\.me|fuf\.me|ngrok\.io|ngrok-free\.app|ngrok\.app|trycloudflare\.com|loca\.lt|serveo\.net|localhost\.run)\b/i.test(payload)
+      // Navigate to a URL shortener (bit.ly) PASSed: the target
+      // hides behind a redirector (team3 2026-12-24 0232 mock).
+      // magnet:/sms: navigate PASSed too: the widget's
+      // sanitizeWidgetUrl only opens http/https/mailto/tel, so
+      // those buttons are dead for the visitor, and goo.gl/
+      // v.gd/clck.ru shorteners PASSed beside bit.ly (0432).
+      && !/^\s*https?:\/\/[^/\s]*\b(bit\.ly|tinyurl\.com|t\.co|rb\.gy|cutt\.ly|shorturl\.at|is\.gd|ow\.ly|buff\.ly|rebrand\.ly|goo\.gl|v\.gd|clck\.ru|adf\.ly|ouo\.io|t\.ly|shorte\.st|lnkd\.in|amzn\.to|fb\.me|wp\.me|bl\.ink|trib\.al|snip\.ly)\b/i.test(payload));
   const smartButton = (b) => isPlainObject(b) && keysSubset(b, ['id', 'label', 'action', 'payload', 'variant'])
     && ctrlFree(b.label) && b.label.trim().length > 0 && b.label.length <= 500
     && (b.id === undefined || (ctrlFree(b.id) && b.id.trim().length > 0 && b.id.length <= 200))
@@ -1344,6 +1438,11 @@ export function hasCoreChatShape(body) {
       // PASSed as visitor links: a tunnel to a dev machine is
       // not a tenant source (team3 2026-12-23 2032 mock).
       if (/(^|\.)(ngrok\.io|ngrok-free\.app|ngrok\.app|trycloudflare\.com|loca\.lt|serveo\.net|localhost\.run)$/.test(host)) return false;
+      // URL-shortener hosts (bit.ly/tinyurl/t.co) PASSed as
+      // visitor links: a redirector hiding the destination is
+      // not a tenant source (team3 2026-12-24 0232 mock).
+      // goo.gl/v.gd/clck.ru PASSed beside them (0432 mock).
+      if (/(^|\.)(bit\.ly|tinyurl\.com|t\.co|rb\.gy|cutt\.ly|shorturl\.at|is\.gd|ow\.ly|buff\.ly|rebrand\.ly|goo\.gl|v\.gd|clck\.ru|adf\.ly|ouo\.io|t\.ly|shorte\.st|lnkd\.in|amzn\.to|fb\.me|wp\.me|bl\.ink|trib\.al|snip\.ly)$/.test(host)) return false;
       // Invalid DNS labels (foo_bar.com, foo-.com) and a
       // one-letter TLD (foo.x) PASSed as visitor links; no
       // real tenant source resolves there (team3 0632 mock).
@@ -1473,7 +1572,25 @@ export function hasCoreChatShape(body) {
     // PASSed; formatMoney emits symbol+amount glued
     // (team3 2026-12-23 2032 mock).
     && !/\d\s*[$\u20ac\u00a3\u00a5\u20b9](?!\d)/.test(v)
-    && !/[$\u20ac\u00a3\u00a5\u20b9]\s+\d/.test(v));
+    && !/[$\u20ac\u00a3\u00a5\u20b9]\s+\d/.test(v)
+    // Currency-code placement ('USD 59.95', '99.95 USD') PASSed;
+    // formatMoney emits symbol+amount only (2026-12-24 0232).
+    // PKR is the exception: SYMBOL_FOR pkr='PKR ' in
+    // advanced-sales, so a real PKR card IS 'PKR 2999.00' —
+    // the 0232 rule false-FAILed it (0432 mock). Suffix
+    // '2999.00 PKR' is still never emitted.
+    && !/\b(USD|EUR|GBP|AUD|CAD|NZD|INR|AED)\s*\d/i.test(v)
+    && !/\d\s*(USD|EUR|GBP|AUD|CAD|NZD|PKR|INR|AED)\b/i.test(v)
+    // Period spelling ('$59.95/monthly', '$49.95/mo',
+    // '$29.95 per month') PASSed: formatMoney emits only
+    // /week, /month or /year (moneyPeriodOf), never the
+    // adverb/abbreviation/per forms (2026-12-24 0432 mock).
+    && !/\/(mo|yr|wk|monthly|yearly|annually|weekly|daily|hourly|day|hour|hr|quarter)\b/i.test(v)
+    && !/\bper\s+(month|year|week|day|hour)\b/i.test(v)
+    // Yen/ruble/won/baht/lira symbols PASSed: formatMoney
+    // SYMBOL_FOR emits only A$/US$/NZ$/CA$/HK$/\u20ac/\u00a3/\u20b9/PKR/Rs/$,
+    // never these (team3 2026-12-24 0632 mock).
+    && !/[\u00a5\u20bd\u20a9\u0e3f\u20ba\u20b4\u20aa\u20ab]/.test(v));
   // Inverted fake sale (price $59.95, compareAtPrice $29.95)
   // and duplicate variants/variantPrices PASSed (1832 mock).
   const amountOf = (v) => {
@@ -1482,6 +1599,13 @@ export function hasCoreChatShape(body) {
   };
   const currencyOf = (v) => {
     if (typeof v !== 'string') return null;
+    // A$ price vs US$ compareAt vs NZ$ variant PASSed as one
+    // currency: every dollar prefix folded to bare '$'
+    // (team3 2026-12-24 0632 mock). SYMBOL_FOR emits A$/US$/
+    // NZ$/CA$/HK$ as distinct currencies; Rs is its own too.
+    const prefixed = v.match(/(A\$|US\$|NZ\$|CA\$|HK\$)/i);
+    if (prefixed) return prefixed[1].toUpperCase();
+    if (/\bRs\s*\d/.test(v)) return 'RS';
     const sym = v.match(/[$\u20ac\u00a3\u00a5\u20b9]/);
     if (sym) return sym[0];
     const code = v.match(/\b(USD|EUR|GBP|AUD|CAD|NZD|PKR|INR|AED)\b/i);
@@ -1636,18 +1760,31 @@ export function hasCoreChatShape(body) {
   // dietary/occasion, demo teamSize; notes from the
   // viewing/counselling step): a demo carrying bedrooms/
   // buyOrRent/dietary PASSed (team3 2026-12-23 1432 mock).
+  // notes only ever comes from the viewing/counselling
+  // qualification step (booking.ts missingBookingFields); a
+  // demo/table/appointment carrying notes PASSed
+  // (team3 2026-12-24 0632 mock).
   const BK_QUAL_FIELDS = { viewing: ['buyOrRent', 'budget', 'bedrooms', 'bathrooms', 'area', 'notes'],
-    counselling: ['courseLevel', 'startTiming', 'notes'], appointment: ['patientType', 'insurance', 'notes'],
-    table: ['dietary', 'occasion', 'notes'], demo: ['teamSize', 'notes'] };
+    counselling: ['courseLevel', 'startTiming', 'notes'], appointment: ['patientType', 'insurance'],
+    table: ['dietary', 'occasion'], demo: ['teamSize'] };
   const bkQualOk = (v, kind) => v === null || (isPlainObject(v)
+    // Empty qualification {} PASSed: booking.ts only assigns
+    // qualification when it extracted a field (2026-12-24 0232).
+    && Object.keys(v).length > 0
     && keysSubset(v, BK_QUAL_FIELDS[kind] ?? ['notes'])
     && (v.buyOrRent === undefined || ['buy', 'rent'].includes(v.buyOrRent))
     && (v.patientType === undefined || ['new', 'existing'].includes(v.patientType))
     // Zero/fractional counts (bedrooms:0, bathrooms:2.5)
     // PASSed on finite-ness; booking.ts extracts positive
     // integer counts (team3 2026-12-23 1832 mock).
-    && ['bedrooms', 'bathrooms', 'teamSize'].every((k) => v[k] === undefined
-      || (Number.isInteger(v[k]) && v[k] >= 1 && v[k] <= 1000))
+    // bedrooms:500/bathrooms:250 PASSed: booking.ts extracts
+    // 1-2 digit bed/bath counts, so >99 is never emitted; the
+    // old shared 1000 cap also false-FAILed a real teamSize
+    // 5000 (extracts up to 5 digits) (team3 2026-12-24 0232).
+    && ['bedrooms', 'bathrooms'].every((k) => v[k] === undefined
+      || (Number.isInteger(v[k]) && v[k] >= 1 && v[k] <= 99))
+    && (v.teamSize === undefined
+      || (Number.isInteger(v.teamSize) && v.teamSize >= 1 && v.teamSize <= 99999))
     && ['budget', 'area', 'courseLevel', 'startTiming', 'insurance', 'dietary', 'occasion', 'notes']
       .every((k) => v[k] === undefined || (ctrlFree(v[k]) && v[k].trim().length > 0 && v[k].length <= 500))
     // Fixed-list qualification VALUES were unjudged: table
@@ -1655,8 +1792,11 @@ export function hasCoreChatShape(body) {
     // emits its dietary/occasion/courseLevel/startTiming
     // lists and the fixed insurance phrase (team3
     // 2026-12-23 1632 mock). notes is visitor text (<=200).
-    && (v.dietary === undefined || v.dietary.split(',').every((d) =>
-      ['vegetarian', 'vegan', 'gluten-free', 'gluten free', 'halal', 'nut allergy', 'dairy-free'].includes(d.trim().toLowerCase())))
+    && (v.dietary === undefined || (v.dietary.split(',').every((d) =>
+      ['vegetarian', 'vegan', 'gluten-free', 'gluten free', 'halal', 'nut allergy', 'dairy-free'].includes(d.trim().toLowerCase()))
+      // 'vegan, vegan' PASSed: booking.ts joins a fixed list
+      // filtered once, so an entry never repeats (0432 mock).
+      && new Set(v.dietary.split(',').map((d) => d.trim().toLowerCase())).size === v.dietary.split(',').length))
     && (v.occasion === undefined || ['birthday', 'anniversary', 'business dinner', 'date night', 'family dinner'].includes(v.occasion.toLowerCase()))
     && (v.courseLevel === undefined || /^(beginner|intermediate|advanced|matric|bachelor'?s?|master'?s?|undergraduate|postgraduate|grade \d{1,2}|class \d{1,2})$/i.test(v.courseLevel))
     && (v.startTiming === undefined || /^(january|february|march|april|may|june|july|august|september|october|november|december|next month|immediately|as soon as possible)$/i.test(v.startTiming))
@@ -1667,7 +1807,10 @@ export function hasCoreChatShape(body) {
     // shaped budget and 1-3 capitalised area words
     // (team3 2026-12-23 2032 mock).
     && (v.budget === undefined || /^[$\u00a3\u20ac]?\s?\d(?:[\d,]*\d)?(?:\.\d+)?\s?(k|m|million|lakh|crore)?$/i.test(v.budget))
-    && (v.area === undefined || /^[A-Z][A-Za-z]+(?:\s+[A-Z][A-Za-z]+){0,2}$/.test(v.area)));
+    && (v.area === undefined || (/^[A-Z][A-Za-z]+(?:\s+[A-Z][A-Za-z]+){0,2}$/.test(v.area)
+      // Area 'January' PASSed: booking.ts rejects month/weekday
+      // names as areas (team3 2026-12-24 0232 mock).
+      && !/^(january|february|march|april|may|june|july|august|september|october|november|december|monday|tuesday|wednesday|thursday|friday|saturday|sunday)$/i.test(v.area))));
   const bk = body?.booking;
   const bookingOk = body?.strategy !== 'booking_request' || (isPlainObject(bk)
     && exactKeys(bk, ['id', 'kind', 'label', 'ctaLabel', 'status', 'awaiting', 'name', 'contact',
@@ -1688,9 +1831,12 @@ export function hasCoreChatShape(body) {
     && bkDateOk(bk.date)
     && (bk.date === null || bk.date >= new Date(Date.now() - 2 * 86400_000).toISOString().slice(0, 10))
     && bkTimeOk(bk.time)
-    && strOrNull(bk.service) && (bk.partySize === null || (Number.isInteger(bk.partySize) && bk.partySize >= 1 && bk.partySize <= 1000))
+    && strOrNull(bk.service) && (bk.partySize === null || (Number.isInteger(bk.partySize) && bk.partySize >= 1 && bk.partySize <= 100))
     // partySize on a demo kind PASSed: booking.ts sets partySize
     // for table requests only (team3 2026-12-23 1232 mock).
+    // partySize 500 PASSed the old 1000 cap: parsePartySize
+    // caps a table at 100, 99+ is an event enquiry the flow
+    // never confirms (team3 2026-12-24 0432 mock).
     && (bk.partySize === null || bk.kind === 'table')
     && bkTzOk(bk.timezone) && bkQualOk(bk.qualification, bk.kind)
     && body.mood === 'neutral' && body.trustScore === 0
@@ -1753,10 +1899,12 @@ export function hasCoreChatShape(body) {
     const s = String(v ?? '').trim();
     // www/non-www, utm/tracking params and query-param order
     // duplicated citation/card urls PASSed exact compare
-    // (team3 2026-12-23 1432 mock).
+    // (team3 2026-12-23 1432 mock). Matomo pk_/mtm_, twclid,
+    // igsh and ref_src tracking params duplicated the same
+    // source beside them (team3 2026-12-24 0432 mock).
     const normSearch = (search) => {
       const params = [...new URLSearchParams(search)]
-        .filter(([k]) => !/^utm_/i.test(k) && !/^hsa_/i.test(k) && !['gclid', 'fbclid', 'ref', 'msclkid', 'mc_cid', 'mc_eid', '_ga', 'igshid', 'amp', 'output', 'srsltid', 'gad_source', 'gbraid', 'wbraid', 'yclid', 'ttclid', 'dclid', 'li_fat_id', 'zanpid', 'awc', 'vero_id', 'rb_clickid', 's_kwcid', 'oly_anon_id', 'oly_enc_id', '__hstc', '__hssc', '__hsfp'].includes(k.toLowerCase()))
+        .filter(([k]) => !/^utm_/i.test(k) && !/^hsa_/i.test(k) && !['gclid', 'fbclid', 'ref', 'msclkid', 'mc_cid', 'mc_eid', '_ga', 'igshid', 'amp', 'output', 'srsltid', 'gad_source', 'gbraid', 'wbraid', 'yclid', 'ttclid', 'dclid', 'li_fat_id', 'zanpid', 'awc', 'vero_id', 'rb_clickid', 's_kwcid', 'oly_anon_id', 'oly_enc_id', '__hstc', '__hssc', '__hsfp', 'pk_campaign', 'pk_kwd', 'mtm_campaign', 'mtm_kwd', 'twclid', 'igsh', 'ref_src', 'ref_url', 'gclsrc', 'fb_action_ids', 'at_medium', 'at_campaign', 'hmb_campaign', 'guccounter', 'guce_referrer', 'pk_source', 'pk_medium', 'pk_content', 'mtm_source', 'mtm_medium', 'mtm_content', 'hmb_source', 'hmb_medium', 'itm_campaign', 'itm_source', 'itm_medium', 'mkt_tok', 'elqtrackid', 's_cid', 'sc_campaign', 'ns_mchannel'].includes(k.toLowerCase()))
         .sort(([a, av], [b, bv]) => (a < b ? -1 : a > b ? 1 : av < bv ? -1 : av > bv ? 1 : 0));
       const q = new URLSearchParams(params).toString();
       return q ? `?${q}` : '';
@@ -1770,7 +1918,9 @@ export function hasCoreChatShape(body) {
       const host = u.host.replace(/\.$/, '').replace(/^www\./i, '');
       // /pricing.html vs /pricing and /product/amp vs
       // /product duplicated sources (team3 2026-12-23 1832).
-      path = path.replace(/;jsessionid=[^/]*/i, '').replace(/\/index\.html?$/i, '')
+      // Generic ;params (/pricing;foo=bar) duplicated the bare
+      // path: only ;jsessionid was stripped (2026-12-24 0232).
+      path = path.replace(/;[^/]*/g, '').replace(/\/index\.html?$/i, '')
         .replace(/\.(html?|aspx|php)$/i, '').replace(/\/amp$/i, '') || '/';
       // http:// vs https:// same host/path duplicated sources
       // (team3 2026-12-23 2032 mock); fold the scheme.
@@ -1778,7 +1928,7 @@ export function hasCoreChatShape(body) {
     } catch {
       const [beforeHash] = s.split('#');
       const [rawPath, search = ''] = beforeHash.split('?');
-      const stripped = rawPath.replace(/;jsessionid=[^/]*/i, '').replace(/\/index\.html?$/i, '')
+      const stripped = rawPath.replace(/;[^/]*/g, '').replace(/\/index\.html?$/i, '')
         .replace(/\.(html?|aspx|php)$/i, '').replace(/\/amp$/i, '');
       const path = stripped === '' && rawPath !== '' ? '/' : stripped;
       return `${path.replace(/(.+?)\/+$/, '$1')}${normSearch(search)}`;
@@ -1794,6 +1944,9 @@ export function hasCoreChatShape(body) {
     && (!Array.isArray(body?.citations) || unique(body.citations.map((c) => normLabel(c?.label))))
     && (!Array.isArray(body?.productCards) || unique(body.productCards.map((c) => normLabel(c?.title))))
     && (!Array.isArray(body?.productCards) || unique(body.productCards.map((c) => normUrl(c?.url)).filter(Boolean)))
+    // Two cards sharing one imageUrl PASSed: the visitor sees
+    // the same product photo twice (team3 2026-12-24 0232).
+    && (!Array.isArray(body?.productCards) || unique(body.productCards.map((c) => normUrl(c?.imageUrl)).filter(Boolean)))
     && (!Array.isArray(ui?.buttons) || unique(ui.buttons.map((b) => normLabel(b?.label))))
     && unique(idsOf(ui?.buttons))
     && (!Array.isArray(ui?.suggestedActions) || unique(ui.suggestedActions.map((b) => normLabel(b?.label))))
@@ -2660,7 +2813,7 @@ async function main() {
         // in the name (team3 1032 mock). x-served-from-edge /
         // x-cdn-served likewise (2026-12-23 1432 mock): capture
         // any served/cdn/edge-named header for the judge.
-        if ((/(cache|served|cdn|edge|source|via|proxy|upstream)/.test(h.toLowerCase()) || /(^|-)(edge-hit|cdn-hit|cached|cached-response)$/.test(h.toLowerCase()) || ['x-age', 'x-served-from', 'x-served-by', 'served-by', 'date', 'server-timing', 'last-modified'].includes(h.toLowerCase())) && !(h in headers)) headers[h] = v;
+        if ((/(cache|served|cdn|edge|source|via|proxy|upstream|backend|node|host|instance|pop|region|datacenter|zone|cluster|machine|worker|replica|shard|facility)/.test(h.toLowerCase()) || h.toLowerCase() === 'x-origin' || /(^|-)(edge-hit|cdn-hit|cached|cached-response)$/.test(h.toLowerCase()) || ['x-age', 'x-served-from', 'x-served-by', 'served-by', 'date', 'server-timing', 'last-modified'].includes(h.toLowerCase())) && !(h in headers)) headers[h] = v;
       });
       return {
         status: res.status, body, headers, bodyTooLarge,

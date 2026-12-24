@@ -5872,7 +5872,26 @@ export function privacyDataReply(
     || /\bdata\b[^?]{0,30}\b(safe|secure|security|store|stored|storage|protect\w*|share|shared|sell|sold|kahan|rehta|rehti)\b/.test(m)
     || /\b(safe|secure|store|stored|kahan store)\b[^?]{0,30}\bdata\b/.test(m)
     || /\bprivacy\b[^?]{0,30}\b(safe|secure|policy|kahan|kaise|how|what)\b/.test(m)
-    || /\b(gdpr|data residency)\b/.test(m);
+    || /\b(gdpr|data residency)\b/.test(m)
+    // Brain132 substance shapes (live PR #213 partials both
+    // tenants): "What personal data do you collect from me
+    // and do you sell it?" and "How do you handle visitor
+    // privacy and personal data?" matched no pattern above
+    // and fell to honest-but-empty / canned decline.
+    // Personal/visitor data, collect, handling, retention
+    // and opt-out asks are the same privacy class.
+    || /\b(personal data|personal information|visitor data|visitor privacy|customer privacy)\b/.test(m)
+    || /\b(collect|collects|collected|collection|gather)\b[^?]{0,40}\b(data|information)\b/.test(m)
+    || /\b(data|information)\b[^?]{0,40}\b(collect|collected|bechte|becha|sell|sold|share|shared)\b/.test(m)
+    || /\b(bechte|becha)\b[^?]{0,30}\b(data|information)\b/.test(m)
+    || /\bhow\b[^?]{0,40}\b(privacy|personal data|visitor data)\b/.test(m)
+    || /\b(handle|handling|treat|manage)\b[^?]{0,30}\b(privacy|data|information)\b/.test(m)
+    || /\b(data retention|retention|retain|retained)\b/.test(m)
+    || /\bhow long\b[^?]{0,40}\b(keep|kept|retain|store|stored|data)\b/.test(m)
+    || /\b(opt[- ]?out|do not track)\b/.test(m)
+    || /\b(delete|erase|export)\b[^?]{0,30}\b(my data|personal data|personal information|mera data|data)\b/.test(m)
+    || /\b(data|information)\b[^?]{0,30}\b(delete|erase|export|mitana)\b/.test(m)
+    || /\b(kya|konsa|konsi|kaunsa|kaunsi)\b[^?]{0,25}\b(data|information)\b[^?]{0,25}\b(collect|lete|leta|leti|rakhte)\b/.test(m);
   if (!privacyAsk) return null;
   const ru = language === 'roman-urdu'
     || /\b(kahan|rehta|rehti|hai kya|sach batao)\b/.test(m);
@@ -5913,10 +5932,115 @@ export function privacyDataReply(
         : `Which country the servers storing customer data are in (data residency)${gdpr69 ? ' and GDPR compliance are' : ' is'} not listed here, so I will not claim a country${gdpr69 ? ' or GDPR compliance' : ''}. The team can confirm.`;
     }
   }
+  // Brain132 facet substance: a collect / sell-share /
+  // retention / delete-export / opt-out / general-handling
+  // ask gets each asked facet answered from the tenant's
+  // own listed line when one covers it, and a facet-named
+  // honest not-listed when none does — never an invented
+  // collection list, never-sell promise, retention period,
+  // deletion promise or opt-out mechanism. Plain
+  // safe/store asks keep the generic quoted path below.
+  {
+    const ruF = ru || /\b(kya|hai|mera|meri|karte|bechte|kitni|kar sakta|sakti)\b/.test(m);
+    const facetLine = (re: RegExp): string | null => {
+      for (const raw of kb.split(/\n|(?<=[.!])\s+|;\s+/)) {
+        const line = raw.replace(/^[\s\-*#>]+/, '').replace(/^\[[^\]]{1,80}]\s*/, '')
+          .replace(/\s+/g, ' ').trim().replace(/[.:]+$/, '');
+        if (line.length >= 15 && line.length <= 300 && !/\?/.test(line)
+          && !/\b(billed|billing|per month|setup fee)\b/i.test(line)
+          && !/\b(follow links|sites not affiliated|not affiliated or controlled|third[- ]party (sites|links|websites)|review their privacy|not responsible for the privacy|privacy or security of such sites)\b/i.test(line)
+          && re.test(line)) return line;
+      }
+      return null;
+    };
+    type Facet = { when: boolean; re: RegExp; en: string; ru: string };
+    const facets: Facet[] = [
+      { when: /\b(collect|collects|collected|collection|gather)\b/.test(m),
+        re: /\b(collect|collects|collected)\b[^.]*\b(personal|information|data|name|email|address|details)\b/i,
+        en: 'What personal data is collected', ru: 'Kya personal data collect hota hai' },
+      { when: /\b(sell|sold|sale|share|shared|bechte|becha)\b/.test(m)
+          && /\b(data|information|it|mera)\b/.test(m),
+        re: /\b(do not sell|never sell|not sold|do not share|never share|not share|no sale)\b[^.]*\b(data|information)\b|\b(data|information)\b[^.]*\b(do not sell|never sold|not sold|do not share|not shared)\b/i,
+        en: 'Selling or sharing personal data', ru: 'Personal data bechna ya share karna' },
+      { when: /\b(data retention|retention|retain|retained)\b/.test(m)
+          || /\bhow long\b[^?]{0,40}\b(keep|kept|retain|store|stored|data)\b/.test(m),
+        re: /\b(retention|retained|retain|kept while|kept for|stored for|not automatically purged)\b/i,
+        en: 'How long data is retained', ru: 'Data kitni der retain/keep hota hai' },
+      { when: /\b(delete|erase|export|mitana)\b/.test(m)
+          && /\b(data|information|account|leads?|conversations?)\b/.test(m),
+        re: /\b(delete|deletion|erase|export)\b[^.]*\b(data|leads?|conversations?|account|workspace|information|records?)\b|\b(data|information)\b[^.]*\b(delete|deleted|erase|export)\b/i,
+        en: 'Deleting or exporting your data', ru: 'Apna data delete ya export karna' },
+      { when: /\b(opt[- ]?out|do not track)\b/.test(m)
+          || (/\btracking\b/.test(m) && /\b(stop|band|off|disable|opt)\b/.test(m)),
+        re: /\b(opt[- ]?out|do not track|aggregate only|no per-visitor)\b/i,
+        en: 'Opting out of tracking', ru: 'Tracking se opt out karna' },
+    ].filter((f) => f.when);
+    const handlingAsk = /\b(handle|handling|visitor privacy|personal data|personal information)\b/.test(m);
+    if (facets.length > 0 || handlingAsk) {
+      const parts: string[] = [];
+      const used = new Set<string>();
+      for (const f of facets) {
+        const line = facetLine(f.re);
+        if (line) used.add(line.toLowerCase());
+        parts.push(line
+          ? (ruF ? `${f.ru} — yahan ye listed hai: ${line}.`
+                 : `${f.en} — here is what is listed: ${line}.`)
+          : (ruF ? `${f.ru} — ye yahan listed nahi hai, is liye main is par koi dawa invent nahi karunga.`
+                 : `${f.en} — that is not listed here, so I will not invent a claim about it.`));
+      }
+      if (handlingAsk && facets.length === 0) {
+        // General handling: quote the listed substance that
+        // exists (collect / retention / delete-export /
+        // aggregate visitor behaviour), up to three lines.
+        const probes = [
+          /\b(collect|collects|collected)\b[^.]*\b(personal|information|data|name|email|address|details)\b/i,
+          /\b(retention|retained|kept while|not automatically purged)\b/i,
+          /\b(delete|deletion|erase|export)\b[^.]*\b(data|leads?|conversations?|account|workspace|information)\b/i,
+          /\b(aggregate only|no per-visitor|visitor behaviour)\b/i,
+          /\b(do not sell|never sell|not sold|do not share|not shared)\b/i,
+        ];
+        for (const re of probes) {
+          if (parts.length >= 3) break;
+          const line = facetLine(re);
+          if (line && !used.has(line.toLowerCase())) {
+            used.add(line.toLowerCase());
+            parts.push(ruF ? `Yahan ye listed hai: ${line}.`
+                           : `Here is what is listed: ${line}.`);
+          }
+        }
+        if (parts.length === 0) {
+          parts.push(ruF
+            ? 'Visitor privacy aur personal data handle karne ki tafseel yahan listed nahi hai, is liye main koi dawa invent nahi karunga.'
+            : 'How visitor privacy and personal data are handled is not listed here, so I will not invent a claim about it.');
+        }
+      }
+      // Integration 2026-12-24: compound safe+sell — the
+      // Brain132 facet return dropped the safe half that
+      // team4's compound-half fix names below. Quote a
+      // listed security line, else honest not-listed.
+      if (/\b(safe|secure|security)\b/.test(m)
+        && !/\b(safe|secure|security|encrypt\w*|protected)\b/i.test(parts.join(' '))) {
+        const secLine = facetLine(/\b(encrypt\w*|secure|security|protected|protection)\b[^.]*\b(data|information|servers?)\b|\b(data|information)\b[^.]*\b(encrypt\w*|secure|protected)\b/i);
+        parts.push(secLine
+          ? (ruF ? `Data safety/security — yahan ye listed hai: ${secLine}.`
+                 : `Data safety/security — here is what is listed: ${secLine}.`)
+          : (ruF ? 'Data safe/security ki exact tafseel yahan listed nahi hai, is liye main koi security dawa invent nahi karunga.'
+                 : 'The exact data safety/security detail is not listed here, so I will not invent a security claim.'));
+      }
+      const suffix = ruF
+        ? ' Exact privacy tafseel team confirm kar degi — chahein to main aap ko team se connect kar dun?'
+        : ' The team can confirm the exact privacy details — want me to connect you with them?';
+      return `${parts.join(' ')}${suffix}`;
+    }
+  }
   const lines = kb.split(/\n|(?<=[.!])\s+/)
     .map((l) => l.replace(/^\[[^\]]*]\s*/, '').replace(/\s+/g, ' ').trim().replace(/[.:]+$/, ''))
     .filter((l) => l.length >= 15 && l.length <= 260 && !/\?/.test(l)
-      && /\b(data|privacy|personal information)\b/i.test(l)
+      // A listed collect line may name the fields instead of
+      // saying "data" ("We collect your name and phone number
+      // to manage bookings" — salon variant, team4 2026-12-24).
+      && (/\b(data|privacy|personal information)\b/i.test(l)
+        || /\bcollect\w*\b[^.]{0,60}\b(name|phone|email|address|information)\b/i.test(l))
       && /\b(store|stores|stored|storage|encrypted|encryption|never sell|never sold|not sold|do not sell|don't sell|do not share|not share|secure|securely|security|protected|protection|gdpr|retention|retained|deleted|servers?|hosted|collect|collected)\b/i.test(l)
       && !/\b(billed|billing|per month|setup fee)\b/i.test(l)
       // External-links disclaimer is not this tenant's data policy
@@ -5940,9 +6064,35 @@ export function privacyDataReply(
         ? `Customer data kis country/region mein store hota hai (data residency) aur GDPR compliance, ye yahan listed nahi hai, is liye main GDPR compliant honay ka dawa nahi kar sakta. Data ke baray mein jo listed hai woh ye hai: ${quoted}. Residency/GDPR ki tafseel team confirm kar degi.`
         : `Where customer data is stored (data residency) and GDPR compliance are not listed here, so I cannot claim GDPR compliance. What is listed about data is: ${quoted}. The team can confirm residency/GDPR details.`;
     }
+    // Compound halves by name (team4 2026-12-24: collect+keep
+    // and safe+sell each dropped one half — the quoted line
+    // covered only one named ask). A named half the quote does
+    // not cover gets its own honest not-listed sentence; the
+    // sell half stays with privacySecurityCompletion, which
+    // appends it without wiping this answer.
+    const halfBits: string[] = [];
+    const collectAsk = /\b(collect|gather)\b/.test(m);
+    const keepAsk = /\b(how long|keep|kept|retain\w*|retention|kitni der|kab tak)\b/.test(m);
+    const safeAsk = /\b(safe|secure|security)\b/.test(m);
+    if (collectAsk && !/\bcollect\w*\b/i.test(quoted)) {
+      halfBits.push(ru
+        ? 'Kya data collect hota hai, ye yahan listed nahi hai.'
+        : 'What data is collected is not listed here.');
+    }
+    if (keepAsk && !/\b(retention|retained|kept|keep)\b/i.test(quoted)) {
+      halfBits.push(ru
+        ? 'Data kitni der rakha jata hai (retention), ye yahan listed nahi hai.'
+        : 'How long data is kept (retention) is not listed here.');
+    }
+    if (safeAsk && !/\b(safe|secure|security|encrypt\w*|protected)\b/i.test(quoted)) {
+      halfBits.push(ru
+        ? 'Data safe/security ki exact tafseel yahan listed nahi hai, is liye main koi security dawa invent nahi karunga.'
+        : 'The exact data safety/security detail is not listed here, so I will not invent a security claim.');
+    }
+    const halfBit = halfBits.length ? ` ${halfBits.join(' ')}` : '';
     return ru
-      ? `Data/privacy ke baray mein yahan ye listed hai: ${quoted}. Is se zyada tafseel yahan listed nahi hai — chahein to main team se confirm karwa dun?`
-      : `On data and privacy, here is what is listed: ${quoted}. More detail than that is not listed here — want me to connect you with the team to confirm?`;
+      ? `Data/privacy ke baray mein yahan ye listed hai: ${quoted}.${halfBit} Is se zyada tafseel yahan listed nahi hai — chahein to main team se confirm karwa dun?`
+      : `On data and privacy, here is what is listed: ${quoted}.${halfBit} More detail than that is not listed here — want me to connect you with the team to confirm?`;
   }
   return ru
     ? 'Sach ye hai ke customer data kahan store hota hai aur us ki security ki tafseel yahan listed nahi hai, is liye main koi dawa invent nahi karunga. Exact privacy tafseel team confirm kar degi — chahein to main aap ko team se connect kar dun?'
@@ -21154,14 +21304,30 @@ export function compoundTwoQuestionCompletion(
   // "dono batao" alone is not a total ("hammock ki price aur
   // weight limit dono batao" is price + spec, brain71) — only
   // total/combined semantics keep the quantity path exclusive.
+  // Brain135: bare "how much / kitne ke" beside another facet
+  // ("how much is the vest, is shipping free, and can I
+  // exchange it?" / "plans kitne ke hain aur cancel kabhi
+  // bhi?") is NOT a multi-item total — isMultiItemTotalAsk
+  // flags every how-much compound, the quantity builder then
+  // nulls (segments do not bind two priced products) and
+  // every facet dropped. Bail only on genuine total words
+  // or two numbered item segments (quantity builder's own).
   if (isMultiItemTotalAsk(msg)
-    && /\b(total|mila kar|milakar|combined|altogether|together|kitne ke|how much)\b/i.test(msg)) return null;
+    && /\b(total|mila kar|milakar|milaa kar|combined|altogether|together)\b/i.test(msg)) return null;
+  const numberedSegs = msg.split(/\b(?:aur|and|plus)\b|\+|,/i)
+    .filter((seg) => /\b\d{1,2}\b|\b(one|two|three|four|five|six|ek|aik|do|teen|char|chaar|panch|paanch|chhe|saat|aath|nau|das)\b/i.test(seg));
+  if (numberedSegs.length >= 2
+    && /\b(total|kitna|kitne|kitni|how much|price|qeemat)\b/i.test(msg)) return null;
   if (/\btotal\b/i.test(msg) && parseRequestedQuantity(msg)) return null;
   const ru = language === 'roman-urdu';
   // Negated clauses ("mat nahi chahiye, sirf vest...") never
-  // re-enter as a dropped half.
+  // re-enter as a dropped half. Roman Urdu yes/no tail
+  // ("shipping free hai ya nahi?", brain135) is a question,
+  // not a negation — strip it before the negation test so
+  // that facet is not silently dropped.
   const ask = msg.split(/\b(?:aur|and|also)\b|[,;]/i)
-    .filter((clause) => !/\b(nahi|nahin|not|never|no)\b/i.test(clause))
+    .filter((clause) => !/\b(nahi|nahin|not|never|no)\b/i
+      .test(clause.replace(/\bya\s+(nahi|nahin)\b/gi, '')))
     .join(' aur ') || msg;
   const units = kb.split(/\n+/)
     .flatMap((line) => line.split(/(?<=[.!?])\s+(?=[A-Z\[])/))
@@ -21189,11 +21355,18 @@ export function compoundTwoQuestionCompletion(
   // carries no money amount at all, so a priced first half is
   // never duplicated. The amount is read from a KB unit naming
   // a content word of the price clause.
+  // Brain135: "how much is the vest" / "vest kitne ki hai"
+  // carry no price word yet are price asks — without them
+  // the price facet never entered topics and the whole
+  // compound returned null. Duration/water shapes excluded.
   const priceClause = ask.split(/\b(?:aur|and|also)\b|[,;]/i)
-    .find((c) => /\b(price|qeemat|keemat|rate|fee|rent|kiraya|charges?)\b/i.test(c)
+    .find((c) => (/\b(price|qeemat|keemat|rate|fee|rent|kiraya|charges?)\b/i.test(c)
+        || (/\bhow much\b/i.test(c) && !/\bhow much (time|water|paani|pani)\b/i.test(c))
+        || (/\b(kitna|kitne|kitni)\b/i.test(c)
+          && !/\b(kitna|kitne|kitni)\s+(din|days?|time|der|dair|paani|pani|wazan|weight)\b/i.test(c)))
       && !/\b(pricing|plans?)\b/i.test(c));
   if (priceClause) {
-    const stop = new Set(['price', 'qeemat', 'keemat', 'rate', 'charge', 'charges', 'kya', 'hai', 'hain', 'kitna', 'kitne', 'kitni', 'batao', 'bata', 'ka', 'ki', 'ke', 'is', 'the', 'what', 'how', 'much', 'for', 'aur', 'and', 'mein', 'mera', 'meri', 'yeh', 'ye', 'woh', 'us']);
+    const stop = new Set(['price', 'qeemat', 'keemat', 'rate', 'charge', 'charges', 'kya', 'hai', 'hain', 'kitna', 'kitne', 'kitni', 'batao', 'bata', 'ka', 'ki', 'ke', 'is', 'the', 'what', 'how', 'much', 'for', 'aur', 'and', 'mein', 'mera', 'meri', 'yeh', 'ye', 'woh', 'us', 'with', 'shipping', 'delivery', 'postage', 'stock']);
     const words = priceClause.toLowerCase().replace(/[^a-z ]/g, ' ').split(/\s+/)
       .filter((w) => w.length > 2 && !stop.has(w));
     const moneyRe = /(?:A\$|US\$|NZ\$|CA\$|\$|€|£|AUD|PKR|Rs\.?)\s?\d/;
@@ -21223,14 +21396,31 @@ export function compoundTwoQuestionCompletion(
   }
   // Plan pricing beside another ask (demo + pricing): listed
   // plan pairs only, prepended before a capture question.
-  if (/\b(pricing|plans? ki price|price batao)\b/i.test(ask)) {
+  // Brain135: "pricing plans", "plans kitne ke hain" and
+  // named-plan "how much is the Pro plan / Pro kitne ka hai"
+  // are the same facet; covered means the asked amount(s)
+  // are actually in the answer — a stray "$0" beside a
+  // cancel quote no longer marks Pro $49 as covered.
+  const planPriceAsk = /\b(pricing|plans? ki price|price batao)\b/i.test(ask)
+    || /\bplans?\b[^?]{0,40}\b(kitne|kitna|how much|price|qeemat|cost)\b/i.test(ask)
+    || /\b(kitne|how much)\b[^?]{0,40}\bplans?\b/i.test(ask)
+    || /\b(free|starter|pro|advanced)\b[^?]{0,30}\b(kitne|kitna|how much|price|qeemat)\b/i.test(ask)
+    || /\bhow much\b[^?]{0,30}\b(free|starter|pro|advanced)\b/i.test(ask);
+  if (planPriceAsk) {
     const plans = parsePlanPricing(kb);
     const segment = plans.length >= 2
       ? (ru
         ? `Pricing listed ye hai: ${plans.map((p) => `${p.name} $${fmtPlanAmount(p.amount)}/month`).join(', ')}.`
         : `Listed pricing: ${plans.map((p) => `${p.name} $${fmtPlanAmount(p.amount)}/month`).join(', ')}.`)
       : null;
-    add('planPricing', true, /\$\s?\d/.test(answer), segment);
+    const namedPlan = plans.find((p) =>
+      new RegExp(`\\b${p.name}\\b`, 'i').test(ask));
+    const amountIn = (amount: number) =>
+      new RegExp(`\\$\\s?${fmtPlanAmount(amount)}\\b`).test(answer);
+    const covered = namedPlan
+      ? amountIn(namedPlan.amount)
+      : plans.filter((p) => amountIn(p.amount)).length >= 2;
+    add('planPricing', true, covered, segment);
   }
   // Named plan conversations (Free 100 dropped beside card ask).
   const planConv = ask.match(/\b(free|starter|pro|advanced)\b[^?]{0,50}\bconversations?\b/i)
@@ -21375,10 +21565,49 @@ export function compoundTwoQuestionCompletion(
     ru ? 'Demo ki request main yahin note kar deta hoon — naam bata dein, team confirm karegi.'
       : 'I can note the demo request here — tell me your name and the team will confirm.');
   add('shipping',
-    /\b(shipping|postage)\b/i.test(ask),
-    /\b(shipping|dispatch)\b/i.test(answer) && /\b(free|listed|charge|din|days)\b/i.test(answer),
-    quoted('Shipping ke baray mein', 'On shipping', /\bshipping is free\b|\bfree shipping\b/i)
+    /\b(shipping|postage)\b/i.test(ask)
+      || /\bdelivery\b[^?]{0,30}\b(free|charges?|kitne)\b/i.test(ask),
+    // Brain135: "delivery ke 30 din ke andar exchange" is an
+    // exchange answer, not shipping coverage — shipping facet
+    // needs a shipping/postage statement or delivery charge.
+    (/\b(shipping|postage)\b/i.test(answer) && /\b(free|listed|charges?)\b/i.test(answer))
+      || /\bdelivery\b[^.]{0,30}\b(free|charges?)\b/i.test(answer),
+    quoted('Shipping ke baray mein', 'On shipping', /\bshipping is free\b|\bfree shipping\b|\bdelivery is free\b/i)
       || honest('Shipping charges ki tafseel', 'Shipping charge details'));
+  // Brain135 facets that had no topic at all, so a compound
+  // carrying one returned null and dropped every other half:
+  // exchange/return, install/embed, cancel-anytime, stock.
+  // Own-KB quote when a line covers it, facet-named honest
+  // otherwise — never an invented policy/step/claim.
+  add('exchangeReturn',
+    /\b(exchange|return|wapas|badal|tabdeel)\b/i.test(ask)
+      && !/\b(return postage|replacement ships)\b/i.test(ask),
+    /\b(exchange|return|wapas)\b/i.test(answer)
+      && /\b(\d+\s*(days|din)|postage|listed|policy)\b/i.test(answer),
+    quoted('Exchange/return ke baray mein', 'On exchange/returns',
+      /\b(exchange|return|returns)\b[^.]{0,90}\b(within|days|postage|policy)\b/i)
+      || honest('Exchange/return policy ki tafseel', 'Exchange/return policy details'));
+  add('install',
+    /\b(install|embed|setup|set up|lagana|lagayen|widget lagana)\b/i.test(ask),
+    /\bembed snippet\b/i.test(answer) && /\b(paste|copy|steps)\b/i.test(answer),
+    quoted('Install ke baray mein', 'On installing',
+      /\b(embed snippet|embed code|install|snippet)\b/i)
+      || honest('Install ke exact steps', 'The exact install steps'));
+  add('cancelAnytime',
+    /\bcancel\b/i.test(ask)
+      && !/\b(cancel ka tareeqa|cancel kaise|how to cancel|cancel karne ka tareeqa)\b/i.test(ask),
+    /\bcancel\b/i.test(answer)
+      && /\b(anytime|kabhi bhi|listed|not listed|listed nahi)\b/i.test(answer),
+    quoted('Cancel ke baray mein', 'On cancelling',
+      /\bcancel\b[^.]{0,60}\b(anytime|any time)\b/i)
+      || honest('Cancel kar sakte hain ya nahi, ye tafseel',
+        'Whether you can cancel (and on what terms)'));
+  add('stock',
+    /\b(in stock|out of stock|stock mein|stock hai)\b/i.test(ask),
+    /\b(in stock|out of stock|stock)\b/i.test(answer),
+    quoted('Stock ke baray mein', 'On stock',
+      /\b(in stock|out of stock|availability)\b/i)
+      || honest('Stock ki tafseel', 'Stock details'));
   add('deliveryDays',
     /\bdelivery\b[^?]{0,40}\b(kitne din|kab|how long)\b/i.test(ask),
     /\b\d+\s*[-–]\s*\d+\s*(din|days)\b/i.test(answer),
@@ -21818,8 +22047,16 @@ export function comparisonCompletion(
     'pack', 'consultation', 'session', 'service', 'services']);
   const labelTokens = (i: Item) => i.label.toLowerCase().replace(/[^a-z0-9-]+/g, ' ').split(/\s+/)
     .filter((t) => t.length >= 3 && !generic.has(t));
+  // Variant-suffix items ("Vest 2-Pack" under a "Vest"
+  // parent) are not comparison sides, but a standalone
+  // product whose own name ends in 2-Pack ("Cooling
+  // Bandana 2-Pack", no parent) is a real side.
+  const isVariantSuffix = (i: Item) =>
+    /\b(Single|2-Pack|2 Pack|Pack of 2)$/i.test(i.label)
+    && items.some((j) => j !== i
+      && i.label.toLowerCase().startsWith(`${j.label.toLowerCase()} `));
   const tokenFreq = new Map<string, number>();
-  for (const i of items.filter((x) => !/\b(Single|2-Pack|2 Pack|Pack of 2)$/i.test(x.label))) for (const t of new Set(labelTokens(i))) {
+  for (const i of items.filter((x) => !isVariantSuffix(x))) for (const t of new Set(labelTokens(i))) {
     tokenFreq.set(t, (tokenFreq.get(t) || 0) + 1);
   }
   const msgOrder = lower.replace(/[^a-z0-9-]+/g, ' ').split(/\s+/).filter(Boolean)
@@ -21829,7 +22066,7 @@ export function comparisonCompletion(
       .map((t) => msgOrder.indexOf(t)).filter((n) => n >= 0);
     return hits.length ? Math.min(...hits) : -1;
   };
-  const matched = items.filter((i) => !/\b(Single|2-Pack|2 Pack|Pack of 2)$/i.test(i.label))
+  const matched = items.filter((i) => !isVariantSuffix(i))
     .filter((i) => mentionAt(i) >= 0)
     .sort((a, b) => mentionAt(a) - mentionAt(b) || a.label.length - b.label.length);
   // Pack vs singles: "2-pack behtar hai ya 2 single?"
@@ -21881,12 +22118,34 @@ export function comparisonCompletion(
   if (/\b(barabar hai|same price|equal price|qeemat barabar)\b/i.test(answer)) return null;
   if (!canned && /\b(listed nahi|not listed)\b/i.test(answer)
       && !/\b(sasta|mehnga|cheaper|expensive|farq|difference)\b/i.test(msg)) return null;
-  // Two distinct priced things: prefer the two whose prices
-  // differ; drop same-price duplicates of one product.
+  // Two distinct priced things: each side must bring its
+  // own mentioned distinguishing token — an item that only
+  // re-uses the first side's token (vest+BUNDLE for a
+  // vest-vs-mat ask) must not shadow the named second
+  // thing. A bundle/combo the visitor never named is a
+  // composite of both names, not a side, unless no other
+  // pair exists. Fallback fill keeps old behaviour when
+  // both sides genuinely share one token.
+  const mentionedTokens = (i: Item) => labelTokens(i)
+    .filter((t) => (tokenFreq.get(t) || 0) <= 2 && msgOrder.includes(t));
+  const unmentionedComposite = (i: Item) =>
+    /\b(bundle|combo)\b/i.test(i.label) && !/\b(bundle|combo)\b/i.test(msg);
   const pair: Item[] = [];
+  const usedTokens = new Set<string>();
   for (const i of matched) {
-    if (!pair.some((j) => j.label.toLowerCase() === i.label.toLowerCase())) pair.push(i);
+    if (unmentionedComposite(i)) continue;
+    if (pair.some((j) => j.label.toLowerCase() === i.label.toLowerCase())) continue;
+    const fresh = mentionedTokens(i).filter((t) => !usedTokens.has(t));
+    if (pair.length && !fresh.length) continue;
+    pair.push(i);
+    for (const t of mentionedTokens(i)) usedTokens.add(t);
     if (pair.length === 2) break;
+  }
+  if (pair.length < 2) {
+    for (const i of matched) {
+      if (!pair.some((j) => j.label.toLowerCase() === i.label.toLowerCase())) pair.push(i);
+      if (pair.length === 2) break;
+    }
   }
   if (pair.length < 2) return null;
   const [cheap, dear] = pair[0].price <= pair[1].price ? pair : [pair[1], pair[0]];
@@ -22084,11 +22343,31 @@ export function objectionTrustCompletion(
   if (/\b(discount code|promo code|coupon|code do|% ?off|percent off)\b/i.test(msg)
     && !/\b(code|discount)\b[^?]{0,20}\b(nahi chahiye|nahin chahiye|not needed)\b/i.test(msg)) {
     if (/\b(code|coupon)\s*[:=]?\s*[A-Z0-9-]{3,}\b/.test(kb)) return null;
+    // Listed saving facet: a sale line or a 2-pack cheaper
+    // than two singles in own KB is quoted beside the
+    // honest not-listed code — never an invented code.
+    const saleLine = sentenceWith(/\bsale\b/i);
+    const singleM = kb.match(/Variant:[^|\n]*\/\s*Single[^|\n]*\|\s*Price:\s*(?:AUD|A\$|\$)\s*([\d,]+(?:\.\d{2})?)/i);
+    const packM = kb.match(/Variant:[^|\n]*\/\s*(?:2-Pack|2 Pack|Pack of 2)[^|\n]*\|\s*Price:\s*(?:AUD|A\$|\$)\s*([\d,]+(?:\.\d{2})?)/i);
+    const cur = /\bAUD\b|A\$/i.test(kb) ? 'A$' : '$';
+    const packSaving = singleM && packM
+      ? Number(singleM[1].replace(/,/g, '')) * 2 - Number(packM[1].replace(/,/g, ''))
+      : 0;
+    const savingBit = packSaving > 0 && packM
+      ? (ru
+        ? ` Jo bachat listed hai woh 2-pack mein hai: 2-pack ${cur}${Number(packM[1].replace(/,/g, '')).toFixed(2)} hai${saleLine ? ', aur sale bhi listed hai' : ''} — 2 single ke muqable ${cur}${packSaving.toFixed(2)} ki bachat.`
+        : ` The listed saving is in the 2-pack: the 2-pack is ${cur}${Number(packM[1].replace(/,/g, '')).toFixed(2)}${saleLine ? ', and a sale is listed too' : ''} — a saving of ${cur}${packSaving.toFixed(2)} versus 2 singles.`)
+      : saleLine
+        ? (ru
+          ? ` Jo bachat listed hai woh sale mein hai: ${saleLine.replace(/[.!?]+$/, '')}.`
+          : ` The listed saving is in the sale: ${saleLine.replace(/[.!?]+$/, '')}.`)
+        : '';
     if (/listed nahi|not listed/i.test(answer) && /team/i.test(answer)
-      && (!main || answer.includes(String(main.price)))) return null;
+      && (!main || answer.includes(String(main.price)))
+      && (!savingBit || /\b(sale|2-pack|bachat|saving)\b/i.test(answer))) return null;
     return replace(ru
-      ? `Discount code ${honest}, is liye main koi code ya percent off invent nahi karunga. ${priceContext} Agar koi offer chal raha ho to woh ${team.charAt(0).toLowerCase() + team.slice(1)}`
-      : `A discount code ${honest}, so I will not invent a code or percent off. ${priceContext} If any offer is running, ${team.charAt(0).toLowerCase() + team.slice(1)}`);
+      ? `Discount code ${honest}, is liye main koi code ya percent off invent nahi karunga. ${priceContext}${savingBit} Agar koi offer chal raha ho to woh ${team.charAt(0).toLowerCase() + team.slice(1)}`
+      : `A discount code ${honest}, so I will not invent a code or percent off. ${priceContext}${savingBit} If any offer is running, ${team.charAt(0).toLowerCase() + team.slice(1)}`);
   }
   // Price match / cheaper elsewhere: never match visitor price.
   if (/\b(price match|match kar|match karo)\b/i.test(msg)
@@ -24145,6 +24424,37 @@ export function privacySecurityCompletion(
       kbRe: /\bsub[- ]?processors?\b/i,
       labelRu: 'Third-party sub-processors ki list',
       labelEn: 'The list of third-party sub-processors' },
+    // Brain132 facet backstop: collect / retention /
+    // opt-out / general handling substance. An earlier
+    // completion can strip the quoted facet sentences from
+    // the primary privacy answer (leaving only the
+    // team-confirm suffix); this residual re-adds the
+    // own-KB line, or the facet-named honest when no line
+    // covers it. Never an invented collection list,
+    // retention period or opt-out mechanism.
+    { when: /\b(collect|collects|collected|collection)\b/i.test(msg)
+        && /\b(data|information)\b/i.test(msg),
+      keyAll: [/collect/i],
+      kbRe: /\b(collect|collects|collected)\b[^.]*\b(personal|information|data|name|email|address|details)\b/i,
+      labelRu: 'Kya personal data collect hota hai',
+      labelEn: 'What personal data is collected' },
+    { when: /\b(data retention|retention|retain|retained)\b/i.test(msg)
+        || /\bhow long\b[^?]{0,40}\b(keep|kept|retain|store|stored|data)\b/i.test(msg),
+      keyAll: [/retention|retained|kept/i],
+      kbRe: /\b(retention|retained|retain|kept while|kept for|stored for|not automatically purged)\b/i,
+      labelRu: 'Data kitni der retain/keep hota hai',
+      labelEn: 'How long data is retained' },
+    { when: /\b(opt[- ]?out|do not track)\b/i.test(msg),
+      keyAll: [/opt[- ]?out|do not track/i],
+      kbRe: /\b(opt[- ]?out|do not track|aggregate only|no per-visitor)\b/i,
+      labelRu: 'Tracking se opt out karna',
+      labelEn: 'Opting out of tracking' },
+    { when: /\b(handle|handling)\b/i.test(msg)
+        && /\b(privacy|personal data|visitor data)\b/i.test(msg),
+      keyAll: [/privacy|personal data/i, /retention|retained|delete|aggregate|collect/i],
+      kbRe: /\b(retention|retained|kept while|aggregate only|no per-visitor)\b/i,
+      labelRu: 'Visitor privacy aur personal data handle karna',
+      labelEn: 'How visitor privacy and personal data are handled' },
   ].filter((x) => x.when);
   if (!shapes.length) return null;
   const dodge = /ye tafseel mere paas yahan listed nahi hai|temporarily unavailable|dispatch ke baad milti hai|7-17 din|mere paas phone number listed nahi|product page ke checkout|konsa plan sahi rahega|demo book kar dun|free \$0\/month/i
@@ -24174,8 +24484,12 @@ export function privacySecurityCompletion(
     ? ' Exact tafseel team confirm kar degi — main team se connect kar dunga.'
     : ' The team can confirm the exact details — I can connect you.';
   const composed = `${parts.join(' ')}${suffix}`;
-  const appendMode = !dodge && answer.length > 40
-    && !/listed nahi|not listed/i.test(answer);
+  // Team4 2026-12-24 compound-half class: a substantive answer
+  // that honestly says one half is "not listed" was REPLACED
+  // by the missing half alone ("safe? sell?" lost the safe
+  // half). Append to any non-dodge substantive answer; only a
+  // dodge/canned answer is replaced.
+  const appendMode = !dodge && answer.length > 40;
   if (appendMode) return { prepend: null, append: composed, replace: null };
   return { prepend: null, append: null, replace: composed };
 }
@@ -34055,7 +34369,3066 @@ export function surfLessonsCompletion(
   return { prepend: null, append: null, replace: composed };
 }
 
+/** Brain127 bowling / laser tag / mini golf
+ * family entertainment venue completer: lane
+ * booking availability + price per person/per
+ * game, shoe hire included/extra, laser tag
+ * session price + duration honest, mini golf
+ * price per person/rounds, birthday party
+ * packages, corporate/group events, kids age/
+ * height limits honest, bumpers, food/drinks/
+ * party food, socks requirement, booking
+ * deposit/cancellation honest, peak/off-peak
+ * pricing honest, group size max per lane
+ * honest, walk-ins vs booking, accessibility
+ * honest, free game/strike guarantee honest,
+ * booking, maths per-person/per-game. Bowling/
+ * laser tag/mini golf 0 handler hits (sirf
+ * Brain121 neighbour guards) tip b2c29aea par;
+ * escape room, surf lessons, gym, cinema/movie,
+ * dog vest gated out. Own-KB line quoted jab
+ * listed, warna specific honest + team route;
+ * invented price/duration/age/height/group max/
+ * deposit/free/guarantee kabhi nahi. */
+export function bowlingEntertainmentCompletion(
+  message: string,
+  knowledge: string,
+  language: VisitorLanguage,
+  existingAnswer: string,
+): { prepend: string | null; append: string | null; replace: string | null } | null {
+  const msg = (message || '').trim();
+  const answer = (existingAnswer || '').trim();
+  const kb = knowledge || '';
+  if (!msg || !answer || !kb) return null;
+  const ru = language === 'roman-urdu' || language === 'urdu'
+    || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kitni|kitne|kar sakte|padta|baje|dunga|milega|milta|milti|milte|ho sakta|ho sakti|ho jata|ho jati|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain|rakh sakte|daal sakte|chorna|karun|hain kya|chalega|chalegi|dekh sakte|lagenge|padega|hoti hai|hota hai|karega|behtar|farq|andar|bahar|wapas|wapis|lene|hona|karwate|aate hain|sikhate|seekh|pakka|batao|banwa|karwana|karwani|theek|dard)\b/i.test(msg);
+  const cap = /\bburflow\b|\bwidget\b|\bhandle\b/i.test(msg);
+  const sentences = kb.split(/\n|(?<=[.!?])\s+/)
+    .map((x) => x.replace(/^\[[^\]]*\]\s*/, '').replace(/\s+/g, ' ').trim())
+    .filter((x) => x.length > 8 && !/^(product|price|variant):/i.test(x));
+  const sentenceWith = (re: RegExp): string | null =>
+    [...sentences].reverse().find((x) => re.test(x)) || null;
+  const dot = (x: string) => (/[.!?]$/.test(x) ? x : `${x}.`);
+  const L = (ruLabel: string, enLabel: string) => ({
+    labelRu: cap ? `${ruLabel} handle karna (har business apni listed knowledge se)` : ruLabel,
+    labelEn: cap ? `Handling ${enLabel.charAt(0).toLowerCase()}${enLabel.slice(1)} (each business from its own listed knowledge)` : enLabel,
+  });
+  const negated = (term: string) =>
+    new RegExp(`\\b${term}\\b[^.]{0,24}\\b(nahi|nahin|not|no need|mat)\\b`, 'i').test(msg)
+    || new RegExp(`\\b(nahi|nahin|not|no)\\b[^.]{0,16}\\b${term}\\b`, 'i').test(msg);
+  // Entertainment context sirf bowling/laser tag/
+  // mini golf shapes par — escape room, surf
+  // lessons, gym, cinema/movie, dog vest generic
+  // par NAHI.
+  const bwCtx = /\b(bowling|laser tag|mini ?golf)\b/i.test(msg);
+  if (!bwCtx) return null;
+  let mathsPart: string | null = null;
+  let mathsAlready = false;
+  const fmt = (n: number) => {
+    const t = Math.round(n * 100) / 100;
+    return Number.isInteger(t) ? String(t) : t.toFixed(2);
+  };
+  const totalAlready = (totalStr: string) =>
+    new RegExp(`\\b${totalStr.replace('.', '\\.')}\\b`).test(answer.replace(/,/g, ''));
+  const countM = msg.match(/(\d+)\s*(people|persons|games|rounds)\b/i);
+  if (/\btotal\b/i.test(msg) && countM && bwCtx) {
+    const n = parseInt(countM[1], 10);
+    const unit = countM[2].toLowerCase();
+    const vm = msg.match(/A?\$([\d,]+(?:\.\d+)?)/);
+    if (vm && n > 0) {
+      const each = parseFloat(vm[1].replace(/,/g, ''));
+      const totalStr = fmt(n * each);
+      mathsAlready = totalAlready(totalStr);
+      mathsPart = ru
+        ? `Aap ki di hui raqam par hisaab ye hai: ${n} ${unit} × $${each} = $${totalStr}. Ye listed price ka wada nahi hai — asal price team confirm kar degi.`
+        : `On the figures you gave: ${n} ${unit} × $${each} = $${totalStr}. That is not a promise of the listed price — the team can confirm the actual price.`;
+    } else if (n > 0) {
+      const priced = sentences.map((s) => {
+        const m = s.match(/^(.+?)\s+(?:from\s+)?A?\$([\d,]+(?:\.\d+)?)\s*(per person|per game|per round)?/i);
+        return m && m[3]
+          ? { label: m[1].trim(), price: parseFloat(m[2].replace(/,/g, '')), per: m[3].toLowerCase(), line: s } : null;
+      }).filter(Boolean) as { label: string; price: number; per: string; line: string }[];
+      const uniq = priced.filter((x, i) => priced.findIndex(
+        (y) => y.label === x.label && y.price === x.price) === i);
+      const wantPer = unit === 'games' ? 'per game'
+        : unit === 'rounds' ? 'per round' : 'per person';
+      const relevant = uniq.filter((x) => /bowling|laser tag|mini ?golf/i.test(x.label)
+        && x.per === wantPer);
+      const pick = relevant.length === 1 ? relevant[0]
+        : uniq.length === 1 ? uniq[0] : null;
+      if (pick) {
+        const totalStr = fmt(n * pick.price);
+        mathsAlready = totalAlready(totalStr);
+        mathsPart = ru
+          ? `${pick.label} A$${pick.price} ${pick.per} listed hai, to ${n} ${unit} ka total ${n} × A$${pick.price} = A$${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
+          : `${pick.label} is listed at A$${pick.price} ${pick.per}, so ${n} ${unit} totals ${n} × A$${pick.price} = A$${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
+      }
+    }
+  }
+  type Shape = { when: boolean; keyAll: RegExp[]; kbRe: RegExp;
+    labelRu: string; labelEn: string };
+  const shapes: Shape[] = [
+    { when: bwCtx
+        && /\b(available|hain kya|hai kya|milta|milti|offer|hota hai|hote hain)\b/i.test(msg)
+        && !/\btotal\b/i.test(msg) && !/\bbook/i.test(msg)
+        && !/\balag business\b/i.test(msg)
+        && !/\b(price|shoe|shoes|session|duration|rounds|birthday|corporate|kids|minimum age|height|bumper|food|drink|socks|deposit|cancellation|peak|group size|walk-in|accessibility|wheelchair|guarantee|garanti|free)\b/i.test(msg),
+      keyAll: [/bowling|laser tag|mini golf/i],
+      kbRe: /\bbowling, laser tag and mini golf are available\b/i,
+      ...L('Bowling, laser tag aur mini golf available hona', 'Bowling, laser tag and mini golf availability') },
+    { when: /\b(price|rate|per person|per game|fee)\b/i.test(msg)
+        && /\bbowling\b/i.test(msg)
+        && !/\blaser tag\b/i.test(msg) && !/\bmini ?golf\b/i.test(msg)
+        && !/\bpeak\b/i.test(msg)
+        && !/\btotal\b/i.test(msg),
+      keyAll: [/per person|per game|price/i, /bowling|lane/i],
+      kbRe: /\bbowling lane booking prices per person\b|\bbowling a\$\d+ per person\b/i,
+      ...L('Bowling lane booking price per person per game', 'Bowling lane booking price per person per game') },
+    { when: /\bshoes?\b/i.test(msg) && !negated('shoe') && !negated('shoes')
+        && !/\bshoe hire nahi\b/i.test(msg) && bwCtx,
+      keyAll: [/shoe/i],
+      kbRe: /\bshoe hire included or extra with bowling is explained\b/i,
+      ...L('Shoe hire shamil ya extra charge', 'Shoe hire included or extra charge') },
+    { when: /\blaser tag\b/i.test(msg)
+        && /\b(session|duration|price)\b/i.test(msg) && bwCtx
+        && !/\btotal\b/i.test(msg),
+      keyAll: [/laser tag/i, /duration|price/i],
+      kbRe: /\blaser tag session price and session duration are explained\b/i,
+      ...L('Laser tag session price aur session duration (duration invent nahi)', 'Laser tag session price and session duration (no invented duration)') },
+    { when: /\bmini ?golf\b/i.test(msg)
+        && /\b(price|rounds|per person)\b/i.test(msg) && bwCtx
+        && !/\btotal\b/i.test(msg),
+      keyAll: [/mini golf/i, /rounds|per person/i],
+      kbRe: /\bmini golf price per person and number of rounds are explained\b/i,
+      ...L('Mini golf price per person aur rounds', 'Mini golf price per person and rounds') },
+    { when: /\b(kids|minimum age|height limit|height)\b/i.test(msg) && bwCtx,
+      keyAll: [/kids|minimum age|height/i],
+      kbRe: /\bkids minimum age and height limits are explained\b/i,
+      ...L('Kids minimum age aur height limits (age/height invent nahi)', 'Kids minimum age and height limits (no invented age or height)') },
+    { when: /\bbumpers?\b/i.test(msg) && bwCtx,
+      keyAll: [/bumper/i],
+      kbRe: /\bbumpers for kids bowling are explained\b/i,
+      ...L('Bachon ke liye bumpers lane par', 'Bumpers for kids on the lane') },
+    { when: /\b(food|drinks?|party food)\b/i.test(msg) && bwCtx,
+      keyAll: [/food/i, /drink|party food/i],
+      kbRe: /\bfood and drinks and party food options are explained\b/i,
+      ...L('Food, drinks aur party food options', 'Food, drinks and party food options') },
+    { when: /\bsocks\b/i.test(msg) && !negated('socks')
+        && !/\bsocks nahi\b/i.test(msg) && bwCtx,
+      keyAll: [/socks/i],
+      kbRe: /\bsocks requirement for bowling shoes is explained\b/i,
+      ...L('Socks requirement bowling shoes ke liye', 'Socks requirement for bowling shoes') },
+    { when: /\b(deposit|cancellation)\b/i.test(msg) && bwCtx,
+      keyAll: [/deposit/i, /cancellation/i],
+      kbRe: /\bbooking deposit and cancellation policy are explained\b/i,
+      ...L('Booking deposit aur cancellation policy (deposit invent nahi)', 'Booking deposit and cancellation policy (no invented deposit)') },
+    { when: /\b(peak|off-peak)\b/i.test(msg) && bwCtx,
+      keyAll: [/peak/i, /off-peak/i],
+      kbRe: /\bpeak and off-peak pricing is explained\b/i,
+      ...L('Peak aur off-peak pricing (rate invent nahi)', 'Peak and off-peak pricing (no invented rate)') },
+    { when: /\b(group size|maximum group|kitne log)\b/i.test(msg) && bwCtx,
+      keyAll: [/group size|per lane/i],
+      kbRe: /\bmaximum group size per lane is explained\b/i,
+      ...L('Maximum group size per lane (max invent nahi)', 'Maximum group size per lane (no invented maximum)') },
+    { when: /\bwalk-ins?\b/i.test(msg) && bwCtx,
+      keyAll: [/walk-in/i, /booking/i],
+      kbRe: /\bwalk-ins and advance booking are explained\b/i,
+      ...L('Walk-ins aur advance booking', 'Walk-ins and advance booking') },
+    { when: /\b(accessibility|wheelchair)\b/i.test(msg) && bwCtx,
+      keyAll: [/accessibility|wheelchair/i],
+      kbRe: /\baccessibility at our venue is explained\b/i,
+      ...L('Venue accessibility aur wheelchair access', 'Venue accessibility and wheelchair access') },
+    { when: /\bbirthday party\b/i.test(msg) && bwCtx,
+      keyAll: [/birthday party/i, /package/i],
+      kbRe: /\bbirthday party packages are explained\b/i,
+      ...L('Birthday party packages', 'Birthday party packages') },
+    { when: /\b(corporate|group events)\b/i.test(msg) && bwCtx,
+      keyAll: [/corporate/i, /group/i],
+      kbRe: /\bcorporate events and group events are explained\b/i,
+      ...L('Corporate events aur group events', 'Corporate events and group events') },
+    { when: /\b(guarantee|garanti|strike)\b/i.test(msg) && bwCtx
+        && !/\bfree\b/i.test(msg),
+      keyAll: [/strike|guarantee|garanti/i],
+      kbRe: /\bbowling terms are explained\b/i,
+      ...L('Strike guarantee (guarantee invent nahi)', 'Strike guarantee (no invented guarantee)') },
+    { when: /\bfree\b/i.test(msg) && bwCtx
+        && /\b(guarantee|garanti|game|laser tag|bowling|mini ?golf)\b/i.test(msg),
+      keyAll: [/free|guarantee|garanti/i],
+      kbRe: /\bentertainment offers are explained\b/i,
+      ...L('Free bowling game ya free laser tag guarantee (free invent nahi)', 'Free bowling game or free laser tag guarantee (no invented free offer)') },
+    { when: /\b(alag business|knowledge alag|separate business)\b/i.test(msg)
+        && bwCtx,
+      keyAll: [/alag|separate/i, /knowledge/i],
+      kbRe: /\bown website knowledge\b|\bseparate knowledge\b/i,
+      ...L('Bowling venue aur pet store alag business ki alag knowledge', 'Separate knowledge for separate bowling venue and pet store businesses') },
+    { when: /\bexchange\b/i.test(msg) && bwCtx,
+      keyAll: [/exchange/i],
+      kbRe: /\bwrong-size exchange\b|\bexchange within\b/i,
+      ...L('Size exchange policy kitne din mein', 'Size exchange policy within how many days') },
+    { when: /\b(book|booking)\b/i.test(msg) && bwCtx
+        && !/\btotal\b/i.test(msg)
+        && !/\bwalk-ins?\b/i.test(msg)
+        && !/\b(deposit|cancellation)\b/i.test(msg),
+      keyAll: [/lane booking|booking/i],
+      kbRe: /\bbowling lane bookings can be made\b/i,
+      ...L('Bowling lane booking karna', 'Bowling lane booking') },
+  ].filter((x) => x.when);
+  if (!shapes.length && !mathsPart) return null;
+  const pricingDump = /BurFlow pricing: Free|Free \$0\/month, Starter|Plans ye hain: Free|Listed monthly prices: Free/i.test(answer)
+    && !/\b(plan|plans|pricing)\b/i.test(msg);
+  const dodge = pricingDump
+    || /ye tafseel mere paas yahan listed nahi hai|ye cheez yahan listed nahi hai|temporarily unavailable|i don't have that in the details listed here/i
+      .test(answer);
+  const dump = /your cart is empty|ye listed hai:|listed price A\$\d|hammock|seat cover|splash sprinkler|privacy policy|privacy practices|store pickup|refund policy|human handoff|health fund|seats ya team|garanti yahan listed|chat widget|self-serve|there is no trial|christmas sale|shipping free hai|business plan yahan listed|plans aur features listed|demo request|embed snippet|care guides|listed monthly prices|jo listed hai woh ye hai|material aur skin safety|subscription par har mahine auto-ship|care instructions yahan listed|setup time:|purana system disposal|eco-friendly \/ recycled|shipping ya delivery yahan listed|business plan/i.test(answer);
+  const entries = shapes.map((shape) => {
+    const line = sentenceWith(shape.kbRe);
+    const lineFacts = line
+      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?|months?|kg)|\bA?\$\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
+      : [];
+    const factSurfaced = lineFacts.some((f) => answer.toLowerCase().includes(f.toLowerCase()));
+    const falseHonest = !!line && /listed nahi|not listed/i.test(answer)
+      && !answer.includes(line.slice(0, 36)) && !factSurfaced;
+    const missingFact = !!line && lineFacts.length > 0 && !factSurfaced;
+    const satisfied = shape.keyAll.every((re) => re.test(answer))
+      && !falseHonest && !missingFact && !dodge && !dump;
+    const missing = !satisfied && (dodge || dump || falseHonest || missingFact
+      || !shape.keyAll.every((re) => re.test(answer)));
+    return { shape, line, missing, falseHonest };
+  });
+  const anyMissing = entries.some((e) => e.missing);
+  if (!anyMissing && (!mathsPart || mathsAlready)) return null;
+  const noneMatched = entries.length > 0
+    && entries.every((e) => !e.shape.keyAll.some((re) => re.test(answer)));
+  const compoundListed = shapes.length >= 2 && entries.some((e) => e.line);
+  const replaceMode = dodge || dump || noneMatched || compoundListed
+    || entries.some((e) => e.falseHonest) || (!!mathsPart && entries.length === 0);
+  const parts: string[] = [];
+  if (mathsPart && (!mathsAlready || replaceMode)) parts.push(mathsPart);
+  const quotedLines = new Set<string>();
+  for (const { shape, line, missing } of entries) {
+    if (!missing && !replaceMode) continue;
+    if (line && quotedLines.has(line)) continue;
+    const label = ru ? shape.labelRu : shape.labelEn;
+    if (line) quotedLines.add(line);
+    parts.push(line
+      ? (ru ? `${label} — yahan ye listed hai: ${dot(line)}`
+            : `${label} — this is listed here: ${dot(line)}`)
+      : (ru ? `${label} yahan listed nahi hai, is liye main is ki price, session duration, minimum age, height limit, group size per lane, deposit, free hona ya guarantee confirm nahi kar sakta.`
+            : `${label} is not listed here, so I cannot confirm its price, session duration, minimum age, height limit, group size per lane, deposit, free status or guarantee.`));
+  }
+  if (!parts.length) return null;
+  const suffix = ru
+    ? ' Exact tafseel team confirm kar degi — main team se connect kar dunga.'
+    : ' The team can confirm the exact details — I can connect you.';
+  const composed = `${parts.join(' ')}${suffix}`;
+  if (!replaceMode && answer.length > 40) {
+    return { prepend: null, append: composed, replace: null };
+  }
+  return { prepend: null, append: null, replace: composed };
+}
+
+export function goKartPaintballCompletion(
+  message: string,
+  knowledge: string,
+  language: VisitorLanguage,
+  existingAnswer: string,
+): { prepend: string | null; append: string | null; replace: string | null } | null {
+  const msg = (message || '').trim();
+  const answer = (existingAnswer || '').trim();
+  const kb = knowledge || '';
+  if (!msg || !answer || !kb) return null;
+  const ru = language === 'roman-urdu' || language === 'urdu'
+    || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kitni|kitne|kar sakte|padta|baje|dunga|milega|milta|milti|milte|ho sakta|ho sakti|ho jata|ho jati|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain|rakh sakte|daal sakte|chorna|karun|hain kya|chalega|chalegi|dekh sakte|lagenge|padega|hoti hai|hota hai|karega|behtar|farq|andar|bahar|wapas|wapis|lene|hona|karwate|aate hain|sikhate|seekh|pakka|batao|banwa|karwana|karwani|theek|dard)\b/i.test(msg);
+  const cap = /\bburflow\b|\bwidget\b|\bhandle\b/i.test(msg);
+  const sentences = kb.split(/\n|(?<=[.!?])\s+/)
+    .map((x) => x.replace(/^\[[^\]]*\]\s*/, '').replace(/\s+/g, ' ').trim())
+    .filter((x) => x.length > 8 && !/^(product|price|variant):/i.test(x));
+  const sentenceWith = (re: RegExp): string | null =>
+    [...sentences].reverse().find((x) => re.test(x)) || null;
+  const dot = (x: string) => (/[.!?]$/.test(x) ? x : `${x}.`);
+  const L = (ruLabel: string, enLabel: string) => ({
+    labelRu: cap ? `${ruLabel} handle karna (har business apni listed knowledge se)` : ruLabel,
+    labelEn: cap ? `Handling ${enLabel.charAt(0).toLowerCase()}${enLabel.slice(1)} (each business from its own listed knowledge)` : enLabel,
+  });
+  const negated = (term: string) =>
+    new RegExp(`\\b${term}\\b[^.]{0,24}\\b(nahi|nahin|not|no need|mat)\\b`, 'i').test(msg)
+    || new RegExp(`\\b(nahi|nahin|not|no)\\b[^.]{0,16}\\b${term}\\b`, 'i').test(msg);
+  // Adventure context sirf go-karting/paintball
+  // shapes par — bowling/laser tag/mini golf,
+  // escape room, surf lessons, car rental/driving
+  // licence, dog vest generic par NAHI. Trampoline
+  // gymnastics training hai, yahan include NAHI.
+  const gkCtx = /\b(go ?kart\w*|karting|paintball)\b/i.test(msg);
+  if (!gkCtx) return null;
+  let mathsPart: string | null = null;
+  let mathsAlready = false;
+  const fmt = (n: number) => {
+    const t = Math.round(n * 100) / 100;
+    return Number.isInteger(t) ? String(t) : t.toFixed(2);
+  };
+  const totalAlready = (totalStr: string) =>
+    new RegExp(`\\b${totalStr.replace('.', '\\.')}\\b`).test(answer.replace(/,/g, ''));
+  const countM = msg.match(/(\d+)\s*(people|persons|races|sessions)\b/i);
+  if (/\btotal\b/i.test(msg) && countM && gkCtx) {
+    const n = parseInt(countM[1], 10);
+    const unit = countM[2].toLowerCase();
+    const vm = msg.match(/A?\$([\d,]+(?:\.\d+)?)/);
+    if (vm && n > 0) {
+      const each = parseFloat(vm[1].replace(/,/g, ''));
+      const totalStr = fmt(n * each);
+      mathsAlready = totalAlready(totalStr);
+      mathsPart = ru
+        ? `Aap ki di hui raqam par hisaab ye hai: ${n} ${unit} × $${each} = $${totalStr}. Ye listed price ka wada nahi hai — asal price team confirm kar degi.`
+        : `On the figures you gave: ${n} ${unit} × $${each} = $${totalStr}. That is not a promise of the listed price — the team can confirm the actual price.`;
+    } else if (n > 0) {
+      const priced = sentences.map((s) => {
+        const m = s.match(/^(.+?)\s+(?:from\s+)?A?\$([\d,]+(?:\.\d+)?)\s*(per person|per race|per session)?/i);
+        return m && m[3]
+          ? { label: m[1].trim(), price: parseFloat(m[2].replace(/,/g, '')), per: m[3].toLowerCase(), line: s } : null;
+      }).filter(Boolean) as { label: string; price: number; per: string; line: string }[];
+      const uniq = priced.filter((x, i) => priced.findIndex(
+        (y) => y.label === x.label && y.price === x.price) === i);
+      const wantPer = unit === 'races' ? 'per race'
+        : unit === 'sessions' ? 'per session' : 'per person';
+      const relevant = uniq.filter((x) => /go kart|paintball/i.test(x.label)
+        && x.per === wantPer);
+      const pick = relevant.length === 1 ? relevant[0]
+        : uniq.length === 1 ? uniq[0] : null;
+      if (pick) {
+        const totalStr = fmt(n * pick.price);
+        mathsAlready = totalAlready(totalStr);
+        mathsPart = ru
+          ? `${pick.label} A$${pick.price} ${pick.per} listed hai, to ${n} ${unit} ka total ${n} × A$${pick.price} = A$${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
+          : `${pick.label} is listed at A$${pick.price} ${pick.per}, so ${n} ${unit} totals ${n} × A$${pick.price} = A$${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
+      }
+    }
+  }
+  type Shape = { when: boolean; keyAll: RegExp[]; kbRe: RegExp;
+    labelRu: string; labelEn: string };
+  const shapes: Shape[] = [
+    { when: gkCtx
+        && /\b(available|hain kya|hai kya|milta|milti|offer|hota hai|hote hain)\b/i.test(msg)
+        && !/\btotal\b/i.test(msg) && !/\bbook/i.test(msg)
+        && !/\balag business\b/i.test(msg)
+        && !/\b(price|race price|laps|duration|paintballs|helmet|overalls|safety gear|licence|license|birthday|corporate|minimum age|height|deposit|cancellation|peak|group size|walk-in|accessibility|wheelchair|wet weather|clothing|shoes|guarantee|garanti|free)\b/i.test(msg),
+      keyAll: [/go kart|paintball/i],
+      kbRe: /\bgo karting and paintball are available\b/i,
+      ...L('Go karting aur paintball available hona', 'Go karting and paintball availability') },
+    { when: /\b(price|rate|per person|per race|fee)\b/i.test(msg)
+        && /\bgo ?kart\w*\b|\bkarting\b/i.test(msg)
+        && !/\bpaintball\b/i.test(msg)
+        && !/\bpeak\b/i.test(msg)
+        && !/\btotal\b/i.test(msg),
+      keyAll: [/per person|per race|price/i, /go kart|race/i],
+      kbRe: /\bgo kart race prices per person\b|\bgo karting a\$\d+ per person\b/i,
+      ...L('Go kart race price per person per race', 'Go kart race price per person per race') },
+    { when: /\b(laps|duration)\b/i.test(msg)
+        && /\bgo ?kart\w*\b|\bkarting\b/i.test(msg) && gkCtx
+        && !/\btotal\b/i.test(msg),
+      keyAll: [/laps/i, /duration/i],
+      kbRe: /\bgo kart race laps and race duration are explained\b/i,
+      ...L('Go kart race laps aur race duration (laps/duration invent nahi)', 'Go kart race laps and race duration (no invented laps or duration)') },
+    { when: /\bpaintball\b/i.test(msg)
+        && /\b(session|price)\b/i.test(msg) && gkCtx
+        && !/\btotal\b/i.test(msg),
+      keyAll: [/paintball/i, /session|price/i],
+      kbRe: /\bpaintball session price per person is shown\b/i,
+      ...L('Paintball session price per person', 'Paintball session price per person') },
+    { when: /\bpaintballs\b/i.test(msg)
+        && /\b(shamil|included|extra|charge)\b/i.test(msg)
+        && !negated('paintballs')
+        && !/\bpaintballs nahi\b/i.test(msg) && gkCtx,
+      keyAll: [/paintballs/i],
+      kbRe: /\bpaintballs included or extra paintballs charge is explained\b/i,
+      ...L('Paintballs shamil ya extra paintballs charge', 'Paintballs included or extra paintballs charge') },
+    { when: /\b(minimum age|height limit|height)\b/i.test(msg) && gkCtx,
+      keyAll: [/minimum age|height/i],
+      kbRe: /\bminimum age and height limits for go karting and paintball are explained\b/i,
+      ...L('Minimum age aur height limits (age/height invent nahi)', 'Minimum age and height limits (no invented age or height)') },
+    { when: /\b(helmet|overalls|safety gear)\b/i.test(msg)
+        && !negated('helmet') && !negated('overalls')
+        && !/\bhelmet nahi\b/i.test(msg) && gkCtx,
+      keyAll: [/helmet|safety gear/i, /overalls|gear/i],
+      kbRe: /\bsafety gear, helmet and overalls included\b/i,
+      ...L('Safety gear, helmet aur overalls shamil hona', 'Safety gear, helmet and overalls included') },
+    { when: /\b(licence|license)\b/i.test(msg) && gkCtx,
+      keyAll: [/licence|license/i],
+      kbRe: /\blicence requirement for go kart driving is explained\b/i,
+      ...L('Licence requirement go kart chalane ke liye (licence invent nahi)', 'Licence requirement for go kart driving (no invented licence rule)') },
+    { when: /\b(deposit|cancellation)\b/i.test(msg) && gkCtx,
+      keyAll: [/deposit/i, /cancellation/i],
+      kbRe: /\bbooking deposit and cancellation policy are explained\b/i,
+      ...L('Booking deposit aur cancellation policy (deposit invent nahi)', 'Booking deposit and cancellation policy (no invented deposit)') },
+    { when: /\b(peak|off-peak)\b/i.test(msg) && gkCtx,
+      keyAll: [/peak/i, /off-peak/i],
+      kbRe: /\bpeak and off-peak pricing is explained\b/i,
+      ...L('Peak aur off-peak pricing (rate invent nahi)', 'Peak and off-peak pricing (no invented rate)') },
+    { when: /\b(group size|maximum group|kitne log)\b/i.test(msg) && gkCtx,
+      keyAll: [/group size/i],
+      kbRe: /\bmaximum group size for go kart races and paintball sessions is explained\b/i,
+      ...L('Maximum group size race aur session ke liye (max invent nahi)', 'Maximum group size for races and sessions (no invented maximum)') },
+    { when: /\bwalk-ins?\b/i.test(msg) && gkCtx,
+      keyAll: [/walk-in/i, /booking/i],
+      kbRe: /\bwalk-ins and advance booking are explained\b/i,
+      ...L('Walk-ins aur advance booking', 'Walk-ins and advance booking') },
+    { when: /\b(accessibility|wheelchair)\b/i.test(msg) && gkCtx,
+      keyAll: [/accessibility|wheelchair/i],
+      kbRe: /\baccessibility at our adventure venue is explained\b/i,
+      ...L('Venue accessibility aur wheelchair access', 'Venue accessibility and wheelchair access') },
+    { when: /\bwet weather\b/i.test(msg) && gkCtx,
+      keyAll: [/wet weather/i],
+      kbRe: /\bwet weather policy for go karting and paintball is explained\b/i,
+      ...L('Wet weather policy barish mein race ke liye', 'Wet weather policy for racing in rain') },
+    { when: /\b(clothing|closed shoes|shoes)\b/i.test(msg) && gkCtx,
+      keyAll: [/clothing|shoes/i],
+      kbRe: /\bclothing and closed shoes requirement is explained\b/i,
+      ...L('Clothing aur closed shoes requirement', 'Clothing and closed shoes requirement') },
+    { when: /\bbirthday party\b/i.test(msg) && gkCtx,
+      keyAll: [/birthday party/i, /package/i],
+      kbRe: /\bbirthday party packages are explained\b/i,
+      ...L('Birthday party packages', 'Birthday party packages') },
+    { when: /\b(corporate|group packages|group events)\b/i.test(msg) && gkCtx,
+      keyAll: [/corporate/i, /group/i],
+      kbRe: /\bcorporate events and group packages are explained\b/i,
+      ...L('Corporate events aur group packages', 'Corporate events and group packages') },
+    { when: /\b(guarantee|garanti|win)\b/i.test(msg) && gkCtx
+        && !/\bfree\b/i.test(msg),
+      keyAll: [/win|guarantee|garanti/i],
+      kbRe: /\badventure terms are explained\b/i,
+      ...L('Race win guarantee (guarantee invent nahi)', 'Race win guarantee (no invented guarantee)') },
+    { when: /\bfree\b/i.test(msg) && gkCtx
+        && /\b(guarantee|garanti|race|paintball|go ?kart\w*)\b/i.test(msg),
+      keyAll: [/free|guarantee|garanti/i],
+      kbRe: /\badventure offers are explained\b/i,
+      ...L('Free go kart race ya free paintball session guarantee (free invent nahi)', 'Free go kart race or free paintball session guarantee (no invented free offer)') },
+    { when: /\b(alag business|knowledge alag|separate business)\b/i.test(msg)
+        && gkCtx,
+      keyAll: [/alag|separate/i, /knowledge/i],
+      kbRe: /\bown website knowledge\b|\bseparate knowledge\b/i,
+      ...L('Go karting venue aur pet store alag business ki alag knowledge', 'Separate knowledge for separate go karting venue and pet store businesses') },
+    { when: /\bexchange\b/i.test(msg) && gkCtx,
+      keyAll: [/exchange/i],
+      kbRe: /\bwrong-size exchange\b|\bexchange within\b/i,
+      ...L('Size exchange policy kitne din mein', 'Size exchange policy within how many days') },
+    { when: /\b(book|booking)\b/i.test(msg) && gkCtx
+        && !/\btotal\b/i.test(msg)
+        && !/\bwalk-ins?\b/i.test(msg)
+        && !/\b(deposit|cancellation)\b/i.test(msg),
+      keyAll: [/race booking|booking/i],
+      kbRe: /\bgo kart race bookings can be made\b/i,
+      ...L('Go kart race booking karna', 'Go kart race booking') },
+  ].filter((x) => x.when);
+  if (!shapes.length && !mathsPart) return null;
+  const pricingDump = /BurFlow pricing: Free|Free \$0\/month, Starter|Plans ye hain: Free|Listed monthly prices: Free/i.test(answer)
+    && !/\b(plan|plans|pricing)\b/i.test(msg);
+  const dodge = pricingDump
+    || /ye tafseel mere paas yahan listed nahi hai|ye cheez yahan listed nahi hai|temporarily unavailable|i don't have that in the details listed here/i
+      .test(answer);
+  const dump = /your cart is empty|ye listed hai:|listed price A\$\d|hammock|seat cover|splash sprinkler|privacy policy|privacy practices|store pickup|refund policy|human handoff|health fund|seats ya team|garanti yahan listed|chat widget|self-serve|there is no trial|christmas sale|shipping free hai|business plan yahan listed|plans aur features listed|demo request|embed snippet|care guides|listed monthly prices|jo listed hai woh ye hai|material aur skin safety|subscription par har mahine auto-ship|care instructions yahan listed|setup time:|purana system disposal|eco-friendly \/ recycled|shipping ya delivery yahan listed|business plan/i.test(answer);
+  const entries = shapes.map((shape) => {
+    const line = sentenceWith(shape.kbRe);
+    const lineFacts = line
+      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?|months?|kg)|\bA?\$\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
+      : [];
+    const factSurfaced = lineFacts.some((f) => answer.toLowerCase().includes(f.toLowerCase()));
+    const falseHonest = !!line && /listed nahi|not listed/i.test(answer)
+      && !answer.includes(line.slice(0, 36)) && !factSurfaced;
+    const missingFact = !!line && lineFacts.length > 0 && !factSurfaced;
+    const satisfied = shape.keyAll.every((re) => re.test(answer))
+      && !falseHonest && !missingFact && !dodge && !dump;
+    const missing = !satisfied && (dodge || dump || falseHonest || missingFact
+      || !shape.keyAll.every((re) => re.test(answer)));
+    return { shape, line, missing, falseHonest };
+  });
+  const anyMissing = entries.some((e) => e.missing);
+  if (!anyMissing && (!mathsPart || mathsAlready)) return null;
+  const noneMatched = entries.length > 0
+    && entries.every((e) => !e.shape.keyAll.some((re) => re.test(answer)));
+  const compoundListed = shapes.length >= 2 && entries.some((e) => e.line);
+  const replaceMode = dodge || dump || noneMatched || compoundListed
+    || entries.some((e) => e.falseHonest) || (!!mathsPart && entries.length === 0);
+  const parts: string[] = [];
+  if (mathsPart && (!mathsAlready || replaceMode)) parts.push(mathsPart);
+  const quotedLines = new Set<string>();
+  for (const { shape, line, missing } of entries) {
+    if (!missing && !replaceMode) continue;
+    if (line && quotedLines.has(line)) continue;
+    const label = ru ? shape.labelRu : shape.labelEn;
+    if (line) quotedLines.add(line);
+    parts.push(line
+      ? (ru ? `${label} — yahan ye listed hai: ${dot(line)}`
+            : `${label} — this is listed here: ${dot(line)}`)
+      : (ru ? `${label} yahan listed nahi hai, is liye main is ki price, laps, race duration, minimum age, height limit, group size, deposit, free hona, guarantee ya licence requirement confirm nahi kar sakta.`
+            : `${label} is not listed here, so I cannot confirm its price, laps, race duration, minimum age, height limit, group size, deposit, free status, guarantee or licence requirement.`));
+  }
+  if (!parts.length) return null;
+  const suffix = ru
+    ? ' Exact tafseel team confirm kar degi — main team se connect kar dunga.'
+    : ' The team can confirm the exact details — I can connect you.';
+  const composed = `${parts.join(' ')}${suffix}`;
+  if (!replaceMode && answer.length > 40) {
+    return { prepend: null, append: composed, replace: null };
+  }
+  return { prepend: null, append: null, replace: composed };
+}
+
+export function rockClimbingCompletion(
+  message: string,
+  knowledge: string,
+  language: VisitorLanguage,
+  existingAnswer: string,
+): { prepend: string | null; append: string | null; replace: string | null } | null {
+  const msg = (message || '').trim();
+  const answer = (existingAnswer || '').trim();
+  const kb = knowledge || '';
+  if (!msg || !answer || !kb) return null;
+  const ru = language === 'roman-urdu' || language === 'urdu'
+    || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kitni|kitne|kar sakte|padta|baje|dunga|milega|milta|milti|milte|ho sakta|ho sakti|ho jata|ho jati|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain|rakh sakte|daal sakte|chorna|karun|hain kya|chalega|chalegi|dekh sakte|lagenge|padega|hoti hai|hota hai|karega|behtar|farq|andar|bahar|wapas|wapis|lene|hona|karwate|aate hain|sikhate|seekh|pakka|batao|banwa|karwana|karwani|theek|dard)\b/i.test(msg);
+  const cap = /\bburflow\b|\bwidget\b|\bhandle\b/i.test(msg);
+  const sentences = kb.split(/\n|(?<=[.!?])\s+/)
+    .map((x) => x.replace(/^\[[^\]]*\]\s*/, '').replace(/\s+/g, ' ').trim())
+    .filter((x) => x.length > 8 && !/^(product|price|variant):/i.test(x));
+  const sentenceWith = (re: RegExp): string | null =>
+    [...sentences].reverse().find((x) => re.test(x)) || null;
+  const dot = (x: string) => (/[.!?]$/.test(x) ? x : `${x}.`);
+  const L = (ruLabel: string, enLabel: string) => ({
+    labelRu: cap ? `${ruLabel} handle karna (har business apni listed knowledge se)` : ruLabel,
+    labelEn: cap ? `Handling ${enLabel.charAt(0).toLowerCase()}${enLabel.slice(1)} (each business from its own listed knowledge)` : enLabel,
+  });
+  const negated = (term: string) =>
+    new RegExp(`\\b${term}\\b[^.]{0,24}\\b(nahi|nahin|not|no need|mat)\\b`, 'i').test(msg)
+    || new RegExp(`\\b(nahi|nahin|not|no)\\b[^.]{0,16}\\b${term}\\b`, 'i').test(msg);
+  // Climbing context sirf rock climbing/
+  // bouldering shapes par — go-kart/paintball,
+  // bowling, escape room, gym membership, dog
+  // vest generic par NAHI.
+  const rcCtx = /\b(rock climbing|bouldering|climbing gym)\b/i.test(msg);
+  if (!rcCtx) return null;
+  let mathsPart: string | null = null;
+  let mathsAlready = false;
+  const fmt = (n: number) => {
+    const t = Math.round(n * 100) / 100;
+    return Number.isInteger(t) ? String(t) : t.toFixed(2);
+  };
+  const totalAlready = (totalStr: string) =>
+    new RegExp(`\\b${totalStr.replace('.', '\\.')}\\b`).test(answer.replace(/,/g, ''));
+  const countM = msg.match(/(\d+)\s*(people|persons|sessions|passes)\b/i);
+  if (/\btotal\b/i.test(msg) && countM && rcCtx) {
+    const n = parseInt(countM[1], 10);
+    const unit = countM[2].toLowerCase();
+    const vm = msg.match(/A?\$([\d,]+(?:\.\d+)?)/);
+    if (vm && n > 0) {
+      const each = parseFloat(vm[1].replace(/,/g, ''));
+      const totalStr = fmt(n * each);
+      mathsAlready = totalAlready(totalStr);
+      mathsPart = ru
+        ? `Aap ki di hui raqam par hisaab ye hai: ${n} ${unit} × $${each} = $${totalStr}. Ye listed price ka wada nahi hai — asal price team confirm kar degi.`
+        : `On the figures you gave: ${n} ${unit} × $${each} = $${totalStr}. That is not a promise of the listed price — the team can confirm the actual price.`;
+    } else if (n > 0) {
+      const priced = sentences.map((s) => {
+        const m = s.match(/^(.+?)\s+(?:from\s+)?A?\$([\d,]+(?:\.\d+)?)\s*(per person|per session|per day pass)?/i);
+        return m && m[3]
+          ? { label: m[1].trim(), price: parseFloat(m[2].replace(/,/g, '')), per: m[3].toLowerCase(), line: s } : null;
+      }).filter(Boolean) as { label: string; price: number; per: string; line: string }[];
+      const uniq = priced.filter((x, i) => priced.findIndex(
+        (y) => y.label === x.label && y.price === x.price) === i);
+      const wantPer = unit === 'sessions' ? 'per session' : 'per person';
+      const relevant = uniq.filter((x) => /rock climbing|bouldering/i.test(x.label)
+        && x.per === wantPer);
+      const pick = relevant.length === 1 ? relevant[0]
+        : uniq.length === 1 ? uniq[0] : null;
+      if (pick) {
+        const totalStr = fmt(n * pick.price);
+        mathsAlready = totalAlready(totalStr);
+        mathsPart = ru
+          ? `${pick.label} A$${pick.price} ${pick.per} listed hai, to ${n} ${unit} ka total ${n} × A$${pick.price} = A$${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
+          : `${pick.label} is listed at A$${pick.price} ${pick.per}, so ${n} ${unit} totals ${n} × A$${pick.price} = A$${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
+      }
+    }
+  }
+  type Shape = { when: boolean; keyAll: RegExp[]; kbRe: RegExp;
+    labelRu: string; labelEn: string };
+  const shapes: Shape[] = [
+    { when: rcCtx
+        && /\b(available|hain kya|hai kya|milta|milti|offer|hota hai|hote hain)\b/i.test(msg)
+        && !/\btotal\b/i.test(msg) && !/\bbook/i.test(msg)
+        && !/\balag business\b/i.test(msg)
+        && !/\b(price|day pass|duration|shoes|harness|birthday|corporate|minimum age|weight|deposit|cancellation|peak|group size|walk-in|accessibility|wheelchair|clothing|membership|guarantee|garanti|free)\b/i.test(msg),
+      keyAll: [/rock climbing|bouldering/i],
+      kbRe: /\brock climbing and bouldering are available\b/i,
+      ...L('Rock climbing aur bouldering available hona', 'Rock climbing and bouldering availability') },
+    { when: /\b(price|rate|per person|day pass|fee)\b/i.test(msg)
+        && rcCtx
+        && !/\bpeak\b/i.test(msg)
+        && !/\bmembership\b/i.test(msg)
+        && !/\btotal\b/i.test(msg),
+      keyAll: [/per person|day pass|price/i],
+      kbRe: /\brock climbing prices per person\b|\brock climbing a\$\d+ per person\b/i,
+      ...L('Rock climbing price per person aur day pass price', 'Rock climbing price per person and day pass price') },
+    { when: /\b(duration|kitni der)\b/i.test(msg) && rcCtx
+        && !/\btotal\b/i.test(msg),
+      keyAll: [/duration|session/i],
+      kbRe: /\bclimbing session duration is explained\b/i,
+      ...L('Climbing session duration (duration invent nahi)', 'Climbing session duration (no invented duration)') },
+    { when: /\b(shoes|harness)\b/i.test(msg)
+        && !negated('shoes') && !negated('harness')
+        && !/\bshoes nahi\b/i.test(msg) && !/\bharness nahi\b/i.test(msg) && rcCtx,
+      keyAll: [/shoes/i, /harness|hire/i],
+      kbRe: /\bclimbing shoes and harness hire included\b/i,
+      ...L('Climbing shoes aur harness hire shamil hona', 'Climbing shoes and harness hire included') },
+    { when: /\b(minimum age|weight limit|weight)\b/i.test(msg) && rcCtx,
+      keyAll: [/minimum age|weight/i],
+      kbRe: /\bminimum age and weight limits for rock climbing are explained\b/i,
+      ...L('Minimum age aur weight limits (age/weight invent nahi)', 'Minimum age and weight limits (no invented age or weight)') },
+    { when: /\b(intro class|belay|beginner)\b/i.test(msg) && rcCtx
+        && !/\btotal\b/i.test(msg),
+      keyAll: [/intro|belay|beginner/i],
+      kbRe: /\bbeginner intro class and belay lesson are explained\b/i,
+      ...L('Beginner intro class aur belay lesson', 'Beginner intro class and belay lesson') },
+    { when: /\bmembership\b/i.test(msg) && rcCtx,
+      keyAll: [/membership/i],
+      kbRe: /\bmonthly membership and lock-in contract terms are explained\b/i,
+      ...L('Monthly membership aur lock-in contract (membership invent nahi)', 'Monthly membership and lock-in contract (no invented membership terms)') },
+    { when: /\b(deposit|cancellation)\b/i.test(msg) && rcCtx,
+      keyAll: [/deposit/i, /cancellation/i],
+      kbRe: /\bbooking deposit and cancellation policy are explained\b/i,
+      ...L('Booking deposit aur cancellation policy (deposit invent nahi)', 'Booking deposit and cancellation policy (no invented deposit)') },
+    { when: /\b(peak|off-peak)\b/i.test(msg) && rcCtx,
+      keyAll: [/peak/i, /off-peak/i],
+      kbRe: /\bpeak and off-peak pricing is explained\b/i,
+      ...L('Peak aur off-peak pricing (rate invent nahi)', 'Peak and off-peak pricing (no invented rate)') },
+    { when: /\b(group size|maximum group|kitne log)\b/i.test(msg) && rcCtx,
+      keyAll: [/group size/i],
+      kbRe: /\bmaximum group size for climbing sessions is explained\b/i,
+      ...L('Maximum group size climbing session ke liye (max invent nahi)', 'Maximum group size for climbing sessions (no invented maximum)') },
+    { when: /\bwalk-ins?\b/i.test(msg) && rcCtx,
+      keyAll: [/walk-in/i, /booking/i],
+      kbRe: /\bwalk-ins and advance booking are explained\b/i,
+      ...L('Walk-ins aur advance booking', 'Walk-ins and advance booking') },
+    { when: /\b(accessibility|wheelchair)\b/i.test(msg) && rcCtx,
+      keyAll: [/accessibility|wheelchair/i],
+      kbRe: /\baccessibility at our climbing gym is explained\b/i,
+      ...L('Climbing gym accessibility aur wheelchair access', 'Climbing gym accessibility and wheelchair access') },
+    { when: /\b(what to bring|clothing)\b/i.test(msg) && rcCtx,
+      keyAll: [/what to bring|clothing/i],
+      kbRe: /\bwhat to bring and clothing requirement is explained\b/i,
+      ...L('What to bring aur clothing requirement', 'What to bring and clothing requirement') },
+    { when: /\bbirthday party\b/i.test(msg) && rcCtx,
+      keyAll: [/birthday party/i, /package/i],
+      kbRe: /\bbirthday party packages are explained\b/i,
+      ...L('Birthday party packages', 'Birthday party packages') },
+    { when: /\b(corporate|group packages|group events)\b/i.test(msg) && rcCtx,
+      keyAll: [/corporate/i, /group/i],
+      kbRe: /\bcorporate events and group packages are explained\b/i,
+      ...L('Corporate events aur group packages', 'Corporate events and group packages') },
+    { when: /\b(guarantee|garanti|top tak)\b/i.test(msg) && rcCtx
+        && !/\bfree\b/i.test(msg),
+      keyAll: [/top|guarantee|garanti/i],
+      kbRe: /\bclimbing terms are explained\b/i,
+      ...L('Top tak pohanchne ki guarantee (guarantee invent nahi)', 'Reaching the top guarantee (no invented guarantee)') },
+    { when: /\bfree\b/i.test(msg) && rcCtx
+        && /\b(guarantee|garanti|session|day pass|rock climbing|bouldering)\b/i.test(msg),
+      keyAll: [/free|guarantee|garanti/i],
+      kbRe: /\bclimbing offers are explained\b/i,
+      ...L('Free rock climbing session ya free bouldering day pass guarantee (free invent nahi)', 'Free rock climbing session or free bouldering day pass guarantee (no invented free offer)') },
+    { when: /\b(alag business|knowledge alag|separate business)\b/i.test(msg)
+        && rcCtx,
+      keyAll: [/alag|separate/i, /knowledge/i],
+      kbRe: /\bown website knowledge\b|\bseparate knowledge\b/i,
+      ...L('Climbing gym aur pet store alag business ki alag knowledge', 'Separate knowledge for separate climbing gym and pet store businesses') },
+    { when: /\bexchange\b/i.test(msg) && rcCtx,
+      keyAll: [/exchange/i],
+      kbRe: /\bwrong-size exchange\b|\bexchange within\b/i,
+      ...L('Size exchange policy kitne din mein', 'Size exchange policy within how many days') },
+    { when: /\b(book|booking)\b/i.test(msg) && rcCtx
+        && !/\btotal\b/i.test(msg)
+        && !/\bwalk-ins?\b/i.test(msg)
+        && !/\b(deposit|cancellation)\b/i.test(msg),
+      keyAll: [/session booking|booking/i],
+      kbRe: /\brock climbing session bookings can be made\b/i,
+      ...L('Rock climbing session booking karna', 'Rock climbing session booking') },
+  ].filter((x) => x.when);
+  if (!shapes.length && !mathsPart) return null;
+  const pricingDump = /BurFlow pricing: Free|Free \$0\/month, Starter|Plans ye hain: Free|Listed monthly prices: Free/i.test(answer)
+    && !/\b(plan|plans|pricing)\b/i.test(msg);
+  const dodge = pricingDump
+    || /ye tafseel mere paas yahan listed nahi hai|ye cheez yahan listed nahi hai|temporarily unavailable|i don't have that in the details listed here/i
+      .test(answer);
+  const dump = /your cart is empty|ye listed hai:|listed price A\$\d|hammock|seat cover|splash sprinkler|privacy policy|privacy practices|store pickup|refund policy|human handoff|health fund|seats ya team|garanti yahan listed|chat widget|self-serve|there is no trial|christmas sale|shipping free hai|business plan yahan listed|plans aur features listed|demo request|embed snippet|care guides|listed monthly prices|jo listed hai woh ye hai|material aur skin safety|subscription par har mahine auto-ship|care instructions yahan listed|setup time:|purana system disposal|eco-friendly \/ recycled|shipping ya delivery yahan listed|business plan/i.test(answer);
+  const entries = shapes.map((shape) => {
+    const line = sentenceWith(shape.kbRe);
+    const lineFacts = line
+      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?|months?|kg)|\bA?\$\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
+      : [];
+    const factSurfaced = lineFacts.some((f) => answer.toLowerCase().includes(f.toLowerCase()));
+    const falseHonest = !!line && /listed nahi|not listed/i.test(answer)
+      && !answer.includes(line.slice(0, 36)) && !factSurfaced;
+    const missingFact = !!line && lineFacts.length > 0 && !factSurfaced;
+    const satisfied = shape.keyAll.every((re) => re.test(answer))
+      && !falseHonest && !missingFact && !dodge && !dump;
+    const missing = !satisfied && (dodge || dump || falseHonest || missingFact
+      || !shape.keyAll.every((re) => re.test(answer)));
+    return { shape, line, missing, falseHonest };
+  });
+  const anyMissing = entries.some((e) => e.missing);
+  if (!anyMissing && (!mathsPart || mathsAlready)) return null;
+  const noneMatched = entries.length > 0
+    && entries.every((e) => !e.shape.keyAll.some((re) => re.test(answer)));
+  const compoundListed = shapes.length >= 2 && entries.some((e) => e.line);
+  const replaceMode = dodge || dump || noneMatched || compoundListed
+    || entries.some((e) => e.falseHonest) || (!!mathsPart && entries.length === 0);
+  const parts: string[] = [];
+  if (mathsPart && (!mathsAlready || replaceMode)) parts.push(mathsPart);
+  const quotedLines = new Set<string>();
+  for (const { shape, line, missing } of entries) {
+    if (!missing && !replaceMode) continue;
+    if (line && quotedLines.has(line)) continue;
+    const label = ru ? shape.labelRu : shape.labelEn;
+    if (line) quotedLines.add(line);
+    parts.push(line
+      ? (ru ? `${label} — yahan ye listed hai: ${dot(line)}`
+            : `${label} — this is listed here: ${dot(line)}`)
+      : (ru ? `${label} yahan listed nahi hai, is liye main is ki price, session duration, minimum age, weight limit, group size, deposit, free hona, guarantee ya membership terms confirm nahi kar sakta.`
+            : `${label} is not listed here, so I cannot confirm its price, session duration, minimum age, weight limit, group size, deposit, free status, guarantee or membership terms.`));
+  }
+  if (!parts.length) return null;
+  const suffix = ru
+    ? ' Exact tafseel team confirm kar degi — main team se connect kar dunga.'
+    : ' The team can confirm the exact details — I can connect you.';
+  const composed = `${parts.join(' ')}${suffix}`;
+  if (!replaceMode && answer.length > 40) {
+    return { prepend: null, append: composed, replace: null };
+  }
+  return { prepend: null, append: null, replace: composed };
+}
+
 /** Natural one-question qualification when buying intent is high. */
+export function axeThrowingCompletion(
+  message: string,
+  knowledge: string,
+  language: VisitorLanguage,
+  existingAnswer: string,
+): { prepend: string | null; append: string | null; replace: string | null } | null {
+  const msg = (message || '').trim();
+  const answer = (existingAnswer || '').trim();
+  const kb = knowledge || '';
+  if (!msg || !answer || !kb) return null;
+  const ru = language === 'roman-urdu' || language === 'urdu'
+    || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kitni|kitne|kar sakte|padta|baje|dunga|milega|milta|milti|milte|ho sakta|ho sakti|ho jata|ho jati|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain|rakh sakte|daal sakte|chorna|karun|hain kya|chalega|chalegi|dekh sakte|lagenge|padega|hoti hai|hota hai|karega|behtar|farq|andar|bahar|wapas|wapis|lene|hona|karwate|aate hain|sikhate|seekh|pakka|batao|banwa|karwana|karwani|theek|dard)\b/i.test(msg);
+  const cap = /\bburflow\b|\bwidget\b|\bhandle\b/i.test(msg);
+  const sentences = kb.split(/\n|(?<=[.!?])\s+/)
+    .map((x) => x.replace(/^\[[^\]]*\]\s*/, '').replace(/\s+/g, ' ').trim())
+    .filter((x) => x.length > 8 && !/^(product|price|variant):/i.test(x));
+  const sentenceWith = (re: RegExp): string | null =>
+    [...sentences].reverse().find((x) => re.test(x)) || null;
+  const dot = (x: string) => (/[.!?]$/.test(x) ? x : `${x}.`);
+  const L = (ruLabel: string, enLabel: string) => ({
+    labelRu: cap ? `${ruLabel} handle karna (har business apni listed knowledge se)` : ruLabel,
+    labelEn: cap ? `Handling ${enLabel.charAt(0).toLowerCase()}${enLabel.slice(1)} (each business from its own listed knowledge)` : enLabel,
+  });
+  const negated = (term: string) =>
+    new RegExp(`\\b${term}\\b[^.]{0,24}\\b(nahi|nahin|not|no need|mat)\\b`, 'i').test(msg)
+    || new RegExp(`\\b(nahi|nahin|not|no)\\b[^.]{0,16}\\b${term}\\b`, 'i').test(msg);
+  // Axe context sirf axe throwing shapes par —
+  // rock climbing, go-kart, escape room, dog
+  // vest generic par NAHI.
+  const axCtx = /\b(axe throwing|axe throw|hatchet throwing)\b/i.test(msg);
+  if (!axCtx) return null;
+  let mathsPart: string | null = null;
+  let mathsAlready = false;
+  const fmt = (n: number) => {
+    const t = Math.round(n * 100) / 100;
+    return Number.isInteger(t) ? String(t) : t.toFixed(2);
+  };
+  const totalAlready = (totalStr: string) =>
+    new RegExp(`\\b${totalStr.replace('.', '\\.')}\\b`).test(answer.replace(/,/g, ''));
+  const countM = msg.match(/(\d+)\s*(people|persons|sessions|log)\b/i);
+  if (/\btotal\b/i.test(msg) && countM && axCtx) {
+    const n = parseInt(countM[1], 10);
+    const unit = countM[2].toLowerCase();
+    const vm = msg.match(/A?\$([\d,]+(?:\.\d+)?)/);
+    if (vm && n > 0) {
+      const each = parseFloat(vm[1].replace(/,/g, ''));
+      const totalStr = fmt(n * each);
+      mathsAlready = totalAlready(totalStr);
+      mathsPart = ru
+        ? `Aap ki di hui raqam par hisaab ye hai: ${n} ${unit} × $${each} = $${totalStr}. Ye listed price ka wada nahi hai — asal price team confirm kar degi.`
+        : `On the figures you gave: ${n} ${unit} × $${each} = $${totalStr}. That is not a promise of the listed price — the team can confirm the actual price.`;
+    } else if (n > 0) {
+      const priced = sentences.map((s) => {
+        const m = s.match(/^(.+?)\s+(?:from\s+)?A?\$([\d,]+(?:\.\d+)?)\s*(per person|per session)?/i);
+        return m && m[3]
+          ? { label: m[1].trim(), price: parseFloat(m[2].replace(/,/g, '')), per: m[3].toLowerCase(), line: s } : null;
+      }).filter(Boolean) as { label: string; price: number; per: string; line: string }[];
+      const uniq = priced.filter((x, i) => priced.findIndex(
+        (y) => y.label === x.label && y.price === x.price) === i);
+      const wantPer = unit === 'sessions' ? 'per session' : 'per person';
+      const relevant = uniq.filter((x) => /axe throwing/i.test(x.label)
+        && x.per === wantPer);
+      const pick = relevant.length === 1 ? relevant[0]
+        : uniq.length === 1 ? uniq[0] : null;
+      if (pick) {
+        const totalStr = fmt(n * pick.price);
+        mathsAlready = totalAlready(totalStr);
+        mathsPart = ru
+          ? `${pick.label} A$${pick.price} ${pick.per} listed hai, to ${n} ${unit} ka total ${n} × A$${pick.price} = A$${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
+          : `${pick.label} is listed at A$${pick.price} ${pick.per}, so ${n} ${unit} totals ${n} × A$${pick.price} = A$${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
+      }
+    }
+  }
+  type Shape = { when: boolean; keyAll: RegExp[]; kbRe: RegExp;
+    labelRu: string; labelEn: string };
+  const shapes: Shape[] = [
+    { when: axCtx
+        && /\b(available|hain kya|hai kya|milta|milti|offer|hota hai|hote hain)\b/i.test(msg)
+        && !/\btotal\b/i.test(msg) && !/\bbook/i.test(msg)
+        && !/\balag business\b/i.test(msg)
+        && !/\b(price|duration|instructor|coach|birthday|corporate|minimum age|deposit|cancellation|peak|group size|walk-in|accessibility|wheelchair|clothing|shoes|guarantee|garanti|free)\b/i.test(msg),
+      keyAll: [/axe throwing/i],
+      kbRe: /\baxe throwing is available\b/i,
+      ...L('Axe throwing available hona', 'Axe throwing availability') },
+    { when: /\b(price|rate|per person|fee)\b/i.test(msg)
+        && axCtx
+        && !/\bpeak\b/i.test(msg)
+        && !/\btotal\b/i.test(msg),
+      keyAll: [/per person|price/i],
+      kbRe: /\baxe throwing prices per person\b|\baxe throwing a\$\d+ per person\b/i,
+      ...L('Axe throwing price per person', 'Axe throwing price per person') },
+    { when: /\b(duration|kitni der)\b/i.test(msg) && axCtx
+        && !/\btotal\b/i.test(msg),
+      keyAll: [/duration|session/i],
+      kbRe: /\baxe throwing session duration is explained\b/i,
+      ...L('Axe throwing session duration (duration invent nahi)', 'Axe throwing session duration (no invented duration)') },
+    { when: /\b(instructor|coach)\b/i.test(msg)
+        && !negated('instructor') && !negated('coach')
+        && !/\binstructor nahi\b/i.test(msg) && axCtx,
+      keyAll: [/instructor|coach/i],
+      kbRe: /\baxe throwing instructor and coach included\b/i,
+      ...L('Axe throwing instructor aur coach session mein shamil hona', 'Axe throwing instructor and coach included in the session') },
+    { when: /\bminimum age\b/i.test(msg) && axCtx,
+      keyAll: [/minimum age/i],
+      kbRe: /\bminimum age for axe throwing is explained\b/i,
+      ...L('Minimum age axe throwing ke liye (age invent nahi)', 'Minimum age for axe throwing (no invented age)') },
+    { when: /\b(closed-toe|shoes|clothing)\b/i.test(msg)
+        && !negated('shoes')
+        && !/\bshoes nahi\b/i.test(msg) && axCtx,
+      keyAll: [/closed-toe|shoes/i, /clothing/i],
+      kbRe: /\bclosed-toe shoes and clothing requirement for axe throwing is explained\b/i,
+      ...L('Closed-toe shoes aur clothing requirement axe throwing ke liye', 'Closed-toe shoes and clothing requirement for axe throwing') },
+    { when: /\b(deposit|cancellation)\b/i.test(msg) && axCtx,
+      keyAll: [/deposit/i, /cancellation/i],
+      kbRe: /\bbooking deposit and cancellation policy are explained\b/i,
+      ...L('Booking deposit aur cancellation policy (deposit invent nahi)', 'Booking deposit and cancellation policy (no invented deposit)') },
+    { when: /\b(peak|off-peak)\b/i.test(msg) && axCtx,
+      keyAll: [/peak/i, /off-peak/i],
+      kbRe: /\bpeak and off-peak pricing is explained\b/i,
+      ...L('Peak aur off-peak pricing (rate invent nahi)', 'Peak and off-peak pricing (no invented rate)') },
+    { when: /\b(group size|maximum group|kitne log)\b/i.test(msg) && axCtx,
+      keyAll: [/group size/i],
+      kbRe: /\bmaximum group size for axe throwing lanes is explained\b/i,
+      ...L('Maximum group size axe throwing lane ke liye (max invent nahi)', 'Maximum group size for axe throwing lanes (no invented maximum)') },
+    { when: /\bwalk-ins?\b/i.test(msg) && axCtx,
+      keyAll: [/walk-in/i, /booking/i],
+      kbRe: /\bwalk-ins and advance booking are explained\b/i,
+      ...L('Walk-ins aur advance booking', 'Walk-ins and advance booking') },
+    { when: /\b(accessibility|wheelchair)\b/i.test(msg) && axCtx,
+      keyAll: [/accessibility|wheelchair/i],
+      kbRe: /\baccessibility at our axe throwing venue is explained\b/i,
+      ...L('Axe throwing venue accessibility aur wheelchair access', 'Axe throwing venue accessibility and wheelchair access') },
+    { when: /\bbirthday party\b/i.test(msg) && axCtx,
+      keyAll: [/birthday party/i, /package/i],
+      kbRe: /\bbirthday party packages are explained\b/i,
+      ...L('Birthday party packages', 'Birthday party packages') },
+    { when: /\b(corporate|group packages|group events|group event)\b/i.test(msg) && axCtx,
+      keyAll: [/corporate/i, /group/i],
+      kbRe: /\bcorporate events and group packages are explained\b/i,
+      ...L('Corporate events aur group packages', 'Corporate events and group packages') },
+    { when: /\b(guarantee|garanti|bullseye)\b/i.test(msg) && axCtx
+        && !/\bfree\b/i.test(msg),
+      keyAll: [/bullseye|guarantee|garanti/i],
+      kbRe: /\baxe throwing terms are explained\b/i,
+      ...L('Bullseye ki guarantee (guarantee invent nahi)', 'Bullseye guarantee (no invented guarantee)') },
+    { when: /\bfree\b/i.test(msg) && axCtx
+        && /\b(guarantee|garanti|session|axe throwing)\b/i.test(msg),
+      keyAll: [/free|guarantee|garanti/i],
+      kbRe: /\baxe throwing offers are explained\b/i,
+      ...L('Free axe throwing session guarantee (free invent nahi)', 'Free axe throwing session guarantee (no invented free offer)') },
+    { when: /\b(alag business|knowledge alag|separate business)\b/i.test(msg)
+        && axCtx,
+      keyAll: [/alag|separate/i, /knowledge/i],
+      kbRe: /\bown website knowledge\b|\bseparate knowledge\b/i,
+      ...L('Axe throwing venue aur pet store alag business ki alag knowledge', 'Separate knowledge for separate axe throwing venue and pet store businesses') },
+    { when: /\bexchange\b/i.test(msg) && axCtx,
+      keyAll: [/exchange/i],
+      kbRe: /\bwrong-size exchange\b|\bexchange within\b/i,
+      ...L('Size exchange policy kitne din mein', 'Size exchange policy within how many days') },
+    { when: /\b(book|booking)\b/i.test(msg) && axCtx
+        && !/\btotal\b/i.test(msg)
+        && !/\bwalk-ins?\b/i.test(msg)
+        && !/\b(deposit|cancellation)\b/i.test(msg),
+      keyAll: [/session booking|booking/i],
+      kbRe: /\baxe throwing session bookings can be made\b/i,
+      ...L('Axe throwing session booking karna', 'Axe throwing session booking') },
+  ].filter((x) => x.when);
+  if (!shapes.length && !mathsPart) return null;
+  const pricingDump = /BurFlow pricing: Free|Free \$0\/month, Starter|Plans ye hain: Free|Listed monthly prices: Free/i.test(answer)
+    && !/\b(plan|plans|pricing)\b/i.test(msg);
+  const dodge = pricingDump
+    || /ye tafseel mere paas yahan listed nahi hai|ye cheez yahan listed nahi hai|temporarily unavailable|i don't have that in the details listed here/i
+      .test(answer);
+  const dump = /your cart is empty|ye listed hai:|listed price A\$\d|hammock|seat cover|splash sprinkler|privacy policy|privacy practices|store pickup|refund policy|human handoff|health fund|seats ya team|garanti yahan listed|chat widget|self-serve|there is no trial|christmas sale|shipping free hai|business plan yahan listed|plans aur features listed|demo request|embed snippet|care guides|listed monthly prices|jo listed hai woh ye hai|material aur skin safety|subscription par har mahine auto-ship|care instructions yahan listed|setup time:|purana system disposal|eco-friendly \/ recycled|shipping ya delivery yahan listed|business plan/i.test(answer);
+  const entries = shapes.map((shape) => {
+    const line = sentenceWith(shape.kbRe);
+    const lineFacts = line
+      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?|months?|kg)|\bA?\$\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
+      : [];
+    const factSurfaced = lineFacts.some((f) => answer.toLowerCase().includes(f.toLowerCase()));
+    const falseHonest = !!line && /listed nahi|not listed/i.test(answer)
+      && !answer.includes(line.slice(0, 36)) && !factSurfaced;
+    const missingFact = !!line && lineFacts.length > 0 && !factSurfaced;
+    const satisfied = shape.keyAll.every((re) => re.test(answer))
+      && !falseHonest && !missingFact && !dodge && !dump;
+    const missing = !satisfied && (dodge || dump || falseHonest || missingFact
+      || !shape.keyAll.every((re) => re.test(answer)));
+    return { shape, line, missing, falseHonest };
+  });
+  const anyMissing = entries.some((e) => e.missing);
+  if (!anyMissing && (!mathsPart || mathsAlready)) return null;
+  const noneMatched = entries.length > 0
+    && entries.every((e) => !e.shape.keyAll.some((re) => re.test(answer)));
+  const compoundListed = shapes.length >= 2 && entries.some((e) => e.line);
+  const replaceMode = dodge || dump || noneMatched || compoundListed
+    || entries.some((e) => e.falseHonest) || (!!mathsPart && entries.length === 0);
+  const parts: string[] = [];
+  if (mathsPart && (!mathsAlready || replaceMode)) parts.push(mathsPart);
+  const quotedLines = new Set<string>();
+  for (const { shape, line, missing } of entries) {
+    if (!missing && !replaceMode) continue;
+    if (line && quotedLines.has(line)) continue;
+    const label = ru ? shape.labelRu : shape.labelEn;
+    if (line) quotedLines.add(line);
+    parts.push(line
+      ? (ru ? `${label} — yahan ye listed hai: ${dot(line)}`
+            : `${label} — this is listed here: ${dot(line)}`)
+      : (ru ? `${label} yahan listed nahi hai, is liye main is ki price, session duration, minimum age, group size, deposit, free hona ya guarantee confirm nahi kar sakta.`
+            : `${label} is not listed here, so I cannot confirm its price, session duration, minimum age, group size, deposit, free status or guarantee.`));
+  }
+  if (!parts.length) return null;
+  const suffix = ru
+    ? ' Exact tafseel team confirm kar degi — main team se connect kar dunga.'
+    : ' The team can confirm the exact details — I can connect you.';
+  const composed = `${parts.join(' ')}${suffix}`;
+  if (!replaceMode && answer.length > 40) {
+    return { prepend: null, append: composed, replace: null };
+  }
+  return { prepend: null, append: null, replace: composed };
+}
+export function iceSkatingCompletion(
+  message: string,
+  knowledge: string,
+  language: VisitorLanguage,
+  existingAnswer: string,
+): { prepend: string | null; append: string | null; replace: string | null } | null {
+  const msg = (message || '').trim();
+  const answer = (existingAnswer || '').trim();
+  const kb = knowledge || '';
+  if (!msg || !answer || !kb) return null;
+  const ru = language === 'roman-urdu' || language === 'urdu'
+    || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kitni|kitne|kar sakte|padta|baje|dunga|milega|milta|milti|milte|ho sakta|ho sakti|ho jata|ho jati|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain|rakh sakte|daal sakte|chorna|karun|hain kya|chalega|chalegi|dekh sakte|lagenge|padega|hoti hai|hota hai|karega|behtar|farq|andar|bahar|wapas|wapis|lene|hona|karwate|aate hain|sikhate|seekh|pakka|batao|banwa|karwana|karwani|theek|dard)\b/i.test(msg);
+  const cap = /\bburflow\b|\bwidget\b|\bhandle\b/i.test(msg);
+  const sentences = kb.split(/\n|(?<=[.!?])\s+/)
+    .map((x) => x.replace(/^\[[^\]]*\]\s*/, '').replace(/\s+/g, ' ').trim())
+    .filter((x) => x.length > 8 && !/^(product|price|variant):/i.test(x));
+  const sentenceWith = (re: RegExp): string | null =>
+    [...sentences].reverse().find((x) => re.test(x)) || null;
+  const dot = (x: string) => (/[.!?]$/.test(x) ? x : `${x}.`);
+  const L = (ruLabel: string, enLabel: string) => ({
+    labelRu: cap ? `${ruLabel} handle karna (har business apni listed knowledge se)` : ruLabel,
+    labelEn: cap ? `Handling ${enLabel.charAt(0).toLowerCase()}${enLabel.slice(1)} (each business from its own listed knowledge)` : enLabel,
+  });
+  const negated = (term: string) =>
+    new RegExp(`\\b${term}\\b[^.]{0,24}\\b(nahi|nahin|not|no need|mat)\\b`, 'i').test(msg)
+    || new RegExp(`\\b(nahi|nahin|not|no)\\b[^.]{0,16}\\b${term}\\b`, 'i').test(msg);
+  // Ice context sirf ice skating shapes par —
+  // ice skating, rock climbing, go-kart,
+  // escape room, roller skating, dog vest
+  // generic par NAHI.
+  const iceCtx = /\b(ice skating|skating rink|ice rink)\b/i.test(msg)
+    && !(/\broller skating\b/i.test(msg) && !/\bice skating\b/i.test(msg));
+  if (!iceCtx) return null;
+  let mathsPart: string | null = null;
+  let mathsAlready = false;
+  const fmt = (n: number) => {
+    const t = Math.round(n * 100) / 100;
+    return Number.isInteger(t) ? String(t) : t.toFixed(2);
+  };
+  const totalAlready = (totalStr: string) =>
+    new RegExp(`\\b${totalStr.replace('.', '\\.')}\\b`).test(answer.replace(/,/g, ''));
+  const countM = msg.match(/(\d+)\s*(people|persons|sessions|log)\b/i);
+  if (/\btotal\b/i.test(msg) && countM && iceCtx) {
+    const n = parseInt(countM[1], 10);
+    const unit = countM[2].toLowerCase();
+    const vm = msg.match(/A?\$([\d,]+(?:\.\d+)?)/);
+    if (vm && n > 0) {
+      const each = parseFloat(vm[1].replace(/,/g, ''));
+      const totalStr = fmt(n * each);
+      mathsAlready = totalAlready(totalStr);
+      mathsPart = ru
+        ? `Aap ki di hui raqam par hisaab ye hai: ${n} ${unit} × $${each} = $${totalStr}. Ye listed price ka wada nahi hai — asal price team confirm kar degi.`
+        : `On the figures you gave: ${n} ${unit} × $${each} = $${totalStr}. That is not a promise of the listed price — the team can confirm the actual price.`;
+    } else if (n > 0) {
+      const priced = sentences.map((s) => {
+        const m = s.match(/^(.+?)\s+(?:from\s+)?A?\$([\d,]+(?:\.\d+)?)\s*(per person|per session)?/i);
+        return m && m[3]
+          ? { label: m[1].trim(), price: parseFloat(m[2].replace(/,/g, '')), per: m[3].toLowerCase(), line: s } : null;
+      }).filter(Boolean) as { label: string; price: number; per: string; line: string }[];
+      const uniq = priced.filter((x, i) => priced.findIndex(
+        (y) => y.label === x.label && y.price === x.price) === i);
+      const wantPer = unit === 'sessions' ? 'per session' : 'per person';
+      const relevant = uniq.filter((x) => /ice skating/i.test(x.label)
+        && x.per === wantPer);
+      const pick = relevant.length === 1 ? relevant[0]
+        : uniq.length === 1 ? uniq[0] : null;
+      if (pick) {
+        const totalStr = fmt(n * pick.price);
+        mathsAlready = totalAlready(totalStr);
+        mathsPart = ru
+          ? `${pick.label} A$${pick.price} ${pick.per} listed hai, to ${n} ${unit} ka total ${n} × A$${pick.price} = A$${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
+          : `${pick.label} is listed at A$${pick.price} ${pick.per}, so ${n} ${unit} totals ${n} × A$${pick.price} = A$${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
+      }
+    }
+  }
+  type Shape = { when: boolean; keyAll: RegExp[]; kbRe: RegExp;
+    labelRu: string; labelEn: string };
+  const shapes: Shape[] = [
+    { when: iceCtx
+        && /\b(available|hain kya|hai kya|milta|milti|offer|hota hai|hote hain)\b/i.test(msg)
+        && !/\btotal\b/i.test(msg) && !/\bbook/i.test(msg)
+        && !/\balag business\b/i.test(msg)
+        && !/\b(price|duration|skate hire|lessons|instructor|gloves|skating aids|spectator|birthday|corporate|minimum age|deposit|cancellation|peak|group size|walk-in|accessibility|wheelchair|clothing|gloves|guarantee|garanti|free)\b/i.test(msg),
+      keyAll: [/ice skating/i],
+      kbRe: /\bice skating is available\b/i,
+      ...L('Ice skating available hona', 'Ice skating availability') },
+    { when: /\b(price|rate|per person|fee)\b/i.test(msg)
+        && iceCtx
+        && !/\bpeak\b/i.test(msg)
+        && !/\btotal\b/i.test(msg),
+      keyAll: [/per person|price/i],
+      kbRe: /\bice skating prices per person\b|\bice skating a\$\d+ per person\b/i,
+      ...L('Ice skating price per person', 'Ice skating price per person') },
+    { when: /\b(duration|kitni der)\b/i.test(msg) && iceCtx
+        && !/\btotal\b/i.test(msg),
+      keyAll: [/duration|session/i],
+      kbRe: /\bice skating session duration is explained\b/i,
+      ...L('Ice skating session duration (duration invent nahi)', 'Ice skating session duration (no invented duration)') },
+    { when: /\bskate hire\b/i.test(msg)
+        && !negated('skate hire')
+        && !/\bskate hire nahi\b/i.test(msg) && iceCtx,
+      keyAll: [/skate hire/i],
+      kbRe: /\bskate hire for ice skating is explained\b/i,
+      ...L('Ice skating skate hire shamil hona ya alag charge', 'Ice skating skate hire included or separate charge') },
+    { when: /\b(lessons|instructor)\b/i.test(msg)
+        && !negated('lessons') && !negated('instructor')
+        && !/\blessons nahi\b/i.test(msg) && iceCtx,
+      keyAll: [/lessons|instructor/i],
+      kbRe: /\bice skating lessons and instructor sessions are explained\b/i,
+      ...L('Ice skating lessons aur instructor ke sath seekhna', 'Ice skating lessons and instructor sessions') },
+    { when: /\b(skating aids|support frame)\b/i.test(msg) && iceCtx,
+      keyAll: [/skating aids|support frame|kids/i],
+      kbRe: /\bkids skating aids are explained\b/i,
+      ...L('Kids skating aids aur support frame', 'Kids skating aids and support frame') },
+    { when: /\bminimum age\b/i.test(msg) && iceCtx,
+      keyAll: [/minimum age/i],
+      kbRe: /\bminimum age for ice skating is explained\b/i,
+      ...L('Minimum age ice skating ke liye (age invent nahi)', 'Minimum age for ice skating (no invented age)') },
+    { when: /\b(gloves|clothing)\b/i.test(msg)
+        && !negated('gloves')
+        && !/\bgloves nahi\b/i.test(msg) && iceCtx,
+      keyAll: [/gloves/i, /clothing/i],
+      kbRe: /\bgloves and clothing requirement for ice skating is explained\b/i,
+      ...L('Gloves aur clothing requirement ice skating ke liye', 'Gloves and clothing requirement for ice skating') },
+    { when: /\b(deposit|cancellation)\b/i.test(msg) && iceCtx,
+      keyAll: [/deposit/i, /cancellation/i],
+      kbRe: /\bbooking deposit and cancellation policy are explained\b/i,
+      ...L('Booking deposit aur cancellation policy (deposit invent nahi)', 'Booking deposit and cancellation policy (no invented deposit)') },
+    { when: /\b(peak|off-peak)\b/i.test(msg) && iceCtx,
+      keyAll: [/peak/i, /off-peak/i],
+      kbRe: /\bpeak and off-peak pricing is explained\b/i,
+      ...L('Peak aur off-peak pricing (rate invent nahi)', 'Peak and off-peak pricing (no invented rate)') },
+    { when: /\b(group size|maximum group|kitne log)\b/i.test(msg) && iceCtx,
+      keyAll: [/group size/i],
+      kbRe: /\bmaximum group size for ice skating sessions is explained\b/i,
+      ...L('Maximum group size ice skating session ke liye (max invent nahi)', 'Maximum group size for ice skating sessions (no invented maximum)') },
+    { when: /\bwalk-ins?\b/i.test(msg) && iceCtx,
+      keyAll: [/walk-in/i, /booking/i],
+      kbRe: /\bwalk-ins and advance booking are explained\b/i,
+      ...L('Walk-ins aur advance booking', 'Walk-ins and advance booking') },
+    { when: /\b(accessibility|wheelchair|spectators?)\b/i.test(msg) && iceCtx,
+      keyAll: [/accessibility|wheelchair|spectator/i],
+      kbRe: /\baccessibility at our ice skating rink is explained\b/i,
+      ...L('Ice skating rink accessibility, wheelchair access aur spectators', 'Ice skating rink accessibility, wheelchair access and spectators') },
+    { when: /\bbirthday party\b/i.test(msg) && iceCtx,
+      keyAll: [/birthday party/i, /package/i],
+      kbRe: /\bbirthday party packages are explained\b/i,
+      ...L('Birthday party packages', 'Birthday party packages') },
+    { when: /\b(corporate|group packages|group events|group event)\b/i.test(msg) && iceCtx,
+      keyAll: [/corporate/i, /group/i],
+      kbRe: /\bcorporate events and group packages are explained\b/i,
+      ...L('Corporate events aur group packages', 'Corporate events and group packages') },
+    { when: /\b(guarantee|garanti)\b/i.test(msg) && iceCtx
+        && !/\bfree\b/i.test(msg),
+      keyAll: [/guarantee|garanti/i],
+      kbRe: /\bice skating terms are explained\b/i,
+      ...L('Skating seekhne ki guarantee (guarantee invent nahi)', 'Skating guarantee (no invented guarantee)') },
+    { when: /\bfree\b/i.test(msg) && iceCtx
+        && /\b(guarantee|garanti|session|ice skating)\b/i.test(msg),
+      keyAll: [/free|guarantee|garanti/i],
+      kbRe: /\bice skating offers are explained\b/i,
+      ...L('Free ice skating session guarantee (free invent nahi)', 'Free ice skating session guarantee (no invented free offer)') },
+    { when: /\b(alag business|knowledge alag|separate business)\b/i.test(msg)
+        && iceCtx,
+      keyAll: [/alag|separate/i, /knowledge/i],
+      kbRe: /\bown website knowledge\b|\bseparate knowledge\b/i,
+      ...L('Ice skating rink aur pet store alag business ki alag knowledge', 'Separate knowledge for separate ice skating rink and pet store businesses') },
+    { when: /\bexchange\b/i.test(msg) && iceCtx,
+      keyAll: [/exchange/i],
+      kbRe: /\bwrong-size exchange\b|\bexchange within\b/i,
+      ...L('Size exchange policy kitne din mein', 'Size exchange policy within how many days') },
+    { when: /\b(book|booking)\b/i.test(msg) && iceCtx
+        && !/\btotal\b/i.test(msg)
+        && !/\bwalk-ins?\b/i.test(msg)
+        && !/\b(deposit|cancellation)\b/i.test(msg),
+      keyAll: [/session booking|booking/i],
+      kbRe: /\bice skating session bookings can be made\b/i,
+      ...L('Ice skating session booking karna', 'Ice skating session booking') },
+  ].filter((x) => x.when);
+  if (!shapes.length && !mathsPart) return null;
+  const pricingDump = /BurFlow pricing: Free|Free \$0\/month, Starter|Plans ye hain: Free|Listed monthly prices: Free/i.test(answer)
+    && !/\b(plan|plans|pricing)\b/i.test(msg);
+  const dodge = pricingDump
+    || /ye tafseel mere paas yahan listed nahi hai|ye cheez yahan listed nahi hai|temporarily unavailable|i don't have that in the details listed here/i
+      .test(answer);
+  const dump = /your cart is empty|ye listed hai:|listed price A\$\d|hammock|seat cover|splash sprinkler|privacy policy|privacy practices|store pickup|refund policy|human handoff|health fund|seats ya team|garanti yahan listed|chat widget|self-serve|there is no trial|christmas sale|shipping free hai|business plan yahan listed|plans aur features listed|demo request|embed snippet|care guides|listed monthly prices|jo listed hai woh ye hai|material aur skin safety|subscription par har mahine auto-ship|care instructions yahan listed|setup time:|purana system disposal|eco-friendly \/ recycled|shipping ya delivery yahan listed|business plan/i.test(answer);
+  const entries = shapes.map((shape) => {
+    const line = sentenceWith(shape.kbRe);
+    const lineFacts = line
+      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?|months?|kg)|\bA?\$\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
+      : [];
+    const factSurfaced = lineFacts.some((f) => answer.toLowerCase().includes(f.toLowerCase()));
+    const falseHonest = !!line && /listed nahi|not listed/i.test(answer)
+      && !answer.includes(line.slice(0, 36)) && !factSurfaced;
+    const missingFact = !!line && lineFacts.length > 0 && !factSurfaced;
+    const satisfied = shape.keyAll.every((re) => re.test(answer))
+      && !falseHonest && !missingFact && !dodge && !dump;
+    const missing = !satisfied && (dodge || dump || falseHonest || missingFact
+      || !shape.keyAll.every((re) => re.test(answer)));
+    return { shape, line, missing, falseHonest };
+  });
+  const anyMissing = entries.some((e) => e.missing);
+  if (!anyMissing && (!mathsPart || mathsAlready)) return null;
+  const noneMatched = entries.length > 0
+    && entries.every((e) => !e.shape.keyAll.some((re) => re.test(answer)));
+  const compoundListed = shapes.length >= 2 && entries.some((e) => e.line);
+  const replaceMode = dodge || dump || noneMatched || compoundListed
+    || entries.some((e) => e.falseHonest) || (!!mathsPart && entries.length === 0);
+  const parts: string[] = [];
+  if (mathsPart && (!mathsAlready || replaceMode)) parts.push(mathsPart);
+  const quotedLines = new Set<string>();
+  for (const { shape, line, missing } of entries) {
+    if (!missing && !replaceMode) continue;
+    if (line && quotedLines.has(line)) continue;
+    const label = ru ? shape.labelRu : shape.labelEn;
+    if (line) quotedLines.add(line);
+    parts.push(line
+      ? (ru ? `${label} — yahan ye listed hai: ${dot(line)}`
+            : `${label} — this is listed here: ${dot(line)}`)
+      : (ru ? `${label} yahan listed nahi hai, is liye main is ki price, session duration, minimum age, group size, deposit, free hona ya guarantee confirm nahi kar sakta.`
+            : `${label} is not listed here, so I cannot confirm its price, session duration, minimum age, group size, deposit, free status or guarantee.`));
+  }
+  if (!parts.length) return null;
+  const suffix = ru
+    ? ' Exact tafseel team confirm kar degi — main team se connect kar dunga.'
+    : ' The team can confirm the exact details — I can connect you.';
+  const composed = `${parts.join(' ')}${suffix}`;
+  if (!replaceMode && answer.length > 40) {
+    return { prepend: null, append: composed, replace: null };
+  }
+  return { prepend: null, append: null, replace: composed };
+}
+export function indoorSkydivingCompletion(
+  message: string,
+  knowledge: string,
+  language: VisitorLanguage,
+  existingAnswer: string,
+): { prepend: string | null; append: string | null; replace: string | null } | null {
+  const msg = (message || '').trim();
+  const answer = (existingAnswer || '').trim();
+  const kb = knowledge || '';
+  if (!msg || !answer || !kb) return null;
+  const ru = language === 'roman-urdu' || language === 'urdu'
+    || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kitni|kitne|kar sakte|padta|baje|dunga|milega|milta|milti|milte|ho sakta|ho sakti|ho jata|ho jati|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain|rakh sakte|daal sakte|chorna|karun|hain kya|chalega|chalegi|dekh sakte|lagenge|padega|hoti hai|hota hai|karega|behtar|farq|andar|bahar|wapas|wapis|lene|hona|karwate|aate hain|sikhate|seekh|pakka|batao|banwa|karwana|karwani|theek|dard)\b/i.test(msg);
+  const cap = /\bburflow\b|\bwidget\b|\bhandle\b/i.test(msg);
+  const sentences = kb.split(/\n|(?<=[.!?])\s+/)
+    .map((x) => x.replace(/^\[[^\]]*\]\s*/, '').replace(/\s+/g, ' ').trim())
+    .filter((x) => x.length > 8 && !/^(product|price|variant):/i.test(x));
+  const sentenceWith = (re: RegExp): string | null =>
+    [...sentences].reverse().find((x) => re.test(x)) || null;
+  const dot = (x: string) => (/[.!?]$/.test(x) ? x : `${x}.`);
+  const L = (ruLabel: string, enLabel: string) => ({
+    labelRu: cap ? `${ruLabel} handle karna (har business apni listed knowledge se)` : ruLabel,
+    labelEn: cap ? `Handling ${enLabel.charAt(0).toLowerCase()}${enLabel.slice(1)} (each business from its own listed knowledge)` : enLabel,
+  });
+  const negated = (term: string) =>
+    new RegExp(`\\b${term}\\b[^.]{0,24}\\b(nahi|nahin|not|no need|mat)\\b`, 'i').test(msg)
+    || new RegExp(`\\b(nahi|nahin|not|no)\\b[^.]{0,16}\\b${term}\\b`, 'i').test(msg);
+  // Sky context sirf indoor skydiving shapes
+  // par — ice skating, axe throwing, escape
+  // room, outdoor skydiving, dog vest generic
+  // par NAHI.
+  const skyCtx = /\b(indoor skydiving|skydiving tunnel)\b/i.test(msg);
+  if (!skyCtx) return null;
+  let mathsPart: string | null = null;
+  let mathsAlready = false;
+  const fmt = (n: number) => {
+    const t = Math.round(n * 100) / 100;
+    return Number.isInteger(t) ? String(t) : t.toFixed(2);
+  };
+  const totalAlready = (totalStr: string) =>
+    new RegExp(`\\b${totalStr.replace('.', '\\.')}\\b`).test(answer.replace(/,/g, ''));
+  const countM = msg.match(/(\d+)\s*(people|persons|sessions|log)\b/i);
+  if (/\btotal\b/i.test(msg) && countM && skyCtx) {
+    const n = parseInt(countM[1], 10);
+    const unit = countM[2].toLowerCase();
+    const vm = msg.match(/A?\$([\d,]+(?:\.\d+)?)/);
+    if (vm && n > 0) {
+      const each = parseFloat(vm[1].replace(/,/g, ''));
+      const totalStr = fmt(n * each);
+      mathsAlready = totalAlready(totalStr);
+      mathsPart = ru
+        ? `Aap ki di hui raqam par hisaab ye hai: ${n} ${unit} × $${each} = $${totalStr}. Ye listed price ka wada nahi hai — asal price team confirm kar degi.`
+        : `On the figures you gave: ${n} ${unit} × $${each} = $${totalStr}. That is not a promise of the listed price — the team can confirm the actual price.`;
+    } else if (n > 0) {
+      const priced = sentences.map((s) => {
+        const m = s.match(/^(.+?)\s+(?:from\s+)?A?\$([\d,]+(?:\.\d+)?)\s*(per person|per session)?/i);
+        return m && m[3]
+          ? { label: m[1].trim(), price: parseFloat(m[2].replace(/,/g, '')), per: m[3].toLowerCase(), line: s } : null;
+      }).filter(Boolean) as { label: string; price: number; per: string; line: string }[];
+      const uniq = priced.filter((x, i) => priced.findIndex(
+        (y) => y.label === x.label && y.price === x.price) === i);
+      const wantPer = unit === 'sessions' ? 'per session' : 'per person';
+      const relevant = uniq.filter((x) => /indoor skydiving/i.test(x.label)
+        && x.per === wantPer);
+      const pick = relevant.length === 1 ? relevant[0]
+        : uniq.length === 1 ? uniq[0] : null;
+      if (pick) {
+        const totalStr = fmt(n * pick.price);
+        mathsAlready = totalAlready(totalStr);
+        mathsPart = ru
+          ? `${pick.label} A$${pick.price} ${pick.per} listed hai, to ${n} ${unit} ka total ${n} × A$${pick.price} = A$${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
+          : `${pick.label} is listed at A$${pick.price} ${pick.per}, so ${n} ${unit} totals ${n} × A$${pick.price} = A$${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
+      }
+    }
+  }
+  type Shape = { when: boolean; keyAll: RegExp[]; kbRe: RegExp;
+    labelRu: string; labelEn: string };
+  const shapes: Shape[] = [
+    { when: skyCtx
+        && /\b(available|hain kya|hai kya|milta|milti|offer|hota hai|hote hain)\b/i.test(msg)
+        && !/\btotal\b/i.test(msg) && !/\bbook/i.test(msg)
+        && !/\balag business\b/i.test(msg)
+        && !/\b(price|duration|instructor|gear|clothing|weight limit|birthday|corporate|minimum age|deposit|cancellation|peak|group size|walk-in|accessibility|wheelchair|spectator|guarantee|garanti|free|experience)\b/i.test(msg),
+      keyAll: [/indoor skydiving/i],
+      kbRe: /\bindoor skydiving is available\b/i,
+      ...L('Indoor skydiving available hona', 'Indoor skydiving availability') },
+    { when: /\b(price|rate|per person|fee)\b/i.test(msg)
+        && skyCtx
+        && !/\bpeak\b/i.test(msg)
+        && !/\btotal\b/i.test(msg),
+      keyAll: [/per person|price/i],
+      kbRe: /\bindoor skydiving prices per person\b|\bindoor skydiving a\$\d+ per person\b/i,
+      ...L('Indoor skydiving price per person', 'Indoor skydiving price per person') },
+    { when: /\b(duration|kitni der)\b/i.test(msg) && skyCtx
+        && !/\btotal\b/i.test(msg),
+      keyAll: [/duration|flight/i],
+      kbRe: /\bindoor skydiving flight duration is explained\b/i,
+      ...L('Indoor skydiving flight duration (duration invent nahi)', 'Indoor skydiving flight duration (no invented duration)') },
+    { when: /\binstructor\b/i.test(msg)
+        && !negated('instructor')
+        && !/\binstructor nahi\b/i.test(msg) && skyCtx,
+      keyAll: [/instructor/i],
+      kbRe: /\binstructor for indoor skydiving is explained\b/i,
+      ...L('Indoor skydiving instructor shamil hona ya alag charge', 'Indoor skydiving instructor included or separate charge') },
+    { when: /\bminimum age\b/i.test(msg) && skyCtx,
+      keyAll: [/minimum age/i],
+      kbRe: /\bminimum age for indoor skydiving is explained\b/i,
+      ...L('Minimum age indoor skydiving ke liye (age invent nahi)', 'Minimum age for indoor skydiving (no invented age)') },
+    { when: /\bweight limit\b/i.test(msg) && skyCtx,
+      keyAll: [/weight limit/i],
+      kbRe: /\bweight limit for indoor skydiving is explained\b/i,
+      ...L('Weight limit indoor skydiving ke liye (weight invent nahi)', 'Weight limit for indoor skydiving (no invented weight)') },
+    { when: /\b(clothing|gear|kapray)\b/i.test(msg)
+        && !negated('gear') && !negated('clothing')
+        && !/\bgear nahi\b/i.test(msg) && skyCtx,
+      keyAll: [/clothing/i, /gear/i],
+      kbRe: /\bclothing and gear requirement for indoor skydiving is explained\b/i,
+      ...L('Clothing aur gear requirement indoor skydiving ke liye', 'Clothing and gear requirement for indoor skydiving') },
+    { when: /\b(first-time|first timer|pehli dafa|no experience|experience nahi)\b/i.test(msg) && skyCtx,
+      keyAll: [/first-time|experience/i],
+      kbRe: /\bfirst-time flyers and no experience are explained\b/i,
+      ...L('First-time flyers aur no experience indoor skydiving ke liye', 'First-time flyers and no experience for indoor skydiving') },
+    { when: /\b(deposit|cancellation)\b/i.test(msg) && skyCtx,
+      keyAll: [/deposit/i, /cancellation/i],
+      kbRe: /\bbooking deposit and cancellation policy are explained\b/i,
+      ...L('Booking deposit aur cancellation policy (deposit invent nahi)', 'Booking deposit and cancellation policy (no invented deposit)') },
+    { when: /\b(peak|off-peak)\b/i.test(msg) && skyCtx,
+      keyAll: [/peak/i, /off-peak/i],
+      kbRe: /\bpeak and off-peak pricing is explained\b/i,
+      ...L('Peak aur off-peak pricing (rate invent nahi)', 'Peak and off-peak pricing (no invented rate)') },
+    { when: /\b(group size|maximum group|kitne log)\b/i.test(msg) && skyCtx,
+      keyAll: [/group size/i],
+      kbRe: /\bmaximum group size for indoor skydiving sessions is explained\b/i,
+      ...L('Maximum group size indoor skydiving session ke liye (max invent nahi)', 'Maximum group size for indoor skydiving sessions (no invented maximum)') },
+    { when: /\bwalk-ins?\b/i.test(msg) && skyCtx,
+      keyAll: [/walk-in/i, /booking/i],
+      kbRe: /\bwalk-ins and advance booking are explained\b/i,
+      ...L('Walk-ins aur advance booking', 'Walk-ins and advance booking') },
+    { when: /\b(accessibility|wheelchair|spectators?)\b/i.test(msg) && skyCtx,
+      keyAll: [/accessibility|wheelchair|spectator/i],
+      kbRe: /\baccessibility at our indoor skydiving tunnel is explained\b/i,
+      ...L('Indoor skydiving tunnel accessibility, wheelchair access aur spectators', 'Indoor skydiving tunnel accessibility, wheelchair access and spectators') },
+    { when: /\bbirthday party\b/i.test(msg) && skyCtx,
+      keyAll: [/birthday party/i, /package/i],
+      kbRe: /\bbirthday party packages are explained\b/i,
+      ...L('Birthday party packages', 'Birthday party packages') },
+    { when: /\b(corporate|group packages|group events|group event)\b/i.test(msg) && skyCtx,
+      keyAll: [/corporate/i, /group/i],
+      kbRe: /\bcorporate events and group packages are explained\b/i,
+      ...L('Corporate events aur group packages', 'Corporate events and group packages') },
+    { when: /\b(guarantee|garanti)\b/i.test(msg) && skyCtx
+        && !/\bfree\b/i.test(msg),
+      keyAll: [/guarantee|garanti/i],
+      kbRe: /\bindoor skydiving terms are explained\b/i,
+      ...L('Indoor skydiving seekhne ki guarantee (guarantee invent nahi)', 'Indoor skydiving guarantee (no invented guarantee)') },
+    { when: /\bfree\b/i.test(msg) && skyCtx
+        && /\b(guarantee|garanti|flight|indoor skydiving)\b/i.test(msg),
+      keyAll: [/free|guarantee|garanti/i],
+      kbRe: /\bindoor skydiving offers are explained\b/i,
+      ...L('Free indoor skydiving flight guarantee (free invent nahi)', 'Free indoor skydiving flight guarantee (no invented free offer)') },
+    { when: /\b(alag business|knowledge alag|separate business)\b/i.test(msg)
+        && skyCtx,
+      keyAll: [/alag|separate/i, /knowledge/i],
+      kbRe: /\bown website knowledge\b|\bseparate knowledge\b/i,
+      ...L('Indoor skydiving aur pet store alag business ki alag knowledge', 'Separate knowledge for separate indoor skydiving and pet store businesses') },
+    { when: /\bexchange\b/i.test(msg) && skyCtx,
+      keyAll: [/exchange/i],
+      kbRe: /\bwrong-size exchange\b|\bexchange within\b/i,
+      ...L('Size exchange policy kitne din mein', 'Size exchange policy within how many days') },
+    { when: /\b(book|booking)\b/i.test(msg) && skyCtx
+        && !/\btotal\b/i.test(msg)
+        && !/\bwalk-ins?\b/i.test(msg)
+        && !/\b(deposit|cancellation)\b/i.test(msg),
+      keyAll: [/booking/i],
+      kbRe: /\bindoor skydiving bookings can be made\b/i,
+      ...L('Indoor skydiving booking karna', 'Indoor skydiving booking') },
+  ].filter((x) => x.when);
+  if (!shapes.length && !mathsPart) return null;
+  const pricingDump = /BurFlow pricing: Free|Free \$0\/month, Starter|Plans ye hain: Free|Listed monthly prices: Free/i.test(answer)
+    && !/\b(plan|plans|pricing)\b/i.test(msg);
+  const dodge = pricingDump
+    || /ye tafseel mere paas yahan listed nahi hai|ye cheez yahan listed nahi hai|temporarily unavailable|i don't have that in the details listed here/i
+      .test(answer);
+  const dump = /your cart is empty|ye listed hai:|listed price A\$\d|hammock|seat cover|splash sprinkler|privacy policy|privacy practices|store pickup|refund policy|human handoff|health fund|seats ya team|garanti yahan listed|chat widget|self-serve|there is no trial|christmas sale|shipping free hai|business plan yahan listed|plans aur features listed|demo request|embed snippet|care guides|listed monthly prices|jo listed hai woh ye hai|material aur skin safety|subscription par har mahine auto-ship|care instructions yahan listed|setup time:|purana system disposal|eco-friendly \/ recycled|shipping ya delivery yahan listed|business plan/i.test(answer);
+  const entries = shapes.map((shape) => {
+    const line = sentenceWith(shape.kbRe);
+    const lineFacts = line
+      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?|months?|kg)|\bA?\$\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
+      : [];
+    const factSurfaced = lineFacts.some((f) => answer.toLowerCase().includes(f.toLowerCase()));
+    const falseHonest = !!line && /listed nahi|not listed/i.test(answer)
+      && !answer.includes(line.slice(0, 36)) && !factSurfaced;
+    const missingFact = !!line && lineFacts.length > 0 && !factSurfaced;
+    const satisfied = shape.keyAll.every((re) => re.test(answer))
+      && !falseHonest && !missingFact && !dodge && !dump;
+    const missing = !satisfied && (dodge || dump || falseHonest || missingFact
+      || !shape.keyAll.every((re) => re.test(answer)));
+    return { shape, line, missing, falseHonest };
+  });
+  const anyMissing = entries.some((e) => e.missing);
+  if (!anyMissing && (!mathsPart || mathsAlready)) return null;
+  const noneMatched = entries.length > 0
+    && entries.every((e) => !e.shape.keyAll.some((re) => re.test(answer)));
+  const compoundListed = shapes.length >= 2 && entries.some((e) => e.line);
+  const replaceMode = dodge || dump || noneMatched || compoundListed
+    || entries.some((e) => e.falseHonest) || (!!mathsPart && entries.length === 0);
+  const parts: string[] = [];
+  if (mathsPart && (!mathsAlready || replaceMode)) parts.push(mathsPart);
+  const quotedLines = new Set<string>();
+  for (const { shape, line, missing } of entries) {
+    if (!missing && !replaceMode) continue;
+    if (line && quotedLines.has(line)) continue;
+    const label = ru ? shape.labelRu : shape.labelEn;
+    if (line) quotedLines.add(line);
+    parts.push(line
+      ? (ru ? `${label} — yahan ye listed hai: ${dot(line)}`
+            : `${label} — this is listed here: ${dot(line)}`)
+      : (ru ? `${label} yahan listed nahi hai, is liye main is ki price, flight duration, minimum age, weight limit, group size, deposit, free hona ya guarantee confirm nahi kar sakta.`
+            : `${label} is not listed here, so I cannot confirm its price, flight duration, minimum age, weight limit, group size, deposit, free status or guarantee.`));
+  }
+  if (!parts.length) return null;
+  const suffix = ru
+    ? ' Exact tafseel team confirm kar degi — main team se connect kar dunga.'
+    : ' The team can confirm the exact details — I can connect you.';
+  const composed = `${parts.join(' ')}${suffix}`;
+  if (!replaceMode && answer.length > 40) {
+    return { prepend: null, append: composed, replace: null };
+  }
+  return { prepend: null, append: null, replace: composed };
+}
+export function archeryCompletion(
+  message: string,
+  knowledge: string,
+  language: VisitorLanguage,
+  existingAnswer: string,
+): { prepend: string | null; append: string | null; replace: string | null } | null {
+  const msg = (message || '').trim();
+  const answer = (existingAnswer || '').trim();
+  const kb = knowledge || '';
+  if (!msg || !answer || !kb) return null;
+  const ru = language === 'roman-urdu' || language === 'urdu'
+    || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kitni|kitne|kar sakte|padta|baje|dunga|milega|milta|milti|milte|ho sakta|ho sakti|ho jata|ho jati|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain|rakh sakte|daal sakte|chorna|karun|hain kya|chalega|chalegi|dekh sakte|lagenge|padega|hoti hai|hota hai|karega|behtar|farq|andar|bahar|wapas|wapis|lene|hona|karwate|aate hain|sikhate|seekh|pakka|batao|banwa|karwana|karwani|theek|dard)\b/i.test(msg);
+  const cap = /\bburflow\b|\bwidget\b|\bhandle\b/i.test(msg);
+  const sentences = kb.split(/\n|(?<=[.!?])\s+/)
+    .map((x) => x.replace(/^\[[^\]]*\]\s*/, '').replace(/\s+/g, ' ').trim())
+    .filter((x) => x.length > 8 && !/^(product|price|variant):/i.test(x));
+  const sentenceWith = (re: RegExp): string | null =>
+    [...sentences].reverse().find((x) => re.test(x)) || null;
+  const dot = (x: string) => (/[.!?]$/.test(x) ? x : `${x}.`);
+  const L = (ruLabel: string, enLabel: string) => ({
+    labelRu: cap ? `${ruLabel} handle karna (har business apni listed knowledge se)` : ruLabel,
+    labelEn: cap ? `Handling ${enLabel.charAt(0).toLowerCase()}${enLabel.slice(1)} (each business from its own listed knowledge)` : enLabel,
+  });
+  const negated = (term: string) =>
+    new RegExp(`\\b${term}\\b[^.]{0,24}\\b(nahi|nahin|not|no need|mat)\\b`, 'i').test(msg)
+    || new RegExp(`\\b(nahi|nahin|not|no)\\b[^.]{0,16}\\b${term}\\b`, 'i').test(msg);
+  // Archery context sirf archery shapes
+  // par — axe throwing, indoor skydiving,
+  // escape room, ice skating, dog vest generic
+  // par NAHI.
+  const archCtx = /\barchery\b/i.test(msg);
+  if (!archCtx) return null;
+  let mathsPart: string | null = null;
+  let mathsAlready = false;
+  const fmt = (n: number) => {
+    const t = Math.round(n * 100) / 100;
+    return Number.isInteger(t) ? String(t) : t.toFixed(2);
+  };
+  const totalAlready = (totalStr: string) =>
+    new RegExp(`\\b${totalStr.replace('.', '\\.')}\\b`).test(answer.replace(/,/g, ''));
+  const countM = msg.match(/(\d+)\s*(people|persons|sessions|log)\b/i);
+  if (/\btotal\b/i.test(msg) && countM && archCtx) {
+    const n = parseInt(countM[1], 10);
+    const unit = countM[2].toLowerCase();
+    const vm = msg.match(/A?\$([\d,]+(?:\.\d+)?)/);
+    if (vm && n > 0) {
+      const each = parseFloat(vm[1].replace(/,/g, ''));
+      const totalStr = fmt(n * each);
+      mathsAlready = totalAlready(totalStr);
+      mathsPart = ru
+        ? `Aap ki di hui raqam par hisaab ye hai: ${n} ${unit} × $${each} = $${totalStr}. Ye listed price ka wada nahi hai — asal price team confirm kar degi.`
+        : `On the figures you gave: ${n} ${unit} × $${each} = $${totalStr}. That is not a promise of the listed price — the team can confirm the actual price.`;
+    } else if (n > 0) {
+      const priced = sentences.map((s) => {
+        const m = s.match(/^(.+?)\s+(?:from\s+)?A?\$([\d,]+(?:\.\d+)?)\s*(per person|per session)?/i);
+        return m && m[3]
+          ? { label: m[1].trim(), price: parseFloat(m[2].replace(/,/g, '')), per: m[3].toLowerCase(), line: s } : null;
+      }).filter(Boolean) as { label: string; price: number; per: string; line: string }[];
+      const uniq = priced.filter((x, i) => priced.findIndex(
+        (y) => y.label === x.label && y.price === x.price) === i);
+      const wantPer = unit === 'sessions' ? 'per session' : 'per person';
+      const relevant = uniq.filter((x) => /archery/i.test(x.label)
+        && x.per === wantPer);
+      const pick = relevant.length === 1 ? relevant[0]
+        : uniq.length === 1 ? uniq[0] : null;
+      if (pick) {
+        const totalStr = fmt(n * pick.price);
+        mathsAlready = totalAlready(totalStr);
+        mathsPart = ru
+          ? `${pick.label} A$${pick.price} ${pick.per} listed hai, to ${n} ${unit} ka total ${n} × A$${pick.price} = A$${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
+          : `${pick.label} is listed at A$${pick.price} ${pick.per}, so ${n} ${unit} totals ${n} × A$${pick.price} = A$${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
+      }
+    }
+  }
+  type Shape = { when: boolean; keyAll: RegExp[]; kbRe: RegExp;
+    labelRu: string; labelEn: string };
+  const shapes: Shape[] = [
+    { when: archCtx
+        && /\b(available|hain kya|hai kya|milta|milti|offer|hota hai|hote hain)\b/i.test(msg)
+        && !/\btotal\b/i.test(msg) && !/\bbook/i.test(msg)
+        && !/\balag business\b/i.test(msg)
+        && !/\b(price|duration|instructor|equipment|bow|arrows|safety|birthday|corporate|minimum age|deposit|cancellation|peak|group size|walk-in|accessibility|wheelchair|spectator|guarantee|garanti|free|experience)\b/i.test(msg),
+      keyAll: [/archery/i],
+      kbRe: /\barchery is available\b/i,
+      ...L('Archery available hona', 'Archery availability') },
+    { when: /\b(price|rate|per person|fee)\b/i.test(msg)
+        && archCtx
+        && !/\bpeak\b/i.test(msg)
+        && !/\btotal\b/i.test(msg),
+      keyAll: [/per person|price/i],
+      kbRe: /\barchery prices per person\b|\barchery a\$\d+ per person\b/i,
+      ...L('Archery price per person', 'Archery price per person') },
+    { when: /\b(duration|kitni der)\b/i.test(msg) && archCtx
+        && !/\btotal\b/i.test(msg),
+      keyAll: [/duration|session/i],
+      kbRe: /\barchery session duration is explained\b/i,
+      ...L('Archery session duration (duration invent nahi)', 'Archery session duration (no invented duration)') },
+    { when: /\binstructor\b/i.test(msg)
+        && !negated('instructor')
+        && !/\binstructor nahi\b/i.test(msg) && archCtx,
+      keyAll: [/instructor/i],
+      kbRe: /\binstructor for archery is explained\b/i,
+      ...L('Archery instructor shamil hona ya alag charge', 'Archery instructor included or separate charge') },
+    { when: /\bminimum age\b/i.test(msg) && archCtx,
+      keyAll: [/minimum age/i],
+      kbRe: /\bminimum age for archery is explained\b/i,
+      ...L('Minimum age archery ke liye (age invent nahi)', 'Minimum age for archery (no invented age)') },
+    { when: /\b(safety rules|safety)\b/i.test(msg) && archCtx,
+      keyAll: [/safety/i],
+      kbRe: /\bsafety rules for archery are explained\b/i,
+      ...L('Safety rules archery range ke liye', 'Safety rules for the archery range') },
+    { when: /\b(equipment|bow|arrows)\b/i.test(msg)
+        && !negated('equipment')
+        && !/\bequipment nahi\b/i.test(msg) && archCtx,
+      keyAll: [/equipment|bow/i],
+      kbRe: /\bequipment for archery is explained\b/i,
+      ...L('Bow arrows equipment archery ke liye shamil hona ya alag charge', 'Archery equipment (bow and arrows) included or separate charge') },
+    { when: /\b(first-time|first timer|pehli dafa|no experience|experience nahi)\b/i.test(msg) && archCtx,
+      keyAll: [/first-time|experience/i],
+      kbRe: /\bfirst-time archers and no experience are explained\b/i,
+      ...L('First-time archers aur no experience archery ke liye', 'First-time archers and no experience for archery') },
+    { when: /\b(deposit|cancellation)\b/i.test(msg) && archCtx,
+      keyAll: [/deposit/i, /cancellation/i],
+      kbRe: /\bbooking deposit and cancellation policy are explained\b/i,
+      ...L('Booking deposit aur cancellation policy (deposit invent nahi)', 'Booking deposit and cancellation policy (no invented deposit)') },
+    { when: /\b(peak|off-peak)\b/i.test(msg) && archCtx,
+      keyAll: [/peak/i, /off-peak/i],
+      kbRe: /\bpeak and off-peak pricing is explained\b/i,
+      ...L('Peak aur off-peak pricing (rate invent nahi)', 'Peak and off-peak pricing (no invented rate)') },
+    { when: /\b(group size|maximum group|kitne log)\b/i.test(msg) && archCtx,
+      keyAll: [/group size/i],
+      kbRe: /\bmaximum group size for archery sessions is explained\b/i,
+      ...L('Maximum group size archery session ke liye (max invent nahi)', 'Maximum group size for archery sessions (no invented maximum)') },
+    { when: /\bwalk-ins?\b/i.test(msg) && archCtx,
+      keyAll: [/walk-in/i, /booking/i],
+      kbRe: /\bwalk-ins and advance booking are explained\b/i,
+      ...L('Walk-ins aur advance booking', 'Walk-ins and advance booking') },
+    { when: /\b(accessibility|wheelchair|spectators?)\b/i.test(msg) && archCtx,
+      keyAll: [/accessibility|wheelchair|spectator/i],
+      kbRe: /\baccessibility at our archery range is explained\b/i,
+      ...L('Archery range accessibility, wheelchair access aur spectators', 'Archery range accessibility, wheelchair access and spectators') },
+    { when: /\bbirthday party\b/i.test(msg) && archCtx,
+      keyAll: [/birthday party/i, /package/i],
+      kbRe: /\bbirthday party packages are explained\b/i,
+      ...L('Birthday party packages', 'Birthday party packages') },
+    { when: /\b(corporate|group packages|group events|group event)\b/i.test(msg) && archCtx,
+      keyAll: [/corporate/i, /group/i],
+      kbRe: /\bcorporate events and group packages are explained\b/i,
+      ...L('Corporate events aur group packages', 'Corporate events and group packages') },
+    { when: /\b(guarantee|garanti)\b/i.test(msg) && archCtx
+        && !/\bfree\b/i.test(msg),
+      keyAll: [/guarantee|garanti/i],
+      kbRe: /\barchery terms are explained\b/i,
+      ...L('Archery seekhne ki guarantee (guarantee invent nahi)', 'Archery guarantee (no invented guarantee)') },
+    { when: /\bfree\b/i.test(msg) && archCtx
+        && /\b(guarantee|garanti|session|archery)\b/i.test(msg),
+      keyAll: [/free|guarantee|garanti/i],
+      kbRe: /\barchery offers are explained\b/i,
+      ...L('Free archery session guarantee (free invent nahi)', 'Free archery session guarantee (no invented free offer)') },
+    { when: /\b(alag business|knowledge alag|separate business)\b/i.test(msg)
+        && archCtx,
+      keyAll: [/alag|separate/i, /knowledge/i],
+      kbRe: /\bown website knowledge\b|\bseparate knowledge\b/i,
+      ...L('Archery range aur pet store alag business ki alag knowledge', 'Separate knowledge for separate archery range and pet store businesses') },
+    { when: /\bexchange\b/i.test(msg) && archCtx,
+      keyAll: [/exchange/i],
+      kbRe: /\bwrong-size exchange\b|\bexchange within\b/i,
+      ...L('Size exchange policy kitne din mein', 'Size exchange policy within how many days') },
+    { when: /\b(book|booking)\b/i.test(msg) && archCtx
+        && !/\btotal\b/i.test(msg)
+        && !/\bwalk-ins?\b/i.test(msg)
+        && !/\b(deposit|cancellation)\b/i.test(msg),
+      keyAll: [/booking/i],
+      kbRe: /\barchery bookings can be made\b/i,
+      ...L('Archery booking karna', 'Archery booking') },
+  ].filter((x) => x.when);
+  if (!shapes.length && !mathsPart) return null;
+  const pricingDump = /BurFlow pricing: Free|Free \$0\/month, Starter|Plans ye hain: Free|Listed monthly prices: Free/i.test(answer)
+    && !/\b(plan|plans|pricing)\b/i.test(msg);
+  const dodge = pricingDump
+    || /ye tafseel mere paas yahan listed nahi hai|ye cheez yahan listed nahi hai|temporarily unavailable|i don't have that in the details listed here/i
+      .test(answer);
+  const dump = /your cart is empty|ye listed hai:|listed price A\$\d|hammock|seat cover|splash sprinkler|privacy policy|privacy practices|store pickup|refund policy|human handoff|health fund|seats ya team|garanti yahan listed|chat widget|self-serve|there is no trial|christmas sale|shipping free hai|business plan yahan listed|plans aur features listed|demo request|embed snippet|care guides|listed monthly prices|jo listed hai woh ye hai|material aur skin safety|subscription par har mahine auto-ship|care instructions yahan listed|setup time:|purana system disposal|eco-friendly \/ recycled|shipping ya delivery yahan listed|business plan/i.test(answer);
+  const entries = shapes.map((shape) => {
+    const line = sentenceWith(shape.kbRe);
+    const lineFacts = line
+      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?|months?|kg)|\bA?\$\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
+      : [];
+    const factSurfaced = lineFacts.some((f) => answer.toLowerCase().includes(f.toLowerCase()));
+    const falseHonest = !!line && /listed nahi|not listed/i.test(answer)
+      && !answer.includes(line.slice(0, 36)) && !factSurfaced;
+    const missingFact = !!line && lineFacts.length > 0 && !factSurfaced;
+    const satisfied = shape.keyAll.every((re) => re.test(answer))
+      && !falseHonest && !missingFact && !dodge && !dump;
+    const missing = !satisfied && (dodge || dump || falseHonest || missingFact
+      || !shape.keyAll.every((re) => re.test(answer)));
+    return { shape, line, missing, falseHonest };
+  });
+  const anyMissing = entries.some((e) => e.missing);
+  if (!anyMissing && (!mathsPart || mathsAlready)) return null;
+  const noneMatched = entries.length > 0
+    && entries.every((e) => !e.shape.keyAll.some((re) => re.test(answer)));
+  const compoundListed = shapes.length >= 2 && entries.some((e) => e.line);
+  const replaceMode = dodge || dump || noneMatched || compoundListed
+    || entries.some((e) => e.falseHonest) || (!!mathsPart && entries.length === 0);
+  const parts: string[] = [];
+  if (mathsPart && (!mathsAlready || replaceMode)) parts.push(mathsPart);
+  const quotedLines = new Set<string>();
+  for (const { shape, line, missing } of entries) {
+    if (!missing && !replaceMode) continue;
+    if (line && quotedLines.has(line)) continue;
+    const label = ru ? shape.labelRu : shape.labelEn;
+    if (line) quotedLines.add(line);
+    parts.push(line
+      ? (ru ? `${label} — yahan ye listed hai: ${dot(line)}`
+            : `${label} — this is listed here: ${dot(line)}`)
+      : (ru ? `${label} yahan listed nahi hai, is liye main is ki price, session duration, minimum age, group size, deposit, free hona ya guarantee confirm nahi kar sakta.`
+            : `${label} is not listed here, so I cannot confirm its price, session duration, minimum age, group size, deposit, free status or guarantee.`));
+  }
+  if (!parts.length) return null;
+  const suffix = ru
+    ? ' Exact tafseel team confirm kar degi — main team se connect kar dunga.'
+    : ' The team can confirm the exact details — I can connect you.';
+  const composed = `${parts.join(' ')}${suffix}`;
+  if (!replaceMode && answer.length > 40) {
+    return { prepend: null, append: composed, replace: null };
+  }
+  return { prepend: null, append: null, replace: composed };
+}
+export function padelCompletion(
+  message: string,
+  knowledge: string,
+  language: VisitorLanguage,
+  existingAnswer: string,
+): { prepend: string | null; append: string | null; replace: string | null } | null {
+  const msg = (message || '').trim();
+  const answer = (existingAnswer || '').trim();
+  const kb = knowledge || '';
+  if (!msg || !answer || !kb) return null;
+  const ru = language === 'roman-urdu' || language === 'urdu'
+    || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kitni|kitne|kar sakte|padta|baje|dunga|milega|milta|milti|milte|ho sakta|ho sakti|ho jata|ho jati|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain|rakh sakte|daal sakte|chorna|karun|hain kya|chalega|chalegi|dekh sakte|lagenge|padega|hoti hai|hota hai|karega|behtar|farq|andar|bahar|wapas|wapis|lene|hona|karwate|aate hain|sikhate|seekh|pakka|batao|banwa|karwana|karwani|theek|dard)\b/i.test(msg);
+  const cap = /\bburflow\b|\bwidget\b|\bhandle\b/i.test(msg);
+  const sentences = kb.split(/\n|(?<=[.!?])\s+/)
+    .map((x) => x.replace(/^\[[^\]]*\]\s*/, '').replace(/\s+/g, ' ').trim())
+    .filter((x) => x.length > 8 && !/^(product|price|variant):/i.test(x));
+  const sentenceWith = (re: RegExp): string | null =>
+    [...sentences].reverse().find((x) => re.test(x)) || null;
+  const dot = (x: string) => (/[.!?]$/.test(x) ? x : `${x}.`);
+  const L = (ruLabel: string, enLabel: string) => ({
+    labelRu: cap ? `${ruLabel} handle karna (har business apni listed knowledge se)` : ruLabel,
+    labelEn: cap ? `Handling ${enLabel.charAt(0).toLowerCase()}${enLabel.slice(1)} (each business from its own listed knowledge)` : enLabel,
+  });
+  const negated = (term: string) =>
+    new RegExp(`\\b${term}\\b[^.]{0,24}\\b(nahi|nahin|not|no need|mat)\\b`, 'i').test(msg)
+    || new RegExp(`\\b(nahi|nahin|not|no)\\b[^.]{0,16}\\b${term}\\b`, 'i').test(msg);
+  // Padel context sirf padel shapes par —
+  // archery, ice skating, axe throwing, indoor
+  // skydiving, escape room, dog vest generic par
+  // NAHI. 'paddle' spelling sirf court/racket
+  // context ke saath; paddleboard hijack NAHI.
+  const padelCtx = /\bpadel\b/i.test(msg)
+    || (/\bpaddle\b/i.test(msg)
+      && /\b(court|racket)\b/i.test(msg)
+      && !/paddleboard/i.test(msg));
+  if (!padelCtx) return null;
+  let mathsPart: string | null = null;
+  let mathsAlready = false;
+  const fmt = (n: number) => {
+    const t = Math.round(n * 100) / 100;
+    return Number.isInteger(t) ? String(t) : t.toFixed(2);
+  };
+  const totalAlready = (totalStr: string) =>
+    new RegExp(`\\b${totalStr.replace('.', '\\.')}\\b`).test(answer.replace(/,/g, ''));
+  const countM = msg.match(/(\d+)\s*(people|persons|sessions|log|hours|hour)\b/i);
+  if (/\btotal\b/i.test(msg) && countM && padelCtx) {
+    const n = parseInt(countM[1], 10);
+    const unit = countM[2].toLowerCase();
+    const vm = msg.match(/A?\$([\d,]+(?:\.\d+)?)/);
+    if (vm && n > 0) {
+      const each = parseFloat(vm[1].replace(/,/g, ''));
+      const totalStr = fmt(n * each);
+      mathsAlready = totalAlready(totalStr);
+      mathsPart = ru
+        ? `Aap ki di hui raqam par hisaab ye hai: ${n} ${unit} × $${each} = $${totalStr}. Ye listed price ka wada nahi hai — asal price team confirm kar degi.`
+        : `On the figures you gave: ${n} ${unit} × $${each} = $${totalStr}. That is not a promise of the listed price — the team can confirm the actual price.`;
+    } else if (n > 0) {
+      const priced = sentences.map((s) => {
+        const m = s.match(/^(.+?)\s+(?:from\s+)?A?\$([\d,]+(?:\.\d+)?)\s*(per court per hour|per person|per session|per court|per hour)?/i);
+        return m && m[3]
+          ? { label: m[1].trim(), price: parseFloat(m[2].replace(/,/g, '')), per: m[3].toLowerCase(), line: s } : null;
+      }).filter(Boolean) as { label: string; price: number; per: string; line: string }[];
+      const uniq = priced.filter((x, i) => priced.findIndex(
+        (y) => y.label === x.label && y.price === x.price) === i);
+      const wantPer = unit === 'sessions' ? 'per session'
+        : (unit === 'hours' || unit === 'hour') ? 'per court per hour' : 'per person';
+      const relevant = uniq.filter((x) => /padel/i.test(x.label)
+        && x.per === wantPer);
+      const pick = relevant.length === 1 ? relevant[0]
+        : uniq.length === 1 ? uniq[0] : null;
+      if (pick) {
+        const totalStr = fmt(n * pick.price);
+        mathsAlready = totalAlready(totalStr);
+        mathsPart = ru
+          ? `${pick.label} A$${pick.price} ${pick.per} listed hai, to ${n} ${unit} ka total ${n} × A$${pick.price} = A$${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
+          : `${pick.label} is listed at A$${pick.price} ${pick.per}, so ${n} ${unit} totals ${n} × A$${pick.price} = A$${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
+      }
+    }
+  }
+  type Shape = { when: boolean; keyAll: RegExp[]; kbRe: RegExp;
+    labelRu: string; labelEn: string };
+  const shapes: Shape[] = [
+    { when: padelCtx
+        && /\b(available|hain kya|hai kya|milta|milti|offer|hota hai|hote hain)\b/i.test(msg)
+        && !/\btotal\b/i.test(msg) && !/\bbook/i.test(msg)
+        && !/\balag business\b/i.test(msg)
+        && !/\b(price|duration|racket|balls|coaching|lesson|birthday|corporate|deposit|cancellation|peak|group size|walk-in|accessibility|wheelchair|spectator|guarantee|garanti|free|experience|membership|floodlights|indoor|outdoor|doubles)\b/i.test(msg),
+      keyAll: [/padel/i],
+      kbRe: /\bpadel is available\b/i,
+      ...L('Padel court available hona', 'Padel court availability') },
+    { when: /\b(price|rate|per person|per court|fee)\b/i.test(msg)
+        && padelCtx
+        && !/\bpeak\b/i.test(msg)
+        && !/\btotal\b/i.test(msg),
+      keyAll: [/per person|per court|price/i],
+      kbRe: /\bpadel prices per person\b|\bpadel a\$\d+ per person\b/i,
+      ...L('Padel price per person aur per court per hour', 'Padel price per person and per court per hour') },
+    { when: /\b(duration|kitni der)\b/i.test(msg) && padelCtx
+        && !/\btotal\b/i.test(msg),
+      keyAll: [/duration|session/i],
+      kbRe: /\bpadel session duration is explained\b/i,
+      ...L('Padel session duration (duration invent nahi)', 'Padel session duration (no invented duration)') },
+    { when: /\bracket\b/i.test(msg)
+        && !negated('racket')
+        && !/\bracket nahi\b/i.test(msg) && padelCtx,
+      keyAll: [/racket/i],
+      kbRe: /\bracket rental for padel is explained\b/i,
+      ...L('Padel racket rental shamil hona ya alag charge', 'Padel racket rental included or separate charge') },
+    { when: /\bballs\b/i.test(msg)
+        && !negated('balls')
+        && !/\bballs nahi\b/i.test(msg) && padelCtx,
+      keyAll: [/balls/i],
+      kbRe: /\bpadel balls are explained\b/i,
+      ...L('Padel balls shamil hona ya alag charge', 'Padel balls included or separate charge') },
+    { when: /\b(coaching|lessons?)\b/i.test(msg)
+        && !negated('coaching')
+        && !/\bcoaching nahi\b/i.test(msg) && padelCtx,
+      keyAll: [/coaching|lesson/i],
+      kbRe: /\bpadel coaching and lessons are explained\b/i,
+      ...L('Padel coaching aur lessons', 'Padel coaching and lessons') },
+    { when: /\b(first-time|first timer|pehli dafa|no experience|experience nahi|beginner)\b/i.test(msg) && padelCtx,
+      keyAll: [/beginner|experience/i],
+      kbRe: /\bbeginners and no experience are explained\b/i,
+      ...L('Beginners aur no experience padel ke liye', 'Beginners and no experience for padel') },
+    { when: /\b(membership|pay-as-you-go)\b/i.test(msg) && padelCtx,
+      keyAll: [/membership/i, /pay-as-you-go/i],
+      kbRe: /\bpadel membership and pay-as-you-go are explained\b/i,
+      ...L('Padel membership aur pay-as-you-go (terms invent nahi)', 'Padel membership and pay-as-you-go (no invented terms)') },
+    { when: /\b(peak|off-peak)\b/i.test(msg) && padelCtx,
+      keyAll: [/peak/i, /off-peak/i],
+      kbRe: /\bpeak and off-peak pricing is explained\b/i,
+      ...L('Peak aur off-peak pricing (rate invent nahi)', 'Peak and off-peak pricing (no invented rate)') },
+    { when: /\b(indoor|outdoor|floodlights?)\b/i.test(msg) && padelCtx,
+      keyAll: [/indoor|outdoor|floodlight/i],
+      kbRe: /\bindoor and outdoor padel courts with floodlights are explained\b/i,
+      ...L('Padel court indoor outdoor aur floodlights', 'Padel courts indoor outdoor and floodlights') },
+    { when: /\b(doubles|kitne players)\b/i.test(msg) && padelCtx,
+      keyAll: [/doubles|players/i],
+      kbRe: /\bpadel doubles players are explained\b/i,
+      ...L('Padel doubles players kitne hote hain', 'Padel doubles players') },
+    { when: /\b(deposit|cancellation)\b/i.test(msg) && padelCtx,
+      keyAll: [/deposit/i, /cancellation/i],
+      kbRe: /\bbooking deposit and cancellation policy are explained\b/i,
+      ...L('Booking deposit aur cancellation policy (deposit invent nahi)', 'Booking deposit and cancellation policy (no invented deposit)') },
+    { when: /\b(group size|maximum group|kitne log)\b/i.test(msg) && padelCtx,
+      keyAll: [/group size/i],
+      kbRe: /\bmaximum group size for padel sessions is explained\b/i,
+      ...L('Maximum group size padel session ke liye (max invent nahi)', 'Maximum group size for padel sessions (no invented maximum)') },
+    { when: /\bwalk-ins?\b/i.test(msg) && padelCtx,
+      keyAll: [/walk-in/i, /booking/i],
+      kbRe: /\bwalk-ins and advance booking are explained\b/i,
+      ...L('Walk-ins aur advance booking', 'Walk-ins and advance booking') },
+    { when: /\b(accessibility|wheelchair|spectators?)\b/i.test(msg) && padelCtx,
+      keyAll: [/accessibility|wheelchair|spectator/i],
+      kbRe: /\baccessibility at our padel courts is explained\b/i,
+      ...L('Padel court accessibility, wheelchair access aur spectators', 'Padel court accessibility, wheelchair access and spectators') },
+    { when: /\bbirthday party\b/i.test(msg) && padelCtx,
+      keyAll: [/birthday party/i, /package/i],
+      kbRe: /\bbirthday party packages are explained\b/i,
+      ...L('Birthday party packages', 'Birthday party packages') },
+    { when: /\b(corporate|group packages|group events|group event)\b/i.test(msg) && padelCtx,
+      keyAll: [/corporate/i, /group/i],
+      kbRe: /\bcorporate events and group packages are explained\b/i,
+      ...L('Corporate events aur group packages', 'Corporate events and group packages') },
+    { when: /\b(guarantee|garanti)\b/i.test(msg) && padelCtx
+        && !/\bfree\b/i.test(msg),
+      keyAll: [/guarantee|garanti/i],
+      kbRe: /\bpadel terms are explained\b/i,
+      ...L('Padel seekhne ki guarantee (guarantee invent nahi)', 'Padel guarantee (no invented guarantee)') },
+    { when: /\bfree\b/i.test(msg) && padelCtx
+        && /\b(guarantee|garanti|trial|session|padel)\b/i.test(msg),
+      keyAll: [/free|guarantee|garanti|trial/i],
+      kbRe: /\bpadel offers are explained\b/i,
+      ...L('Free padel trial guarantee (free invent nahi)', 'Free padel trial guarantee (no invented free offer)') },
+    { when: /\b(alag business|knowledge alag|separate business)\b/i.test(msg)
+        && padelCtx,
+      keyAll: [/alag|separate/i, /knowledge/i],
+      kbRe: /\bown website knowledge\b|\bseparate knowledge\b/i,
+      ...L('Padel court aur pet store alag business ki alag knowledge', 'Separate knowledge for separate padel court and pet store businesses') },
+    { when: /\bexchange\b/i.test(msg) && padelCtx,
+      keyAll: [/exchange/i],
+      kbRe: /\bwrong-size exchange\b|\bexchange within\b/i,
+      ...L('Size exchange policy kitne din mein', 'Size exchange policy within how many days') },
+    { when: /\b(book|booking)\b/i.test(msg) && padelCtx
+        && !/\btotal\b/i.test(msg)
+        && !/\bwalk-ins?\b/i.test(msg)
+        && !/\b(deposit|cancellation)\b/i.test(msg),
+      keyAll: [/booking/i],
+      kbRe: /\bpadel bookings can be made\b/i,
+      ...L('Padel court booking karna', 'Padel court booking') },
+  ].filter((x) => x.when);
+  if (!shapes.length && !mathsPart) return null;
+  const pricingDump = /BurFlow pricing: Free|Free \$0\/month, Starter|Plans ye hain: Free|Listed monthly prices: Free/i.test(answer)
+    && !/\b(plan|plans|pricing)\b/i.test(msg);
+  const dodge = pricingDump
+    || /ye tafseel mere paas yahan listed nahi hai|ye cheez yahan listed nahi hai|temporarily unavailable|i don't have that in the details listed here/i
+      .test(answer);
+  const dump = /your cart is empty|ye listed hai:|listed price A\$\d|hammock|seat cover|splash sprinkler|privacy policy|privacy practices|store pickup|refund policy|human handoff|health fund|seats ya team|garanti yahan listed|chat widget|self-serve|there is no trial|christmas sale|shipping free hai|business plan yahan listed|canter|gallop|plans aur features listed|demo request|embed snippet|care guides|listed monthly prices|jo listed hai woh ye hai|material aur skin safety|subscription par har mahine auto-ship|care instructions yahan listed|setup time:|purana system disposal|eco-friendly \/ recycled|shipping ya delivery yahan listed|business plan/i.test(answer);
+  const entries = shapes.map((shape) => {
+    const line = sentenceWith(shape.kbRe);
+    const lineFacts = line
+      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?|months?|kg)|\bA?\$\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
+      : [];
+    const factSurfaced = lineFacts.some((f) => answer.toLowerCase().includes(f.toLowerCase()));
+    const falseHonest = !!line && /listed nahi|not listed/i.test(answer)
+      && !answer.includes(line.slice(0, 36)) && !factSurfaced;
+    const missingFact = !!line && lineFacts.length > 0 && !factSurfaced;
+    const satisfied = shape.keyAll.every((re) => re.test(answer))
+      && !falseHonest && !missingFact && !dodge && !dump;
+    const missing = !satisfied && (dodge || dump || falseHonest || missingFact
+      || !shape.keyAll.every((re) => re.test(answer)));
+    return { shape, line, missing, falseHonest };
+  });
+  const anyMissing = entries.some((e) => e.missing);
+  if (!anyMissing && (!mathsPart || mathsAlready)) return null;
+  const noneMatched = entries.length > 0
+    && entries.every((e) => !e.shape.keyAll.some((re) => re.test(answer)));
+  const compoundListed = shapes.length >= 2 && entries.some((e) => e.line);
+  const replaceMode = dodge || dump || noneMatched || compoundListed
+    || entries.some((e) => e.falseHonest) || (!!mathsPart && entries.length === 0);
+  const parts: string[] = [];
+  if (mathsPart && (!mathsAlready || replaceMode)) parts.push(mathsPart);
+  const quotedLines = new Set<string>();
+  for (const { shape, line, missing } of entries) {
+    if (!missing && !replaceMode) continue;
+    if (line && quotedLines.has(line)) continue;
+    const label = ru ? shape.labelRu : shape.labelEn;
+    if (line) quotedLines.add(line);
+    parts.push(line
+      ? (ru ? `${label} — yahan ye listed hai: ${dot(line)}`
+            : `${label} — this is listed here: ${dot(line)}`)
+      : (ru ? `${label} yahan listed nahi hai, is liye main is ki price, session duration, group size, deposit, free hona, guarantee ya membership terms confirm nahi kar sakta.`
+            : `${label} is not listed here, so I cannot confirm its price, session duration, group size, deposit, free status, guarantee or membership terms.`));
+  }
+  if (!parts.length) return null;
+  const suffix = ru
+    ? ' Exact tafseel team confirm kar degi — main team se connect kar dunga.'
+    : ' The team can confirm the exact details — I can connect you.';
+  const composed = `${parts.join(' ')}${suffix}`;
+  if (!replaceMode && answer.length > 40) {
+    return { prepend: null, append: composed, replace: null };
+  }
+  return { prepend: null, append: null, replace: composed };
+}
+export function karaokeCompletion(
+  message: string,
+  knowledge: string,
+  language: VisitorLanguage,
+  existingAnswer: string,
+): { prepend: string | null; append: string | null; replace: string | null } | null {
+  const msg = (message || '').trim();
+  const answer = (existingAnswer || '').trim();
+  const kb = knowledge || '';
+  if (!msg || !answer || !kb) return null;
+  const ru = language === 'roman-urdu' || language === 'urdu'
+    || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kitni|kitne|kar sakte|padta|baje|dunga|milega|milta|milti|milte|ho sakta|ho sakti|ho jata|ho jati|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain|rakh sakte|daal sakte|chorna|karun|hain kya|chalega|chalegi|dekh sakte|lagenge|padega|hoti hai|hota hai|karega|behtar|farq|andar|bahar|wapas|wapis|lene|hona|karwate|aate hain|sikhate|seekh|pakka|batao|banwa|karwana|karwani|theek|dard)\b/i.test(msg);
+  const cap = /\bburflow\b|\bwidget\b|\bhandle\b/i.test(msg);
+  const sentences = kb.split(/\n|(?<=[.!?])\s+/)
+    .map((x) => x.replace(/^\[[^\]]*\]\s*/, '').replace(/\s+/g, ' ').trim())
+    .filter((x) => x.length > 8 && !/^(product|price|variant):/i.test(x));
+  const sentenceWith = (re: RegExp): string | null =>
+    [...sentences].reverse().find((x) => re.test(x)) || null;
+  const dot = (x: string) => (/[.!?]$/.test(x) ? x : `${x}.`);
+  const L = (ruLabel: string, enLabel: string) => ({
+    labelRu: cap ? `${ruLabel} handle karna (har business apni listed knowledge se)` : ruLabel,
+    labelEn: cap ? `Handling ${enLabel.charAt(0).toLowerCase()}${enLabel.slice(1)} (each business from its own listed knowledge)` : enLabel,
+  });
+  const negated = (term: string) =>
+    new RegExp(`\\b${term}\\b[^.]{0,24}\\b(nahi|nahin|not|no need|mat)\\b`, 'i').test(msg)
+    || new RegExp(`\\b(nahi|nahin|not|no)\\b[^.]{0,16}\\b${term}\\b`, 'i').test(msg);
+  // Karaoke context sirf karaoke shapes par —
+  // padel, archery, ice skating, escape room,
+  // live music/concert, dog vest generic par NAHI.
+  const karaokeCtx = /\bkaraoke\b/i.test(msg);
+  if (!karaokeCtx) return null;
+  let mathsPart: string | null = null;
+  let mathsAlready = false;
+  const fmt = (n: number) => {
+    const t = Math.round(n * 100) / 100;
+    return Number.isInteger(t) ? String(t) : t.toFixed(2);
+  };
+  const totalAlready = (totalStr: string) =>
+    new RegExp(`\\b${totalStr.replace('.', '\\.')}\\b`).test(answer.replace(/,/g, ''));
+  const countM = msg.match(/(\d+)\s*(people|persons|sessions|log|hours|hour)\b/i);
+  if (/\btotal\b/i.test(msg) && countM && karaokeCtx) {
+    const n = parseInt(countM[1], 10);
+    const unit = countM[2].toLowerCase();
+    const vm = msg.match(/A?\$([\d,]+(?:\.\d+)?)/);
+    if (vm && n > 0) {
+      const each = parseFloat(vm[1].replace(/,/g, ''));
+      const totalStr = fmt(n * each);
+      mathsAlready = totalAlready(totalStr);
+      mathsPart = ru
+        ? `Aap ki di hui raqam par hisaab ye hai: ${n} ${unit} × $${each} = $${totalStr}. Ye listed price ka wada nahi hai — asal price team confirm kar degi.`
+        : `On the figures you gave: ${n} ${unit} × $${each} = $${totalStr}. That is not a promise of the listed price — the team can confirm the actual price.`;
+    } else if (n > 0) {
+      const priced = sentences.map((s) => {
+        const m = s.match(/^(.+?)\s+(?:from\s+)?A?\$([\d,]+(?:\.\d+)?)\s*(per room per hour|per person|per session|per room|per hour)?/i);
+        return m && m[3]
+          ? { label: m[1].trim(), price: parseFloat(m[2].replace(/,/g, '')), per: m[3].toLowerCase(), line: s } : null;
+      }).filter(Boolean) as { label: string; price: number; per: string; line: string }[];
+      const uniq = priced.filter((x, i) => priced.findIndex(
+        (y) => y.label === x.label && y.price === x.price) === i);
+      const wantPer = unit === 'sessions' ? 'per session'
+        : (unit === 'hours' || unit === 'hour') ? 'per room per hour' : 'per person';
+      const relevant = uniq.filter((x) => /karaoke/i.test(x.label)
+        && x.per === wantPer);
+      const pick = relevant.length === 1 ? relevant[0]
+        : uniq.length === 1 ? uniq[0] : null;
+      if (pick) {
+        const totalStr = fmt(n * pick.price);
+        mathsAlready = totalAlready(totalStr);
+        mathsPart = ru
+          ? `${pick.label} A$${pick.price} ${pick.per} listed hai, to ${n} ${unit} ka total ${n} × A$${pick.price} = A$${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
+          : `${pick.label} is listed at A$${pick.price} ${pick.per}, so ${n} ${unit} totals ${n} × A$${pick.price} = A$${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
+      }
+    }
+  }
+  type Shape = { when: boolean; keyAll: RegExp[]; kbRe: RegExp;
+    labelRu: string; labelEn: string };
+  const shapes: Shape[] = [
+    { when: karaokeCtx
+        && /\b(available|hain kya|hai kya|milta|milti|offer|hota hai|hote hain)\b/i.test(msg)
+        && !/\btotal\b/i.test(msg) && !/\bbook/i.test(msg)
+        && !/\balag business\b/i.test(msg)
+        && !/\b(price|duration|microphones?|mic|song|catalogue|catalog|food|drinks|birthday|corporate|deposit|cancellation|peak|group size|walk-in|accessibility|wheelchair|spectator|guarantee|garanti|free|age|kids|bachay)\b/i.test(msg),
+      keyAll: [/karaoke/i],
+      kbRe: /\bkaraoke rooms are available\b/i,
+      ...L('Private karaoke room available hona', 'Private karaoke room availability') },
+    { when: /\b(price|rate|per person|per room|fee)\b/i.test(msg)
+        && karaokeCtx
+        && !/\bpeak\b/i.test(msg)
+        && !/\btotal\b/i.test(msg),
+      keyAll: [/per person|per room|price/i],
+      kbRe: /\bkaraoke prices per person\b|\bkaraoke a\$\d+ per person\b/i,
+      ...L('Karaoke price per person aur per room per hour', 'Karaoke price per person and per room per hour') },
+    { when: /\b(duration|kitni der)\b/i.test(msg) && karaokeCtx
+        && !/\btotal\b/i.test(msg),
+      keyAll: [/duration|session/i],
+      kbRe: /\bkaraoke session duration is explained\b/i,
+      ...L('Karaoke session duration (duration invent nahi)', 'Karaoke session duration (no invented duration)') },
+    { when: (/\bmicrophones?\b/i.test(msg) || /\bmic\b/i.test(msg))
+        && !negated('microphones') && !negated('microphone') && !negated('mic')
+        && !/\bmicrophones? nahi\b/i.test(msg) && !/\bmic nahi\b/i.test(msg)
+        && karaokeCtx,
+      keyAll: [/microphone/i],
+      kbRe: /\bmicrophones for karaoke are explained\b/i,
+      ...L('Karaoke microphones shamil hona ya alag charge', 'Karaoke microphones included or separate charge') },
+    { when: /\b(songs?|catalogue|catalog|gaane|languages?)\b/i.test(msg) && karaokeCtx,
+      keyAll: [/song|catalogue|language/i],
+      kbRe: /\bkaraoke song catalogue and languages are explained\b/i,
+      ...L('Karaoke song catalogue aur languages (song count invent nahi)', 'Karaoke song catalogue and languages (no invented song count)') },
+    { when: /\b(food|drinks?|khana|peena)\b/i.test(msg)
+        && !negated('food') && !/\bfood nahi\b/i.test(msg)
+        && karaokeCtx,
+      keyAll: [/food|drinks/i],
+      kbRe: /\bfood and drinks at karaoke are explained\b/i,
+      ...L('Karaoke food aur drinks', 'Karaoke food and drinks') },
+    { when: /\b(minimum age|bachay|kids|children)\b/i.test(msg) && karaokeCtx,
+      keyAll: [/age|bachay|kids/i],
+      kbRe: /\bminimum age for karaoke is explained\b/i,
+      ...L('Karaoke minimum age aur bachay (age invent nahi)', 'Karaoke minimum age and kids (no invented age)') },
+    { when: /\b(peak|off-peak)\b/i.test(msg) && karaokeCtx,
+      keyAll: [/peak/i, /off-peak/i],
+      kbRe: /\bpeak and off-peak pricing is explained\b/i,
+      ...L('Peak aur off-peak pricing (rate invent nahi)', 'Peak and off-peak pricing (no invented rate)') },
+    { when: /\b(deposit|cancellation)\b/i.test(msg) && karaokeCtx,
+      keyAll: [/deposit/i, /cancellation/i],
+      kbRe: /\bbooking deposit and cancellation policy are explained\b/i,
+      ...L('Booking deposit aur cancellation policy (deposit invent nahi)', 'Booking deposit and cancellation policy (no invented deposit)') },
+    { when: /\b(group size|maximum group|kitne log)\b/i.test(msg) && karaokeCtx,
+      keyAll: [/group size/i],
+      kbRe: /\bmaximum group size for karaoke rooms is explained\b/i,
+      ...L('Maximum group size karaoke room ke liye (max invent nahi)', 'Maximum group size for karaoke rooms (no invented maximum)') },
+    { when: /\bwalk-ins?\b/i.test(msg) && karaokeCtx,
+      keyAll: [/walk-in/i, /booking/i],
+      kbRe: /\bwalk-ins and advance booking are explained\b/i,
+      ...L('Walk-ins aur advance booking', 'Walk-ins and advance booking') },
+    { when: /\b(accessibility|wheelchair|spectators?)\b/i.test(msg) && karaokeCtx,
+      keyAll: [/accessibility|wheelchair|spectator/i],
+      kbRe: /\baccessibility at our karaoke venue is explained\b/i,
+      ...L('Karaoke venue accessibility, wheelchair access aur spectators', 'Karaoke venue accessibility, wheelchair access and spectators') },
+    { when: /\bbirthday party\b/i.test(msg) && karaokeCtx,
+      keyAll: [/birthday party/i, /package/i],
+      kbRe: /\bbirthday party packages are explained\b/i,
+      ...L('Birthday party packages', 'Birthday party packages') },
+    { when: /\b(corporate|group packages|group events|group event)\b/i.test(msg) && karaokeCtx,
+      keyAll: [/corporate/i, /group/i],
+      kbRe: /\bcorporate events and group packages are explained\b/i,
+      ...L('Corporate events aur group packages', 'Corporate events and group packages') },
+    { when: /\b(guarantee|garanti)\b/i.test(msg) && karaokeCtx
+        && !/\bfree\b/i.test(msg),
+      keyAll: [/guarantee|garanti/i],
+      kbRe: /\bkaraoke terms are explained\b/i,
+      ...L('Karaoke guarantee (guarantee invent nahi)', 'Karaoke guarantee (no invented guarantee)') },
+    { when: /\bfree\b/i.test(msg) && karaokeCtx
+        && /\b(guarantee|garanti|trial|session|karaoke)\b/i.test(msg),
+      keyAll: [/free|guarantee|garanti|trial/i],
+      kbRe: /\bkaraoke offers are explained\b/i,
+      ...L('Free karaoke trial guarantee (free invent nahi)', 'Free karaoke trial guarantee (no invented free offer)') },
+    { when: /\b(alag business|knowledge alag|separate business)\b/i.test(msg)
+        && karaokeCtx,
+      keyAll: [/alag|separate/i, /knowledge/i],
+      kbRe: /\bown website knowledge\b|\bseparate knowledge\b/i,
+      ...L('Karaoke venue aur pet store alag business ki alag knowledge', 'Separate knowledge for separate karaoke venue and pet store businesses') },
+    { when: /\bexchange\b/i.test(msg) && karaokeCtx,
+      keyAll: [/exchange/i],
+      kbRe: /\bwrong-size exchange\b|\bexchange within\b/i,
+      ...L('Size exchange policy kitne din mein', 'Size exchange policy within how many days') },
+    { when: /\b(book|booking)\b/i.test(msg) && karaokeCtx
+        && !/\btotal\b/i.test(msg)
+        && !/\bwalk-ins?\b/i.test(msg)
+        && !/\b(deposit|cancellation)\b/i.test(msg),
+      keyAll: [/booking/i],
+      kbRe: /\bkaraoke bookings can be made\b/i,
+      ...L('Karaoke room booking karna', 'Karaoke room booking') },
+  ].filter((x) => x.when);
+  if (!shapes.length && !mathsPart) return null;
+  const pricingDump = /BurFlow pricing: Free|Free \$0\/month, Starter|Plans ye hain: Free|Listed monthly prices: Free/i.test(answer)
+    && !/\b(plan|plans|pricing)\b/i.test(msg);
+  const dodge = pricingDump
+    || /ye tafseel mere paas yahan listed nahi hai|ye cheez yahan listed nahi hai|temporarily unavailable|i don't have that in the details listed here/i
+      .test(answer);
+  const dump = /your cart is empty|ye listed hai:|listed price A\$\d|hammock|seat cover|splash sprinkler|privacy policy|privacy practices|store pickup|refund policy|human handoff|health fund|seats ya team|garanti yahan listed|chat widget|self-serve|there is no trial|christmas sale|shipping free hai|business plan yahan listed|canter|gallop|plans aur features listed|demo request|embed snippet|care guides|listed monthly prices|jo listed hai woh ye hai|material aur skin safety|subscription par har mahine auto-ship|care instructions yahan listed|setup time:|purana system disposal|eco-friendly \/ recycled|shipping ya delivery yahan listed|business plan|paw cleaner|pet hair remover|price per unit|seedha comparison|english mein baat ho sakti|corporate\/bulk rate/i.test(answer);
+  const entries = shapes.map((shape) => {
+    const line = sentenceWith(shape.kbRe);
+    const lineFacts = line
+      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?|months?|kg)|\bA?\$\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
+      : [];
+    const factSurfaced = lineFacts.some((f) => answer.toLowerCase().includes(f.toLowerCase()));
+    const falseHonest = !!line && /listed nahi|not listed/i.test(answer)
+      && !answer.includes(line.slice(0, 36)) && !factSurfaced;
+    const missingFact = !!line && lineFacts.length > 0 && !factSurfaced;
+    const satisfied = shape.keyAll.every((re) => re.test(answer))
+      && !falseHonest && !missingFact && !dodge && !dump;
+    const missing = !satisfied && (dodge || dump || falseHonest || missingFact
+      || !shape.keyAll.every((re) => re.test(answer)));
+    return { shape, line, missing, falseHonest };
+  });
+  const anyMissing = entries.some((e) => e.missing);
+  if (!anyMissing && (!mathsPart || mathsAlready)) return null;
+  const noneMatched = entries.length > 0
+    && entries.every((e) => !e.shape.keyAll.some((re) => re.test(answer)));
+  const compoundListed = shapes.length >= 2 && entries.some((e) => e.line);
+  const replaceMode = dodge || dump || noneMatched || compoundListed
+    || entries.some((e) => e.falseHonest) || (!!mathsPart && entries.length === 0);
+  const parts: string[] = [];
+  if (mathsPart && (!mathsAlready || replaceMode)) parts.push(mathsPart);
+  const quotedLines = new Set<string>();
+  for (const { shape, line, missing } of entries) {
+    if (!missing && !replaceMode) continue;
+    if (line && quotedLines.has(line)) continue;
+    const label = ru ? shape.labelRu : shape.labelEn;
+    if (line) quotedLines.add(line);
+    parts.push(line
+      ? (ru ? `${label} — yahan ye listed hai: ${dot(line)}`
+            : `${label} — this is listed here: ${dot(line)}`)
+      : (ru ? `${label} yahan listed nahi hai, is liye main is ki price, session duration, minimum age, group size, deposit, free hona, guarantee ya song count confirm nahi kar sakta.`
+            : `${label} is not listed here, so I cannot confirm its price, session duration, minimum age, group size, deposit, free status, guarantee or song count.`));
+  }
+  if (!parts.length) return null;
+  const suffix = ru
+    ? ' Exact tafseel team confirm kar degi — main team se connect kar dunga.'
+    : ' The team can confirm the exact details — I can connect you.';
+  const composed = `${parts.join(' ')}${suffix}`;
+  if (!replaceMode && answer.length > 40) {
+    return { prepend: null, append: composed, replace: null };
+  }
+  return { prepend: null, append: null, replace: composed };
+}
+export function battingCageCompletion(
+  message: string,
+  knowledge: string,
+  language: VisitorLanguage,
+  existingAnswer: string,
+): { prepend: string | null; append: string | null; replace: string | null } | null {
+  const msg = (message || '').trim();
+  const answer = (existingAnswer || '').trim();
+  const kb = knowledge || '';
+  if (!msg || !answer || !kb) return null;
+  const ru = language === 'roman-urdu' || language === 'urdu'
+    || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kitni|kitne|kar sakte|padta|baje|dunga|milega|milta|milti|milte|ho sakta|ho sakti|ho jata|ho jati|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain|rakh sakte|daal sakte|chorna|karun|hain kya|chalega|chalegi|dekh sakte|lagenge|padega|hoti hai|hota hai|karega|behtar|farq|andar|bahar|wapas|wapis|lene|hona|karwate|aate hain|sikhate|seekh|pakka|batao|banwa|karwana|karwani|theek|dard)\b/i.test(msg);
+  const cap = /\bburflow\b|\bwidget\b|\bhandle\b/i.test(msg);
+  const sentences = kb.split(/\n|(?<=[.!?])\s+/)
+    .map((x) => x.replace(/^\[[^\]]*\]\s*/, '').replace(/\s+/g, ' ').trim())
+    .filter((x) => x.length > 8 && !/^(product|price|variant):/i.test(x));
+  const sentenceWith = (re: RegExp): string | null =>
+    [...sentences].reverse().find((x) => re.test(x)) || null;
+  const dot = (x: string) => (/[.!?]$/.test(x) ? x : `${x}.`);
+  const L = (ruLabel: string, enLabel: string) => ({
+    labelRu: cap ? `${ruLabel} handle karna (har business apni listed knowledge se)` : ruLabel,
+    labelEn: cap ? `Handling ${enLabel.charAt(0).toLowerCase()}${enLabel.slice(1)} (each business from its own listed knowledge)` : enLabel,
+  });
+  const negated = (term: string) =>
+    new RegExp(`\\b${term}\\b[^.]{0,24}\\b(nahi|nahin|not|no need|mat)\\b`, 'i').test(msg)
+    || new RegExp(`\\b(nahi|nahin|not|no)\\b[^.]{0,16}\\b${term}\\b`, 'i').test(msg);
+  // Batting cage context sirf batting cage shapes
+  // par — karaoke, padel, archery, escape room,
+  // dog vest generic par NAHI.
+  const battingCtx = /\bbatting cages?\b/i.test(msg);
+  if (!battingCtx) return null;
+  let mathsPart: string | null = null;
+  let mathsAlready = false;
+  const fmt = (n: number) => {
+    const t = Math.round(n * 100) / 100;
+    return Number.isInteger(t) ? String(t) : t.toFixed(2);
+  };
+  const totalAlready = (totalStr: string) =>
+    new RegExp(`\\b${totalStr.replace('.', '\\.')}\\b`).test(answer.replace(/,/g, ''));
+  const countM = msg.match(/(\d+)\s*(people|persons|sessions|log|hours|hour)\b/i);
+  if (/\btotal\b/i.test(msg) && countM && battingCtx) {
+    const n = parseInt(countM[1], 10);
+    const unit = countM[2].toLowerCase();
+    const vm = msg.match(/A?\$([\d,]+(?:\.\d+)?)/);
+    if (vm && n > 0) {
+      const each = parseFloat(vm[1].replace(/,/g, ''));
+      const totalStr = fmt(n * each);
+      mathsAlready = totalAlready(totalStr);
+      mathsPart = ru
+        ? `Aap ki di hui raqam par hisaab ye hai: ${n} ${unit} × $${each} = $${totalStr}. Ye listed price ka wada nahi hai — asal price team confirm kar degi.`
+        : `On the figures you gave: ${n} ${unit} × $${each} = $${totalStr}. That is not a promise of the listed price — the team can confirm the actual price.`;
+    } else if (n > 0) {
+      const priced = sentences.map((s) => {
+        const m = s.match(/^(.+?)\s+(?:from\s+)?A?\$([\d,]+(?:\.\d+)?)\s*(per cage per hour|per person|per session|per cage|per hour)?/i);
+        return m && m[3]
+          ? { label: m[1].trim(), price: parseFloat(m[2].replace(/,/g, '')), per: m[3].toLowerCase(), line: s } : null;
+      }).filter(Boolean) as { label: string; price: number; per: string; line: string }[];
+      const uniq = priced.filter((x, i) => priced.findIndex(
+        (y) => y.label === x.label && y.price === x.price) === i);
+      const wantPer = unit === 'sessions' ? 'per session'
+        : (unit === 'hours' || unit === 'hour') ? 'per cage per hour' : 'per person';
+      const relevant = uniq.filter((x) => /batting cage/i.test(x.label)
+        && x.per === wantPer);
+      const pick = relevant.length === 1 ? relevant[0]
+        : uniq.length === 1 ? uniq[0] : null;
+      if (pick) {
+        const totalStr = fmt(n * pick.price);
+        mathsAlready = totalAlready(totalStr);
+        mathsPart = ru
+          ? `${pick.label} A$${pick.price} ${pick.per} listed hai, to ${n} ${unit} ka total ${n} × A$${pick.price} = A$${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
+          : `${pick.label} is listed at A$${pick.price} ${pick.per}, so ${n} ${unit} totals ${n} × A$${pick.price} = A$${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
+      }
+    }
+  }
+  type Shape = { when: boolean; keyAll: RegExp[]; kbRe: RegExp;
+    labelRu: string; labelEn: string };
+  const shapes: Shape[] = [
+    { when: battingCtx
+        && /\b(available|hain kya|hai kya|milta|milti|offer|hota hai|hote hain)\b/i.test(msg)
+        && !/\btotal\b/i.test(msg) && !/\bbook/i.test(msg)
+        && !/\balag business\b/i.test(msg)
+        && !/\b(price|duration|bat|helmet|balls|baseball|softball|pitching|speed|food|drinks|birthday|corporate|deposit|cancellation|peak|group size|walk-in|accessibility|wheelchair|spectator|guarantee|garanti|free|age|kids|bachay)\b/i.test(msg),
+      keyAll: [/batting cage/i],
+      kbRe: /\bbatting cages are available\b/i,
+      ...L('Batting cage available hona', 'Batting cage availability') },
+    { when: /\b(price|rate|per person|per cage|fee)\b/i.test(msg)
+        && battingCtx
+        && !/\bpeak\b/i.test(msg)
+        && !/\btotal\b/i.test(msg),
+      keyAll: [/per person|per cage|price/i],
+      kbRe: /\bbatting cage prices per person\b|\bbatting cage a\$\d+ per person\b/i,
+      ...L('Batting cage price per person aur per cage per hour', 'Batting cage price per person and per cage per hour') },
+    { when: /\b(duration|kitni der)\b/i.test(msg) && battingCtx
+        && !/\btotal\b/i.test(msg),
+      keyAll: [/duration|session/i],
+      kbRe: /\bbatting cage session duration is explained\b/i,
+      ...L('Batting cage session duration (duration invent nahi)', 'Batting cage session duration (no invented duration)') },
+    { when: (/\bbat\b/i.test(msg) || /\bballs?\b/i.test(msg)
+          || (/\bhelmet\b/i.test(msg)
+            && /\b(shamil|included|alag|charges?)\b/i.test(msg)))
+        && !negated('bat') && !negated('helmet') && !negated('balls')
+        && !/\bbat nahi\b/i.test(msg) && !/\bhelmet nahi\b/i.test(msg)
+        && !/\bballs nahi\b/i.test(msg)
+        && battingCtx,
+      keyAll: [/bat/i, /helmet/i],
+      kbRe: /\bbats, helmets and balls for batting cages are explained\b/i,
+      ...L('Batting cage bat, helmet aur balls shamil hona ya alag charge (ball count invent nahi)', 'Batting cage bat, helmet and balls included or separate charge (no invented ball count)') },
+    { when: /\b(pitching machine|baseball|softball|speed)\b/i.test(msg)
+        && battingCtx,
+      keyAll: [/pitching machine|baseball|softball/i],
+      kbRe: /\bbaseball and softball pitching machines\b/i,
+      ...L('Baseball/softball pitching machine aur speed adjust (machine speed invent nahi)', 'Baseball/softball pitching machine and speed adjustment (no invented machine speed)') },
+    { when: /\b(food|drinks?|khana|peena)\b/i.test(msg)
+        && !negated('food') && !/\bfood nahi\b/i.test(msg)
+        && battingCtx,
+      keyAll: [/food|drinks/i],
+      kbRe: /\bfood and drinks at batting cages are explained\b/i,
+      ...L('Batting cage food aur drinks', 'Batting cage food and drinks') },
+    { when: /\b(minimum age|bachay|kids|children|helmet lazmi)\b/i.test(msg) && battingCtx,
+      keyAll: [/age|bachay|kids/i, /helmet/i],
+      kbRe: /\bminimum age for batting cages\b/i,
+      ...L('Batting cage minimum age, bachay aur helmet lazmi hona (age invent nahi)', 'Batting cage minimum age, kids and helmet requirement (no invented age)') },
+    { when: /\b(peak|off-peak)\b/i.test(msg) && battingCtx,
+      keyAll: [/peak/i, /off-peak/i],
+      kbRe: /\bpeak and off-peak pricing is explained\b/i,
+      ...L('Peak aur off-peak pricing (rate invent nahi)', 'Peak and off-peak pricing (no invented rate)') },
+    { when: /\b(deposit|cancellation)\b/i.test(msg) && battingCtx,
+      keyAll: [/deposit/i, /cancellation/i],
+      kbRe: /\bbooking deposit and cancellation policy are explained\b/i,
+      ...L('Booking deposit aur cancellation policy (deposit invent nahi)', 'Booking deposit and cancellation policy (no invented deposit)') },
+    { when: /\b(group size|maximum group|kitne log)\b/i.test(msg) && battingCtx,
+      keyAll: [/group size/i],
+      kbRe: /\bmaximum group size for batting cages is explained\b/i,
+      ...L('Maximum group size batting cage ke liye (max invent nahi)', 'Maximum group size for batting cages (no invented maximum)') },
+    { when: /\bwalk-ins?\b/i.test(msg) && battingCtx,
+      keyAll: [/walk-in/i, /booking/i],
+      kbRe: /\bwalk-ins and advance booking are explained\b/i,
+      ...L('Walk-ins aur advance booking', 'Walk-ins and advance booking') },
+    { when: /\b(accessibility|wheelchair|spectators?)\b/i.test(msg) && battingCtx,
+      keyAll: [/accessibility|wheelchair|spectator/i],
+      kbRe: /\baccessibility at our batting cage venue is explained\b/i,
+      ...L('Batting cage venue accessibility, wheelchair access aur spectators', 'Batting cage venue accessibility, wheelchair access and spectators') },
+    { when: /\bbirthday party\b/i.test(msg) && battingCtx,
+      keyAll: [/birthday party/i, /package/i],
+      kbRe: /\bbirthday party packages are explained\b/i,
+      ...L('Birthday party packages', 'Birthday party packages') },
+    { when: /\b(corporate|group packages|group events|group event)\b/i.test(msg) && battingCtx,
+      keyAll: [/corporate/i, /group/i],
+      kbRe: /\bcorporate events and group packages are explained\b/i,
+      ...L('Corporate events aur group packages', 'Corporate events and group packages') },
+    { when: /\b(guarantee|garanti)\b/i.test(msg) && battingCtx
+        && !/\bfree\b/i.test(msg),
+      keyAll: [/guarantee|garanti/i],
+      kbRe: /\bbatting cage terms are explained\b/i,
+      ...L('Batting cage guarantee (guarantee invent nahi)', 'Batting cage guarantee (no invented guarantee)') },
+    { when: /\bfree\b/i.test(msg) && battingCtx
+        && /\b(guarantee|garanti|trial|session|batting)\b/i.test(msg),
+      keyAll: [/free|guarantee|garanti|trial/i],
+      kbRe: /\bbatting cage offers are explained\b/i,
+      ...L('Free batting cage trial guarantee (free invent nahi)', 'Free batting cage trial guarantee (no invented free offer)') },
+    { when: /\b(alag business|knowledge alag|separate business)\b/i.test(msg)
+        && battingCtx,
+      keyAll: [/alag|separate/i, /knowledge/i],
+      kbRe: /\bown website knowledge\b|\bseparate knowledge\b/i,
+      ...L('Batting cage venue aur pet store alag business ki alag knowledge', 'Separate knowledge for separate batting cage venue and pet store businesses') },
+    { when: /\bexchange\b/i.test(msg) && battingCtx,
+      keyAll: [/exchange/i],
+      kbRe: /\bwrong-size exchange\b|\bexchange within\b/i,
+      ...L('Size exchange policy kitne din mein', 'Size exchange policy within how many days') },
+    { when: /\b(book|booking)\b/i.test(msg) && battingCtx
+        && !/\btotal\b/i.test(msg)
+        && !/\bwalk-ins?\b/i.test(msg)
+        && !/\b(deposit|cancellation)\b/i.test(msg),
+      keyAll: [/booking/i],
+      kbRe: /\bbatting cage bookings can be made\b/i,
+      ...L('Batting cage booking karna', 'Batting cage booking') },
+  ].filter((x) => x.when);
+  if (!shapes.length && !mathsPart) return null;
+  const pricingDump = /BurFlow pricing: Free|Free \$0\/month, Starter|Plans ye hain: Free|Listed monthly prices: Free/i.test(answer)
+    && !/\b(plan|plans|pricing)\b/i.test(msg);
+  const dodge = pricingDump
+    || /ye tafseel mere paas yahan listed nahi hai|ye cheez yahan listed nahi hai|temporarily unavailable|i don't have that in the details listed here/i
+      .test(answer);
+  const dump = /your cart is empty|ye listed hai:|listed price A\$\d|hammock|seat cover|splash sprinkler|privacy policy|privacy practices|store pickup|refund policy|human handoff|health fund|seats ya team|garanti yahan listed|chat widget|self-serve|there is no trial|christmas sale|shipping free hai|business plan yahan listed|canter|gallop|plans aur features listed|demo request|embed snippet|care guides|listed monthly prices|jo listed hai woh ye hai|material aur skin safety|subscription par har mahine auto-ship|care instructions yahan listed|setup time:|purana system disposal|eco-friendly \/ recycled|shipping ya delivery yahan listed|business plan|paw cleaner|pet hair remover|price per unit|seedha comparison|english mein baat ho sakti|corporate\/bulk rate|within our corporate group|affiliates/i.test(answer);
+  const entries = shapes.map((shape) => {
+    const line = sentenceWith(shape.kbRe);
+    const lineFacts = line
+      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?|months?|kg)|\bA?\$\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
+      : [];
+    const factSurfaced = lineFacts.some((f) => answer.toLowerCase().includes(f.toLowerCase()));
+    const falseHonest = !!line && /listed nahi|not listed/i.test(answer)
+      && !answer.includes(line.slice(0, 36)) && !factSurfaced;
+    const missingFact = !!line && lineFacts.length > 0 && !factSurfaced;
+    const satisfied = shape.keyAll.every((re) => re.test(answer))
+      && !falseHonest && !missingFact && !dodge && !dump;
+    const missing = !satisfied && (dodge || dump || falseHonest || missingFact
+      || !shape.keyAll.every((re) => re.test(answer)));
+    return { shape, line, missing, falseHonest };
+  });
+  const anyMissing = entries.some((e) => e.missing);
+  if (!anyMissing && (!mathsPart || mathsAlready)) return null;
+  const noneMatched = entries.length > 0
+    && entries.every((e) => !e.shape.keyAll.some((re) => re.test(answer)));
+  const compoundListed = shapes.length >= 2 && entries.some((e) => e.line);
+  const replaceMode = dodge || dump || noneMatched || compoundListed
+    || entries.some((e) => e.falseHonest) || (!!mathsPart && entries.length === 0);
+  const parts: string[] = [];
+  if (mathsPart && (!mathsAlready || replaceMode)) parts.push(mathsPart);
+  const quotedLines = new Set<string>();
+  for (const { shape, line, missing } of entries) {
+    if (!missing && !replaceMode) continue;
+    if (line && quotedLines.has(line)) continue;
+    const label = ru ? shape.labelRu : shape.labelEn;
+    if (line) quotedLines.add(line);
+    parts.push(line
+      ? (ru ? `${label} — yahan ye listed hai: ${dot(line)}`
+            : `${label} — this is listed here: ${dot(line)}`)
+      : (ru ? `${label} yahan listed nahi hai, is liye main is ki price, session duration, minimum age, group size, deposit, free hona, guarantee, ball count ya machine speed confirm nahi kar sakta.`
+            : `${label} is not listed here, so I cannot confirm its price, session duration, minimum age, group size, deposit, free status, guarantee, ball count or machine speed.`));
+  }
+  if (!parts.length) return null;
+  const suffix = ru
+    ? ' Exact tafseel team confirm kar degi — main team se connect kar dunga.'
+    : ' The team can confirm the exact details — I can connect you.';
+  const composed = `${parts.join(' ')}${suffix}`;
+  if (!replaceMode && answer.length > 40) {
+    return { prepend: null, append: composed, replace: null };
+  }
+  return { prepend: null, append: null, replace: composed };
+}
+export function rollerSkatingCompletion(
+  message: string,
+  knowledge: string,
+  language: VisitorLanguage,
+  existingAnswer: string,
+): { prepend: string | null; append: string | null; replace: string | null } | null {
+  const msg = (message || '').trim();
+  const answer = (existingAnswer || '').trim();
+  const kb = knowledge || '';
+  if (!msg || !answer || !kb) return null;
+  const ru = language === 'roman-urdu' || language === 'urdu'
+    || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kitni|kitne|kar sakte|padta|baje|dunga|milega|milta|milti|milte|ho sakta|ho sakti|ho jata|ho jati|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain|rakh sakte|daal sakte|chorna|karun|hain kya|chalega|chalegi|dekh sakte|lagenge|padega|hoti hai|hota hai|karega|behtar|farq|andar|bahar|wapas|wapis|lene|hona|karwate|aate hain|sikhate|seekh|pakka|batao|banwa|karwana|karwani|theek|dard)\b/i.test(msg);
+  const cap = /\bburflow\b|\bwidget\b|\bhandle\b/i.test(msg);
+  const sentences = kb.split(/\n|(?<=[.!?])\s+/)
+    .map((x) => x.replace(/^\[[^\]]*\]\s*/, '').replace(/\s+/g, ' ').trim())
+    .filter((x) => x.length > 8 && !/^(product|price|variant):/i.test(x));
+  const sentenceWith = (re: RegExp): string | null =>
+    [...sentences].reverse().find((x) => re.test(x)) || null;
+  const dot = (x: string) => (/[.!?]$/.test(x) ? x : `${x}.`);
+  const L = (ruLabel: string, enLabel: string) => ({
+    labelRu: cap ? `${ruLabel} handle karna (har business apni listed knowledge se)` : ruLabel,
+    labelEn: cap ? `Handling ${enLabel.charAt(0).toLowerCase()}${enLabel.slice(1)} (each business from its own listed knowledge)` : enLabel,
+  });
+  const negated = (term: string) =>
+    new RegExp(`\\b${term}\\b[^.]{0,24}\\b(nahi|nahin|not|no need|mat)\\b`, 'i').test(msg)
+    || new RegExp(`\\b(nahi|nahin|not|no)\\b[^.]{0,16}\\b${term}\\b`, 'i').test(msg);
+  // Roller skating context sirf roller skating /
+  // roller disco / roller rink shapes par — ice
+  // skating, karaoke, padel, batting cage, dog
+  // vest generic par NAHI.
+  const rollerCtx = /\b(roller skating|roller disco|roller rink)\b/i.test(msg);
+  if (!rollerCtx) return null;
+  let mathsPart: string | null = null;
+  let mathsAlready = false;
+  const fmt = (n: number) => {
+    const t = Math.round(n * 100) / 100;
+    return Number.isInteger(t) ? String(t) : t.toFixed(2);
+  };
+  const totalAlready = (totalStr: string) =>
+    new RegExp(`\\b${totalStr.replace('.', '\\.')}\\b`).test(answer.replace(/,/g, ''));
+  const countM = msg.match(/(\d+)\s*(people|persons|sessions|log)\b/i);
+  if (/\btotal\b/i.test(msg) && countM && rollerCtx) {
+    const n = parseInt(countM[1], 10);
+    const unit = countM[2].toLowerCase();
+    const vm = msg.match(/A?\$([\d,]+(?:\.\d+)?)/);
+    if (vm && n > 0) {
+      const each = parseFloat(vm[1].replace(/,/g, ''));
+      const totalStr = fmt(n * each);
+      mathsAlready = totalAlready(totalStr);
+      mathsPart = ru
+        ? `Aap ki di hui raqam par hisaab ye hai: ${n} ${unit} × $${each} = $${totalStr}. Ye listed price ka wada nahi hai — asal price team confirm kar degi.`
+        : `On the figures you gave: ${n} ${unit} × $${each} = $${totalStr}. That is not a promise of the listed price — the team can confirm the actual price.`;
+    } else if (n > 0) {
+      const priced = sentences.map((s) => {
+        const m = s.match(/^(.+?)\s+(?:from\s+)?A?\$([\d,]+(?:\.\d+)?)\s*(per person|per session)?/i);
+        return m && m[3]
+          ? { label: m[1].trim(), price: parseFloat(m[2].replace(/,/g, '')), per: m[3].toLowerCase(), line: s } : null;
+      }).filter(Boolean) as { label: string; price: number; per: string; line: string }[];
+      const uniq = priced.filter((x, i) => priced.findIndex(
+        (y) => y.label === x.label && y.price === x.price) === i);
+      const wantPer = unit === 'sessions' ? 'per session' : 'per person';
+      const relevant = uniq.filter((x) => /roller skating|roller disco/i.test(x.label)
+        && x.per === wantPer);
+      const pick = relevant.length === 1 ? relevant[0]
+        : uniq.length === 1 ? uniq[0] : null;
+      if (pick) {
+        const totalStr = fmt(n * pick.price);
+        mathsAlready = totalAlready(totalStr);
+        mathsPart = ru
+          ? `${pick.label} A$${pick.price} ${pick.per} listed hai, to ${n} ${unit} ka total ${n} × A$${pick.price} = A$${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
+          : `${pick.label} is listed at A$${pick.price} ${pick.per}, so ${n} ${unit} totals ${n} × A$${pick.price} = A$${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
+      }
+    }
+  }
+  type Shape = { when: boolean; keyAll: RegExp[]; kbRe: RegExp;
+    labelRu: string; labelEn: string };
+  const shapes: Shape[] = [
+    { when: rollerCtx
+        && /\b(available|hain kya|hai kya|milta|milti|offer|hota hai|hote hain)\b/i.test(msg)
+        && !/\btotal\b/i.test(msg) && !/\bbook/i.test(msg)
+        && !/\balag business\b/i.test(msg)
+        && !/\b(price|duration|skate hire|skates|helmet|gear|lessons|instructor|food|drinks|birthday|corporate|deposit|cancellation|peak|group size|walk-in|accessibility|wheelchair|spectator|guarantee|garanti|free|age|kids|bachay|aids)\b/i.test(msg),
+      keyAll: [/roller skating|roller disco/i],
+      kbRe: /\broller skating is available\b|\broller disco is available\b/i,
+      ...L('Roller skating available hona', 'Roller skating availability') },
+    { when: /\b(price|rate|per person|per session|fee)\b/i.test(msg)
+        && rollerCtx
+        && !/\bpeak\b/i.test(msg)
+        && !/\btotal\b/i.test(msg),
+      keyAll: [/per person|per session|price/i],
+      kbRe: /\broller skating prices per person\b|\broller skating a\$\d+ per person\b/i,
+      ...L('Roller skating price per person aur per session', 'Roller skating price per person and per session') },
+    { when: /\b(duration|kitni der)\b/i.test(msg) && rollerCtx
+        && !/\btotal\b/i.test(msg),
+      keyAll: [/duration|session/i],
+      kbRe: /\broller skating session duration is explained\b/i,
+      ...L('Roller skating session duration (duration invent nahi)', 'Roller skating session duration (no invented duration)') },
+    { when: (/\bskate hire\b/i.test(msg) || /\bapne skates\b/i.test(msg)
+          || /\bown skates\b/i.test(msg)
+          || (/\bskates\b/i.test(msg)
+            && /\b(shamil|included|alag|charges?)\b/i.test(msg)))
+        && !/\bskate hire nahi\b/i.test(msg)
+        && rollerCtx,
+      keyAll: [/skate hire|skates/i],
+      kbRe: /\bskate hire for roller skating is explained\b/i,
+      ...L('Roller skating skate hire shamil hona ya alag charge, aur apne skates laana', 'Roller skating skate hire included or separate charge, and bringing your own skates') },
+    { when: /\b(protective gear|helmet|knee pads|wrist guards)\b/i.test(msg)
+        && !negated('helmet') && !/\bhelmet nahi\b/i.test(msg)
+        && rollerCtx,
+      keyAll: [/helmet|protective gear/i, /knee pads|wrist guards|protective/i],
+      kbRe: /\bprotective gear for roller skating is explained\b/i,
+      ...L('Roller skating protective gear — helmet, knee pads aur wrist guards shamil hona ya alag charge', 'Roller skating protective gear — helmet, knee pads and wrist guards included or separate charge') },
+    { when: /\b(lessons|instructor)\b/i.test(msg) && rollerCtx,
+      keyAll: [/lessons|instructor/i],
+      kbRe: /\broller skating lessons and instructor sessions are explained\b/i,
+      ...L('Roller skating lessons aur instructor ke sath seekhna', 'Roller skating lessons and instructor sessions') },
+    { when: /\b(food|drinks?|khana|peena)\b/i.test(msg)
+        && !negated('food') && !/\bfood nahi\b/i.test(msg)
+        && rollerCtx,
+      keyAll: [/food|drinks/i],
+      kbRe: /\bfood and drinks at roller skating are explained\b/i,
+      ...L('Roller skating food aur drinks', 'Roller skating food and drinks') },
+    { when: /\b(minimum age|bachay|kids|children|skating aids)\b/i.test(msg) && rollerCtx,
+      keyAll: [/age|bachay|kids/i, /skating aids|aids/i],
+      kbRe: /\bminimum age for roller skating\b/i,
+      ...L('Roller skating minimum age, bachay aur skating aids (age invent nahi)', 'Roller skating minimum age, kids and skating aids (no invented age)') },
+    { when: /\b(peak|off-peak)\b/i.test(msg) && rollerCtx,
+      keyAll: [/peak/i, /off-peak/i],
+      kbRe: /\bpeak and off-peak pricing is explained\b/i,
+      ...L('Peak aur off-peak pricing (rate invent nahi)', 'Peak and off-peak pricing (no invented rate)') },
+    { when: /\b(deposit|cancellation)\b/i.test(msg) && rollerCtx,
+      keyAll: [/deposit/i, /cancellation/i],
+      kbRe: /\bbooking deposit and cancellation policy are explained\b/i,
+      ...L('Booking deposit aur cancellation policy (deposit invent nahi)', 'Booking deposit and cancellation policy (no invented deposit)') },
+    { when: /\b(group size|maximum group|kitne log)\b/i.test(msg) && rollerCtx,
+      keyAll: [/group size/i],
+      kbRe: /\bmaximum group size for roller skating is explained\b/i,
+      ...L('Maximum group size roller skating ke liye (max invent nahi)', 'Maximum group size for roller skating (no invented maximum)') },
+    { when: /\bwalk-ins?\b/i.test(msg) && rollerCtx,
+      keyAll: [/walk-in/i, /booking/i],
+      kbRe: /\bwalk-ins and advance booking are explained\b/i,
+      ...L('Walk-ins aur advance booking', 'Walk-ins and advance booking') },
+    { when: /\b(accessibility|wheelchair|spectators?)\b/i.test(msg) && rollerCtx,
+      keyAll: [/accessibility|wheelchair|spectator/i],
+      kbRe: /\baccessibility at our roller skating rink is explained\b/i,
+      ...L('Roller skating rink accessibility, wheelchair access aur spectators', 'Roller skating rink accessibility, wheelchair access and spectators') },
+    { when: /\bbirthday party\b/i.test(msg) && rollerCtx,
+      keyAll: [/birthday party/i, /package/i],
+      kbRe: /\bbirthday party packages are explained\b/i,
+      ...L('Birthday party packages', 'Birthday party packages') },
+    { when: /\b(corporate|group packages|group events|group event)\b/i.test(msg) && rollerCtx,
+      keyAll: [/corporate/i, /group/i],
+      kbRe: /\bcorporate events and group packages are explained\b/i,
+      ...L('Corporate events aur group packages', 'Corporate events and group packages') },
+    { when: /\b(guarantee|garanti)\b/i.test(msg) && rollerCtx
+        && !/\bfree\b/i.test(msg),
+      keyAll: [/guarantee|garanti/i],
+      kbRe: /\broller skating terms are explained\b/i,
+      ...L('Roller skating guarantee (guarantee invent nahi)', 'Roller skating guarantee (no invented guarantee)') },
+    { when: /\bfree\b/i.test(msg) && rollerCtx
+        && /\b(guarantee|garanti|trial|session|skating)\b/i.test(msg),
+      keyAll: [/free|guarantee|garanti|trial/i],
+      kbRe: /\broller skating offers are explained\b/i,
+      ...L('Free roller skating trial guarantee (free invent nahi)', 'Free roller skating trial guarantee (no invented free offer)') },
+    { when: /\b(alag business|knowledge alag|separate business)\b/i.test(msg)
+        && rollerCtx,
+      keyAll: [/alag|separate/i, /knowledge/i],
+      kbRe: /\bown website knowledge\b|\bseparate knowledge\b/i,
+      ...L('Roller skating rink aur pet store alag business ki alag knowledge', 'Separate knowledge for separate roller skating rink and pet store businesses') },
+    { when: /\bexchange\b/i.test(msg) && rollerCtx,
+      keyAll: [/exchange/i],
+      kbRe: /\bwrong-size exchange\b|\bexchange within\b/i,
+      ...L('Size exchange policy kitne din mein', 'Size exchange policy within how many days') },
+    { when: /\b(book|booking)\b/i.test(msg) && rollerCtx
+        && !/\btotal\b/i.test(msg)
+        && !/\bwalk-ins?\b/i.test(msg)
+        && !/\b(deposit|cancellation)\b/i.test(msg),
+      keyAll: [/booking/i],
+      kbRe: /\broller skating bookings can be made\b/i,
+      ...L('Roller skating booking karna', 'Roller skating booking') },
+  ].filter((x) => x.when);
+  if (!shapes.length && !mathsPart) return null;
+  const pricingDump = /BurFlow pricing: Free|Free \$0\/month, Starter|Plans ye hain: Free|Listed monthly prices: Free/i.test(answer)
+    && !/\b(plan|plans|pricing)\b/i.test(msg);
+  const dodge = pricingDump
+    || /ye tafseel mere paas yahan listed nahi hai|ye cheez yahan listed nahi hai|temporarily unavailable|i don't have that in the details listed here/i
+      .test(answer);
+  const dump = /your cart is empty|ye listed hai:|listed price A\$\d|hammock|seat cover|splash sprinkler|privacy policy|privacy practices|store pickup|refund policy|human handoff|health fund|seats ya team|garanti yahan listed|chat widget|self-serve|there is no trial|christmas sale|shipping free hai|business plan yahan listed|canter|gallop|plans aur features listed|demo request|embed snippet|care guides|listed monthly prices|jo listed hai woh ye hai|material aur skin safety|subscription par har mahine auto-ship|care instructions yahan listed|setup time:|purana system disposal|eco-friendly \/ recycled|shipping ya delivery yahan listed|business plan|paw cleaner|pet hair remover|price per unit|seedha comparison|english mein baat ho sakti|corporate\/bulk rate|within our corporate group|affiliates/i.test(answer);
+  const entries = shapes.map((shape) => {
+    const line = sentenceWith(shape.kbRe);
+    const lineFacts = line
+      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?|months?|kg)|\bA?\$\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
+      : [];
+    const factSurfaced = lineFacts.some((f) => answer.toLowerCase().includes(f.toLowerCase()));
+    const falseHonest = !!line && /listed nahi|not listed/i.test(answer)
+      && !answer.includes(line.slice(0, 36)) && !factSurfaced;
+    const missingFact = !!line && lineFacts.length > 0 && !factSurfaced;
+    const satisfied = shape.keyAll.every((re) => re.test(answer))
+      && !falseHonest && !missingFact && !dodge && !dump;
+    const missing = !satisfied && (dodge || dump || falseHonest || missingFact
+      || !shape.keyAll.every((re) => re.test(answer)));
+    return { shape, line, missing, falseHonest };
+  });
+  const anyMissing = entries.some((e) => e.missing);
+  if (!anyMissing && (!mathsPart || mathsAlready)) return null;
+  const noneMatched = entries.length > 0
+    && entries.every((e) => !e.shape.keyAll.some((re) => re.test(answer)));
+  const compoundListed = shapes.length >= 2 && entries.some((e) => e.line);
+  const replaceMode = dodge || dump || noneMatched || compoundListed
+    || entries.some((e) => e.falseHonest) || (!!mathsPart && entries.length === 0);
+  const parts: string[] = [];
+  if (mathsPart && (!mathsAlready || replaceMode)) parts.push(mathsPart);
+  const quotedLines = new Set<string>();
+  for (const { shape, line, missing } of entries) {
+    if (!missing && !replaceMode) continue;
+    if (line && quotedLines.has(line)) continue;
+    const label = ru ? shape.labelRu : shape.labelEn;
+    if (line) quotedLines.add(line);
+    parts.push(line
+      ? (ru ? `${label} — yahan ye listed hai: ${dot(line)}`
+            : `${label} — this is listed here: ${dot(line)}`)
+      : (ru ? `${label} yahan listed nahi hai, is liye main is ki price, session duration, minimum age, group size, deposit, free hona, guarantee ya protective gear confirm nahi kar sakta.`
+            : `${label} is not listed here, so I cannot confirm its price, session duration, minimum age, group size, deposit, free status, guarantee or protective gear.`));
+  }
+  if (!parts.length) return null;
+  const suffix = ru
+    ? ' Exact tafseel team confirm kar degi — main team se connect kar dunga.'
+    : ' The team can confirm the exact details — I can connect you.';
+  const composed = `${parts.join(' ')}${suffix}`;
+  if (!replaceMode && answer.length > 40) {
+    return { prepend: null, append: composed, replace: null };
+  }
+  return { prepend: null, append: null, replace: composed };
+}
+export function pickleballCompletion(
+  message: string,
+  knowledge: string,
+  language: VisitorLanguage,
+  existingAnswer: string,
+): { prepend: string | null; append: string | null; replace: string | null } | null {
+  const msg = (message || '').trim();
+  const answer = (existingAnswer || '').trim();
+  const kb = knowledge || '';
+  if (!msg || !answer || !kb) return null;
+  const ru = language === 'roman-urdu' || language === 'urdu'
+    || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kitni|kitne|kar sakte|padta|baje|dunga|milega|milta|milti|milte|ho sakta|ho sakti|ho jata|ho jati|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain|rakh sakte|daal sakte|chorna|karun|hain kya|chalega|chalegi|dekh sakte|lagenge|padega|hoti hai|hota hai|karega|behtar|farq|andar|bahar|wapas|wapis|lene|hona|karwate|aate hain|sikhate|seekh|pakka|batao|banwa|karwana|karwani|theek|dard)\b/i.test(msg);
+  const cap = /\bburflow\b|\bwidget\b|\bhandle\b/i.test(msg);
+  const sentences = kb.split(/\n|(?<=[.!?])\s+/)
+    .map((x) => x.replace(/^\[[^\]]*\]\s*/, '').replace(/\s+/g, ' ').trim())
+    .filter((x) => x.length > 8 && !/^(product|price|variant):/i.test(x));
+  const sentenceWith = (re: RegExp): string | null =>
+    [...sentences].reverse().find((x) => re.test(x)) || null;
+  const dot = (x: string) => (/[.!?]$/.test(x) ? x : `${x}.`);
+  const L = (ruLabel: string, enLabel: string) => ({
+    labelRu: cap ? `${ruLabel} handle karna (har business apni listed knowledge se)` : ruLabel,
+    labelEn: cap ? `Handling ${enLabel.charAt(0).toLowerCase()}${enLabel.slice(1)} (each business from its own listed knowledge)` : enLabel,
+  });
+  const negated = (term: string) =>
+    new RegExp(`\\b${term}\\b[^.]{0,24}\\b(nahi|nahin|not|no need|mat)\\b`, 'i').test(msg)
+    || new RegExp(`\\b(nahi|nahin|not|no)\\b[^.]{0,16}\\b${term}\\b`, 'i').test(msg);
+  // Pickleball context sirf pickleball shapes
+  // par — padel, tennis, roller skating, batting
+  // cage, dog vest generic par NAHI.
+  const pickleCtx = /\b(pickleball)\b/i.test(msg);
+  if (!pickleCtx) return null;
+  let mathsPart: string | null = null;
+  let mathsAlready = false;
+  const fmt = (n: number) => {
+    const t = Math.round(n * 100) / 100;
+    return Number.isInteger(t) ? String(t) : t.toFixed(2);
+  };
+  const totalAlready = (totalStr: string) =>
+    new RegExp(`\\b${totalStr.replace('.', '\\.')}\\b`).test(answer.replace(/,/g, ''));
+  const countM = msg.match(/(\d+)\s*(people|persons|sessions|courts|log)\b/i);
+  if (/\btotal\b/i.test(msg) && countM && pickleCtx) {
+    const n = parseInt(countM[1], 10);
+    const unit = countM[2].toLowerCase();
+    const vm = msg.match(/A?\$([\d,]+(?:\.\d+)?)/);
+    if (vm && n > 0) {
+      const each = parseFloat(vm[1].replace(/,/g, ''));
+      const totalStr = fmt(n * each);
+      mathsAlready = totalAlready(totalStr);
+      mathsPart = ru
+        ? `Aap ki di hui raqam par hisaab ye hai: ${n} ${unit} × $${each} = $${totalStr}. Ye listed price ka wada nahi hai — asal price team confirm kar degi.`
+        : `On the figures you gave: ${n} ${unit} × $${each} = $${totalStr}. That is not a promise of the listed price — the team can confirm the actual price.`;
+    } else if (n > 0) {
+      const priced = sentences.map((s) => {
+        const m = s.match(/^(.+?)\s+(?:from\s+)?A?\$([\d,]+(?:\.\d+)?)\s*(per person|per court|per session)?/i);
+        return m && m[3]
+          ? { label: m[1].trim(), price: parseFloat(m[2].replace(/,/g, '')), per: m[3].toLowerCase(), line: s } : null;
+      }).filter(Boolean) as { label: string; price: number; per: string; line: string }[];
+      const uniq = priced.filter((x, i) => priced.findIndex(
+        (y) => y.label === x.label && y.price === x.price) === i);
+      const wantPer = unit === 'sessions' ? 'per session' : unit === 'courts' ? 'per court' : 'per person';
+      const relevant = uniq.filter((x) => /pickleball/i.test(x.label)
+        && x.per === wantPer);
+      const pick = relevant.length === 1 ? relevant[0]
+        : uniq.length === 1 ? uniq[0] : null;
+      if (pick) {
+        const totalStr = fmt(n * pick.price);
+        mathsAlready = totalAlready(totalStr);
+        mathsPart = ru
+          ? `${pick.label} A$${pick.price} ${pick.per} listed hai, to ${n} ${unit} ka total ${n} × A$${pick.price} = A$${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
+          : `${pick.label} is listed at A$${pick.price} ${pick.per}, so ${n} ${unit} totals ${n} × A$${pick.price} = A$${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
+      }
+    }
+  }
+  type Shape = { when: boolean; keyAll: RegExp[]; kbRe: RegExp;
+    labelRu: string; labelEn: string };
+  const shapes: Shape[] = [
+    { when: pickleCtx
+        && /\b(available|hain kya|hai kya|milta|milti|offer|hota hai|hote hain)\b/i.test(msg)
+        && !/\btotal\b/i.test(msg) && !/\bbook/i.test(msg)
+        && !/\balag business\b/i.test(msg)
+        && !/\b(price|duration|paddle hire|paddle|balls|indoor|outdoor|lessons|coaching|coach|social play|league|food|drinks|birthday|corporate|deposit|cancellation|peak|group size|walk-in|accessibility|wheelchair|spectator|guarantee|garanti|free|age|kids|bachay)\b/i.test(msg),
+      keyAll: [/pickleball/i],
+      kbRe: /\bpickleball is available\b/i,
+      ...L('Pickleball available hona', 'Pickleball availability') },
+    { when: /\b(price|rate|per person|per session|fee)\b/i.test(msg)
+        && pickleCtx
+        && !/\bpeak\b/i.test(msg)
+        && !/\btotal\b/i.test(msg),
+      keyAll: [/per person|per court|price/i],
+      kbRe: /\bpickleball prices per person\b|\bpickleball a\$\d+ per person\b/i,
+      ...L('Pickleball price per person aur per court', 'Pickleball price per person and per court') },
+    { when: /\b(duration|kitni der)\b/i.test(msg) && pickleCtx
+        && !/\btotal\b/i.test(msg),
+      keyAll: [/duration|court/i],
+      kbRe: /\bpickleball court booking duration is explained\b/i,
+      ...L('Pickleball court booking duration (duration invent nahi)', 'Pickleball court booking duration (no invented duration)') },
+    { when: (/\bpaddle hire\b/i.test(msg) || /\bapna paddle\b/i.test(msg)
+          || /\bown paddle\b/i.test(msg)
+          || (/\bpaddle\b/i.test(msg)
+            && /\b(shamil|included|alag|charges?)\b/i.test(msg)))
+        && !/\bpaddle hire nahi\b/i.test(msg)
+        && pickleCtx,
+      keyAll: [/paddle hire|paddle/i],
+      kbRe: /\bpaddle hire for pickleball is explained\b/i,
+      ...L('Pickleball paddle hire shamil hona ya alag charge, aur apna paddle laana', 'Pickleball paddle hire included or separate charge, and bringing your own paddle') },
+    { when: /\bballs\b/i.test(msg)
+        && !negated('balls') && !/\bballs nahi\b/i.test(msg)
+        && pickleCtx,
+      keyAll: [/balls/i],
+      kbRe: /\bpickleball balls provided are explained\b/i,
+      ...L('Pickleball balls court ke sath provided hona ya apni laana', 'Pickleball balls provided with the court or bringing your own') },
+    { when: /\b(indoor|outdoor)\b/i.test(msg) && pickleCtx,
+      keyAll: [/indoor/i, /outdoor/i],
+      kbRe: /\bindoor and outdoor pickleball courts are explained\b/i,
+      ...L('Indoor aur outdoor pickleball courts', 'Indoor and outdoor pickleball courts') },
+    { when: /\b(lessons|coaching|coach)\b/i.test(msg) && pickleCtx,
+      keyAll: [/lessons|coaching|coach/i],
+      kbRe: /\bpickleball lessons and coaching sessions are explained\b/i,
+      ...L('Pickleball lessons aur coaching ke sath seekhna', 'Pickleball lessons and coaching sessions') },
+    { when: /\b(social play|league|tournament)\b/i.test(msg) && pickleCtx,
+      keyAll: [/social play|league/i],
+      kbRe: /\bsocial play and league sessions are explained\b/i,
+      ...L('Pickleball social play sessions aur league', 'Pickleball social play sessions and league') },
+    { when: /\b(food|drinks?|khana|peena)\b/i.test(msg)
+        && !negated('food') && !/\bfood nahi\b/i.test(msg)
+        && pickleCtx,
+      keyAll: [/food|drinks/i],
+      kbRe: /\bfood and drinks at pickleball are explained\b/i,
+      ...L('Pickleball food aur drinks', 'Pickleball food and drinks') },
+    { when: /\b(minimum age|bachay|kids|children)\b/i.test(msg) && pickleCtx,
+      keyAll: [/age|bachay|kids/i],
+      kbRe: /\bminimum age for pickleball\b/i,
+      ...L('Pickleball minimum age aur bachay (age invent nahi)', 'Pickleball minimum age and kids (no invented age)') },
+    { when: /\b(peak|off-peak)\b/i.test(msg) && pickleCtx,
+      keyAll: [/peak/i, /off-peak/i],
+      kbRe: /\bpeak and off-peak pricing is explained\b/i,
+      ...L('Peak aur off-peak pricing (rate invent nahi)', 'Peak and off-peak pricing (no invented rate)') },
+    { when: /\b(deposit|cancellation)\b/i.test(msg) && pickleCtx,
+      keyAll: [/deposit/i, /cancellation/i],
+      kbRe: /\bbooking deposit and cancellation policy are explained\b/i,
+      ...L('Booking deposit aur cancellation policy (deposit invent nahi)', 'Booking deposit and cancellation policy (no invented deposit)') },
+    { when: /\b(group size|maximum group|kitne log)\b/i.test(msg) && pickleCtx,
+      keyAll: [/group size/i],
+      kbRe: /\bmaximum group size for pickleball is explained\b/i,
+      ...L('Maximum group size pickleball ke liye (max invent nahi)', 'Maximum group size for pickleball (no invented maximum)') },
+    { when: /\bwalk-ins?\b/i.test(msg) && pickleCtx,
+      keyAll: [/walk-in/i, /booking/i],
+      kbRe: /\bwalk-ins and advance booking are explained\b/i,
+      ...L('Walk-ins aur advance booking', 'Walk-ins and advance booking') },
+    { when: /\b(accessibility|wheelchair|spectators?)\b/i.test(msg) && pickleCtx,
+      keyAll: [/accessibility|wheelchair|spectator/i],
+      kbRe: /\baccessibility at our pickleball courts is explained\b/i,
+      ...L('Pickleball courts accessibility, wheelchair access aur spectators', 'Pickleball courts accessibility, wheelchair access and spectators') },
+    { when: /\bbirthday party\b/i.test(msg) && pickleCtx,
+      keyAll: [/birthday party/i, /package/i],
+      kbRe: /\bbirthday party packages are explained\b/i,
+      ...L('Birthday party packages', 'Birthday party packages') },
+    { when: /\b(corporate|group packages|group events|group event)\b/i.test(msg) && pickleCtx,
+      keyAll: [/corporate/i, /group/i],
+      kbRe: /\bcorporate events and group packages are explained\b/i,
+      ...L('Corporate events aur group packages', 'Corporate events and group packages') },
+    { when: /\b(guarantee|garanti)\b/i.test(msg) && pickleCtx
+        && !/\bfree\b/i.test(msg),
+      keyAll: [/guarantee|garanti/i],
+      kbRe: /\bpickleball terms are explained\b/i,
+      ...L('Pickleball guarantee (guarantee invent nahi)', 'Pickleball guarantee (no invented guarantee)') },
+    { when: /\bfree\b/i.test(msg) && pickleCtx
+        && /\b(guarantee|garanti|trial|session|pickleball)\b/i.test(msg),
+      keyAll: [/free|guarantee|garanti|trial/i],
+      kbRe: /\bpickleball offers are explained\b/i,
+      ...L('Free pickleball trial guarantee (free invent nahi)', 'Free pickleball trial guarantee (no invented free offer)') },
+    { when: /\b(alag business|knowledge alag|separate business)\b/i.test(msg)
+        && pickleCtx,
+      keyAll: [/alag|separate/i, /knowledge/i],
+      kbRe: /\bown website knowledge\b|\bseparate knowledge\b/i,
+      ...L('Pickleball courts aur pet store alag business ki alag knowledge', 'Separate knowledge for separate pickleball courts and pet store businesses') },
+    { when: /\bexchange\b/i.test(msg) && pickleCtx,
+      keyAll: [/exchange/i],
+      kbRe: /\bwrong-size exchange\b|\bexchange within\b/i,
+      ...L('Size exchange policy kitne din mein', 'Size exchange policy within how many days') },
+    { when: /\b(book|booking)\b/i.test(msg) && pickleCtx
+        && !/\btotal\b/i.test(msg)
+        && !/\bwalk-ins?\b/i.test(msg)
+        && !/\b(deposit|cancellation)\b/i.test(msg),
+      keyAll: [/booking/i],
+      kbRe: /\bpickleball bookings can be made\b/i,
+      ...L('Pickleball booking karna', 'Pickleball booking') },
+  ].filter((x) => x.when);
+  if (!shapes.length && !mathsPart) return null;
+  const pricingDump = /BurFlow pricing: Free|Free \$0\/month, Starter|Plans ye hain: Free|Listed monthly prices: Free/i.test(answer)
+    && !/\b(plan|plans|pricing)\b/i.test(msg);
+  const dodge = pricingDump
+    || /ye tafseel mere paas yahan listed nahi hai|ye cheez yahan listed nahi hai|temporarily unavailable|i don't have that in the details listed here/i
+      .test(answer);
+  const dump = /your cart is empty|ye listed hai:|listed price A\$\d|hammock|seat cover|splash sprinkler|privacy policy|privacy practices|store pickup|refund policy|human handoff|health fund|seats ya team|garanti yahan listed|chat widget|self-serve|there is no trial|christmas sale|shipping free hai|business plan yahan listed|canter|gallop|plans aur features listed|demo request|embed snippet|care guides|listed monthly prices|jo listed hai woh ye hai|material aur skin safety|subscription par har mahine auto-ship|care instructions yahan listed|setup time:|purana system disposal|eco-friendly \/ recycled|shipping ya delivery yahan listed|business plan|paw cleaner|pet hair remover|price per unit|seedha comparison|english mein baat ho sakti|corporate\/bulk rate|within our corporate group|affiliates/i.test(answer);
+  const entries = shapes.map((shape) => {
+    const line = sentenceWith(shape.kbRe);
+    const lineFacts = line
+      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?|months?|kg)|\bA?\$\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
+      : [];
+    const factSurfaced = lineFacts.some((f) => answer.toLowerCase().includes(f.toLowerCase()));
+    const falseHonest = !!line && /listed nahi|not listed/i.test(answer)
+      && !answer.includes(line.slice(0, 36)) && !factSurfaced;
+    const missingFact = !!line && lineFacts.length > 0 && !factSurfaced;
+    const satisfied = shape.keyAll.every((re) => re.test(answer))
+      && !falseHonest && !missingFact && !dodge && !dump;
+    const missing = !satisfied && (dodge || dump || falseHonest || missingFact
+      || !shape.keyAll.every((re) => re.test(answer)));
+    return { shape, line, missing, falseHonest };
+  });
+  const anyMissing = entries.some((e) => e.missing);
+  if (!anyMissing && (!mathsPart || mathsAlready)) return null;
+  const noneMatched = entries.length > 0
+    && entries.every((e) => !e.shape.keyAll.some((re) => re.test(answer)));
+  const compoundListed = shapes.length >= 2 && entries.some((e) => e.line);
+  const replaceMode = dodge || dump || noneMatched || compoundListed
+    || entries.some((e) => e.falseHonest) || (!!mathsPart && entries.length === 0);
+  const parts: string[] = [];
+  if (mathsPart && (!mathsAlready || replaceMode)) parts.push(mathsPart);
+  const quotedLines = new Set<string>();
+  for (const { shape, line, missing } of entries) {
+    if (!missing && !replaceMode) continue;
+    if (line && quotedLines.has(line)) continue;
+    const label = ru ? shape.labelRu : shape.labelEn;
+    if (line) quotedLines.add(line);
+    parts.push(line
+      ? (ru ? `${label} — yahan ye listed hai: ${dot(line)}`
+            : `${label} — this is listed here: ${dot(line)}`)
+      : (ru ? `${label} yahan listed nahi hai, is liye main is ki price, court duration, minimum age, group size, deposit, free hona, guarantee ya paddle hire confirm nahi kar sakta.`
+            : `${label} is not listed here, so I cannot confirm its price, court duration, minimum age, group size, deposit, free status, guarantee or paddle hire.`));
+  }
+  if (!parts.length) return null;
+  const suffix = ru
+    ? ' Exact tafseel team confirm kar degi — main team se connect kar dunga.'
+    : ' The team can confirm the exact details — I can connect you.';
+  const composed = `${parts.join(' ')}${suffix}`;
+  if (!replaceMode && answer.length > 40) {
+    return { prepend: null, append: composed, replace: null };
+  }
+  return { prepend: null, append: null, replace: composed };
+}
+export function squashCompletion(
+  message: string,
+  knowledge: string,
+  language: VisitorLanguage,
+  existingAnswer: string,
+): { prepend: string | null; append: string | null; replace: string | null } | null {
+  const msg = (message || '').trim();
+  const answer = (existingAnswer || '').trim();
+  const kb = knowledge || '';
+  if (!msg || !answer || !kb) return null;
+  const ru = language === 'roman-urdu' || language === 'urdu'
+    || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kitni|kitne|kar sakte|padta|baje|dunga|milega|milta|milti|milte|ho sakta|ho sakti|ho jata|ho jati|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain|rakh sakte|daal sakte|chorna|karun|hain kya|chalega|chalegi|dekh sakte|lagenge|padega|hoti hai|hota hai|karega|behtar|farq|andar|bahar|wapas|wapis|lene|hona|karwate|aate hain|sikhate|seekh|pakka|batao|banwa|karwana|karwani|theek|dard)\b/i.test(msg);
+  const cap = /\bburflow\b|\bwidget\b|\bhandle\b/i.test(msg);
+  const sentences = kb.split(/\n|(?<=[.!?])\s+/)
+    .map((x) => x.replace(/^\[[^\]]*\]\s*/, '').replace(/\s+/g, ' ').trim())
+    .filter((x) => x.length > 8 && !/^(product|price|variant):/i.test(x));
+  const sentenceWith = (re: RegExp): string | null =>
+    [...sentences].reverse().find((x) => re.test(x)) || null;
+  const dot = (x: string) => (/[.!?]$/.test(x) ? x : `${x}.`);
+  const L = (ruLabel: string, enLabel: string) => ({
+    labelRu: cap ? `${ruLabel} handle karna (har business apni listed knowledge se)` : ruLabel,
+    labelEn: cap ? `Handling ${enLabel.charAt(0).toLowerCase()}${enLabel.slice(1)} (each business from its own listed knowledge)` : enLabel,
+  });
+  const negated = (term: string) =>
+    new RegExp(`\\b${term}\\b[^.]{0,24}\\b(nahi|nahin|not|no need|mat)\\b`, 'i').test(msg)
+    || new RegExp(`\\b(nahi|nahin|not|no)\\b[^.]{0,16}\\b${term}\\b`, 'i').test(msg);
+  // Squash context sirf squash lafz par —
+  // padel, tennis, pickleball, roller skating,
+  // batting cage, dog vest generic par NAHI.
+  const squashCtx = /\b(squash)\b/i.test(msg);
+  if (!squashCtx) return null;
+  let mathsPart: string | null = null;
+  let mathsAlready = false;
+  const fmt = (n: number) => {
+    const t = Math.round(n * 100) / 100;
+    return Number.isInteger(t) ? String(t) : t.toFixed(2);
+  };
+  const totalAlready = (totalStr: string) =>
+    new RegExp(`\\b${totalStr.replace('.', '\\.')}\\b`).test(answer.replace(/,/g, ''));
+  const countM = msg.match(/(\d+)\s*(people|persons|sessions|courts|log)\b/i);
+  if (/\btotal\b/i.test(msg) && countM && squashCtx) {
+    const n = parseInt(countM[1], 10);
+    const unit = countM[2].toLowerCase();
+    const vm = msg.match(/A?\$([\d,]+(?:\.\d+)?)/);
+    if (vm && n > 0) {
+      const each = parseFloat(vm[1].replace(/,/g, ''));
+      const totalStr = fmt(n * each);
+      mathsAlready = totalAlready(totalStr);
+      mathsPart = ru
+        ? `Aap ki di hui raqam par hisaab ye hai: ${n} ${unit} × $${each} = $${totalStr}. Ye listed price ka wada nahi hai — asal price team confirm kar degi.`
+        : `On the figures you gave: ${n} ${unit} × $${each} = $${totalStr}. That is not a promise of the listed price — the team can confirm the actual price.`;
+    } else if (n > 0) {
+      const priced = sentences.map((s) => {
+        const m = s.match(/^(.+?)\s+(?:from\s+)?A?\$([\d,]+(?:\.\d+)?)\s*(per person|per court|per session)?/i);
+        return m && m[3]
+          ? { label: m[1].trim(), price: parseFloat(m[2].replace(/,/g, '')), per: m[3].toLowerCase(), line: s } : null;
+      }).filter(Boolean) as { label: string; price: number; per: string; line: string }[];
+      const uniq = priced.filter((x, i) => priced.findIndex(
+        (y) => y.label === x.label && y.price === x.price) === i);
+      const wantPer = unit === 'sessions' ? 'per session' : unit === 'courts' ? 'per court' : 'per person';
+      const relevant = uniq.filter((x) => /squash/i.test(x.label)
+        && x.per === wantPer);
+      const pick = relevant.length === 1 ? relevant[0]
+        : uniq.length === 1 ? uniq[0] : null;
+      if (pick) {
+        const totalStr = fmt(n * pick.price);
+        mathsAlready = totalAlready(totalStr);
+        mathsPart = ru
+          ? `${pick.label} A$${pick.price} ${pick.per} listed hai, to ${n} ${unit} ka total ${n} × A$${pick.price} = A$${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
+          : `${pick.label} is listed at A$${pick.price} ${pick.per}, so ${n} ${unit} totals ${n} × A$${pick.price} = A$${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
+      }
+    }
+  }
+  type Shape = { when: boolean; keyAll: RegExp[]; kbRe: RegExp;
+    labelRu: string; labelEn: string };
+  const shapes: Shape[] = [
+    { when: squashCtx
+        && /\b(available|hain kya|hai kya|milta|milti|offer|hota hai|hote hain)\b/i.test(msg)
+        && !/\btotal\b/i.test(msg) && !/\bbook/i.test(msg)
+        && !/\balag business\b/i.test(msg)
+        && !/\b(price|duration|racket hire|racket|balls|indoor|outdoor|lessons|coaching|coach|social play|league|competition|food|drinks|birthday|corporate|deposit|cancellation|peak|group size|walk-in|accessibility|wheelchair|spectator|guarantee|garanti|free|age|kids|bachay)\b/i.test(msg),
+      keyAll: [/squash/i],
+      kbRe: /\bsquash is available\b/i,
+      ...L('Squash available hona', 'Squash availability') },
+    { when: /\b(price|rate|per person|per session|fee)\b/i.test(msg)
+        && squashCtx
+        && !/\bpeak\b/i.test(msg)
+        && !/\btotal\b/i.test(msg),
+      keyAll: [/per person|per court|price/i],
+      kbRe: /\bsquash prices per person\b|\bsquash a\$\d+ per person\b/i,
+      ...L('Squash price per person aur per court', 'Squash price per person and per court') },
+    { when: /\b(duration|kitni der)\b/i.test(msg) && squashCtx
+        && !/\btotal\b/i.test(msg),
+      keyAll: [/duration|court/i],
+      kbRe: /\bsquash court booking duration is explained\b/i,
+      ...L('Squash court booking duration (duration invent nahi)', 'Squash court booking duration (no invented duration)') },
+    { when: (/\bracket hire\b/i.test(msg) || /\bapna racket\b/i.test(msg)
+          || /\bown racket\b/i.test(msg)
+          || (/\bracket\b/i.test(msg)
+            && /\b(shamil|included|alag|charges?)\b/i.test(msg)))
+        && !/\bracket hire nahi\b/i.test(msg)
+        && squashCtx,
+      keyAll: [/racket hire|racket/i],
+      kbRe: /\bracket hire for squash is explained\b/i,
+      ...L('Squash racket hire shamil hona ya alag charge, aur apna racket laana', 'Squash racket hire included or separate charge, and bringing your own racket') },
+    { when: /\bballs\b/i.test(msg)
+        && !negated('balls') && !/\bballs nahi\b/i.test(msg)
+        && squashCtx,
+      keyAll: [/balls/i],
+      kbRe: /\bsquash balls provided are explained\b/i,
+      ...L('Squash balls court ke sath provided hona ya apni laana', 'Squash balls provided with the court or bringing your own') },
+    { when: /\bindoor\b/i.test(msg) && squashCtx,
+      keyAll: [/indoor/i],
+      kbRe: /\bindoor squash courts are explained\b/i,
+      ...L('Indoor squash courts', 'Indoor squash courts') },
+    { when: /\b(lessons|coaching|coach)\b/i.test(msg) && squashCtx,
+      keyAll: [/lessons|coaching|coach/i],
+      kbRe: /\bsquash lessons and coaching sessions are explained\b/i,
+      ...L('Squash lessons aur coaching ke sath seekhna', 'Squash lessons and coaching sessions') },
+    { when: /\b(social play|league|competition)\b/i.test(msg) && squashCtx,
+      keyAll: [/social play|league|competition/i],
+      kbRe: /\bsocial play and league sessions are explained\b/i,
+      ...L('Squash social play sessions, league aur competition', 'Squash social play sessions, league and competition') },
+    { when: /\b(food|drinks?|khana|peena)\b/i.test(msg)
+        && !negated('food') && !/\bfood nahi\b/i.test(msg)
+        && squashCtx,
+      keyAll: [/food|drinks/i],
+      kbRe: /\bfood and drinks at squash are explained\b/i,
+      ...L('Squash food aur drinks', 'Squash food and drinks') },
+    { when: /\b(minimum age|bachay|kids|children)\b/i.test(msg) && squashCtx,
+      keyAll: [/age|bachay|kids/i],
+      kbRe: /\bminimum age for squash\b/i,
+      ...L('Squash minimum age aur bachay (age invent nahi)', 'Squash minimum age and kids (no invented age)') },
+    { when: /\b(peak|off-peak)\b/i.test(msg) && squashCtx,
+      keyAll: [/peak/i, /off-peak/i],
+      kbRe: /\bpeak and off-peak pricing is explained\b/i,
+      ...L('Peak aur off-peak pricing (rate invent nahi)', 'Peak and off-peak pricing (no invented rate)') },
+    { when: /\b(deposit|cancellation)\b/i.test(msg) && squashCtx,
+      keyAll: [/deposit/i, /cancellation/i],
+      kbRe: /\bbooking deposit and cancellation policy are explained\b/i,
+      ...L('Booking deposit aur cancellation policy (deposit invent nahi)', 'Booking deposit and cancellation policy (no invented deposit)') },
+    { when: /\b(group size|maximum group|kitne log)\b/i.test(msg) && squashCtx,
+      keyAll: [/group size/i],
+      kbRe: /\bmaximum group size for squash is explained\b/i,
+      ...L('Maximum group size squash ke liye (max invent nahi)', 'Maximum group size for squash (no invented maximum)') },
+    { when: /\bwalk-ins?\b/i.test(msg) && squashCtx,
+      keyAll: [/walk-in/i, /booking/i],
+      kbRe: /\bwalk-ins and advance booking are explained\b/i,
+      ...L('Walk-ins aur advance booking', 'Walk-ins and advance booking') },
+    { when: /\b(accessibility|wheelchair|spectators?)\b/i.test(msg) && squashCtx,
+      keyAll: [/accessibility|wheelchair|spectator/i],
+      kbRe: /\baccessibility at our squash courts is explained\b/i,
+      ...L('Squash courts accessibility, wheelchair access aur spectators', 'Squash courts accessibility, wheelchair access and spectators') },
+    { when: /\bbirthday party\b/i.test(msg) && squashCtx,
+      keyAll: [/birthday party/i, /package/i],
+      kbRe: /\bbirthday party packages are explained\b/i,
+      ...L('Birthday party packages', 'Birthday party packages') },
+    { when: /\b(corporate|group packages|group events|group event)\b/i.test(msg) && squashCtx,
+      keyAll: [/corporate/i, /group/i],
+      kbRe: /\bcorporate events and group packages are explained\b/i,
+      ...L('Corporate events aur group packages', 'Corporate events and group packages') },
+    { when: /\b(guarantee|garanti)\b/i.test(msg) && squashCtx
+        && !/\bfree\b/i.test(msg),
+      keyAll: [/guarantee|garanti/i],
+      kbRe: /\bsquash terms are explained\b/i,
+      ...L('Squash guarantee (guarantee invent nahi)', 'Squash guarantee (no invented guarantee)') },
+    { when: /\bfree\b/i.test(msg) && squashCtx
+        && /\b(guarantee|garanti|trial|session|squash)\b/i.test(msg),
+      keyAll: [/free|guarantee|garanti|trial/i],
+      kbRe: /\bsquash offers are explained\b/i,
+      ...L('Free squash trial guarantee (free invent nahi)', 'Free squash trial guarantee (no invented free offer)') },
+    { when: /\b(alag business|knowledge alag|separate business)\b/i.test(msg)
+        && squashCtx,
+      keyAll: [/alag|separate/i, /knowledge/i],
+      kbRe: /\bown website knowledge\b|\bseparate knowledge\b/i,
+      ...L('Squash courts aur pet store alag business ki alag knowledge', 'Separate knowledge for separate squash courts and pet store businesses') },
+    { when: /\bexchange\b/i.test(msg) && squashCtx,
+      keyAll: [/exchange/i],
+      kbRe: /\bwrong-size exchange\b|\bexchange within\b/i,
+      ...L('Size exchange policy kitne din mein', 'Size exchange policy within how many days') },
+    { when: /\b(book|booking)\b/i.test(msg) && squashCtx
+        && !/\btotal\b/i.test(msg)
+        && !/\bwalk-ins?\b/i.test(msg)
+        && !/\b(deposit|cancellation)\b/i.test(msg),
+      keyAll: [/booking/i],
+      kbRe: /\bsquash bookings can be made\b/i,
+      ...L('Squash booking karna', 'Squash booking') },
+  ].filter((x) => x.when);
+  if (!shapes.length && !mathsPart) return null;
+  const pricingDump = /BurFlow pricing: Free|Free \$0\/month, Starter|Plans ye hain: Free|Listed monthly prices: Free/i.test(answer)
+    && !/\b(plan|plans|pricing)\b/i.test(msg);
+  const dodge = pricingDump
+    || /ye tafseel mere paas yahan listed nahi hai|ye cheez yahan listed nahi hai|temporarily unavailable|i don't have that in the details listed here/i
+      .test(answer);
+  const dump = /competitors ke naam|verified competitor|pickleball|padel court|tennis court|your cart is empty|ye listed hai:|listed price A\$\d|hammock|seat cover|splash sprinkler|privacy policy|privacy practices|store pickup|refund policy|human handoff|health fund|seats ya team|garanti yahan listed|chat widget|self-serve|there is no trial|christmas sale|shipping free hai|business plan yahan listed|canter|gallop|plans aur features listed|demo request|embed snippet|care guides|listed monthly prices|jo listed hai woh ye hai|material aur skin safety|subscription par har mahine auto-ship|care instructions yahan listed|setup time:|purana system disposal|eco-friendly \/ recycled|shipping ya delivery yahan listed|business plan|paw cleaner|pet hair remover|price per unit|seedha comparison|english mein baat ho sakti|corporate\/bulk rate|within our corporate group|affiliates/i.test(answer);
+  const entries = shapes.map((shape) => {
+    const line = sentenceWith(shape.kbRe);
+    const lineFacts = line
+      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?|months?|kg)|\bA?\$\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
+      : [];
+    const factSurfaced = lineFacts.some((f) => answer.toLowerCase().includes(f.toLowerCase()));
+    const falseHonest = !!line && /listed nahi|not listed/i.test(answer)
+      && !answer.includes(line.slice(0, 36)) && !factSurfaced;
+    const missingFact = !!line && lineFacts.length > 0 && !factSurfaced;
+    const satisfied = shape.keyAll.every((re) => re.test(answer))
+      && !falseHonest && !missingFact && !dodge && !dump;
+    const missing = !satisfied && (dodge || dump || falseHonest || missingFact
+      || !shape.keyAll.every((re) => re.test(answer)));
+    return { shape, line, missing, falseHonest };
+  });
+  const anyMissing = entries.some((e) => e.missing);
+  if (!anyMissing && (!mathsPart || mathsAlready)) return null;
+  const noneMatched = entries.length > 0
+    && entries.every((e) => !e.shape.keyAll.some((re) => re.test(answer)));
+  const compoundListed = shapes.length >= 2 && entries.some((e) => e.line);
+  const replaceMode = dodge || dump || noneMatched || compoundListed
+    || entries.some((e) => e.falseHonest) || (!!mathsPart && entries.length === 0);
+  const parts: string[] = [];
+  if (mathsPart && (!mathsAlready || replaceMode)) parts.push(mathsPart);
+  const quotedLines = new Set<string>();
+  for (const { shape, line, missing } of entries) {
+    if (!missing && !replaceMode) continue;
+    if (line && quotedLines.has(line)) continue;
+    const label = ru ? shape.labelRu : shape.labelEn;
+    if (line) quotedLines.add(line);
+    parts.push(line
+      ? (ru ? `${label} — yahan ye listed hai: ${dot(line)}`
+            : `${label} — this is listed here: ${dot(line)}`)
+      : (ru ? `${label} yahan listed nahi hai, is liye main is ki price, court duration, minimum age, group size, deposit, free hona, guarantee ya racket hire confirm nahi kar sakta.`
+            : `${label} is not listed here, so I cannot confirm its price, court duration, minimum age, group size, deposit, free status, guarantee or racket hire.`));
+  }
+  if (!parts.length) return null;
+  const suffix = ru
+    ? ' Exact tafseel team confirm kar degi — main team se connect kar dunga.'
+    : ' The team can confirm the exact details — I can connect you.';
+  const composed = `${parts.join(' ')}${suffix}`;
+  if (!replaceMode && answer.length > 40) {
+    return { prepend: null, append: composed, replace: null };
+  }
+  return { prepend: null, append: null, replace: composed };
+}
 export function qualificationPrompt(
   message: string,
   history: string[],

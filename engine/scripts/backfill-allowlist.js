@@ -203,7 +203,7 @@ async function main() {
   } else {
     const { connectPg, loadLocalEnvFile } = require('./migrate-core');
     loadLocalEnvFile();
-    const url = process.env.DATABASE_URL;
+    const url = (process.env.DATABASE_URL || '').trim() || undefined;
     if (!url || !url.startsWith('postgres')) {
       console.error('backfill-allowlist: DATABASE_URL is not set (expected a postgres:// URL), or use --fixture');
       process.exit(1);

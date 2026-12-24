@@ -9,7 +9,7 @@ import {
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { computeInsightOverview, computeInsightTrends } from '../services/conversation-intel';
 import { resolveTenantBusinessKind } from '../services/order-feed';
-import { validateUUID } from '../middleware/validate';
+import { validateUUID, requireJsonObject, isValidEntityId } from '../middleware/validate';
 import { adminOrOwner } from '../middleware/roles';
 
 const logger = createLogger('saas-api:activation');
@@ -58,11 +58,35 @@ export function createActivationRoutes(
 
   // ── Unanswered Questions ──
 
-  router.post('/unanswered/record', adminOnly, (req: Request, res: Response) => {
+  router.post('/unanswered/record', adminOnly, requireJsonObject, (req: Request, res: Response) => {
     try {
       const { conversationId, question, confidence } = req.body;
       const tenantId = req.tenantId!;
-      const uq = unansweredRepo.capture({ tenantId, conversationId, question, confidence: confidence || 0 });
+      // Security38: this write had no validation at all — question was
+      // unbounded (echoed by the un-LIMITed GET /unanswered, fed to
+      // topic derivation), missing/object question 500'd, confidence
+      // accepted 999/-5 (skewing cluster/stats averages) or a string/
+      // object (binder 500), and conversationId was any string, so a
+      // foreign tenant's conversation id could be planted in this
+      // tenant's gap list. The only real producer is internal
+      // (chat.ts capture: question sliced to 500, confidence 0.15,
+      // real conversation); no frontend caller exists, so these
+      // generous bounds cannot break a real caller.
+      if (typeof question !== 'string' || !question.trim() || question.length > 2000) {
+        return res.status(400).json({ error: 'question must be a non-empty string of at most 2000 characters', field: 'question' });
+      }
+      if (confidence !== undefined && confidence !== null
+        && (typeof confidence !== 'number' || !Number.isFinite(confidence) || confidence < 0 || confidence > 1)) {
+        return res.status(400).json({ error: 'confidence must be a number between 0 and 1', field: 'confidence' });
+      }
+      if (!isValidEntityId(conversationId)) {
+        return res.status(400).json({ error: 'conversationId must be a valid id', field: 'conversationId' });
+      }
+      const conversation = conversationRepo.findById(conversationId);
+      if (!conversation || conversation.tenantId !== tenantId) {
+        return res.status(400).json({ error: 'conversationId does not belong to this workspace', field: 'conversationId' });
+      }
+      const uq = unansweredRepo.capture({ tenantId, conversationId, question, confidence: confidence ?? 0 });
       res.status(201).json(uq);
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'Record unanswered failed');

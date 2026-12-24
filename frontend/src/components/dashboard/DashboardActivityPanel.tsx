@@ -39,7 +39,7 @@ export function DashboardActivityPanel({
         <div className="mb-4 flex items-center justify-between">
           <h3 className="text-sm font-semibold tracking-tight text-foreground">{title}</h3>
           {onViewAll && items.length > maxItems && (
-            <button onClick={onViewAll} className="text-xs text-muted-foreground transition hover:text-foreground">
+            <button type="button" onClick={onViewAll} className="rounded text-xs text-muted-foreground transition hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
               View all
             </button>
           )}
@@ -65,31 +65,39 @@ export function DashboardActivityPanel({
         )
       ) : (
         <div className="space-y-0">
-          {displayItems.map((item, i) => (
-            <div
+          {displayItems.map((item, i) => {
+            // Actionable rows are real controls (keyboard + AT name/role,
+            // visible focus); a plain div only when the row does nothing.
+            const RowTag = item.onClick ? 'button' : item.href ? 'a' : 'div';
+            return (
+            <RowTag
               key={item.id}
-              onClick={item.onClick}
-              role={item.onClick ? 'button' : undefined}
-              tabIndex={item.onClick ? 0 : undefined}
-              onKeyDown={item.onClick ? (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); item.onClick?.(); } } : undefined}
+              {...(item.onClick
+                ? { type: 'button' as const, onClick: item.onClick }
+                : item.href
+                  ? { href: item.href }
+                  : {})}
               className={cn(
-                'flex items-start gap-3 py-2.5 transition',
+                'flex w-full items-start gap-3 py-2.5 text-left transition',
                 i < displayItems.length - 1 && 'border-b border-hairline',
-                item.onClick && 'cursor-pointer hover:bg-surface-2/60',
+                (item.onClick || item.href) && 'cursor-pointer hover:bg-surface-2/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
               )}
             >
-              {item.icon || (
-                <span className={cn('mt-1.5 h-2 w-2 shrink-0 rounded-full', dotColors[item.variant || 'default'])} />
+              {item.icon ? (
+                <span aria-hidden="true" className="shrink-0">{item.icon}</span>
+              ) : (
+                <span className={cn('mt-1.5 h-2 w-2 shrink-0 rounded-full', dotColors[item.variant || 'default'])} aria-hidden="true" />
               )}
-              <div className="flex-1 min-w-0">
-                <div className="text-sm text-foreground/90">{item.title}</div>
-                {item.description && <div className="mt-0.5 text-xs text-muted-foreground">{item.description}</div>}
-              </div>
+              <span className="flex-1 min-w-0">
+                <span className="block text-sm text-foreground/90">{item.title}</span>
+                {item.description && <span className="mt-0.5 block text-xs text-muted-foreground">{item.description}</span>}
+              </span>
               <time className="shrink-0 text-xs text-muted-foreground">
                 {typeof item.timestamp === 'string' ? item.timestamp : item.timestamp.toLocaleDateString()}
               </time>
-            </div>
-          ))}
+            </RowTag>
+            );
+          })}
         </div>
       )}
     </div>

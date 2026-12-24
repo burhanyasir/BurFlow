@@ -27,20 +27,68 @@ export interface EmailPayload {
   replyTo?: string;
 }
 
-const REPLY_TO_RE = /^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/;
+const LOCAL_PART_RE = /^[A-Za-z0-9!#$%&'*+\-/=?^_`{|}~]+(?:\.[A-Za-z0-9!#$%&'*+\-/=?^_`{|}~]+)*$/;
+const DOMAIN_LABEL_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/;
+const TLD_RE = /^(?:[A-Za-z]{2,}|xn--[A-Za-z0-9-]+)$/i;
+
+/** Strict single-address shape the provider will accept: dot-atom
+ *  local part (no leading/trailing/double dots), hostname labels
+ *  (no underscores, no hyphen edges), alphabetic/punycode TLD. The
+ *  old loose regex passed hello..x@, hello@mail_domain and
+ *  hello@mail.example.123, which the provider rejects per-email
+ *  while boot/health reported the sender customer-deliverable. */
+function isStrictEmailAddress(email: string): boolean {
+  if (!email || email.length > 254) return false;
+  const at = email.lastIndexOf('@');
+  if (at < 1 || at !== email.indexOf('@')) return false;
+  const local = email.slice(0, at);
+  const labels = email.slice(at + 1).split('.');
+  return local.length <= 64 && LOCAL_PART_RE.test(local)
+    && labels.length >= 2 && labels.every((l) => DOMAIN_LABEL_RE.test(l))
+    && TLD_RE.test(labels[labels.length - 1]);
+}
+
+/** Parse ONE mailbox: bare address, or `Display Name <address>` /
+ *  `"Quoted, Name" <address>` (the EMAIL_FROM form operators copy
+ *  into EMAIL_REPLY_TO). Anything beside the angle address —
+ *  trailing junk, a second address, CRLF, an unquoted comma or
+ *  semicolon in the display name (address separators) — is
+ *  malformed, never partially matched. Returns the bare address. */
+export function parseMailbox(value: string | null | undefined): string | undefined {
+  // Surrounding whitespace (incl. a pasted trailing newline) is
+  // trimmed by both mail stacks before sending; CR/LF INSIDE the
+  // trimmed value is header injection / junk and stays malformed.
+  const text = String(value || '').trim();
+  if (/[\r\n]/.test(text)) return undefined;
+  if (!text) return undefined;
+  if (isStrictEmailAddress(text)) return text;
+  const match = text.match(/^([^<>]*)<([^<>]+)>$/);
+  if (!match) return undefined;
+  const display = match[1].trim();
+  const address = match[2].trim();
+  if (!isStrictEmailAddress(address)) return undefined;
+  if (!display) return address;
+  if (/^"(?:[^"\\]|\\.)*"$/.test(display)) return address;
+  if (/[,;:"()[\]<>@\\]/.test(display)) return undefined;
+  return address;
+}
 
 /** First syntactically valid single address from candidates (each may
- *  be a comma-separated list, e.g. widget notificationEmail). Header
- *  injection / malformed values are dropped, never forwarded. */
+ *  be a comma-separated list, e.g. widget notificationEmail, or a
+ *  display-name mailbox). Header injection / malformed values are
+ *  dropped, never forwarded. */
 export function firstValidEmail(
   ...candidates: Array<string | string[] | null | undefined>
 ): string | undefined {
   for (const candidate of candidates) {
     const values = Array.isArray(candidate) ? candidate : [candidate];
     for (const value of values) {
+      // Whole value first: a quoted display name may contain commas.
+      const whole = parseMailbox(value);
+      if (whole) return whole;
       for (const part of String(value || '').split(',')) {
-        const email = part.trim();
-        if (REPLY_TO_RE.test(email)) return email;
+        const email = parseMailbox(part);
+        if (email) return email;
       }
     }
   }
@@ -68,10 +116,18 @@ export function resolveReplyTo(
 export function isCustomerDeliverableSender(
   from: string | null | undefined = process.env.EMAIL_FROM,
 ): boolean {
-  const value = String(from || '').trim();
-  if (!value || /resend\.dev/i.test(value)) return false;
-  const match = value.match(/<([^<>]+)>/) || value.match(/^(\S+@\S+)$/);
-  return !!match && REPLY_TO_RE.test(match[1].trim());
+  // Exactly one well-formed mailbox: the old any-<addr>-anywhere
+  // match called "Name <a@b> extra" / two-address / CRLF values
+  // deliverable, so the verification-lockout gate trusted a sender
+  // the provider rejects on every send. The resend.dev test is on
+  // the address domain (exact or subdomain — neither can be a
+  // verified customer domain), not a substring: notresend.dev and
+  // resend.dev.example.com are verifiable, and a display name
+  // mentioning resend.dev must not condemn a real sender.
+  const address = parseMailbox(from);
+  if (!address) return false;
+  const domain = address.slice(address.lastIndexOf('@') + 1).toLowerCase();
+  return domain !== 'resend.dev' && !domain.endsWith('.resend.dev');
 }
 
 /**

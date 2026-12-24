@@ -3,6 +3,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import { DashboardLayout } from '../../../components/dashboard';
 import { PageHead, DashButton, Panel, StatCard, EmptyState } from '../../../components/dash/ui';
 import { fetchWithAuth } from '../../../lib/api-client';
+import { useBusinessKind, knowledgeQuestionsPhrase } from '../../../lib/business-kind';
 import { useToast } from '../../../components/ui/Toast';
 import { cn } from '../../../utils/cn';
 import { progressAttrs } from '../../../hooks/progressCore';
@@ -130,6 +131,7 @@ function SectionError({ message, onRetry }: { message: string; onRetry: () => vo
 
 export default function KnowledgeDashboard() {
   const navigate = useNavigate(); const { addToast } = useToast();
+  const { kind } = useBusinessKind();
   const [searchParams] = useSearchParams();
   const scanUrlParam = searchParams.get('url') || '';
   const [docs, setDocs] = useState<KnowledgeDoc[]>([]); const [total, setTotal] = useState(0);
@@ -363,7 +365,7 @@ export default function KnowledgeDashboard() {
       <div className="space-y-6">
         <PageHead
           title="Business info"
-          sub="The documents and website pages your agent uses to answer customer questions."
+          sub={`The documents and website pages your agent uses to answer ${knowledgeQuestionsPhrase(kind)}.`}
           actions={
             <>
               <DashButton variant="ghost" onClick={handleRefresh}>
@@ -415,7 +417,7 @@ export default function KnowledgeDashboard() {
           <EmptyState
             icon={<FileText className="size-6" />}
             title="Add your business info"
-            body="Continue setup to add documents, or read your website here. Your agent uses this information to answer customer questions accurately."
+            body={`Continue setup to add documents, or read your website here. Your agent uses this information to answer ${knowledgeQuestionsPhrase(kind)} accurately.`}
             actions={
               <>
                 <DashButton onClick={() => navigate('/dashboard/onboarding')}>

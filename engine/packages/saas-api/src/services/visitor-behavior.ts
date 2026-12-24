@@ -510,9 +510,12 @@ export interface VisitorFunnelSummary {
   /** Last page before leaving per session: the final page_exit
    *  with no later page view after it in the same session. */
   exitPages: VisitorPathStat[];
-  /** Dwell distribution across measured page exits. */
+  /** Dwell distribution across measured page exits; commerce page
+   *  exits are excluded for known booking/SaaS kinds. */
   dwellBuckets: VisitorDwellStat[];
-  /** Most common ordered page-view journeys, by session. */
+  /** Most common ordered page-view journeys, by session. A gated
+   *  commerce step (known booking/SaaS) reads as '…' so no direct
+   *  transition is fabricated and no commerce path is named. */
   topJourneys: { journey: string; sessions: number }[];
   proactive: {
     shown: number;
@@ -671,6 +674,11 @@ export function getVisitorFunnelSummary(
 
   // Dwell distribution across page exits (legacy hesitation/exit_intent
   // dwell is a different signal and stays out of this distribution).
+  // Commerce page exits are a store signal: for a known booking/SaaS
+  // kind, time stayed on a stray product/cart/checkout page must not
+  // enter the tenant's time-stayed mix (same gate as topPaths/entry/
+  // exit). Legacy exits without a page type cannot be proven commerce
+  // and stay, as they do on the path surfaces.
   const dwellRows = db
     .prepare(
       `SELECT ${dwellExpr} AS bucket, COUNT(*) AS exits,
@@ -678,6 +686,7 @@ export function getVisitorFunnelSummary(
        FROM analytics_events
        WHERE tenant_id = ? AND event = 'visitor_page_exit' AND occurred_at >= ?
          AND ${dwellExpr} IS NOT NULL
+         ${mayRecordOrders ? '' : `AND COALESCE(${pageTypeExpr}, 'other') NOT IN ('product', 'cart', 'checkout')`}
        GROUP BY bucket`,
     )
     .all(tenantId, since) as any[];
@@ -786,9 +795,20 @@ export function getVisitorFunnelSummary(
   );
   const journeyCounts = new Map<string, number>();
   for (const steps of viewsBySession.values()) {
-    const ordered = ownSteps([...steps].sort(byOrder)).map((s) => s.path);
-    const collapsed = ordered.filter((p, i) => i === 0 || p !== ordered[i - 1]).slice(0, 8);
-    if (collapsed.length === 0) continue;
+    // A gated commerce step is marked '…', never silently joined
+    // over: dropping it fabricated a direct transition that never
+    // happened (home -> stray /shop -> /pricing read as
+    // home -> /pricing) and promoted the next page into a landing
+    // page — the same promotion entryPages above refuses. The marker
+    // names no commerce path, so nothing leaks; store/unknown kinds
+    // gate nothing and keep the full journey.
+    const legs: string[] = [];
+    for (const step of [...steps].sort(byOrder)) {
+      const leg = isCommercePath(step.pageType) ? '…' : step.path;
+      if (legs[legs.length - 1] !== leg) legs.push(leg);
+    }
+    const collapsed = legs.slice(0, 8);
+    if (!collapsed.some((leg) => leg !== '…')) continue;
     const journey = collapsed.join(' → ');
     journeyCounts.set(journey, (journeyCounts.get(journey) || 0) + 1);
   }

@@ -586,3 +586,94 @@ describe('per-type raw stages/comparison/topPaths server gate (dash0232)', () =>
     }
   });
 });
+
+describe('per-type dwell/journey server gate (dash0832)', () => {
+  it('clinic/SaaS dwell excludes commerce page exits; journeys mark gated steps instead of fabricating a direct transition', () => {
+    const db = createDatabase(':memory:');
+    try {
+      const users = new UserRepository(db);
+      const tenants = new TenantRepository(db);
+      const mk = (email: string, name: string, businessType?: string) => {
+        const owner = users.create({ email, password: 'password123', name });
+        const tenantId = tenants.create({ name, ownerId: owner.id }).id;
+        if (businessType) {
+          const now = new Date().toISOString();
+          db.prepare(
+            `INSERT INTO onboarding_progress (tenant_id, completed_steps, skipped_steps, completion_percentage, onboarding_status, business_type, started_at, updated_at)
+             VALUES (?, '[]', '[]', 0, 'in_progress', ?, ?, ?)`,
+          ).run(tenantId, businessType, now, now);
+        }
+        const batches = [
+          {
+            sessionKey: 'sess_dwell_1',
+            events: [
+              { type: 'page_view', path: '/', seq: 1 },
+              { type: 'page_view', path: '/products/vest', seq: 2 },
+              { type: 'page_view', path: '/pricing', seq: 3 },
+              // Time stayed on a stray checkout page is a store signal.
+              { type: 'page_exit', path: '/checkout', dwellMs: 45_000, seq: 4 },
+              { type: 'page_exit', path: '/pricing', dwellMs: 5_000, seq: 5 },
+            ],
+          },
+          {
+            sessionKey: 'sess_dwell_2',
+            events: [
+              { type: 'page_view', path: '/cart', seq: 1 },
+              { type: 'page_view', path: '/services', seq: 2 },
+            ],
+          },
+          {
+            sessionKey: 'sess_dwell_3',
+            events: [
+              { type: 'page_view', path: '/about', seq: 1 },
+              { type: 'page_view', path: '/checkout', seq: 2 },
+            ],
+          },
+        ];
+        for (const b of batches) {
+          const batch = validateVisitorBatch({ consent: 'not_denied', ...b }, tenantId);
+          expect(batch.ok).toBe(true);
+          if (batch.ok) recordVisitorEvents(db as any, tenantId, batch.batch);
+        }
+        return tenantId;
+      };
+      const summaries = {
+        store: getVisitorFunnelSummary(db as any, mk('dwell-store@test.example', 'Dwell Store', 'ecommerce'), 30),
+        clinic: getVisitorFunnelSummary(db as any, mk('dwell-clinic@test.example', 'Dwell Clinic', 'clinic'), 30),
+        saas: getVisitorFunnelSummary(db as any, mk('dwell-saas@test.example', 'Dwell SaaS', 'saas'), 30),
+        unknown: getVisitorFunnelSummary(db as any, mk('dwell-unknown@test.example', 'Dwell Unknown'), 30),
+      };
+      const dwell = (s: typeof summaries.store, bucket: string) =>
+        s.dwellBuckets.find((d) => d.bucket === bucket)?.exits;
+      const journeys = (s: typeof summaries.store) => s.topJourneys.map((j) => j.journey);
+
+      for (const summary of [summaries.clinic, summaries.saas]) {
+        // Checkout dwell never enters a booking/SaaS time-stayed mix;
+        // the tenant's own pricing dwell still does.
+        expect(dwell(summary, '30-60s')).toBe(0);
+        expect(dwell(summary, '<10s')).toBe(1);
+        // Gated steps are marked, never silently joined over: no
+        // fabricated "/ -> /pricing" direct transition, no landing
+        // page promoted from /services, no commerce path named.
+        expect(journeys(summary)).toContain('/ → … → /pricing');
+        expect(journeys(summary)).toContain('… → /services');
+        expect(journeys(summary)).toContain('/about → …');
+        expect(journeys(summary)).not.toContain('/ → /pricing');
+        for (const j of journeys(summary)) {
+          expect(j).not.toMatch(/products|cart|checkout/);
+        }
+      }
+
+      // Store + unknown (recorded-data rescue) keep full dwell/journeys.
+      for (const summary of [summaries.store, summaries.unknown]) {
+        expect(dwell(summary, '30-60s')).toBe(1);
+        expect(dwell(summary, '<10s')).toBe(1);
+        expect(journeys(summary)).toContain('/ → /products/vest → /pricing');
+        expect(journeys(summary)).toContain('/cart → /services');
+        expect(journeys(summary)).toContain('/about → /checkout');
+      }
+    } finally {
+      db.close();
+    }
+  });
+});

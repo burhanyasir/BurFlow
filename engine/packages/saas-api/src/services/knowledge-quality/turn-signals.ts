@@ -73,7 +73,6 @@ const DECLINE_PATTERNS: RegExp[] = [
   /ye tafseel mere paas yahan listed nahi hai/i,
   /i don'?t have (that|this|the) (information|detail|details)/i,
   /that (information|detail) (isn'?t|is not) (available|listed)/i,
-  /not (listed|mentioned|specified) (here|in (our|the) (details|information|listing))/i,
   /mujhe is (ki|ke baare mein) (maloomat|tafsil|detail) nahi/i,
   /is baare mein (mere paas|hamare paas) (maloomat|tafsil) nahi/i,
   /i'?m not able to (answer|help with) that/i,
@@ -94,6 +93,28 @@ const DECLINE_PATTERNS: RegExp[] = [
   /\bmain (andaza|guess) nahi (lagaunga|karunga|lagaoonga)/i,
   /is not listed here[^.]{0,160}?\b(will not|won'?t) guess/i,
   /not listed in the (information|details) here[^.]{0,160}?\b(will not|won'?t) guess/i,
+  // The brain's other emitted refusal family is cannot-confirm/
+  // promise, not guess: "refund policy yahan listed nahi hai, is
+  // liye main refund ka wada nahi kar sakta", "Warranty yahan
+  // listed nahi hai, is liye main koi muddat confirm nahi kar
+  // sakta", "A warranty isn't listed here, so I can't confirm any
+  // warranty period", "not listed in the information here, so I
+  // won't invent a number of minutes". With only the guess anchor
+  // these scored 100 with no knowledge gap — the owner never saw
+  // the refund/warranty/card gaps they can fix. Same listed-anchor
+  // + bounded sentence gap, refusal words widened to the emitted
+  // forms. The anchor is what keeps partial-but-helpful replies
+  // clean ("Card terms are not listed here — please confirm at
+  // signup" after the trial was answered; the old bare
+  // "not listed here" pattern flagged exactly that, while the RU
+  // equivalent was protected by the guess anchor) and keeps an
+  // unanchored cannot-promise clean ("delivery by a specific date
+  // is not guaranteed, so I cannot promise arrival by Christmas —
+  // the listed estimate is: ..."). A bare "X is not listed here."
+  // fragment with no refusal clause stays non-decline, same as the
+  // RU bare form above.
+  /listed(?:\s+\w+){0,3}?\s+nahi hai[^.]{0,160}?\b(?:wada|confirm) nahi kar sakta/i,
+  /\b(?:is not|isn'?t|are not|aren'?t) listed\b[^.]{0,160}?\bi (?:cannot|can'?t|will not|won'?t) (?:confirm|promise|invent|guess)\b/i,
   /i do not have a .{1,60} listed in the information here, so i will not guess/i,
   // Product-not-carried decline: "<thing> yahan listed nahi hai — catalogue
   // mein nahi hai, is liye main guess nahi karunga" (also caught above);
@@ -101,25 +122,71 @@ const DECLINE_PATTERNS: RegExp[] = [
   /yahan listed nahi hai\s*[—-]\s*catalogue mein nahi hai/i,
 ];
 
+/** System-outage wording only, anchored on the fallback forms the
+ *  pipeline actually emits (widget "Our sales agent is temporarily
+ *  unavailable. Please try again shortly.", chat "I couldn't check
+ *  that just now — please try again in a moment", seed "I am
+ *  currently unavailable", pipeline "Service unavailable", load-shed
+ *  "We're handling a lot of chats right now"). The old bare
+ *  substrings scored helpful answers as outages (-40, and a decline
+ *  in the same reply lost its knowledge gap): "Medium size
+ *  temporarily unavailable hai, Large available hai", "Dr Ahmed
+ *  temporarily unavailable hain", "Delivery service is unavailable
+ *  in your area, pickup available hai", card-retry "please try
+ *  again later, COD bhi available hai". Product/person/area
+ *  unavailability is an ANSWER, not an outage: unavailable needs an
+ *  agent/service/system subject with a temporal marker (and no
+ *  area qualifier), a bare standalone form, or a named fallback
+ *  sentence. "try again later" alone is gone (payment-retry
+ *  instruction; the seed fallback is caught by its subject form);
+ *  immediate-retry "shortly / in a moment" stays a system signal. */
 const UNAVAILABLE_PATTERNS: RegExp[] = [
-  /temporarily unavailable/i,
-  /service is (currently )?unavailable/i,
-  /please try again (in a (moment|few minutes)|shortly|later)/i,
+  /\b(?:sales agent|agent|assistant|service|system|chat)\s+is\s+(?:(?:temporarily|currently)\s+unavailable|unavailable\s+right now)\b(?!\s+(?:in|at)\s+(?:your|this|the)\s+(?:area|location|region))/i,
+  /(?:^|[.!]\s+)(?:sorry[,!]?\s+)?(?:temporarily|currently)\s+unavailable\b/i,
+  /(?:^|[.!]\s+)(?:sorry[,!]?\s+)?service\s+unavailable\b/i,
+  /\bi(?:'m| am)\s+(?:(?:temporarily|currently)\s+unavailable|unavailable\s+right now)\b/i,
+  /i couldn'?t check that just now/i,
+  /handling a lot of chats right now/i,
+  /please try again (in a (moment|few minutes)|shortly)/i,
   /abhi (service|system) (dastiyab|available) nahi/i,
 ];
 
-/** Questions no tenant KB can answer. A decline here is correct. */
-const OUT_OF_SCOPE_PATTERNS: RegExp[] = [
+/** Questions no tenant KB can answer. A decline here is correct.
+ *  Two tiers, because a bare OOS word used to preempt the tenant's
+ *  own vertical topic: "homework classes ki fee" (education),
+ *  "movie ticket ki price" (cinema), "weather mein delivery kitne
+ *  din" (ecommerce shipping), "other store ka address" (own branch)
+ *  all scored 100 with no knowledge gap — the owner never saw the
+ *  fixable gap. Contextual words are only out of scope when the
+ *  question carries no per-vertical topic. Absolute forms stay
+ *  absolute even with a topic word, because there the topic word
+ *  is not the tenant's: competitor/market price, a personal
+ *  question with a phone word, an essay/homework task mentioning
+ *  pricing/fees. A code request is a task unless it is product
+ *  integration support (webhook/API/plugin code sample = SaaS
+ *  integration gap). "Other/doosri store" is competitor only with
+ *  a compare word; bare, it is the tenant's other branch. */
+const OUT_OF_SCOPE_ALWAYS: RegExp[] = [
+  /\b(what is your (age|favourite|favorite)|are you (married|single)|your (wife|husband|family))\b/i,
+  /\b(stock market|bitcoin|crypto|lottery)\b/i,
+  // Competitor asks are a correct decline, never an owner-fixable KB gap
+  // (brain: "verified competitor information listed nahi hai").
+  /\bcompetitors?\b/i,
+  /\b(write|likho|likh do)\b[^.]{0,30}\b(essay|poem)\b|\b(essay|poem)\b[^.]{0,30}\b(write|likho|likh do)\b/i,
+  /\b(do|solve|complete|finish)\b[^.]{0,30}\bhomework\b|\bhomework\b[^.]{0,30}\b(solve|kar do|kardo|complete)\b/i,
+  /\bsolve this equation\b/i,
+];
+const OUT_OF_SCOPE_CONTEXTUAL: RegExp[] = [
   /\b(weather|mausam|temperature outside|rain tomorrow)\b/i,
   /\b(news|headlines|election|politics|prime minister|president of)\b/i,
   /\b(joke|poem|song lyrics|movie|football score|cricket score|match result)\b/i,
-  /\b(what is your (age|favourite|favorite)|are you (married|single)|your (wife|husband|family))\b/i,
-  /\b(write (me )?(an essay|a poem|code for)|homework|solve this equation)\b/i,
-  /\b(stock market|bitcoin price|crypto price|lottery)\b/i,
-  // Competitor asks are a correct decline, never an owner-fixable KB gap
-  // (brain: "verified competitor information listed nahi hai").
-  /\b(competitor|competitors|doosri (shop|store|company)|other (store|shop|brand)s?)\b/i,
+  /\bhomework\b/i,
+  /\b(doosri|dusri) (shop|store|company)|other (store|shop|brand)s?\b/i,
 ];
+const CODE_TASK = /\b(write|likho|likh do)\b[^.]{0,30}\bcode\b|\bcode for\b/i;
+const INTEGRATION_CONTEXT = /\b(integrat\w*|api|webhook|shopify|wordpress|zapier|plugin|sdk)\b/i;
+const OTHER_STORE = /\b(doosri|dusri) (shop|store|company)|other (store|shop|brand)s?\b/i;
+const COMPARE_WORD = /\b(sasta|sasti|cheap|cheaper|compare|comparison|versus|vs|better|behtar|farq)\b/i;
 
 /**
  * Per-vertical in-scope topics. This is behaviour, not labels: the same
@@ -172,7 +239,7 @@ const VERTICAL_TOPICS: Record<BusinessVertical, Array<[string, RegExp]>> = {
     ['pricing', /\b(price|pricing|cost|charge|fee|quote|discount|offer|qeemat|kitne)\b/i],
     ['booking', /\b(book|booking|appointment|demo|schedule|trial)\b/i],
     ['hours', /\b(hours|timing|timings|open|close|waqt)\b/i],
-    ['location', /\b(address|location|where|kahan|directions)\b/i],
+    ['location', /\b(address|location|where|kahan|directions|branch)\b/i],
     ['support', /\b(support|contact|human|agent|phone|email|help)\b/i],
     ['services', /\b(service|services|offer|provide|kya kya)\b/i],
   ],
@@ -199,14 +266,48 @@ function asText(value: unknown, max: number): string {
   return typeof value === 'string' ? value.slice(0, max) : '';
 }
 
-/** Map the many business_type spellings in tenant profiles to a vertical. */
+/** Map the many business_type spellings in tenant profiles to a vertical.
+ *  Word-boundary + specific-before-generic, mirroring the brain's
+ *  canonical verticalFromTypeText (tenant-grounding) precedence mapped
+ *  onto these six buckets (pet/beauty/home stores -> ecommerce,
+ *  services/real-estate -> generic). The old bare-substring,
+ *  generic-word-first order scored declines against the WRONG
+ *  vertical's topics: "pet clinic" was ecommerce (clinic insurance
+ *  decline = unknown-topic -10, not decline_in_scope -25), "coffee
+ *  shop" ecommerce (menu decline = general), "tech school" saas
+ *  (admission = general), "barber shop" ecommerce, "travel agency"
+ *  saas, "salon"/"spa" clinic (insurance topic on a salon), and
+ *  substring false-friends classified "coworking workspace" clinic
+ *  (spa), "velvet boutique" clinic (vet), "carpet cleaning"
+ *  ecommerce (pet), "workshop" ecommerce (shop), "golf course"
+ *  education. Per-vertical behaviour must be the same vertical
+ *  everywhere, quality scoring included. */
 export function resolveVertical(businessType?: string | null): BusinessVertical {
-  const t = asText(businessType, FOREIGN_NAME_MAX).toLowerCase();
-  if (/(ecommerce|e-commerce|store|shop|retail|pet|fashion|boutique)/.test(t)) return 'ecommerce';
-  if (/(saas|software|platform|tech|agency|digital)/.test(t)) return 'saas';
-  if (/(clinic|health|dental|medical|hospital|doctor|vet|pharmacy|salon|spa)/.test(t)) return 'clinic';
-  if (/(restaurant|cafe|food|bakery|kitchen)/.test(t)) return 'restaurant';
-  if (/(education|school|college|university|academy|institute|course)/.test(t)) return 'education';
+  const t = asText(businessType, FOREIGN_NAME_MAX).toLowerCase().replace(/_/g, ' ');
+  // Services first: a barber/salon/spa is not a store or a clinic —
+  // unless it declares store wording (salon products store).
+  if (/\b(barber|barbershop|hairdresser|hair salon)\b/.test(t)) return 'generic';
+  if (/\b(salon|spa)\b/.test(t) && !/\b(store|shop|products?|supplies)\b/.test(t)) return 'generic';
+  // Clinic nouns beat pet/store/software wording (pet clinic,
+  // veterinary hospital, medical software).
+  if (/\b(clinic|dental|dentist|healthcare|health care|medical|hospital|physiotherapy|physio|optometr\w*|dermatolog\w*|doctor|vet|veterinar\w*|pharmacy)\b/.test(t)) return 'clinic';
+  // Restaurant nouns beat shop/platform wording (coffee shop, cat
+  // cafe, cloud kitchen). Bare "food" is not a signal: a pet-food or
+  // health-food store is a store.
+  if (/\b(restaurant|cafe|café|bistro|diner|bakery|takeaway|pizzeria|food truck|catering|cloud kitchen|kitchen|coffee shop)\b/.test(t)) return 'restaurant';
+  // Education nouns beat tech/software wording (tech school,
+  // software training institute, online courses platform). Bare
+  // "course" is not a signal (golf course).
+  if (/\b(education|school|university|college|academy|institute|tutoring|e-learning|online courses?|language school)\b/.test(t)) return 'education';
+  // SaaS nouns only: bare tech/digital/agency classified a travel or
+  // marketing agency as saas; a software agency still lands here.
+  if (/\b(saas|software|b2b|cloud platform|web app|mobile app|platform)\b/.test(t)) return 'saas';
+  // Remaining services/real-estate are generic — before store wording,
+  // so a repair shop is not ecommerce.
+  if (/\b(real estate|property|properties|realtor|estate agent|repair|agency|consulting|consultancy|legal|law firm|plumbing|plumber|cleaning|fitness|gym|contractor|handyman|electrician|accounting|hospitality|hotel|accommodation|travel|finance|insurance|automotive|mechanic|workshop|services?)\b/.test(t)) return 'generic';
+  // Store verticals last: pet/beauty/home/fashion stores and plain
+  // ecommerce wording.
+  if (/\b(ecommerce|e-commerce|retail|store|shop|boutique|marketplace|online store|pet|pets|fashion|beauty|cosmetics?|skincare|skin care|makeup|make-up|fragrance|perfume|home goods|homeware|home decor|furniture|bedding|mattress|kitchenware)\b/.test(t)) return 'ecommerce';
   return 'generic';
 }
 
@@ -226,8 +327,15 @@ export function deriveGapTopic(question: string, vertical: BusinessVertical): st
   return 'general';
 }
 
-function isOutOfScope(question: string): boolean {
-  return OUT_OF_SCOPE_PATTERNS.some((re) => re.test(asText(question, QUESTION_SCAN_MAX)));
+function isOutOfScope(question: string, topic: string): boolean {
+  const q = asText(question, QUESTION_SCAN_MAX);
+  if (OUT_OF_SCOPE_ALWAYS.some((re) => re.test(q))) return true;
+  if (OTHER_STORE.test(q) && COMPARE_WORD.test(q)) return true;
+  if (CODE_TASK.test(q) && !INTEGRATION_CONTEXT.test(q)) return true;
+  // Contextual OOS word + a real per-vertical topic = the tenant's
+  // own question ("homework classes ki fee"), not an OOS ask.
+  if (topic !== 'general') return false;
+  return OUT_OF_SCOPE_CONTEXTUAL.some((re) => re.test(q));
 }
 
 /** Currency amounts in a reply: $49, A$59.95, Rs 2,500, PKR 2500, 59.95 AUD.
@@ -311,8 +419,9 @@ export function classifyTurn(input: TurnSignalInput): TurnSignals {
   const unavailable =
     input.isFallback === true || UNAVAILABLE_PATTERNS.some((re) => re.test(response));
   const decline = DECLINE_PATTERNS.some((re) => re.test(response));
-  const outOfScope = isOutOfScope(question);
-  const topic = outOfScope ? 'out_of_scope' : deriveGapTopic(question, vertical);
+  const derivedTopic = deriveGapTopic(question, vertical);
+  const outOfScope = isOutOfScope(question, derivedTopic);
+  const topic = outOfScope ? 'out_of_scope' : derivedTopic;
   const declineInScope = decline && !unavailable && !outOfScope && topic !== 'general';
 
   // Wrong price: only judge against a verified set. A reply may legitimately

@@ -13,8 +13,14 @@ export function frontendBaseUrl(configured?: string): string {
   const raw = (configured ?? process.env.APP_URL ?? '').replace(/\/+$/, '');
   if (raw) {
     try {
-      const host = new URL(raw).hostname;
-      if (!host.endsWith('.onrender.com')) return raw;
+      const url = new URL(raw);
+      // Canonical origin only: every caller appends a route
+      // (`${base}/reset-password…`), so a near-miss APP_URL with a
+      // path/query/hash/whitespace produced broken email links and
+      // userinfo leaked its credential into them. Normal config is
+      // unchanged; a non-default port is kept.
+      if ((url.protocol === 'http:' || url.protocol === 'https:')
+        && !url.hostname.endsWith('.onrender.com')) return url.origin;
     } catch {
       /* malformed APP_URL: fall through to the safe default */
     }
@@ -22,8 +28,11 @@ export function frontendBaseUrl(configured?: string): string {
   const redirect = process.env.GOOGLE_REDIRECT_URI;
   if (redirect) {
     try {
-      const origin = new URL(redirect).origin;
-      if (!new URL(origin).hostname.endsWith('.onrender.com')) return origin;
+      const url = new URL(redirect);
+      // http(s) only: a non-web scheme (ftp://…) has an origin too,
+      // and returning it would put that scheme in every email link.
+      if ((url.protocol === 'http:' || url.protocol === 'https:')
+        && !url.hostname.endsWith('.onrender.com')) return url.origin;
     } catch { /* ignore malformed redirect URI */ }
   }
   return 'https://bur-flow.vercel.app';

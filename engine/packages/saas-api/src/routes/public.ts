@@ -4,7 +4,7 @@ import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { requireJsonObject, validateEmail, validateRequiredString, validateRequiredEnum, validationError } from '../middleware/validate';
 import { isDemoSeedAllowed } from '../middleware/auth';
 import { createRateLimit } from '../middleware/rate-limit';
-import { getEmailService, isEmailConfigured } from '../services/email';
+import { firstValidEmail, getEmailService, isEmailConfigured } from '../services/email';
 import { isValidTimezone } from '../services/booking-calendar';
 import { consentRecord, notifyVisitor } from '../services/booking-lifecycle';
 import { recordVisitorNotification } from '../services/lead-metadata-merge';
@@ -562,7 +562,10 @@ export function createPublicRoutes(leadRepo: LeadRepository, tenantRepo: TenantR
             .catch(() => undefined);
         }
       }
-      const notifyTo = process.env.SALES_NOTIFY_EMAIL;
+      // First valid mailbox only: the raw env value went to the
+      // provider as the recipient, so a list ("a@x, b@y") or
+      // display-name form failed the whole notification send.
+      const notifyTo = firstValidEmail(process.env.SALES_NOTIFY_EMAIL);
       if (notifyTo) {
         const summary = [
           `New BurFlow ${source} lead`,
