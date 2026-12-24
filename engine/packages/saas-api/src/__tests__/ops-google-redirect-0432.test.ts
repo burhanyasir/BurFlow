@@ -30,7 +30,7 @@ const cleanProd = {
   WIDGET_SECRET: strong,
   INTERNAL_SYNC_KEY: strong,
   OWNER_EMAIL: 'owner@example.com',
-  OWNER_PASSWORD: '$2b$12$abcdefghijklmnopqrstuuVZp6Q8m0yJ0e0e0e0e0e0e0e0e0e0e0e',
+  OWNER_PASSWORD: '$2b$12$abcdefghijklmnopqrstuuVZp6Q8m0yJ0e0e0e0e0e0e0e0e0e0e0',
   DATABASE_URL: 'postgres://u:p@db.example.com:5432/burflow',
   APP_URL: 'https://bur-flow.vercel.app',
   PIPELINE_URL: 'http://localhost:3456',

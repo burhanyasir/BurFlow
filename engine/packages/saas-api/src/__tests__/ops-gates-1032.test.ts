@@ -32,7 +32,7 @@ const prodEnv = {
   WIDGET_SECRET: strong,
   INTERNAL_SYNC_KEY: strong,
   OWNER_EMAIL: 'owner@example.com',
-  OWNER_PASSWORD: '$2b$10$abcdefghijklmnopqrstuuVzvzvzvzvzvzvzvzvzvzvzvzvz',
+  OWNER_PASSWORD: '$2b$10$abcdefghijklmnopqrstuuVzvzvzvzvzvzvzvzvzvzvzvzvzzzzzz',
   DATABASE_URL: 'postgres://user:pass@host/db',
   APP_URL: 'https://bur-flow.vercel.app',
   PIPELINE_URL: 'http://localhost:3456',

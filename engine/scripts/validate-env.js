@@ -231,8 +231,13 @@ function validateEnv(env = process.env) {
     // every owner gate then silently never matched (owner lockout)
     // while preflight stayed green.
     ['OWNER_EMAIL', 'owner login email (required unconditionally; single valid mailbox)', (v) => !!parseMailbox(v)],
-    // Must be a bcrypt hash, never the plaintext password.
-    ['OWNER_PASSWORD', 'owner login bcrypt HASH (not plaintext)', (v) => /^\$2[aby]\$\d{2}\$/.test(v)],
+    // Must be a COMPLETE bcrypt hash, never the plaintext password.
+    // Mirror isValidBcryptHash (saas-core auth): prefix-only let a
+    // truncated paste, a cost outside 04-31 (bcryptjs compare
+    // throws), or junk in the body pass preflight + boot green
+    // while owner login could never succeed — silent owner lockout.
+    ['OWNER_PASSWORD', 'owner login complete bcrypt HASH (60 chars, $2b$<cost 04-31>$..., not plaintext or a truncated paste)',
+      (v) => /^\$2[aby]\$(?:0[4-9]|[12][0-9]|3[01])\$[./A-Za-z0-9]{53}$/.test(v)],
   ];
   if (production) {
     required.push(
@@ -319,7 +324,10 @@ function validateEnv(env = process.env) {
   // crash-loop boot (DATABASE_URL shape check) or fail provider
   // auth per-email while preflight stayed green. Warn to fix the
   // dashboard value; name + rule only, never the value.
-  for (const key of ['DATABASE_URL', 'RESEND_API_KEY', 'SENDGRID_API_KEY']) {
+  // OWNER_PASSWORD joins the same list: owner-auth boot and the
+  // /login parity path trim it, so a wrapped paste works — but the
+  // dashboard value should still be the exact hash.
+  for (const key of ['DATABASE_URL', 'RESEND_API_KEY', 'SENDGRID_API_KEY', 'OWNER_PASSWORD']) {
     const raw = env[key] || '';
     if (raw.trim() && raw !== raw.trim()) {
       warnings.push(`${key}: has surrounding whitespace — the runtime trims it, but fix the dashboard value to the exact value with no leading/trailing whitespace`);

@@ -10,7 +10,7 @@ import { getEmailService } from '../services/email';
 import { frontendBaseUrl } from '../services/frontend-url';
 import { refuseIfOverPlanLimit } from '../utils/plan-enforcement';
 import { verifyDestructiveConfirmation, DESTRUCTIVE_CONFIRMATION_ERROR } from '../utils/reauth';
-import { reauthRateLimit } from '../middleware/rate-limit';
+import { reauthRateLimit, createRateLimit, loginEmailKey, hasEmailBody } from '../middleware/rate-limit';
 
 // Ownership is never granted by invite or role edit — it only moves via
 // POST /transfer, which also updates tenants.owner_id. Allowing an
@@ -108,7 +108,29 @@ export function createTeamRoutes(
 
   // ── Invite Member ──
 
-  router.post('/invite', requireJsonObject, adminOrOwner, async (req: Request, res: Response) => {
+  // security43: inviting emails an arbitrary address, and the
+  // pending-seat plan cap does not bound it — invite -> cancel ->
+  // re-invite loops forever, and several workspaces can target the
+  // same victim, burning sender-domain reputation and email quota.
+  // Per-recipient bucket (across tenants, case-insensitive via
+  // loginEmailKey) caps any one inbox at 5 invite emails/hour;
+  // per-tenant bucket caps one workspace's total invite volume.
+  // Mounted after adminOrOwner so only admins consume the budgets.
+  const inviteRecipientLimit = createRateLimit({
+    windowMs: 3600000,
+    max: 5,
+    keyFn: loginEmailKey('team-invite'),
+    skip: (req: Request) => !hasEmailBody(req),
+    message: 'Too many invitations to this email address. Please try again later.',
+  });
+  const inviteTenantLimit = createRateLimit({
+    windowMs: 3600000,
+    max: 30,
+    keyFn: (req: Request) => `team-invite-tenant:${req.tenantId || req.user?.tenantId || req.ip || 'unknown'}`,
+    message: 'Too many invitations from this workspace. Please try again later.',
+  });
+
+  router.post('/invite', requireJsonObject, adminOrOwner, inviteRecipientLimit, inviteTenantLimit, async (req: Request, res: Response) => {
     try {
       const tenantId = req.tenantId!;
       const { role } = req.body;

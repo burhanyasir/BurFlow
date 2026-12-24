@@ -1,5 +1,5 @@
 import { Router, Request, Response } from 'express';
-import { UserRepository, TenantRepository, RefreshTokenRepository, WidgetConfigRepository, generateToken, comparePassword, hashPassword, unusablePasswordHash, generateVerificationToken, hashToken, SignupEventRepository } from '@conversation-engine/saas-core';
+import { UserRepository, TenantRepository, RefreshTokenRepository, WidgetConfigRepository, generateToken, comparePassword, isValidBcryptHash, hashPassword, unusablePasswordHash, generateVerificationToken, hashToken, SignupEventRepository } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger, logAuditEvent } from '@conversation-engine/logger';
 import { authMiddleware, initialAllowedDomains } from '../middleware/auth';
 import {
@@ -401,8 +401,11 @@ export function createAuthRoutes(userRepo: UserRepository, tenantRepo: TenantRep
         // Owner parity: /owner accepts OWNER_PASSWORD (env bcrypt hash)
         // for OWNER_EMAIL, so the same saved login must work here too
         // instead of "Invalid credentials" on one surface only.
-        const ownerHash = process.env.OWNER_PASSWORD;
-        if (ownerHash && /^\$2[aby]\$\d{2}\$/.test(ownerHash)
+        // Trimmed + full hash shape, mirroring owner-auth boot:
+        // a whitespace-wrapped or truncated paste must behave the
+        // same on both login surfaces, never silently parity-off.
+        const ownerHash = (process.env.OWNER_PASSWORD || '').trim();
+        if (isValidBcryptHash(ownerHash)
           && isConfiguredOwnerEmail(email)
           && isConfiguredOwnerEmail(user.email)) {
           valid = comparePassword(password, ownerHash);

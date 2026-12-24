@@ -35,7 +35,7 @@ const cleanProd: Record<string, string> = {
   WIDGET_SECRET: strong,
   INTERNAL_SYNC_KEY: strong,
   OWNER_EMAIL: 'owner@burflow.co',
-  OWNER_PASSWORD: '$2b$10$synthetichashsynthetichashsynthetichashsynthetic12',
+  OWNER_PASSWORD: '$2b$10$synthetichashsynthetichashsynthetichashsynthetic12zzz',
   DATABASE_URL: 'postgres://u:p@db.burflow.co:5432/burflow',
   APP_URL: 'https://bur-flow.vercel.app',
   PIPELINE_URL: 'http://localhost:3456',
