@@ -152,40 +152,33 @@ export default function DemoPage() {
         >
           <div className="grid sm:grid-cols-2 gap-5">
             <div>
-              <label className="block text-sm font-medium text-[var(--color-neutral-700)] mb-1.5">Full name *</label>
-              <Input value={form.name} onChange={(e) => update('name', e.target.value)} placeholder="Jane Cooper" error={errors.name} className={cn(inputBase, errors.name && 'border-[var(--color-error-500)]')} />
+              <Input value={form.name} label="Full name *" onChange={(e) => update('name', e.target.value)} placeholder="Jane Cooper" error={errors.name} className={cn(inputBase, errors.name && 'border-[var(--color-error-500)]')} />
             </div>
             <div>
-              <label className="block text-sm font-medium text-[var(--color-neutral-700)] mb-1.5">Work email *</label>
-              <Input type="email" value={form.email} onChange={(e) => update('email', e.target.value)} placeholder="jane@company.com" error={errors.email} className={cn(inputBase, errors.email && 'border-[var(--color-error-500)]')} />
+              <Input type="email" value={form.email} label="Work email *" onChange={(e) => update('email', e.target.value)} placeholder="jane@company.com" error={errors.email} className={cn(inputBase, errors.email && 'border-[var(--color-error-500)]')} />
             </div>
           </div>
 
           <div className="grid sm:grid-cols-2 gap-5">
             <div>
-              <label className="block text-sm font-medium text-[var(--color-neutral-700)] mb-1.5">Company *</label>
-              <Input value={form.company} onChange={(e) => update('company', e.target.value)} placeholder="Acme Inc." error={errors.company} className={cn(inputBase, errors.company && 'border-[var(--color-error-500)]')} />
+              <Input value={form.company} label="Company *" onChange={(e) => update('company', e.target.value)} placeholder="Acme Inc." error={errors.company} className={cn(inputBase, errors.company && 'border-[var(--color-error-500)]')} />
             </div>
             <div>
-              <label className="block text-sm font-medium text-[var(--color-neutral-700)] mb-1.5">Team size</label>
-              <Select value={form.teamSize} onChange={(e) => update('teamSize', e.target.value)} placeholder="Select team size" options={TEAM_SIZE_OPTIONS} className={inputBase} />
+              <Select value={form.teamSize} label="Team size" onChange={(e) => update('teamSize', e.target.value)} placeholder="Select team size" options={TEAM_SIZE_OPTIONS} className={inputBase} />
             </div>
           </div>
 
           <div className="grid sm:grid-cols-2 gap-5">
             <div>
-              <label className="block text-sm font-medium text-[var(--color-neutral-700)] mb-1.5">Preferred date *</label>
-              <Input type="date" value={form.date} onChange={(e) => update('date', e.target.value)} error={errors.date} className={cn(inputBase, errors.date && 'border-[var(--color-error-500)]')} />
+              <Input type="date" value={form.date} label="Preferred date *" onChange={(e) => update('date', e.target.value)} error={errors.date} className={cn(inputBase, errors.date && 'border-[var(--color-error-500)]')} />
             </div>
             <div>
-              <label className="block text-sm font-medium text-[var(--color-neutral-700)] mb-1.5">Preferred time</label>
-              <Select value={timeSlot} onChange={(e) => setTimeSlot(e.target.value)} options={TIME_SLOTS} className={inputBase} />
+              <Select value={timeSlot} label="Preferred time" onChange={(e) => setTimeSlot(e.target.value)} options={TIME_SLOTS} className={inputBase} />
             </div>
           </div>
 
           <div>
-            <label className="block text-sm font-medium text-[var(--color-neutral-700)] mb-1.5">What would you like to focus on?</label>
-            <Textarea value={form.message} onChange={(e) => update('message', e.target.value)} placeholder="e.g. Cutting support ticket volume, automating lead qualification, or embedding the widget on our pricing page…" rows={4} className={cn(inputBase, 'resize-none')} />
+            <Textarea value={form.message} label="What would you like to focus on?" onChange={(e) => update('message', e.target.value)} placeholder="e.g. Cutting support ticket volume, automating lead qualification, or embedding the widget on our pricing page…" rows={4} className={cn(inputBase, 'resize-none')} />
           </div>
 
           <Button type="submit" variant="primary" fullWidth loading={submitting}>

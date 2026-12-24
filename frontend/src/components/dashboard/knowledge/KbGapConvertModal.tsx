@@ -69,11 +69,12 @@ export function KbGapConvertModal({ gap, onClose, onConverted }: KbGapConvertMod
     >
       <div className="space-y-5">
         <div>
-          <label className="mb-1.5 flex items-center gap-1.5 text-sm font-medium text-[var(--color-neutral-700)]">
+          <label htmlFor="kb-gap-question" className="mb-1.5 flex items-center gap-1.5 text-sm font-medium text-[var(--color-neutral-700)]">
             <HelpCircle className="h-4 w-4 text-[var(--color-neutral-400)]" />
             Visitor question
           </label>
           <input
+            id="kb-gap-question"
             value={question}
             onChange={(e) => setQuestion(e.target.value)}
             placeholder="What was the visitor asking?"
@@ -82,10 +83,11 @@ export function KbGapConvertModal({ gap, onClose, onConverted }: KbGapConvertMod
         </div>
 
         <div>
-          <label className="mb-1.5 block text-sm font-medium text-[var(--color-neutral-700)]">
+          <label htmlFor="kb-gap-answer" className="mb-1.5 block text-sm font-medium text-[var(--color-neutral-700)]">
             Answer
           </label>
           <textarea
+            id="kb-gap-answer"
             value={answer}
             onChange={(e) => setAnswer(e.target.value)}
             rows={5}

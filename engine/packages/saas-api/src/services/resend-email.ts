@@ -28,6 +28,7 @@ export const RESEND_SEND_TIMEOUT_MS = 10_000;
 export class ResendEmailProvider implements EmailService {
   private readonly resend: Resend;
   private readonly from: string;
+  readonly fromAddress: string;
   private readonly timeoutMs: number;
 
   constructor(apiKey: string, timeoutMs: number = RESEND_SEND_TIMEOUT_MS) {
@@ -36,6 +37,7 @@ export class ResendEmailProvider implements EmailService {
     // rejected by the provider per-email while boot checks (which trim)
     // report the sender as deliverable.
     this.from = (process.env.EMAIL_FROM || '').trim() || DEFAULT_FROM;
+    this.fromAddress = this.from;
     this.timeoutMs = timeoutMs;
   }
 

@@ -80,11 +80,14 @@ function isCustomerDeliverableSender(from) {
  */
 function isValidEncryptionKey(value) {
   const v = String(value || '').trim();
-  if (/^[0-9a-fA-F]{64}$/.test(v)) return true;
-  if (/^[A-Za-z0-9+/_-]+={0,2}$/.test(v)) {
-    return Buffer.from(v.replace(/-/g, '+').replace(/_/g, '/'), 'base64').length === 32;
+  let buf = null;
+  if (/^[0-9a-fA-F]{64}$/.test(v)) buf = Buffer.from(v, 'hex');
+  else if (/^[A-Za-z0-9+/_-]+={0,2}$/.test(v)) {
+    buf = Buffer.from(v.replace(/-/g, '+').replace(/_/g, '/'), 'base64');
   }
-  return false;
+  // All-zero is a known placeholder key, not a secret: it parsed as
+  // "configured" in health/preflight while anyone could decrypt.
+  return !!buf && buf.length === 32 && buf.some((b) => b !== 0);
 }
 
 function isPlaceholder(value) {
@@ -121,9 +124,11 @@ function validateEnv(env = process.env) {
   // class as REQUIRE_EMAIL_VERIFICATION / VALIDATE_ENV_STRICT, but
   // wider: error, not warning (warn-only boot still logs it; strict
   // mode aborts). Never normalise at runtime.
+  // Raw comparison: get() trims, so " production " previously slipped
+  // past this guard entirely (ops-nodeenv-1832 failing on live base).
   const nodeEnvNearMiss = get('NODE_ENV').toLowerCase();
-  if (get('NODE_ENV') !== 'production' && (nodeEnvNearMiss === 'production' || nodeEnvNearMiss === 'prod')) {
-    errors.push('NODE_ENV: only the exact value "production" enables production guards — this near-miss value leaves them ALL off (no DATABASE_URL/strong-secret/dangerous-flag/Resend boot checks)');
+  if ((env.NODE_ENV || '') !== 'production' && (nodeEnvNearMiss === 'production' || nodeEnvNearMiss === 'prod')) {
+    errors.push('NODE_ENV: only the exact value "production" is canonical — this near-miss value (case/whitespace/"prod") is treated as production-like by hardening but is not the exact value other tooling and logs expect; set it to exactly "production"');
   }
 
   const required = [
@@ -244,11 +249,11 @@ function validateEnv(env = process.env) {
   if (requireVerification && requireVerification !== 'true' && requireVerification !== 'false') {
     warnings.push('REQUIRE_EMAIL_VERIFICATION: only the exact values "true"/"false" are honoured — this value leaves enforcement OFF');
   }
-  if (production && requireVerification === 'true' && !deliverableSender) {
+  if (production && requireVerification === 'true' && (!deliverableSender || (!get('RESEND_API_KEY') && !get('SENDGRID_API_KEY')))) {
     // Lockout trap: unverified users cannot log in and the fresh
     // verification link cannot reach them. Preflight error, so the
     // flip is blocked until mail delivery on a verified domain works.
-    errors.push('REQUIRE_EMAIL_VERIFICATION: "true" while EMAIL_FROM cannot deliver to customers — unverified users would be locked out with no working verification email; verify the sending domain first');
+    errors.push('REQUIRE_EMAIL_VERIFICATION: "true" while EMAIL_FROM cannot deliver to customers or no RESEND_API_KEY/SENDGRID_API_KEY is set — unverified users would be locked out with no working verification email; verify the sending domain and set the mail key first');
   }
   // VALIDATE_ENV_STRICT is honoured only as exact "true"
   // (scripts/start-prod.js). A typo ("True"/"1"/" true ") silently

@@ -248,7 +248,7 @@ if (PRODUCTION_HARDENING) {
       'REQUIRE_EMAIL_VERIFICATION is set to a value other than exact "true"/"false" — enforcement is OFF.',
     );
   }
-  if (requireVerification === 'true' && !isCustomerDeliverableSender(process.env.EMAIL_FROM)) {
+  if (requireVerification === 'true' && !(isEmailConfigured() && isCustomerDeliverableSender(process.env.EMAIL_FROM))) {
     logger.error(
       { emailVerificationEnforced: true, emailDeliverableToCustomers: false },
       'REQUIRE_EMAIL_VERIFICATION=true while EMAIL_FROM cannot deliver to customers — unverified users are locked out and cannot receive a verification link. Verify the sending domain or set REQUIRE_EMAIL_VERIFICATION=false.',

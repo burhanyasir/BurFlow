@@ -15,6 +15,7 @@ import { join } from 'path';
 import { existsSync, rmSync } from 'fs';
 import { createDatabase } from '@conversation-engine/saas-core';
 import { createHealthRoutes } from '../routes/health';
+import { ConsoleEmailProvider, setEmailProvider } from '../services/email';
 
 // engine/scripts (CommonJS, outside the TS project)
 const { validateEnv } = require('../../../../scripts/validate-env.js');
@@ -66,6 +67,7 @@ describe('/health/detailed ops booleans', () => {
   });
 
   afterAll(() => {
+    setEmailProvider(new ConsoleEmailProvider());
     process.env = savedEnv;
     try { db.close(); } catch {}
     if (existsSync(TEST_DB)) rmSync(TEST_DB);
@@ -103,6 +105,9 @@ describe('/health/detailed ops booleans', () => {
     process.env.TRUST_PROXY = '2';
     process.env.VALIDATE_ENV_STRICT = 'true';
     process.env.RESEND_API_KEY = 'test-resend-key-1632';
+    // Simulate the restart that installs the provider from that key:
+    // health proves provider+key, env alone must not read configured.
+    setEmailProvider({ send: async () => true });
     const res = await detailed();
     expect(res.body.checks.ops).toEqual({
       trustProxyTwoHops: true,

@@ -171,6 +171,12 @@ export async function withSendTimeout<T>(
 }
 
 export interface EmailService {
+  /** Sender this provider actually sends from, when it has one
+   *  (captured at construction). Health proves deliverability from
+   *  THIS, not the live env: an EMAIL_FROM edited without a restart
+   *  otherwise reads deliverable while sends still use the old
+   *  onboarding sender. */
+  readonly fromAddress?: string;
   /**
    * Resolves true only when the provider accepted the message, false when
    * delivery failed. Callers must not claim an email was sent on false —
@@ -272,4 +278,9 @@ export function getEmailService(): EmailService {
  */
 export function isEmailConfigured(): boolean {
   return !(_instance instanceof ConsoleEmailProvider);
+}
+
+/** Sender of the installed provider, if it exposes one. */
+export function installedEmailFrom(): string | undefined {
+  return _instance.fromAddress;
 }

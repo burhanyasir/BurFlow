@@ -72,10 +72,11 @@ export default function ROICalculator() {
             {/* Inputs */}
             <div className="space-y-6">
               <div>
-                <label className="block text-sm font-semibold text-[var(--color-neutral-900)]">
+                <label htmlFor="roi-monthly-visitors" className="block text-sm font-semibold text-[var(--color-neutral-900)]">
                   Monthly website visitors: <span className="text-[var(--color-accent-600)]">{monthlyVisitors.toLocaleString()}</span>
                 </label>
                 <input
+                  id="roi-monthly-visitors"
                   type="range"
                   min={1000}
                   max={100000}
@@ -88,10 +89,11 @@ export default function ROICalculator() {
               </div>
 
               <div>
-                <label className="block text-sm font-semibold text-[var(--color-neutral-900)]">
+                <label htmlFor="roi-conversion-rate" className="block text-sm font-semibold text-[var(--color-neutral-900)]">
                   Current conversion rate: <span className="text-[var(--color-accent-600)]">{currentConversion}%</span>
                 </label>
                 <input
+                  id="roi-conversion-rate"
                   type="range"
                   min={0.5}
                   max={10}
@@ -104,10 +106,11 @@ export default function ROICalculator() {
               </div>
 
               <div>
-                <label className="block text-sm font-semibold text-[var(--color-neutral-900)]">
+                <label htmlFor="roi-deal-value" className="block text-sm font-semibold text-[var(--color-neutral-900)]">
                   Average deal value: <span className="text-[var(--color-accent-600)]">${avgDealValue.toLocaleString()}</span>
                 </label>
                 <input
+                  id="roi-deal-value"
                   type="range"
                   min={50}
                   max={5000}
@@ -120,10 +123,11 @@ export default function ROICalculator() {
               </div>
 
               <div>
-                <label className="block text-sm font-semibold text-[var(--color-neutral-900)]">
+                <label htmlFor="roi-support-hours" className="block text-sm font-semibold text-[var(--color-neutral-900)]">
                   Support hours/week on repetitive questions: <span className="text-[var(--color-accent-600)]">{supportHours}h</span>
                 </label>
                 <input
+                  id="roi-support-hours"
                   type="range"
                   min={0}
                   max={100}
@@ -138,38 +142,38 @@ export default function ROICalculator() {
               <div className="rounded-2xl border border-dashed border-[var(--color-neutral-300)] p-4 space-y-4">
                 <p className="text-sm font-semibold text-[var(--color-neutral-900)]">Your assumptions — the result is only as real as these</p>
                 <div>
-                  <label className="block text-sm font-medium text-[var(--color-neutral-900)]">
+                  <label htmlFor="roi-uplift" className="block text-sm font-medium text-[var(--color-neutral-900)]">
                     Conversion uplift you expect: <span className="text-[var(--color-accent-600)]">{uplift.toFixed(1)}x</span>
                   </label>
-                  <input type="range" min={1} max={3} step={0.1} value={uplift}
+                  <input id="roi-uplift" type="range" min={1} max={3} step={0.1} value={uplift}
                     onChange={(e) => setUplift(Number(e.target.value))}
                     className="mt-2 w-full accent-[var(--color-accent-600)]" />
                 </div>
                 <div>
-                  <label className="block text-sm font-medium text-[var(--color-neutral-900)]">
+                  <label htmlFor="roi-close-rate" className="block text-sm font-medium text-[var(--color-neutral-900)]">
                     Demo-to-customer close rate: <span className="text-[var(--color-accent-600)]">{closeRate}%</span>
                   </label>
-                  <input type="range" min={1} max={100} step={1} value={closeRate}
+                  <input id="roi-close-rate" type="range" min={1} max={100} step={1} value={closeRate}
                     onChange={(e) => setCloseRate(Number(e.target.value))}
                     className="mt-2 w-full accent-[var(--color-accent-600)]" />
                 </div>
                 <div>
-                  <label className="block text-sm font-medium text-[var(--color-neutral-900)]">
+                  <label htmlFor="roi-time-saving" className="block text-sm font-medium text-[var(--color-neutral-900)]">
                     Support time saved: <span className="text-[var(--color-accent-600)]">{timeSavingPct}%</span> at
                     <span className="text-[var(--color-accent-600)]"> ${supportRate}/hr</span>
                   </label>
-                  <input type="range" min={0} max={80} step={5} value={timeSavingPct}
+                  <input id="roi-time-saving" type="range" min={0} max={80} step={5} value={timeSavingPct}
                     onChange={(e) => setTimeSavingPct(Number(e.target.value))}
                     className="mt-2 w-full accent-[var(--color-accent-600)]" />
-                  <input type="range" min={10} max={150} step={5} value={supportRate}
+                  <input id="roi-support-rate" aria-label="Support rate per hour" type="range" min={10} max={150} step={5} value={supportRate}
                     onChange={(e) => setSupportRate(Number(e.target.value))}
                     className="mt-2 w-full accent-[var(--color-accent-600)]" />
                 </div>
                 <div>
-                  <label className="block text-sm font-medium text-[var(--color-neutral-900)]">
+                  <label htmlFor="roi-plan-cost" className="block text-sm font-medium text-[var(--color-neutral-900)]">
                     Monthly plan cost ROI is measured against: <span className="text-[var(--color-accent-600)]">${burflowCost}/mo</span>
                   </label>
-                  <input type="range" min={0} max={500} step={1} value={burflowCost}
+                  <input id="roi-plan-cost" type="range" min={0} max={500} step={1} value={burflowCost}
                     onChange={(e) => setBurflowCost(Number(e.target.value))}
                     className="mt-2 w-full accent-[var(--color-accent-600)]" />
                 </div>

@@ -106,12 +106,15 @@ function parseEncryptionKey(raw: string | undefined): Buffer {
     );
   }
   const value = raw.trim();
-  if (/^[0-9a-fA-F]{64}$/.test(value)) return Buffer.from(value, 'hex');
+  let buf: Buffer | null = null;
+  if (/^[0-9a-fA-F]{64}$/.test(value)) buf = Buffer.from(value, 'hex');
   // base64 (standard or url-safe) of exactly 32 bytes
-  if (/^[A-Za-z0-9+/_-]+={0,2}$/.test(value)) {
-    const buf = Buffer.from(value.replace(/-/g, '+').replace(/_/g, '/'), 'base64');
-    if (buf.length === 32) return buf;
+  else if (/^[A-Za-z0-9+/_-]+={0,2}$/.test(value)) {
+    buf = Buffer.from(value.replace(/-/g, '+').replace(/_/g, '/'), 'base64');
   }
+  // All-zero is a known placeholder, not a secret (health reported
+  // "configured" for it). Fail closed like any invalid key.
+  if (buf && buf.length === 32 && buf.some((b) => b !== 0)) return buf;
   throw new Error(
     'DATA_SOURCE_ENCRYPTION_KEY is invalid; expected base64-encoded 32 bytes or a 64-character hex string',
   );

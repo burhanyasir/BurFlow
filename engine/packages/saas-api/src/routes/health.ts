@@ -2,7 +2,7 @@ import { Router, Request, Response } from 'express';
 import type { AsyncSqlDatabase, SqlDatabase } from '@conversation-engine/saas-core';
 import { createLogger } from '@conversation-engine/logger';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
-import { isCustomerDeliverableSender, isEmailConfigured } from '../services/email';
+import { installedEmailFrom, isCustomerDeliverableSender, isEmailConfigured } from '../services/email';
 import { encryptionKeyStatus } from '../services/db-connector';
 import { parseTrustProxy } from '../utils/env-config';
 
@@ -227,6 +227,9 @@ export function createHealthRoutes(db: SqlDatabase, opts: HealthRouteOptions = {
     if (!dbResult.connected) {
       logger.error({ error: dbResult.error }, 'Detailed health check: database unreachable');
     }
+    const emailProviderConfigured = isEmailConfigured()
+      && [process.env.RESEND_API_KEY, process.env.SENDGRID_API_KEY]
+        .some((v) => !!(v || '').trim());
     const checks = {
       database: {
         status: dbResult.connected ? 'healthy' : 'unavailable',
@@ -244,7 +247,13 @@ export function createHealthRoutes(db: SqlDatabase, opts: HealthRouteOptions = {
       // monitors must probe /health/ready (503 on DB loss), and can
       // keyword-check this payload for the fields below.
       email: {
-        customerDeliverableSender: isCustomerDeliverableSender(),
+        // Deliverable means ALL of: a real provider is installed, a
+        // non-blank mail key is in env (the landed-env proof), and
+        // the sender the provider actually captured at boot is a
+        // non-resend.dev mailbox. Shape-only previously read true
+        // with no provider (console) or a stale pre-restart sender.
+        customerDeliverableSender: emailProviderConfigured
+          && isCustomerDeliverableSender(installedEmailFrom() ?? process.env.EMAIL_FROM),
         verificationEnforced: process.env.REQUIRE_EMAIL_VERIFICATION === 'true',
       },
       dataSourceEncryption: {
@@ -265,7 +274,7 @@ export function createHealthRoutes(db: SqlDatabase, opts: HealthRouteOptions = {
           } catch { return false; }
         })(),
         validateEnvStrict: process.env.VALIDATE_ENV_STRICT === 'true',
-        emailProviderConfigured: isEmailConfigured(),
+        emailProviderConfigured,
       },
     };
     const allHealthy = dbResult.connected;

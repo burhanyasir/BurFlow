@@ -5,6 +5,7 @@ import { DashboardLayout } from '../../../components/dashboard';
 import { PageHead, DashButton, Panel, StatCard, EmptyState } from '../../../components/dash/ui';
 import { useToast } from '../../../components/ui/Toast';
 import { fetchWithAuth } from '../../../lib/api-client';
+import { KnowledgeQualityPanel } from '../../../components/dashboard/knowledge/KnowledgeQualityPanel';
 
 interface UnansweredStats {
   totalUnanswered: number;
@@ -319,6 +320,10 @@ export default function UnansweredDashboard() {
               />
             </div>
           )}
+
+          {/* P0 Phase 1 quality/gaps panel: self-hiding while the
+              knowledge-quality flag is OFF (API not mounted -> 404). */}
+          <KnowledgeQualityPanel />
 
           {allClear ? (
             <EmptyState
