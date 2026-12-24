@@ -249,7 +249,7 @@ export default function AnalyticsDashboard() {
                     : 'None recorded yet — add one in Leads → Record a sale'}
               </Sub>
               {revenueError && (
-                <button type="button" onClick={loadRevenue} className="mt-1 text-[13px] font-semibold underline underline-offset-2">
+                <button type="button" onClick={loadRevenue} className="mt-1 inline-flex min-h-6 items-center text-[13px] font-semibold underline underline-offset-2">
                   Retry
                 </button>
               )}

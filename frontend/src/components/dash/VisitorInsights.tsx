@@ -9,7 +9,7 @@ import { orderFeedConnectMode, orderFeedEndpoint, orderFeedCurlExample } from '.
 import { useAuth } from '../../lib/auth-context';
 import { isAdmin } from '../../lib/rbac';
 import { visitorSourceLabel, visitorPageLabel, visitorDwellLabel } from '../../lib/visitor-labels-core';
-import { visitorExitJourneyRows, orderFeedRevenueLabel, proactiveHelpSummary } from '../../lib/visitor-insights-core';
+import { visitorExitJourneyRows, orderFeedRevenueLabel, proactiveHelpSummary, visitorTrendSummary } from '../../lib/visitor-insights-core';
 
 /**
  * Visitor behaviour — the core product, first-class on Home + Results.
@@ -214,6 +214,7 @@ export default function VisitorInsights({ kind, compact = false }: {
   const { exit, journeys } = visitorExitJourneyRows(v, compact);
   const revenueLabel = orderFeedRevenueLabel(v.orderFeed, kind, recorded('purchase'));
   const proactive = proactiveHelpSummary(v.proactive, compact);
+  const trend = visitorTrendSummary(v.comparison, kind, storeEventTotal(v), compact);
   const dwell = (v.dwellBuckets || []).filter((d) => d.exits > 0)
     .map((d) => ({
       label: visitorDwellLabel(d.bucket),
@@ -234,6 +235,19 @@ export default function VisitorInsights({ kind, compact = false }: {
         ) : undefined}
         className="mb-0"
       />
+
+      {trend && (
+        <div className="mt-4">
+          <p className="text-sm font-semibold text-foreground">{trend.headline}</p>
+          {trend.rows.length > 0 && (
+            <ul className="mt-2 space-y-1 text-sm text-muted-foreground">
+              {trend.rows.map((row) => (
+                <li key={row.label}>{row.label}: {row.display}</li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
 
       {total === 0 ? (
         <>

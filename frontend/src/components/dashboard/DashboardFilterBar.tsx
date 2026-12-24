@@ -75,7 +75,7 @@ export function DashboardFilterBar({ filters, onChange, onClearAll, children, cl
       {hasActive && onClearAll && (
         <button
           onClick={onClearAll}
-          className="text-xs text-muted-foreground transition hover:text-foreground"
+          className="inline-flex min-h-6 items-center text-xs text-muted-foreground transition hover:text-foreground"
         >
           Clear all
         </button>

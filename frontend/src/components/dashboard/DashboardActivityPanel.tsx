@@ -39,7 +39,7 @@ export function DashboardActivityPanel({
         <div className="mb-4 flex items-center justify-between">
           <h3 className="text-sm font-semibold tracking-tight text-foreground">{title}</h3>
           {onViewAll && items.length > maxItems && (
-            <button type="button" onClick={onViewAll} className="rounded text-xs text-muted-foreground transition hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+            <button type="button" onClick={onViewAll} className="inline-flex min-h-6 items-center rounded text-xs text-muted-foreground transition hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
               View all
             </button>
           )}
