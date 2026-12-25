@@ -13,7 +13,10 @@ export const GREETING_PATTERNS = /^(?:hi+|hello+|hey+|howdy|greetings|welcome|sa
 // inside catalogue copy ("pairs well") and dumped product chunks at
 // the visitor (live WagBreeze 2026-12-18). Anchored to the whole
 // message so "well, what is the price?" still answers the question.
-export const FILLER_PATTERNS = /^(?:well|hmm+|um+|uh+|erm|so|right|ok(?:ay)?|alright|yeah|yep|yes|nope|no|sure|cool|great|nice|wow|oh|ah|huh|test|testing|hello\?|anyone there|are you there)[\s.!?]*$/i;
+// Brain169: laughter + connector acks ("lol", "haha nice",
+// "okay then") are the same whole-message filler class — they
+// canned-declined live-probe style on both tenant shapes.
+export const FILLER_PATTERNS = /^(?:well|hmm+|um+|uh+|erm|so|right|ok(?:ay)?(?:\s+then)?|alright|yeah|yep|yes|nope|no|sure|cool|great|nice|wow|oh|ah|huh|lol+|lmao|ha(?:ha)+(?:\s+(?:nice|great|cool))?|he(?:he)+|test|testing|hello\?|anyone there|are you there)[\s.!?]*$/i;
 
 // Extended greeting patterns used by rapport-repair's isPureGreeting
 // to also classify "how are you" variants as greetings (for pass-through routing).

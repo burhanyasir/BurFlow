@@ -307,7 +307,7 @@ function buildQuickReplies(stage: FunnelStage, abandonment: AbandonmentRisk, rep
       if (!mentionedTopics.has('features')) replies.push({ id: 'qr_features', label: '⚙️ Features', action: 'send_text', payload: 'What features do you offer?', variant: 'secondary' });
       if (!mentionedTopics.has('integrations')) replies.push({ id: 'qr_integrate', label: '🔌 Integrations', action: 'send_text', payload: 'What integrations do you support?', variant: 'outline' });
       if (!mentionedTopics.has('pricing')) replies.push({ id: 'qr_pricing', label: '💰 Pricing', action: 'send_text', payload: 'What are your pricing tiers?', variant: 'secondary' });
-      replies.push({ id: 'qr_demo', label: '🎥 Watch Demo', action: 'navigate', payload: '/demo', variant: 'primary' });
+      replies.push({ id: 'qr_demo', label: '📅 Book a Demo', action: 'navigate', payload: '/demo', variant: 'primary' });
       break;
     case 'interest':
       if (!mentionedTopics.has('features')) replies.push({ id: 'qr_how_works', label: '⚙️ How It Works', action: 'send_text', payload: 'How does the grounding engine work?', variant: 'secondary' });

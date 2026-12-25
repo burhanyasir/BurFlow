@@ -54,6 +54,7 @@ import {
 } from './types';
 import { buttonTelemetry } from './button-telemetry';
 import { detectCrisis, CrisisDetection } from './crisis-intercept';
+import { brain164Reply } from './brain164-intercept';
 import { guardModelOutput, wrapVisitorMessage, stripInstructionSentences } from './prompt-guard';
 import { KnowledgeBaseProvider } from './knowledge-base-provider';
 import {
@@ -92,7 +93,7 @@ import {
   termInText, kbLines, cleanDisplayTitle, decodeHtmlEntities, buildProductOrderFlow, isProductOrderIntent, ProductOrderFlow, OrderContext,
   buildPackDisambiguationAnswer, buildStatedFactsRecall, extractStatedFacts,
   singleVariantPrice, mergeProductCard, packSizeOfCard, parseNegatedIntent, buildPetHeatReply, parseShippingScope, negatedProductSwitchReply, petAgeSpeciesSafetyReply, medicalClaimReply, haggleReply, originReply, bundlePriceReply, privacyDataReply, sellForMeReply,
-  isIntentChangeToPricing, everydayParaphraseReply, verticalTypedReply,
+  isIntentChangeToPricing, everydayParaphraseReply, verticalTypedReply, ambiguousBindingReply,
   compoundTwoQuestionCompletion, conditionalConsequenceCompletion, comparisonCompletion, objectionTrustCompletion, verticalDetailCompletion, postPurchaseAccountCompletion, giftBulkCorporateCompletion, suitabilitySafetyCareCompletion, paymentTermsCompletion, multiTurnCorrectionCompletion, verticalOutcomeTermsCompletion, postPurchaseResidualCompletion, privacySecurityCompletion, serviceTermsCompletion, accessibilityInclusionCompletion, environmentSustainabilityCompletion, childcarePetTradesCompletion, realEstateAutoTravelCompletion, educationFitnessSalonCompletion, cleaningRemovalistEventsCompletion, legalAccountingFinanceCompletion, alliedHealthCompletion, tradesSpecificCompletion, homeImprovementCompletion, hireSkipStorageCompletion, funeralPhotoFloristCompletion, homeCareSupportMealsCompletion, smashWindscreenTowDetailingCompletion, insuranceBrokerAdviserCompletion, pharmacyChemistCompletion, drivingSchoolCompletion, swimSchoolCompletion, martialArtsCompletion, musicLessonsCompletion, danceStudioCompletion, gymnasticsCompletion, tennisCompletion, horseRidingCompletion, codingCompletion, childcareResidualCompletion, artClassesCompletion, migrationAgentCompletion, carRentalCompletion, cookingClassesCompletion, chessClassesCompletion, tattooStudioCompletion, escapeRoomCompletion, dryCleaningCompletion, locksmithCompletion, acupunctureCompletion, coworkingCompletion, surfLessonsCompletion, bowlingEntertainmentCompletion, goKartPaintballCompletion, rockClimbingCompletion, axeThrowingCompletion, iceSkatingCompletion, indoorSkydivingCompletion, archeryCompletion, padelCompletion, karaokeCompletion, battingCageCompletion, rollerSkatingCompletion, pickleballCompletion, squashCompletion, trampolineParkCompletion, vrArcadeCompletion, brain151ResidualCompletion, brain152ResidualCompletion, brain156ResidualCompletion, brain159ResidualCompletion,
 } from './advanced-sales';
 import { filterToolPageKnowledge } from './tool-chunks';
@@ -2133,7 +2134,28 @@ import Groq from 'groq-sdk';
 // provider fails or returns unparseable output, the brain degrades to the
 // heuristic template engine instead of erroring to the visitor.
 
-export type BrainProvider = 'GROQ' | 'GROK' | 'OPENROUTER' | 'ANTHROPIC' | 'HEURISTIC_FALLBACK';
+export type BrainProvider = 'GROQ' | 'GROK' | 'OPENROUTER' | 'ANTHROPIC' | 'GEMINI' | 'HEURISTIC_FALLBACK';
+
+/** Model-name env override guard (ops 0032): a placeholder
+ *  (your-model…), quoted paste or internal-whitespace value can
+ *  never be a real model id — used verbatim it occupied the
+ *  provider's ladder slot and failed every call with a provider
+ *  400 while the key read configured and preflight stayed green
+ *  (same false-PASS class as placeholder keys, ops 2032/2232).
+ *  Falls back to the known-good default; preflight errors by name
+ *  so the dashboard value still gets fixed. Mirror of
+ *  isUnusableModelName in engine/scripts/validate-env.js. */
+export function usableModelName(raw: string | undefined, fallback: string): string {
+  const model = (raw || '').trim();
+  if (!model) return fallback;
+  const lower = model.toLowerCase();
+  const placeholder = ['changeme', 'change-me', 'change_me', 'placeholder',
+    'your-', 'your_', 'replace-me', 'replace_me', 'example-secret',
+    'do-not-use-in-production'].some((m) => lower.includes(m))
+    || /x{4,}/.test(lower);
+  if (placeholder || /\s/.test(model) || /^["']/.test(model)) return fallback;
+  return model;
+}
 
 const GROQ_BASE_URL = 'https://api.groq.com/openai/v1';
 // llama-3.3-70b-versatile was retired from Groq; compound-mini is its
@@ -2142,11 +2164,11 @@ const GROQ_BASE_URL = 'https://api.groq.com/openai/v1';
 // compound-mini is a tool-using compound model: multi-second per turn and
 // the main reason LLM turns blew the first-provider budget live. A fast
 // instruct model answers grounded JSON in ~1s; GROQ_MODEL overrides.
-const GROQ_MODEL = (process.env.GROQ_MODEL || '').trim() || 'llama-3.1-8b-instant';
+const GROQ_MODEL = usableModelName(process.env.GROQ_MODEL, 'llama-3.1-8b-instant');
 const GROK_BASE_URL = 'https://api.x.ai/v1';
-const GROK_MODEL = (process.env.GROK_MODEL || '').trim() || 'grok-2-latest';
+const GROK_MODEL = usableModelName(process.env.GROK_MODEL, 'grok-2-latest');
 const OPENROUTER_BASE_URL = 'https://openrouter.ai/api/v1';
-const OPENROUTER_MODEL = (process.env.OPENROUTER_MODEL || '').trim() || 'openai/gpt-4o-mini';
+const OPENROUTER_MODEL = usableModelName(process.env.OPENROUTER_MODEL, 'openai/gpt-4o-mini');
 const ANTHROPIC_MODEL = 'claude-3-haiku-20240307';
 
 /**
@@ -2218,16 +2240,23 @@ function usableGrokApiKey(): string | null {
 
 /**
  * Resolves the active brain provider. `LLM_PROVIDER` explicitly pins one of
- * 'anthropic' | 'openrouter' | 'grok' (only honored when its API key is
- * usable). When unset — or when the pinned provider has no usable key — the
- * provider is auto-detected from whichever usable API keys are available:
- * Groq → Grok/xAI → OpenRouter → Anthropic.
+ * 'groq' | 'grok' ('xai' alias) | 'openrouter' | 'anthropic' | 'gemini'
+ * (only honored when its API key is usable; ops 0032 — groq/gemini pins
+ * previously did nothing silently, and Gemini's ladder slots sit behind
+ * the 2-slot cap so a gemini pin could never take effect). When unset —
+ * or when the pinned provider has no usable key — the provider is
+ * auto-detected: Groq → Grok/xAI → OpenRouter → Anthropic. An unknown
+ * pin value is a preflight error (validate-env.js), never a silent
+ * different provider.
  */
 export function resolveBrainProvider(): BrainProvider {
   const explicit = (process.env.LLM_PROVIDER || '').trim().toLowerCase();
+  if (explicit === 'groq' && usableBrainApiKey(process.env.GROQ_API_KEY, 'groq')) return 'GROQ';
+  if (explicit === 'gemini' && (usableBrainApiKey(process.env.GEMINI_API_KEY_1, 'gemini')
+    || usableBrainApiKey(process.env.GEMINI_API_KEY_2, 'gemini'))) return 'GEMINI';
   if (explicit === 'anthropic' && usableBrainApiKey(process.env.ANTHROPIC_API_KEY, 'anthropic')) return 'ANTHROPIC';
   if (explicit === 'openrouter' && usableBrainApiKey(process.env.OPENROUTER_API_KEY, 'openrouter')) return 'OPENROUTER';
-  if (explicit === 'grok' && usableGrokApiKey()) return 'GROK';
+  if ((explicit === 'grok' || explicit === 'xai') && usableGrokApiKey()) return 'GROK';
   if (usableBrainApiKey(process.env.GROQ_API_KEY, 'groq')) return 'GROQ';
   if (usableGrokApiKey()) return 'GROK';
   if (usableBrainApiKey(process.env.OPENROUTER_API_KEY, 'openrouter')) return 'OPENROUTER';
@@ -2471,13 +2500,20 @@ function withAbortTimeout<T>(call: (signal: AbortSignal) => Promise<T>, ms: numb
 
 function pinnedProviders(systemPrompt: string, messages: Anthropic.MessageParam[]): Array<{ name: string; configured: boolean; call: (signal: AbortSignal) => Promise<string> }> {
   const explicit = (process.env.LLM_PROVIDER || '').trim().toLowerCase();
+  if (explicit === 'groq') {
+    return [{ name: 'Groq', configured: !!groqClient, call: (signal: AbortSignal) => callGroq(groqClient!, systemPrompt, messages, signal) }];
+  }
+  if (explicit === 'gemini') {
+    const client = geminiClient1 || geminiClient2;
+    return [{ name: client === geminiClient2 ? 'Gemini-2' : 'Gemini-1', configured: !!client, call: (signal: AbortSignal) => callGemini(client!, systemPrompt, messages, signal) }];
+  }
   if (explicit === 'anthropic') {
     return [{ name: 'Anthropic', configured: !!anthropicClient, call: (signal: AbortSignal) => callAnthropic(systemPrompt, messages, signal) }];
   }
   if (explicit === 'openrouter') {
     return [{ name: 'OpenRouter', configured: !!openrouterApiKey, call: (signal: AbortSignal) => callOpenRouter(openrouterApiKey!, systemPrompt, messages, signal) }];
   }
-  if (explicit === 'grok') {
+  if (explicit === 'grok' || explicit === 'xai') {
     return [{ name: 'Grok', configured: !!grokApiKey, call: (signal: AbortSignal) => callGrok(grokApiKey!, systemPrompt, messages, signal) }];
   }
   return [];
@@ -2593,6 +2629,54 @@ async function processConversationBrainInner(input: BrainInput): Promise<BrainOu
       orchestratorResult: ciResult as any,
       extractedLead: {},
       crisis,
+    };
+  }
+
+  // Brain164 class intercepts (pet heat emergency, greeting/filler
+  // rapport, computable general maths/facts, other-customer privacy,
+  // SaaS physical-product honest): these must win before retrieval
+  // or sales, which sold a vest to an overheated lethargic dog and
+  // canned-declined greetings/general questions live 2026-12-25.
+  const brain164 = brain164Reply(message, businessProfile as any, () => {
+    try { return kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''; }
+    catch { return ''; }
+  });
+  if (brain164) {
+    const memory164 = fromLegacyMemory(legacyMemory);
+    const ci164 = buildMinimalCIResult(memory164, message);
+    memory164.turnCount++;
+    return {
+      responseText: brain164,
+      cta: { primaryCTA: 'none' as CTAType, label: '', link: '' },
+      quickReplies: [],
+      uiState: { buttons: [], suggestedActions: [] },
+      suggestedOptions: [],
+      productCards: [],
+      citations: [],
+      memory: memory164,
+      legacyMemory: {
+        ...legacyMemory,
+        turns: [...legacyMemory.turns, { message, response: brain164, polarity: 0, frustration: 0.1, urgency: 0.1, timestamp: Date.now() }],
+        topics: memory164.topicsExplained.map(t => t.topic),
+        qualificationState: { ...memory164.qualificationCollected },
+        objections: memory164.objectionsHandled,
+        persona: ci164.persona?.persona ?? 'unknown',
+        lastGoal: memory164.lastGoal,
+        lastGoalStreak: memory164.lastGoalStreak,
+      },
+      plan: {
+        customerIntent: 'learning' as CustomerIntent,
+        funnelStage: memory164.funnelStage,
+        conversationStage: memory164.currentStage || 'greeting',
+        buyerRole: memory164.buyerRole || 'unknown',
+        goal: 'answer_question' as ConversationGoal,
+        topicsToDiscuss: [],
+        missingQualification: [],
+      },
+      validation: { valid: true, issues: [] },
+      ciResult: ci164,
+      orchestratorResult: ci164 as any,
+      extractedLead: extractLeadDetails(message),
     };
   }
 
@@ -3326,7 +3410,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
     // them from the retrieval/extractive query only; the original
     // message still drives language, memory and routing.
     const base = resolveFollowUpQuery(routingMessage, anchorHistoryTexts)
-      .replace(/\b(well|actually|basically|literally|please|thanks|thank you|bhai|yaar|yar|hmm+|okay|alright|hey|hello)\b/gi, ' ')
+      .replace(/\b(well|actually|basically|literally|please|thanks|thank you|bhai|yaar|yar|hmm+|okay|alright|hey|hello|lol+|ha(?:ha)+|he(?:he)+|lmao)\b/gi, ' ')
       .replace(/\s+/g, ' ').trim() || routingMessage;
     // Roman Urdu -> English retrieval synonyms: KB is English, so
     // "mera kutta garmi mein hai" retrieved nothing and declined.
@@ -3380,9 +3464,18 @@ buyingIntentDetected: memory.buyingIntentDetected,
     /\b(?:thnks|thnx|thanx|thx|ty)\b/g,
     /\b(?:shukriya|shukria|meherbani)\b/g,
     /\btheek\s+(?:hai|ha|he)\b/g,
-    /\b(?:ok(?:ay)?|alright|cool|great|nice|perfect|got it|understood|sounds good|acha|accha|hmm+|wow|right|exactly|correct|true|bilkul|sahi hai)\b/g,
+    // Brain169: laughter + discourse-connector acks ("okay then",
+    // "lol", "haha nice", "acha phir", "chalo theek hai") canned-
+    // declined on both tenant shapes — "then"/"lol"/"haha" were in
+    // no ack phrase, so the strip left a substantive-looking
+    // remainder and retrieval/decline owned the turn. Same strip
+    // rule: only pure when nothing substantive remains, so
+    // "lol nice, and the mat price?" still answers the price.
+    /\b(?:ha(?:ha)+|he(?:he)+|lol+|lmao|rofl)\b/g,
+    /\b(?:then|and then|aur phir|to phir|phir|chalo|chalain|wah|zabardast|kamaal|awesome|amazing|fantastic|excellent|brilliant|superb|lovely)\b/g,
+    /\b(?:ok(?:ay)?|alright|cool|great|nice|perfect|got it|understood|sounds good|acha|accha|hmm+|wow|right|exactly|correct|true|bilkul|sahi hai|sahi|theek)\b/g,
     /\b(?:so much|very much|a lot|alot|bohat|bahut|boht|bht)\b/g,
-    /\b(?:bhai|bro|yaar|yar|ji|please)\b/g,
+    /\b(?:bhai|bro|yaar|yar|ji|please|and|aur)\b/g,
   ];
   const ackStripped = ACK_PHRASES.reduce(
     (s, re) => s.replace(re, ' '), message.trim().toLowerCase());
@@ -3391,9 +3484,13 @@ buyingIntentDetected: memory.buyingIntentDetected,
   const thanksAck = pureAck
     && /\b(?:thanks?|thank\s?you|thnks|thnx|thanx|thx|ty|shukriya|shukria|meherbani|helpful|helps|help ho|madad)\b/i
       .test(message.trim());
+  // Brain169: laughter acks get a laugh back + next-step offer,
+  // continuing the thread instead of a decline/KB dump.
+  const laughAck = pureAck && !thanksAck
+    && /\b(?:ha(?:ha)+|he(?:he)+|lol+|lmao|rofl)\b/i.test(message.trim());
   const ackReply = pureAck
     ? ((visitorLanguage === 'roman-urdu'
-        || /\b(?:shukriya|shukria|samajh|theek hai|bhai|madad)\b/i.test(message))
+        || /\b(?:shukriya|shukria|samajh|theek hai|bhai|madad|acha|accha|chalo|zabardast)\b/i.test(message))
       // Explicit English thanks is an English ack even after a
       // Roman Urdu thread (brain27: "ok thanks" after an RU price
       // answer replied in Roman Urdu).
@@ -3401,9 +3498,13 @@ buyingIntentDetected: memory.buyingIntentDetected,
         && !/\b(?:shukriya|shukria|samajh|theek hai|bhai|madad)\b/i.test(message))
       ? (thanksAck
         ? 'Ji bilkul, bohat khushi hui madad karke — aur kuch janna hai to bata dein, main yahan hoon.'
-        : 'Ji bilkul — aur kuch janna hai to bata dein, main yahan hoon.')
+        : laughAck
+          ? 'Haha, ji bilkul — aur kuch janna hai to bata dein, main yahan hoon.'
+          : 'Ji bilkul — aur kuch janna hai to bata dein, main yahan hoon.')
       : thanksAck
         ? "You're welcome — glad that helped. What else would you like to know?"
+        : laughAck
+          ? 'Haha — glad that landed. What else would you like to know?'
         // "ok" is an acknowledgement continuing the thread (the
         // widget greeting was already shown), never a fresh
         // "Great to meet you" greeting (brain19 live partial).
@@ -3418,10 +3519,42 @@ buyingIntentDetected: memory.buyingIntentDetected,
   // never retrieval questions. Salaam gets its reply in kind.
   const salaamGreeting = /^(?:assalam(?:u| o|u alaikum| o alaikum)|sala+a*m|asalam o alaikum|walaikum assalam|aoa)(?:\s+(?:bhai|bro|yaar|yar|ji))?[\s.!?]*$/i.test(message.trim());
   const plainGreeting = /^(?:hi+|hello+|hey+|good (?:morning|afternoon|evening))(?:\s+(?:there|bhai|bro|yaar|yar|ji))?[\s.!?]*$/i.test(message.trim());
-  const greetingReply = salaamGreeting
+  // Compound greeting class (brain161 live: "hello bhai, kese ho?",
+  // "assalam o alaikum, kya haal hai?", "hi there, how are you?"
+  // all canned-declined — the anchored regexes above never matched
+  // a greeting + how-are-you combination, first turn or later).
+  // Same strip approach as the ack class: strip every greeting /
+  // how-are-you / vocative phrase; only when nothing substantive
+  // remains is it a pure greeting, so "hello, vest ki price?" and
+  // "tum dosri websites se better kese ho?" still answer for real.
+  const GREETING_PHRASES = [
+    /\bassalam(?:u alaikum| o alaikum|u| o)?\b/g,
+    /\balaikum\b/g,
+    /\b(?:wa\s?alaikum\s+assalam|walaikum assalam|asalam o alaikum|sala+a*m|aoa)\b/g,
+    /\bgood (?:morning|afternoon|evening|day)\b/g,
+    /\b(?:kese|kaisay|kaise|kase) (?:ho|hain|hai|ho aap)\b/g,
+    /\bkya (?:haal|hal|scene) (?:hai|hain)\b/g,
+    /\b(?:sab|sab kuch) theek(?: hai)?\b/g,
+    /\btheek ho\b/g,
+    /\bhow (?:are you|is it going|are things|have you been)\b/g,
+    /\bhow'?s (?:it going|everything|life)\b/g,
+    /\bwhat'?s up\b/g,
+    /\b(?:hi+|hello+|hey+|hola|namaste)\b/g,
+    /\b(?:there|bhai|bro|yaar|yar|ji|friend|dost|aap|tum)\b/g,
+  ];
+  const greetingStripped = GREETING_PHRASES.reduce(
+    (s, re) => s.replace(re, ' '), message.trim().toLowerCase());
+  const compoundGreeting = /[a-z]/.test(message.trim().toLowerCase())
+    && !/[a-z0-9]/.test(greetingStripped)
+    && /\b(?:hi+|hello+|hey+|sala+a*m|assalam|aoa|good (?:morning|afternoon|evening)|kese ho|kaisay ho|kaise ho|kya haal|how are you|how is it going|what'?s up)\b/i
+      .test(message.trim());
+  const salaamCompound = compoundGreeting
+    && /\b(?:assalam|sala+a*m|aoa)\b/i.test(message.trim());
+  const greetingReply = salaamGreeting || salaamCompound
     ? 'Wa alaikum assalam! Main yahan hoon — aap kya janna chahte hain?'
-    : plainGreeting
+    : plainGreeting || compoundGreeting
       ? (visitorLanguage === 'roman-urdu'
+        || /\b(?:kese|kaisay|kaise|kya haal|bhai)\b/i.test(message)
         ? 'Ji, main yahan hoon — aap kya janna chahte hain?'
         : historyTexts.length === 0
           ? 'Hi! Great to meet you. What can I help you with today?'
@@ -3466,7 +3599,12 @@ buyingIntentDetected: memory.buyingIntentDetected,
       }
     } catch {}
   }
-  if (!earlyDeterministic && tenantOwnKnowledge && kbProvider?.getRelevantKnowledge) {
+  // Brain169: pure filler/ack/greeting turns never go to retrieval
+  // — they carry no question, and ranked chunks only risk a KB dump
+  // (or a slow embedding wait) behind an already-decided reply.
+  // Compound filler+question turns have no fillerReply, so their
+  // question half still retrieves and answers normally.
+  if (!earlyDeterministic && !fillerReply && tenantOwnKnowledge && kbProvider?.getRelevantKnowledge) {
     try {
       groundingKnowledge = await Promise.race([
         kbProvider.getRelevantKnowledge(effectiveQuery, tenantId || 'default'),
@@ -3517,6 +3655,12 @@ buyingIntentDetected: memory.buyingIntentDetected,
   // size half of a price+size answer (brain18). Restored before
   // final selection unless a quantity/switch flow owns the turn.
   let scopeProtectedReply: string | null = null;
+  // Brain173: ambiguous/duplicate product binding must win over
+  // the currency, negation-switch and quantity composers that
+  // silently bound one option (fountain A$79.95, hammock
+  // A$44.95 live). Computed in the scope chain below, restored
+  // at advancedAnswer so no later composer re-binds single.
+  let ambiguousReply: string | null = null;
   let declineReply = fillerReply
     || clinicSafetyReply(message, visitorLanguage)
     || capabilityReply
@@ -3605,7 +3749,13 @@ buyingIntentDetected: memory.buyingIntentDetected,
     } catch {}
   }
   if (!fillerReply && !clinicSafetyReply(message, visitorLanguage)) {
-    const scopeOrDeals = verticalTypedReply(routingMessage, capability,
+    ambiguousReply = tenantOwnKnowledge
+      ? ambiguousBindingReply(routingMessage,
+        capabilityKnowledge || `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        visitorLanguage)
+      : null;
+    const scopeOrDeals = ambiguousReply
+      || verticalTypedReply(routingMessage, capability,
         capabilityKnowledge || `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
         visitorLanguage, historyTexts)
       || everydayParaphraseReply(routingMessage, capability,
@@ -3766,7 +3916,17 @@ buyingIntentDetected: memory.buyingIntentDetected,
       || planDetailReply(routingMessage, capability, kbAll, visitorLanguage);
     const genericCanned = !!declineReply
       && /don't have that in the details listed here|ye tafseel mere paas yahan listed nahi hai|temporarily unavailable/i.test(declineReply);
-    if (salesReply && (!declineReply || genericCanned)) {
+    // Brain170: demo-capability asks also drew a demo-specific
+    // not-listed decline (or a stray KB dump) instead of the
+    // generic canned text — the capture reply replaces those too,
+    // but never an existing capture or a priced answer.
+    const demoDecline = !!declineReply && /\bdemo\b/i.test(routingMessage)
+      && /don't have demo listed|demo yahan listed nahi|demo is not listed/i.test(declineReply);
+    const demoDump = !!declineReply && /\bdemo\b/i.test(routingMessage)
+      && !!salesReply && /\bdemo\b/i.test(salesReply)
+      && !/demo request|request note|note kar/i.test(declineReply)
+      && !/\$\d|A\$\d/.test(declineReply);
+    if (salesReply && (!declineReply || genericCanned || demoDecline || demoDump)) {
       declineReply = salesReply;
       groundingKnowledge = kbAll;
     }
@@ -3913,8 +4073,13 @@ buyingIntentDetected: memory.buyingIntentDetected,
       // knowable for every business type, no KB needed. Fills an
       // empty/generic turn (the live path) — a substantive draft
       // the brain was handed to enrich is not discarded.
-      || (!(responseText || '').trim()
-        || /don't have that in the details listed here|ye tafseel mere paas yahan listed nahi hai|temporarily unavailable/i.test(responseText)
+      || ((!(responseText || '').trim()
+        || /don't have that in the details listed here|ye tafseel mere paas yahan listed nahi hai|temporarily unavailable/i.test(responseText))
+        // Brain165: language + demo-booking compound — booking
+        // capture owns the turn, residual completion appends the
+        // language half (was: language answer, demo dropped).
+        && !(/\b(demo|walkthrough|guided tour|product tour)\b/i.test(routingMessage)
+          && /\b(tomorrow|kal|monday|tuesday|wednesday|thursday|friday|saturday|sunday|morning|afternoon|evening)\b/i.test(routingMessage))
         ? languageSupportReply(routingMessage, capability, visitorLanguage)
         : null)
       // Privacy/data ask (brain22 live canned decline): listed
@@ -4445,7 +4610,8 @@ buyingIntentDetected: memory.buyingIntentDetected,
       || bundlePriceReply(routingMessage, allCards, visitorLanguage)
     : null;
   let advancedAnswer = tenantOwnKnowledge ? (
-    brain21Reply ? brain21Reply
+    ambiguousReply ? ambiguousReply
+    : brain21Reply ? brain21Reply
     : switchReply ? switchReply
     : petSafetyReply ? petSafetyReply
     // Wrong-size follow-up ("And if the size is wrong?") is an
@@ -5094,7 +5260,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
   // (harness/bandana) must never answer a vest ask.
   const multiItemEquation = !!advancedAnswer
     && /\d+\.\d{2}[^=]{0,80}\+[^=]{0,80}\d+\.\d{2}\s*=/.test(advancedAnswer);
-  if (tenantOwnKnowledge && quantityAsk && !multiItemEquation
+  if (tenantOwnKnowledge && quantityAsk && !multiItemEquation && !ambiguousReply
     && (!advancedAnswer || !/\d+\.\d{2}/.test(advancedAnswer)
       || !new RegExp(`\\b${quantityAsk}[- ]?pack\\b`, 'i').test(advancedAnswer)
       // Binder totalled a sibling form ("Vest Harness 2-Pack"
@@ -5234,7 +5400,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
   // generic deflection on a priced ask. The pack form was already
   // sought in ranked + dump + targeted retrieval above, so this
   // only fires when no pack is evidenced anywhere reachable.
-  if (tenantOwnKnowledge && quantityAsk && !advancedAnswer) {
+  if (tenantOwnKnowledge && quantityAsk && !advancedAnswer && !ambiguousReply) {
     advancedAnswer = buildQuantityAnswer(
       routingMessage, allCards, visitorLanguage, anchorHistoryTexts,
       { knowledge: groundingKnowledge });
@@ -5971,14 +6137,27 @@ buyingIntentDetected: memory.buyingIntentDetected,
           const packRe = new RegExp(
             `\\b${quantityAsk}[- ]?pack\\b[^\\n]{0,60}?((?:A\\$|US\\$|NZ\\$|CA\\$|\\$|€|£)\\s?\\d+\\.\\d{2}|\\d+\\.\\d{2})`, 'gi');
           const prices = new Map<string, number>();
+          // Brain163: "2 cooling mat total" claimed the vest
+          // 2-pack because ANY named term ("cooling") matched its
+          // record window. Every named term that some record
+          // title carries is distinctive and must be in the
+          // claiming record — a shared category word alone never
+          // binds a neighbour's pack.
+          const titleHeads163 = [...corpusText.matchAll(/\[([^\]]{1,140})\]/g)]
+            .map((mm) => mm[1].toLowerCase());
+          const distinctive163 = Array.from(new Set(naming)).filter((t) =>
+            titleHeads163.some((h) => new RegExp(`\\b${t}`, 'i').test(h)));
           for (const m of corpusText.matchAll(packRe)) {
             const at = m.index ?? 0;
             const headAt = corpusText.lastIndexOf('[', at);
             const windowText = corpusText.slice(
               headAt >= 0 && at - headAt < 800 ? headAt : Math.max(0, at - 400),
               at + m[0].length);
-            if (naming.length && !naming.some((t) =>
-              new RegExp(`\\b${t}`, 'i').test(windowText))) continue;
+            if (distinctive163.length
+              ? !distinctive163.every((t) =>
+                new RegExp(`\\b${t}`, 'i').test(windowText))
+              : naming.length && !naming.some((t) =>
+                new RegExp(`\\b${t}`, 'i').test(windowText))) continue;
             const headNl = windowText.indexOf('\n');
             const head = headNl >= 0 ? windowText.slice(0, headNl) : windowText;
             if (/\b(bundle|combo)\b/i.test(head)) continue;
@@ -9054,6 +9233,15 @@ funnelStage: ciResult.funnelStage,
         }
       }
     } catch {}
+  }
+  // Brain173: a disambiguation list is never replaced by a
+  // late completion re-binding one option single (quantity
+  // completion totalled only the stale fountain record).
+  if (ambiguousReply
+    && /Which one did you mean|konsa wala|أيها تقصد|کون سی والی/.test(ambiguousReply)
+    && !enrichedResponse.includes(ambiguousReply.slice(0, 60))) {
+    enrichedResponse = ambiguousReply;
+    declineReply = null;
   }
   // Safety: symptom + pet/product compound mein vet line
   // kisi completer/composer ke replace se gayab na ho.

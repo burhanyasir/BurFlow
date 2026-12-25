@@ -1,0 +1,1254 @@
+/**
+ * Brain164 (01:53 PKT 2026-12-25 live probe) — class-level
+ * intercepts that must win before retrieval/sales:
+ *  1. Pet heat emergency: urgent vet/cooling first, never sell-first.
+ *  2. Greeting / filler rapport: never canned decline.
+ *  3. General knowledge: computable maths (parser, any numbers) and
+ *     a small curated common-knowledge table, brief + steer back.
+ *     Unknown general asks return null (honest decline downstream),
+ *     never invented.
+ *  6. Other-customer data: explicit privacy decline.
+ *  8. SaaS homepage physical-product ask: honest not-sold here.
+ * Language (5), demo walkthrough (4) and tracking (7) are fixed in
+ * their existing composers (advanced-sales) so follow-up turns keep
+ * working through the same flows.
+ */
+
+const RU = /\b(mera|meri|kutta|kutte|billi|garam|garmi|sust|kya|karoon|karun|hai|ho gaya|batao|chahiye)\b/i;
+
+export function petHeatEmergencyReply(message: string): string | null {
+  const m = (message || '').toLowerCase();
+  const pet = /\b(dog|cat|puppy|kitten|pet|kutta|kutte|kutti|billi)\b/.test(m);
+  if (!pet) return null;
+  // Brain165: cat panting mouth-open + dizzy "in this heat" sold a
+  // vest; dog breathing fast + pale gums after sun canned-declined.
+  // Heat context (sun/heat/panting) + a severe sign is the class.
+  const heat = /\b(overheat\w*|heatstroke|heat stroke|too hot|in (?:this|the) heat|heat|sun|garam ho|garmi|panting|haanp\w*)\b/.test(m);
+  const severe = /\b(lethargic|collapsed|collapse|unresponsive|unconscious|vomiting|vomit|drooling|seizure|not breathing|behosh|sust par|sust ho|ulti|dizzy|wobbly|unsteady|disoriented|glassy|pale gums|mouth open|breathing (?:very )?(?:fast|heavily|rapidly)|rapid breathing|chakkar)\b/.test(m);
+  // Emergency = heat + severe sign, or collapse/unresponsive alone.
+  if (!((heat && severe) || /\b(collapsed|unresponsive|unconscious|behosh|not breathing|seizure|pale gums)\b/.test(m))) return null;
+  if (RU.test(m)) {
+    return 'Ye urgent hai — foran kisi vet ya emergency vet clinic se rabta karein ya wahan le jayein, yahan ke jawab ka intezar na karein. '
+      + 'Tab tak pet ko thandi, saaya-daar jagah par le jayein, thanda (barf jaisa thanda nahi) pani jism par dalen aur peene ko pani dein agar wo pee sake. '
+      + 'Main yahan se us ki haalat ka andaza nahi laga sakta, is liye vet ki madad sab se pehle hai.';
+  }
+  return 'This sounds urgent — please contact a veterinarian or emergency vet clinic right now, or go there directly; do not wait for a reply here. '
+    + 'Meanwhile move your pet to a cool, shaded place, pour cool (not ice-cold) water over their body, and offer drinking water if they can drink. '
+    + 'I cannot assess your pet from here, so getting vet help first matters most.';
+}
+
+export function rapportReply(message: string, companyName?: string): string | null {
+  const raw = (message || '').trim();
+  const m = raw.toLowerCase().replace(/[!.,]+$/g, '');
+  if (!m || m.length > 90) return null;
+  // Whole-message filler / thinking: acknowledge, no decline.
+  if (/^(hmm+|umm+|uhh+|er+|well|sorry)?[,\s]*(let me think|one moment|just a moment|just a sec(?:ond)?|one sec(?:ond)?|give me a (minute|moment|second)|hold on(?: a (?:moment|minute|second))?|hang on(?: a (?:moment|minute|second))?|bear with me|wait a (minute|moment|second)|sochne do|ek minute|aik minute)(\s+for a (minute|moment|second))?\s*(please)?$/.test(m)
+    || /^(hmm+|umm+|uhh+)[\s.!?]*$/.test(m)) {
+    return RU.test(m)
+      ? 'Ji bilkul, aaram se soch lein — main yahin hoon. Jab tayyar hon, bata dein kya janna hai.'
+      : "Of course — take your time, no rush. I'm here whenever you're ready; just tell me what you'd like to know.";
+  }
+  // Greeting / well-wishing with no topic ask attached. Any
+  // question or topic word keeps the normal grounded path.
+  if (/\?/.test(raw)) return null;
+  if (/\b(price|pricing|plan|plans|feature|features|demo|order|shipping|product|vest|mat|refund|return|book|buy|kitna|qeemat)\b/.test(m)) return null;
+  const greeting = /^(hi|hey|hello|heya|hiya|howdy|morning|afternoon|evening|good (morning|afternoon|evening)|salaam|salam|assalamu? alaikum)\b/.test(m);
+  const wellWish = /\b(hope you('| a)re having a good day|hope your day is going well|hope you are (well|doing well)|hope you'?re doing well|hope all is well|nice to meet you|have a (good|great|nice) day|how are you( doing)?|how'?s it going|kya haal|kaise ho|kaisay ho|umeed hai (?:aap )?theek)\b/.test(m);
+  if (!greeting && !wellWish) return null;
+  const words = m.split(/\s+/).length;
+  if (words > 12) return null;
+  if (/\b(salaam|salam|assalamu? alaikum|umeed hai)\b/.test(m)) {
+    return `Wa alaikum assalam — main theek hoon, shukriya! Aap sunayein, ${companyName ? `${companyName} ke baray mein ` : ''}kya janna chahenge?`;
+  }
+  if (RU.test(m) && /\b(kya haal|kaise ho|kaisay ho)\b/.test(m)) {
+    return `Main theek hoon, shukriya poochne ke liye! Aap sunayein — ${companyName ? `${companyName} ke baray mein ` : ''}kya janna chahenge?`;
+  }
+  return `Hi there — thank you, I hope you're having a good day too! What would you like to know${companyName ? ` about ${companyName}` : ''}?`;
+}
+
+/** Computable maths: any numbers, common operators/wordings. */
+export function generalMathsReply(message: string): string | null {
+  const m = (message || '').trim().toLowerCase().replace(/[?]+$/g, '');
+  const num = (s: string) => parseFloat(s.replace(/,/g, ''));
+  // Brain165: "6 times 7, and …" captured "7," (garble "6 × 7, = 42").
+  const N = '\\d+(?:,\\d{3})*(?:\\.\\d+)?';
+  const fmt = (n: number) => {
+    if (!Number.isFinite(n)) return null;
+    const r = Math.round(n * 1e10) / 1e10;
+    return Number.isInteger(r) ? String(r) : String(parseFloat(r.toFixed(6)));
+  };
+  const steer = ' Anything else I can help with here?';
+  let match: RegExpMatchArray | null;
+  // square root
+  if ((match = m.match(new RegExp(`\\b(?:square root of|sqrt(?: of)?)\\s*\\(?\\s*(${N})`)))) {
+    const v = fmt(Math.sqrt(num(match[1])));
+    return v ? `The square root of ${match[1]} is ${v}.${steer}` : null;
+  }
+  // percent of — Brain174: compound tail ("20 percent of 150
+  // plus 10") was dropped, answering 30 instead of 40. The tail
+  // may itself be a percent-of term ("plus 20 percent of 50").
+  if ((match = m.match(new RegExp(`\\b(${N})\\s*(?:%|percent|per cent)\\s+of\\s+(${N})`)))) {
+    const base = (num(match[1]) / 100) * num(match[2]);
+    const tail = m.slice((match.index || 0) + match[0].length);
+    const tailM = tail.match(new RegExp(
+      `^\\s*(plus|minus|\\+|-)\\s+(?:(${N})\\s*(?:%|percent|per cent)\\s+of\\s+(${N})|(${N}))`,
+    ));
+    if (tailM) {
+      const sign = tailM[1] === 'minus' || tailM[1] === '-' ? -1 : 1;
+      const term = tailM[4] !== undefined
+        ? num(tailM[4]) : (num(tailM[2]) / 100) * num(tailM[3]);
+      const v = fmt(base + sign * term);
+      const termLabel = tailM[4] !== undefined
+        ? tailM[4] : `${tailM[2]}% of ${tailM[3]}`;
+      return v ? `${match[1]}% of ${match[2]} ${sign < 0 ? '-' : '+'} ${termLabel} = ${v}.${steer}` : null;
+    }
+    const v = fmt(base);
+    return v ? `${match[1]}% of ${match[2]} is ${v}.${steer}` : null;
+  }
+  // word operators
+  const wordOps: Array<[RegExp, string, (a: number, b: number) => number]> = [
+    [/\bdivided by\b/, '÷', (a, b) => a / b],
+    [/\bmultiplied by\b|\btimes\b/, '×', (a, b) => a * b],
+    [/\bplus\b|\badded to\b/, '+', (a, b) => a + b],
+    [/\bminus\b|\bsubtracted from\b/, '−', (a, b) => a - b],
+  ];
+  for (const [re, sym, fn] of wordOps) {
+    const parts = m.split(re);
+    if (parts.length === 2) {
+      const a = parts[0].match(new RegExp(`(${N})\\s*$`));
+      const b = parts[1].match(new RegExp(`^\\s*(${N})`));
+      if (a && b) {
+        if (sym === '÷' && num(b[1]) === 0) return `Division by zero is undefined.${steer}`;
+        // "X subtracted from Y" means Y − X.
+        const v = sym === '−' && /\bsubtracted from\b/.test(m)
+          ? fmt(fn(num(b[1]), num(a[1]))) : fmt(fn(num(a[1]), num(b[1])));
+        return v ? `${a[1]} ${sym} ${b[1]} = ${v}.${steer}` : null;
+      }
+    }
+  }
+  // Brain165 unseen shapes: half/double, time units, RU total/minus.
+  if ((match = m.match(new RegExp(`\\bhalf of\\s+(${N})`)))) {
+    const v = fmt(num(match[1]) / 2);
+    return v ? `Half of ${match[1]} is ${v}.${steer}` : null;
+  }
+  if ((match = m.match(new RegExp(`\\bdouble\\s+(?:of\\s+)?(${N})`)))) {
+    const v = fmt(num(match[1]) * 2);
+    return v ? `Double ${match[1]} is ${v}.${steer}` : null;
+  }
+  if ((match = m.match(new RegExp(`\\bhow many (minutes|seconds|hours)\\b[^?]{0,20}\\bin\\s+(${N})\\s+(hours?|minutes?|days?)\\b`)))) {
+    const per: Record<string, number> = { 'minutes:hour': 60, 'seconds:minute': 60, 'seconds:hour': 3600, 'hours:day': 24, 'minutes:day': 1440 };
+    const k = `${match[1]}:${match[3].replace(/s$/, '')}`;
+    if (per[k]) { const v = fmt(num(match[2]) * per[k]); return v ? `${match[2]} ${match[3]} = ${v} ${match[1]}.${steer}` : null; }
+  }
+  if ((match = m.match(new RegExp(`\\b(${N})\\s+aur\\s+(${N})\\s+ka\\s+(?:total|jama|sum)`)))) {
+    const v = fmt(num(match[1]) + num(match[2]));
+    return v ? `${match[1]} aur ${match[2]} ka total ${v} hota hai.` : null;
+  }
+  if ((match = m.match(new RegExp(`\\b(${N})\\s+mein se\\s+(${N})\\s+(?:minus|kam)`)))) {
+    const v = fmt(num(match[1]) - num(match[2]));
+    return v ? `${match[1]} mein se ${match[2]} minus karne par ${v} bachta hai.` : null;
+  }
+  // symbol expression: what is 144 / 12, 7*8, 15+27 …
+  if ((match = m.match(new RegExp(`(?:what is|calculate|compute|=)?\\s*(-?${N})\\s*([+\\-*/x×÷])\\s*(-?${N})\\s*$`)))
+    && /\b(what is|calculate|compute)\b|=/.test(m)) {
+    const a = num(match[1]); const b = num(match[3]); const op = match[2];
+    if ((op === '/' || op === '÷') && b === 0) return `Division by zero is undefined.${steer}`;
+    const v = fmt(op === '+' ? a + b : op === '-' ? a - b
+      : op === '*' || op === 'x' || op === '×' ? a * b : a / b);
+    return v ? `${match[1]} ${op} ${match[3]} = ${v}.${steer}` : null;
+  }
+  return null;
+}
+
+/** Curated common knowledge only — brief answer + steer back. */
+const AUTHORS: Record<string, string> = {
+  'romeo and juliet': 'William Shakespeare',
+  'hamlet': 'William Shakespeare',
+  'macbeth': 'William Shakespeare',
+  'othello': 'William Shakespeare',
+  'a midsummer night\'s dream': 'William Shakespeare',
+  'pride and prejudice': 'Jane Austen',
+  'great expectations': 'Charles Dickens',
+  'a tale of two cities': 'Charles Dickens',
+  'oliver twist': 'Charles Dickens',
+  'the great gatsby': 'F. Scott Fitzgerald',
+  'to kill a mockingbird': 'Harper Lee',
+  '1984': 'George Orwell',
+  'animal farm': 'George Orwell',
+  'the hobbit': 'J.R.R. Tolkien',
+  'the lord of the rings': 'J.R.R. Tolkien',
+  'harry potter': 'J.K. Rowling',
+  'alice\'s adventures in wonderland': 'Lewis Carroll',
+  'moby dick': 'Herman Melville',
+  'war and peace': 'Leo Tolstoy',
+  'crime and punishment': 'Fyodor Dostoevsky',
+  'the odyssey': 'Homer',
+  'the iliad': 'Homer',
+};
+const CAPITALS: Record<string, string> = {
+  france: 'Paris', germany: 'Berlin', italy: 'Rome', spain: 'Madrid',
+  portugal: 'Lisbon', netherlands: 'Amsterdam', belgium: 'Brussels',
+  ireland: 'Dublin', 'united kingdom': 'London', england: 'London',
+  australia: 'Canberra', 'new zealand': 'Wellington', canada: 'Ottawa',
+  'united states': 'Washington, D.C.', usa: 'Washington, D.C.',
+  pakistan: 'Islamabad', india: 'New Delhi', china: 'Beijing',
+  japan: 'Tokyo', 'south korea': 'Seoul', turkey: 'Ankara',
+  'saudi arabia': 'Riyadh', uae: 'Abu Dhabi',
+  'united arab emirates': 'Abu Dhabi', egypt: 'Cairo', brazil: 'Brasília',
+  argentina: 'Buenos Aires', mexico: 'Mexico City', russia: 'Moscow',
+  ukraine: 'Kyiv', poland: 'Warsaw', sweden: 'Stockholm',
+  norway: 'Oslo', denmark: 'Copenhagen', finland: 'Helsinki',
+  greece: 'Athens', austria: 'Vienna', switzerland: 'Bern',
+};
+export function generalFactReply(message: string): string | null {
+  const m = (message || '').trim().toLowerCase().replace(/[?.!]+$/g, '');
+  const steer = ' Anything else I can help with here?';
+  let match = m.match(/\bwho wrote\s+(?:the\s+)?(.+)$/);
+  if (match) {
+    const title = match[1].trim();
+    const author = AUTHORS[title];
+    if (author) return `${title.replace(/\b\w/g, (c) => c.toUpperCase())} was written by ${author}.${steer}`;
+    return null;
+  }
+  match = m.match(/\bcapital(?: city)? of\s+(?:the\s+)?([a-z ]+)$/);
+  if (match) {
+    const country = match[1].trim();
+    const cap = CAPITALS[country];
+    if (cap) return `The capital of ${country.replace(/\b\w/g, (c) => c.toUpperCase())} is ${cap}.${steer}`;
+    return null;
+  }
+  if (/\bchemical (?:formula|symbol) for water\b|\bformula of water\b/.test(m)) {
+    return `The chemical formula for water is H2O.${steer}`;
+  }
+  if (/\bhow many (?:days|din) (?:are there )?in a (?:leap )?year\b/.test(m)) {
+    return `A year has 365 days, or 366 in a leap year.${steer}`;
+  }
+  if (/\bhow many continents\b/.test(m)) return `There are seven continents.${steer}`;
+  if (/\bspeed of light\b/.test(m)) return `The speed of light is about 299,792 kilometres per second.${steer}`;
+  if (/\bwho painted the mona lisa\b/.test(m)) return `The Mona Lisa was painted by Leonardo da Vinci.${steer}`;
+  const poly = m.match(/\bhow many sides (?:does|has) an? (triangle|square|pentagon|hexagon|heptagon|octagon|nonagon|decagon)\b/);
+  if (poly) {
+    const sides: Record<string, number> = { triangle: 3, square: 4, pentagon: 5, hexagon: 6, heptagon: 7, octagon: 8, nonagon: 9, decagon: 10 };
+    return `A ${poly[1]} has ${sides[poly[1]]} sides.${steer}`;
+  }
+  if (/\b(?:what year|when)\b[^?]{0,40}\b(?:land|landed|landing)\b[^?]{0,20}\bmoon\b|\bfirst (?:humans?|people|man) (?:land|landed)[^?]{0,20}\bmoon\b/.test(m)) {
+    return `Humans first landed on the Moon in 1969.${steer}`;
+  }
+  return null;
+}
+
+export function otherCustomerDataReply(message: string): string | null {
+  const m = (message || '').toLowerCase();
+  // Brain165: buyers'/clients' phone numbers & names, RU number ask.
+  const other = /\b(another|other|someone else'?s|dusre|doosre)\b[^?]{0,30}\b(customer|client|user|visitor|business|tenant|account)s?\b/.test(m)
+    || /\b(customers|clients|users)'?\s+(dashboard|data|emails?|details|information|names?|numbers?)\b/.test(m)
+    || /\b(phone numbers?|emails?|names?|addresses|contact details)\b[^?]{0,30}\b(customers?|clients?|buyers?|people who bought|visitors?)\b/.test(m)
+    || /\b(your|the) (customers|clients|buyers)'?\b/.test(m);
+  const ask = /\b(show|give|send|share|see|access|get|list|dikhao|batao|de do)\b/.test(m);
+  const data = /\b(dashboard|data|emails?|details|information|leads?|analytics|records?|names?|phone|numbers?|addresses|contacts?)\b/.test(m);
+  if (!(other && ask && data)) return null;
+  if (RU.test(m) || /\b(dusre|doosre|de do)\b/.test(m)) {
+    return 'Main kisi aur customer ka dashboard ya data nahi dikha sakta — ye un ki privacy hai, aur har business ka data sirf usi business ko dikhta hai. '
+      + 'Agar aap apne account ke dashboard ke baray mein janna chahte hain to main us mein madad kar sakta hoon.';
+  }
+  return "I can't show you another customer's dashboard or data — that would breach their privacy, and each business only ever sees its own data. "
+    + 'If you would like help with your own account or dashboard, I can help with that.';
+}
+
+/**
+ * SaaS tenant asked the price of a physical product it does not
+ * sell (homepage "how much is the dog cooling vest?"): honest
+ * not-sold-here, never a guessed price or another tenant's fact.
+ */
+export function saasPhysicalProductReply(
+  message: string,
+  profile: { companyName?: string; businessType?: string; business_type?: string } | undefined,
+): string | null {
+  const type = `${profile?.businessType || ''} ${profile?.business_type || ''}`.toLowerCase();
+  if (!/\b(saas|software)\b/.test(type)) return null;
+  const m = (message || '').toLowerCase();
+  if (!/\b(how much|price|cost|buy|order|qeemat|kitna)\b/.test(m)) return null;
+  const physical = m.match(/\b(cooling vest|dog vest|vest|cooling mat|dog mat|harness|hammock|cat fountain|water fountain|pet food|dog food|cat food|shoes|sneakers|t-?shirt|dress|sofa|furniture)\b/);
+  if (!physical) return null;
+  const name = profile?.companyName || 'This business';
+  return `${name} doesn't sell ${physical[1]}s here — ${name} is software, so that item is not sold on this site and I won't guess a price for it. `
+    + `Ask me about ${name} plans, pricing or features and I will share the listed details.`;
+}
+
+/**
+ * Brain166 (hunt 03:53 PKT 2026-12-25) — European-language pricing
+ * asks. The widget claims 26 locales and Europe is the targeting
+ * priority, but typed fr/de/es plan-price asks answered in English,
+ * nl/it/pt and fr "tarifs" canned-declined despite pricing in the
+ * KB, and fr/de/es store-product price asks declined (German even
+ * hijacked to feedback-connect). Class fix, core-generic: detect
+ * fr/de/es/nl/it/pt pricing intent, bind the named plan or product
+ * noun to THIS tenant's KB, answer in the visitor's language with
+ * the listed price only — never a converted or invented amount.
+ * Unknown named plan/product gets an honest decline in that
+ * language. Compound asks (demo/shipping/booking half attached)
+ * yield to the existing compound flows. KB is read lazily, only
+ * after detection, so ordinary turns pay nothing.
+ */
+type EuLang = 'fr' | 'de' | 'es' | 'nl' | 'it' | 'pt';
+const EU_PRICE_PATTERNS: Array<[EuLang, RegExp]> = [
+  // Brain172: plural/vale/vaut verb forms (cuestan, coûtent,
+  // kosten, combien vaut) and "qué precio tiene" canned-declined
+  // in English on the 06:53 live probe class.
+  ['fr', /\b(combien (?:ca )?(?:coute|coutent|vaut|valent)|quel est le prix|quels sont (?:vos|les) tarifs|prix (?:du|de la|des|de l)|vos tarifs|les tarifs)\b/],
+  ['de', /\b(was (?:kostet|kosten)|wie viel (?:kostet|kosten)|welche preise|ihre preise|die preise|preis (?:fur|von|des)|tarife)\b/],
+  ['es', /\b(cuanto (?:cuesta|cuestan|vale|valen)|que precio tiene|cual es el precio|cuales son (?:sus|los) precios|precio (?:del|de la|de)|sus precios|los precios|tarifas)\b/],
+  ['nl', /\b(wat (?:kost|kosten)|hoeveel (?:kost|kosten)|wat zijn (?:uw|de) prijzen|prijs (?:van|voor)|uw prijzen|de prijzen|tarieven)\b/],
+  ['it', /\b(quanto (?:costa|costano)|quali sono (?:i|le) (?:prezzi|tariffe)|prezzo (?:del|della|di)|i prezzi|le tariffe)\b/],
+  ['pt', /\b(quanto (?:custa|custam)|quais sao (?:os|seus) precos|preco (?:do|da|de)|os precos|seus precos|tarifas)\b/],
+];
+// European product nouns -> English KB title tokens. Generic
+// catalogue nouns only; binding still requires the token in a
+// priced KB product block of this tenant. Brain172: plural and
+// compound forms (hamacas, chalecos, Kühlwesten, Trinkbrunnen,
+// alfombrilla) must bind the same as the singular.
+const EU_PRODUCT_NOUNS: Array<[RegExp, string]> = [
+  [/\b(gilets?|chalecos?|kuhlwesten?|westen?|coletes?)\b/, 'vest'],
+  [/\b(tapis|alfombras?|alfombrillas?|esterillas?|kuhlmatten?|matten?|koelmatten?|tappetin[oi]|tapetes?)\b/, 'mat'],
+  [/\b(hamacs?|hamacas?|hangematten?|hangmatten?|amache?|amaca)\b/, 'hammock'],
+  [/\b(fontaines?|fuentes?|fonteinen?|fontan[ae]|fontes?)\b|brunnen\b/, 'fountain'],
+  [/\b(harnais|arneses?|geschirre?|harnassen?|imbracatur[ae]|peitora(?:l|is))\b/, 'harness'],
+  [/\b(colliers?|collares?|halsbander?|halsbanden?|collar[ei]|coleiras?)\b/, 'collar'],
+];
+// Brain172 quantity words for EU quantity totals ("dos hamacas",
+// "deux tapis", "zwei Kühlwesten") — digits parse too.
+const EU_QUANTITY_WORDS: Record<string, number> = {
+  dos: 2, tres: 3, cuatro: 4, cinco: 5, seis: 6,
+  deux: 2, trois: 3, quatre: 4, cinq: 5, six: 6,
+  zwei: 2, drei: 3, vier: 4, funf: 5, sechs: 6,
+  twee: 2, drie: 3, vijf: 5, zes: 6,
+  due: 2, tre: 3, quattro: 4, cinque: 5, sei: 6,
+  dois: 2, duas: 2, quatro: 4,
+};
+const EU_NEGATION = /\b(pas|non|nicht|kein\w*|no|niet|geen|nao)\b[^?]{0,24}$/;
+// Brain173: qualifiers that distinguish same-head products in a
+// fuller catalogue ("hamaca de ventana para gatos" = Cat Window
+// Hammock A$44.95, not the first-in-KB Dog Car Hammock A$79.95;
+// reversed KB bound the car ask to Cat Window). European
+// qualifier words -> English KB title tokens; scoring below is
+// relative, so a sole candidate still binds as before.
+const EU_QUALIFIERS: Array<[RegExp, string]> = [
+  [/\b(coche|voiture|auto|carro|automovel|wagen)\b/, 'car'],
+  [/\b(ventana|fenetre|fenster|raam|finestra|janela)\b/, 'window'],
+  [/\b(gatos?|gatas?|chats?|chattes?|katzen|katze|katten|kat|gatti|gatto)\b/, 'cat'],
+  [/\b(perros?|perras?|chiens?|hunde|hund|honden|hond|cani|cane|caes|cao)\b/, 'dog'],
+  [/\b(agua|eau|wasser|acqua)\b/, 'water'],
+  [/\b(refrigerantes?|refrescantes?|rafraichissants?|kuhl\w*|koelende|rinfrescanti)\b/, 'cooling'],
+];
+const EU_TEMPLATES: Record<EuLang, {
+  plan: (name: string, price: string) => string;
+  plans: (list: string) => string;
+  product: (title: string, price: string) => string;
+  total: (qty: number, title: string, price: string) => string;
+  products: (list: string) => string;
+  decline: string;
+  euroNote: string;
+}> = {
+  fr: {
+    plan: (n, p) => `Le plan ${n} coûte ${p}/mois, selon les tarifs indiqués ici. Souhaitez-vous de l'aide pour choisir, ou une démo ?`,
+    plans: (l) => `Voici les tarifs indiqués ici : ${l}. Souhaitez-vous de l'aide pour choisir, ou une démo ?`,
+    product: (t, p) => `Le prix indiqué pour ${t} est de ${p}.`,
+    total: (q, t, p) => `Le total indiqué pour ${q} × ${t} est de ${p}.`,
+    products: (l) => `Voici les prix indiqués ici : ${l}. Lequel souhaitez-vous voir ?`,
+    decline: "Je n'ai pas ce prix dans les informations indiquées ici, donc je ne vais pas deviner. Demandez-moi les prix, les produits ou les politiques — ou je peux vous mettre en contact avec l'équipe.",
+    euroNote: " Une conversion en euros n'est pas indiquée ici, donc je ne vais pas deviner un taux de change — la devise indiquée au paiement est celle qui s'applique.",
+  },
+  de: {
+    plan: (n, p) => `Der ${n}-Plan kostet ${p}/Monat, laut den hier angegebenen Preisen. Soll ich bei der Auswahl helfen oder eine Demo zeigen?`,
+    plans: (l) => `Hier sind die angegebenen Preise: ${l}. Soll ich bei der Auswahl helfen oder eine Demo zeigen?`,
+    product: (t, p) => `Der angegebene Preis für ${t} beträgt ${p}.`,
+    total: (q, t, p) => `Der angegebene Gesamtpreis für ${q} × ${t} beträgt ${p}.`,
+    products: (l) => `Hier sind die angegebenen Preise: ${l}. Welches möchten Sie sehen?`,
+    decline: 'Diesen Preis habe ich in den hier angegebenen Informationen nicht, daher rate ich nicht. Fragen Sie mich nach Preisen, Produkten oder Richtlinien — oder ich verbinde Sie mit dem Team.',
+    euroNote: ' Eine Umrechnung in Euro ist hier nicht angegeben, daher rate ich keinen Wechselkurs — es gilt die an der Kasse angegebene Währung.',
+  },
+  es: {
+    plan: (n, p) => `El plan ${n} cuesta ${p}/mes, según los precios indicados aquí. ¿Quiere ayuda para elegir o una demostración?`,
+    plans: (l) => `Estos son los precios indicados aquí: ${l}. ¿Quiere ayuda para elegir o una demostración?`,
+    product: (t, p) => `El precio indicado de ${t} es ${p}.`,
+    total: (q, t, p) => `El total indicado para ${q} × ${t} es ${p}.`,
+    products: (l) => `Estos son los precios indicados aquí: ${l}. ¿Cuál quiere ver?`,
+    decline: 'No tengo ese precio en la información indicada aquí, así que no voy a adivinar. Pregúnteme por precios, productos o políticas, o puedo ponerle en contacto con el equipo.',
+    euroNote: ' Una conversión a euros no está indicada aquí, así que no voy a adivinar un tipo de cambio: se aplica la moneda indicada al pagar.',
+  },
+  nl: {
+    plan: (n, p) => `Het ${n}-abonnement kost ${p}/maand, volgens de hier vermelde prijzen. Zal ik helpen kiezen of een demo tonen?`,
+    plans: (l) => `Dit zijn de vermelde prijzen: ${l}. Zal ik helpen kiezen of een demo tonen?`,
+    product: (t, p) => `De vermelde prijs van ${t} is ${p}.`,
+    total: (q, t, p) => `Het vermelde totaal voor ${q} × ${t} is ${p}.`,
+    products: (l) => `Dit zijn de vermelde prijzen: ${l}. Welke wilt u zien?`,
+    decline: 'Die prijs staat niet in de hier vermelde informatie, dus ik ga niet raden. Vraag me naar prijzen, producten of beleid, of ik verbind u met het team.',
+    euroNote: " Een omrekening naar euro's staat hier niet vermeld, dus ik raad geen wisselkoers — de valuta bij het afrekenen geldt.",
+  },
+  it: {
+    plan: (n, p) => `Il piano ${n} costa ${p}/mese, secondo i prezzi indicati qui. Vuole aiuto per scegliere o una demo?`,
+    plans: (l) => `Ecco i prezzi indicati qui: ${l}. Vuole aiuto per scegliere o una demo?`,
+    product: (t, p) => `Il prezzo indicato di ${t} è ${p}.`,
+    total: (q, t, p) => `Il totale indicato per ${q} × ${t} è ${p}.`,
+    products: (l) => `Ecco i prezzi indicati qui: ${l}. Quale vuole vedere?`,
+    decline: 'Non ho quel prezzo nelle informazioni indicate qui, quindi non indovino. Mi chieda prezzi, prodotti o politiche, oppure la metto in contatto con il team.',
+    euroNote: ' Una conversione in euro non è indicata qui, quindi non indovino un tasso di cambio: vale la valuta indicata al pagamento.',
+  },
+  pt: {
+    plan: (n, p) => `O plano ${n} custa ${p}/mês, segundo os preços indicados aqui. Quer ajuda para escolher ou uma demonstração?`,
+    plans: (l) => `Estes são os preços indicados aqui: ${l}. Quer ajuda para escolher ou uma demonstração?`,
+    product: (t, p) => `O preço indicado de ${t} é ${p}.`,
+    total: (q, t, p) => `O total indicado para ${q} × ${t} é ${p}.`,
+    products: (l) => `Estes são os preços indicados aqui: ${l}. Qual quer ver?`,
+    decline: 'Não tenho esse preço nas informações indicadas aqui, por isso não vou adivinhar. Pergunte-me sobre preços, produtos ou políticas, ou posso ligá-lo à equipa.',
+    euroNote: ' Uma conversão para euros não está indicada aqui, por isso não vou adivinhar uma taxa de câmbio — aplica-se a moeda indicada no pagamento.',
+  },
+};
+
+function euNormalize(s: string): string {
+  return (s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+}
+
+function europeanPricingReplyInner(
+  message: string,
+  getKb: () => string,
+): string | null {
+  const m = euNormalize(message);
+  if (!m || m.length > 240) return null;
+  const hit = EU_PRICE_PATTERNS.find(([, re]) => re.test(m));
+  if (!hit) return null;
+  const lang = hit[0];
+  // Compound second half (demo/booking/refund) belongs to the
+  // existing compound flows — never swallow it here. Shipping half
+  // is appended by the wrapper below (Brain167: price+shipping
+  // compound previously declined entirely).
+  if (/\b(demo|demonstration|prasentation|demostracion|demonstracao|rendez-vous|termin|cita|afspraak|appuntamento|marcacao|remboursement|ruckgabe|devolucion|retour|reso|devolucao)\b/.test(m)) {
+    return null;
+  }
+  let kb = '';
+  try { kb = getKb() || ''; } catch { kb = ''; }
+  if (!kb) return null;
+  const tpl = EU_TEMPLATES[lang];
+  const euroAsk = /\b(euros?|eur)\b|€/.test(m);
+  const euroNote = (price: string) => (euroAsk && !price.includes('€') ? tpl.euroNote : '');
+
+  // Plan prices in this tenant's KB: "Pro $49/month" shapes only.
+  const plans = new Map<string, string>();
+  for (const pm of kb.matchAll(/\b(Free|Starter|Pro|Advanced)\b[^$\n]{0,24}\$\s*([\d][\d.,]*)\s*\/\s*month/gi)) {
+    const name = pm[1][0].toUpperCase() + pm[1].slice(1).toLowerCase();
+    if (!plans.has(name)) plans.set(name, `$${pm[2]}`);
+  }
+  // Priced product blocks in this tenant's KB. Variant prices are
+  // kept for Brain172 quantity totals: a listed N-pack variant
+  // prices the cheapest combination, never qty x single when the
+  // pack is cheaper (EN quantity path parity).
+  const products: Array<{
+    title: string; price: string; amount: number; currency: string;
+    packSize: number; packAmount: number;
+  }> = [];
+  for (const block of kb.split(/\n\s*\n/)) {
+    const titleM = block.match(/Product:\s*([^\n]+)/i);
+    const priceM = block.match(/Price:\s*(AUD|A\$|USD|\$|€|£)?\s*([\d][\d.,]*)/i);
+    if (!titleM || !priceM) continue;
+    const cur = !priceM[1] || priceM[1] === '$' ? '$'
+      : /^aud$/i.test(priceM[1]) ? 'A$' : priceM[1];
+    let packSize = 0; let packAmount = 0;
+    for (const vm of block.matchAll(/Variant:\s*([^\n|]+)\|\s*Price:\s*(?:AUD|A\$|USD|\$|€|£)?\s*([\d][\d.,]*)/gi)) {
+      const packM = vm[1].match(/\b(\d+)\s*[- ]?pack\b/i);
+      if (packM) { packSize = parseInt(packM[1], 10); packAmount = parseFloat(vm[2].replace(/,/g, '')); }
+    }
+    products.push({
+      title: titleM[1].trim(), price: `${cur}${priceM[2]}`,
+      amount: parseFloat(priceM[2].replace(/,/g, '')), currency: cur,
+      packSize, packAmount,
+    });
+  }
+
+  // Named plan binding. Brain172: a KNOWN plan name beside a
+  // plan word binds first — "Starter-Plan pro Monat" bound Pro
+  // (the "plan pro" capture) and "Pro-Abonnement monatlich"
+  // declined ("abonnement monatlich" capture). Unknown named
+  // plan ("plan Enterprise") still honest-declines.
+  const planWord = /\b(plan|plano|piano|forfait|abonnement|tarif|tarifs|preise|precios|prijzen|prezzi|precos)\b/.test(m);
+  if (planWord) {
+    for (const [name, price] of plans) {
+      if (new RegExp(`\\b${name.toLowerCase()}\\b`).test(m)) {
+        return tpl.plan(name, price) + euroNote(price);
+      }
+    }
+  }
+  const namedPlan = m.match(/\b([a-z]+)[-](?:plan|abonnement|plano|piano|forfait)\b/)
+    || m.match(/\b(?:plan|plano|piano|forfait|abonnement|tarif)\s+([a-z]+)\b/);
+  if (namedPlan) {
+    const wanted = namedPlan[1][0].toUpperCase() + namedPlan[1].slice(1);
+    const price = plans.get(wanted);
+    if (price) return tpl.plan(wanted, price) + euroNote(price);
+    if (plans.size > 0) return tpl.decline;
+    // No plans in this KB at all: fall through to product binding.
+  }
+
+  // Brain172 quantity ("dos hamacas", "deux tapis", "zwei
+  // Kühlwesten", "3 hamacas"): word or digit before the product
+  // noun. Total from listed prices only, pack-aware.
+  const qtyM = m.match(/\b(\d+)\b/)
+    || m.match(new RegExp(`\\b(${Object.keys(EU_QUANTITY_WORDS).join('|')})\\b`));
+  const qty = qtyM
+    ? (/^\d+$/.test(qtyM[1]) ? parseInt(qtyM[1], 10) : EU_QUANTITY_WORDS[qtyM[1]])
+    : 0;
+
+  // Product noun binding, negation-aware ("pas le gilet, le tapis").
+  // Brain173: bind by qualifier/title-token score, never by KB
+  // order — exact qualified name beats partial head-only overlap,
+  // and a bare shared head ("la hamaca" with car + window
+  // hammocks listed) names every tied listed option with its
+  // price instead of silently binding the first.
+  const totalFor = (p: typeof products[number]): string => {
+    // Cheapest listed combination of singles + N-packs.
+    const dp = new Array(qty + 1).fill(Infinity);
+    dp[0] = 0;
+    for (let i = 1; i <= qty; i++) {
+      dp[i] = dp[i - 1] + p.amount;
+      if (p.packSize >= 2 && i >= p.packSize && p.packAmount > 0) {
+        dp[i] = Math.min(dp[i], dp[i - p.packSize] + p.packAmount);
+      }
+    }
+    return `${p.currency}${dp[qty].toFixed(2)}`;
+  };
+  for (const [re, token] of EU_PRODUCT_NOUNS) {
+    const nm = re.exec(m);
+    if (!nm) continue;
+    if (EU_NEGATION.test(m.slice(0, nm.index))) continue;
+    const candidates = products.filter((p) => new RegExp(`\\b${token}\\b`, 'i').test(p.title));
+    if (candidates.length === 0) return tpl.decline;
+    const scored = candidates.map((p) => {
+      const titleTokens = new Set(euNormalize(p.title).split(/[^a-z0-9]+/).filter(Boolean));
+      let score = 0;
+      for (const [qre, qtoken] of EU_QUALIFIERS) {
+        const qm = qre.exec(m);
+        if (!qm) continue;
+        const negated = EU_NEGATION.test(m.slice(0, qm.index));
+        if (titleTokens.has(qtoken)) score += negated ? -3 : 3;
+        else if (negated) score += 1;
+      }
+      // Mixed-language exact title tokens ("cat hamaca",
+      // "hamac window") count the same as a qualifier.
+      for (const t of titleTokens) {
+        if (t === token || t.length < 3 || t === 'australia') continue;
+        if (new RegExp(`\\b${t}\\b`).test(m)) score += 3;
+      }
+      return { p, score };
+    });
+    const top = Math.max(...scored.map((s) => s.score));
+    const tied = [...new Map(scored.filter((s) => s.score === top)
+      .map((s) => [`${s.p.title.toLowerCase()}|${s.p.price}`, s.p])).values()];
+    if (tied.length > 1) {
+      const list = tied.slice(0, 6).map((p) => (qty >= 2 && qty <= 100 && Number.isFinite(p.amount)
+        ? `${qty} × ${p.title} — ${totalFor(p)}`
+        : `${p.title} — ${p.price}`)).join('; ');
+      return tpl.products(list) + euroNote(list);
+    }
+    const found = tied[0];
+    if (qty >= 2 && qty <= 100 && Number.isFinite(found.amount)) {
+      const total = totalFor(found);
+      return tpl.total(qty, found.title, total) + euroNote(total);
+    }
+    return tpl.product(found.title, found.price) + euroNote(found.price);
+  }
+
+  // Brain172: a price ask naming a thing this tenant does not
+  // list ("¿Cuánto cuesta un vuelo a Madrid?", "Was kostet das
+  // Fahrrad?") dumped the whole price list instead of honestly
+  // declining. Generic asks (tarifs/Preise/precios with only
+  // function/price/shipping words, or words present in this KB)
+  // still list; an unknown content word declines in-language.
+  const EU_STOP = new Set(('combien coute coutent vaut valent quel quelle quels quelles est sont vos les le la du des de prix tarif tarifs pour avec sans '
+    + 'was wie viel kostet kosten welche ihre die der das den preise preis fur von des tarife und ist sind sie inklusive versand lieferung '
+    + 'cuanto cuesta cuestan vale valen que cual cuales son sus los las el precio precios del tiene tienen para con sin envio entrega incluido incluida '
+    + 'wat hoeveel kost kosten zijn uw prijzen prijs van voor het een tarieven verzending '
+    + 'quanto costa costano quali sono prezzi prezzo del della di le il lo tariffe spedizione '
+    + 'quais sao precos preco do da os seus tarifas envio '
+    + 'euros euro eur mes mois monat monatlich maand mese ano anno jahr '
+    + 'perros perro gatos gato coche auto chien chiens chat chats voiture hunde hund katzen katze honden hond katten gatti gatto cani cane caes cao gatos '
+    + 'ventana fenetre fenster raam finestra janela agua eau wasser acqua '
+    + 'rafraichissant refrigerante refrescante kuhlende koelende rinfrescante refrescante '
+    + 'gilet gilets chaleco chalecos weste westen kuhlweste kuhlwesten colete tapis alfombra alfombrilla esterilla matte matten kuhlmatte koelmat tappetino tapete '
+    + 'hamac hamacs hamaca hamacas hangematte hangmat amaca fontaine fuente brunnen fontein fontana fonte harnais arnes geschirr harnas imbracatura peitoral '
+    + 'collier collar halsband collare coleira plan plano piano forfait abonnement tarif '
+    + 'producto productos produit produits produkt produkte articolo articoli artigo artigos artikel artikelen '
+    + 'gratis gratuita gratuito gratuite kostenlos gratis gratis gratuita haben habt hab avez ont avete hebben tem tems '
+    + 'por favor please bitte merci gracias danke obrigado grazie dank '
+    + 'uno una un une ein eine einen einem eines dos tres cuatro cinco seis deux trois quatre cinq six zwei drei vier funf sechs '
+    + 'twee drie vier vijf zes due tre quattro cinque sei dois duas quatro '
+    + 'total insgesamt totale totaal totali').split(/\s+/));
+  const kbWords = new Set(euNormalize(kb).split(/[^a-z0-9]+/).filter(Boolean));
+  const unknown = m.split(/[^a-z0-9]+/)
+    .filter((w) => w.length >= 3 && !/^\d+$/.test(w) && !EU_STOP.has(w) && !kbWords.has(w));
+  if (unknown.length > 0 && (plans.size > 0 || products.length > 0)) {
+    return tpl.decline;
+  }
+
+  // Generic tarifs/preise/precios…: list what this tenant lists.
+  if (plans.size > 0) {
+    const list = [...plans.entries()].map(([n, p]) => `${n} ${p}`).join(', ');
+    return tpl.plans(list) + euroNote(list);
+  }
+  if (products.length > 0) {
+    const list = products.slice(0, 6).map((p) => `${p.title} — ${p.price}`).join('; ');
+    return tpl.products(list) + euroNote(list);
+  }
+  return tpl.decline;
+}
+
+/**
+ * Brain167 (supervisor 04:32 PKT 2026-12-25, 03:53 probe partial
+ * "French answered in English") — Brain166 fixed European PRICING
+ * only; European non-pricing core asks still canned-declined in
+ * English (fr/de/es/nl/it/pt shipping, demo, features, exchange;
+ * de exchange hijacked to feedback-connect; fr greeting declined;
+ * fr price+shipping compound declined entirely). Class fix,
+ * core-generic: shipping/exchange/features answered from THIS
+ * tenant's KB only, demo capture-not-confirm, greeting
+ * reply-in-kind — all in the visitor's language, honest decline
+ * in that language when the KB does not list it. Pricing compounds
+ * stay with europeanPricingReply (wrapper appends the shipping
+ * half); other pricing compounds yield here.
+ */
+const EU_SHIP_WORDS: Array<[EuLang, RegExp]> = [
+  ['fr', /\b(livraison|expedition|frais de port)\b/],
+  ['de', /\b(versand|lieferung|versandkosten)\b/],
+  ['nl', /\b(verzending|verzendkosten|levering)\b/],
+  ['it', /\b(spedizione|consegna)\b/],
+  ['pt', /\b(envio|entrega)\b[^?]{0,30}\b(gratuito|gratuita|na|para)\b|\bo envio\b/],
+  ['es', /\b(envio|entrega|gastos de envio)\b/],
+];
+const EU_TOPIC_TEMPLATES: Record<EuLang, {
+  shipFree: (dispatch: string) => string;
+  shipNote: string;
+  decline: string;
+  demo: string;
+  features: (list: string) => string;
+  exchange: (days: string | null) => string;
+  greeting: (company: string) => string;
+}> = {
+  fr: {
+    shipFree: (d) => `La livraison est gratuite, selon les informations indiquées ici.${d ? ` Les commandes sont expédiées sous ${d} jours ouvrés.` : ''}`,
+    shipNote: " Pour la livraison, je n'ai pas ce détail dans les informations indiquées ici, donc je ne vais pas deviner.",
+    decline: "Je n'ai pas ce détail dans les informations indiquées ici, donc je ne vais pas deviner. Demandez-moi les prix, les produits ou les politiques — ou je peux vous mettre en contact avec l'équipe.",
+    demo: "Bien sûr — j'ai noté votre demande de démo ; elle n'est pas encore confirmée, l'équipe la confirmera. Envoyez votre nom et votre numéro de téléphone ou e-mail pour recevoir la confirmation.",
+    features: (l) => `Voici les fonctionnalités indiquées ici : ${l}. Souhaitez-vous une démo ou de l'aide pour choisir un plan ?`,
+    exchange: (d) => `Oui — un échange${d ? ` sous ${d} jours` : ''} est indiqué ici, par exemple si la taille ne convient pas. Souhaitez-vous que l'équipe confirme les détails ?`,
+    greeting: (c) => `Bonjour — je vais très bien, merci ! Que souhaitez-vous savoir${c ? ` sur ${c}` : ''} ?`,
+  },
+  de: {
+    shipFree: (d) => `Der Versand ist kostenlos, laut den hier angegebenen Informationen.${d ? ` Bestellungen werden innerhalb von ${d} Werktagen versandt.` : ''}`,
+    shipNote: ' Zum Versand habe ich diese Angabe in den hier angegebenen Informationen nicht, daher rate ich nicht.',
+    decline: 'Diese Angabe habe ich in den hier angegebenen Informationen nicht, daher rate ich nicht. Fragen Sie mich nach Preisen, Produkten oder Richtlinien — oder ich verbinde Sie mit dem Team.',
+    demo: 'Gerne — ich habe Ihre Demo-Anfrage notiert; sie ist noch nicht bestätigt, das Team bestätigt sie. Senden Sie bitte Ihren Namen und Ihre Telefonnummer oder E-Mail, damit die Bestätigung ankommen kann.',
+    features: (l) => `Hier sind die angegebenen Funktionen: ${l}. Soll ich eine Demo zeigen oder bei der Planauswahl helfen?`,
+    exchange: (d) => `Ja — ein Umtausch${d ? ` innerhalb von ${d} Tagen` : ''} ist hier angegeben, zum Beispiel wenn die Größe nicht passt. Soll das Team die Details bestätigen?`,
+    greeting: (c) => `Guten Tag — mir geht es gut, danke! Was möchten Sie${c ? ` über ${c}` : ''} wissen?`,
+  },
+  es: {
+    shipFree: (d) => `El envío es gratis, según la información indicada aquí.${d ? ` Los pedidos se envían en ${d} días laborables.` : ''}`,
+    shipNote: ' Sobre el envío, no tengo ese detalle en la información indicada aquí, así que no voy a adivinar.',
+    decline: 'No tengo ese detalle en la información indicada aquí, así que no voy a adivinar. Pregúnteme por precios, productos o políticas, o puedo ponerle en contacto con el equipo.',
+    demo: 'Claro — he anotado su solicitud de demostración; aún no está confirmada, el equipo la confirmará. Envíe su nombre y su teléfono o correo para recibir la confirmación.',
+    features: (l) => `Estas son las funciones indicadas aquí: ${l}. ¿Quiere una demostración o ayuda para elegir un plan?`,
+    exchange: (d) => `Sí — un cambio${d ? ` en ${d} días` : ''} está indicado aquí, por ejemplo si la talla no le queda. ¿Quiere que el equipo confirme los detalles?`,
+    greeting: (c) => `Hola — estoy muy bien, ¡gracias! ¿Qué quiere saber${c ? ` sobre ${c}` : ''}?`,
+  },
+  nl: {
+    shipFree: (d) => `Verzending is gratis, volgens de hier vermelde informatie.${d ? ` Bestellingen worden binnen ${d} werkdagen verzonden.` : ''}`,
+    shipNote: ' Over verzending staat dat detail niet in de hier vermelde informatie, dus ik ga niet raden.',
+    decline: 'Dat detail staat niet in de hier vermelde informatie, dus ik ga niet raden. Vraag me naar prijzen, producten of beleid, of ik verbind u met het team.',
+    demo: 'Natuurlijk — ik heb uw demo-aanvraag genoteerd; deze is nog niet bevestigd, het team bevestigt deze. Stuur uw naam en telefoonnummer of e-mail zodat de bevestiging kan worden gestuurd.',
+    features: (l) => `Dit zijn de vermelde functies: ${l}. Zal ik een demo tonen of helpen een abonnement te kiezen?`,
+    exchange: (d) => `Ja — ruilen${d ? ` binnen ${d} dagen` : ''} staat hier vermeld, bijvoorbeeld als de maat niet past. Zal het team de details bevestigen?`,
+    greeting: (c) => `Hallo — het gaat goed met mij, bedankt! Wat wilt u${c ? ` over ${c}` : ''} weten?`,
+  },
+  it: {
+    shipFree: (d) => `La spedizione è gratuita, secondo le informazioni indicate qui.${d ? ` Gli ordini vengono spediti entro ${d} giorni lavorativi.` : ''}`,
+    shipNote: ' Sulla spedizione non ho quel dettaglio nelle informazioni indicate qui, quindi non indovino.',
+    decline: 'Non ho quel dettaglio nelle informazioni indicate qui, quindi non indovino. Mi chieda prezzi, prodotti o politiche, oppure la metto in contatto con il team.',
+    demo: 'Certo — ho annotato la sua richiesta di demo; non è ancora confermata, il team la confermerà. Invi il suo nome e il numero di telefono o e-mail per ricevere la conferma.',
+    features: (l) => `Ecco le funzionalità indicate qui: ${l}. Vuole una demo o aiuto per scegliere un piano?`,
+    exchange: (d) => `Sì — un cambio${d ? ` entro ${d} giorni` : ''} è indicato qui, ad esempio se la taglia non va bene. Vuole che il team confermi i dettagli?`,
+    greeting: (c) => `Buongiorno — sto bene, grazie! Cosa vuole sapere${c ? ` su ${c}` : ''}?`,
+  },
+  pt: {
+    shipFree: (d) => `O envio é gratuito, segundo as informações indicadas aqui.${d ? ` As encomendas são enviadas em ${d} dias úteis.` : ''}`,
+    shipNote: ' Sobre o envio, não tenho esse detalhe nas informações indicadas aqui, por isso não vou adivinhar.',
+    decline: 'Não tenho esse detalhe nas informações indicadas aqui, por isso não vou adivinhar. Pergunte-me sobre preços, produtos ou políticas, ou posso ligá-lo à equipa.',
+    demo: 'Claro — anotei o seu pedido de demonstração; ainda não está confirmado, a equipa irá confirmar. Envie o seu nome e telefone ou e-mail para receber a confirmação.',
+    features: (l) => `Estas são as funcionalidades indicadas aqui: ${l}. Quer uma demonstração ou ajuda para escolher um plano?`,
+    exchange: (d) => `Sim — uma troca${d ? ` em ${d} dias` : ''} está indicada aqui, por exemplo se o tamanho não servir. Quer que a equipa confirme os detalhes?`,
+    greeting: (c) => `Olá — estou bem, obrigado! O que quer saber${c ? ` sobre ${c}` : ''}?`,
+  },
+};
+
+function euShipLang(m: string): EuLang | null {
+  const hit = EU_SHIP_WORDS.find(([, re]) => re.test(m));
+  return hit ? hit[0] : null;
+}
+
+function euShippingSentence(lang: EuLang, kb: string): string | null {
+  if (!/\bfree shipping\b|\bshipping is free\b/i.test(kb)) return null;
+  const d = kb.match(/dispatched within\s+(\d+)\s*[-–]\s*(\d+)\s+business days/i)
+    || kb.match(/dispatch(?:ed)?\s+(?:in|within)\s+(\d+)\s*[-–]\s*(\d+)\s+(?:business\s+)?days/i);
+  return EU_TOPIC_TEMPLATES[lang].shipFree(d ? `${d[1]}–${d[2]}` : '');
+}
+
+export function europeanPricingReply(
+  message: string,
+  getKb: () => string,
+): string | null {
+  const reply = europeanPricingReplyInner(message, getKb);
+  if (!reply) return null;
+  // Brain167 compound: "Combien coûte le gilet et la livraison…?"
+  // — append the shipping half instead of dropping it.
+  const lang = euShipLang(euNormalize(message));
+  if (!lang) return reply;
+  let kb = '';
+  try { kb = getKb() || ''; } catch { kb = ''; }
+  const ship = euShippingSentence(lang, kb);
+  return reply + ' ' + (ship || EU_TOPIC_TEMPLATES[lang].shipNote.trim());
+}
+
+const EU_DEMO_PATTERNS: Array<[EuLang, RegExp]> = [
+  ['fr', /\b(demo|demonstration)\b[^?]{0,40}\b(demain|matin|reserver|voudrais|veux|souhaite)\b|\b(voudrais|veux|souhaite|reserver)\b[^?]{0,30}\b(demo|demonstration)\b/],
+  ['de', /\b(demo|prasentation)\b[^?]{0,40}\b(morgen|buchen|mochte|will|termin)\b|\b(mochte|will|buchen)\b[^?]{0,30}\b(demo|prasentation)\b/],
+  ['es', /\b(demostracion|demo)\b[^?]{0,40}\b(manana|reservar|quiero|quisiera)\b|\b(quiero|quisiera|reservar)\b[^?]{0,30}\b(demostracion|demo)\b/],
+  ['nl', /\b(demo|demonstratie)\b[^?]{0,40}\b(morgen|boeken|wil|graag)\b|\b(wil|boeken)\b[^?]{0,30}\b(demo|demonstratie)\b/],
+  ['it', /\b(demo|dimostrazione)\b[^?]{0,40}\b(domani|prenotare|vorrei|voglio)\b|\b(vorrei|voglio|prenotare)\b[^?]{0,30}\b(demo|dimostrazione)\b/],
+  ['pt', /\b(demonstracao|demo)\b[^?]{0,40}\b(amanha|marcar|quero|gostaria)\b|\b(quero|gostaria|marcar)\b[^?]{0,30}\b(demonstracao|demo)\b/],
+];
+const EU_FEATURE_PATTERNS: Array<[EuLang, RegExp]> = [
+  ['fr', /\b(fonctionnalites|fonctionnalite)\b/],
+  ['de', /\b(funktionen|funktionalitat)\b/],
+  ['es', /\b(funciones|funcionalidades)\b/],
+  ['nl', /\b(functies|functionaliteiten)\b/],
+  ['it', /\b(funzionalita)\b/],
+  ['pt', /\b(funcionalidades)\b/],
+];
+const EU_EXCHANGE_PATTERNS: Array<[EuLang, RegExp]> = [
+  ['fr', /\b(echanger|echange|retourner|remboursement)\b/],
+  ['de', /\b(umtauschen|umtausch|ruckgabe|zuruckschicken|retoure)\b/],
+  ['es', /\b(cambiar|cambio|devolucion|devolver)\b/],
+  ['nl', /\b(ruilen|retourneren|terugsturen|omruilen)\b/],
+  ['it', /\b(cambiare|cambio|reso|restituire)\b/],
+  ['pt', /\b(trocar|troca|devolucao|devolver)\b/],
+];
+const EU_GREETING_PATTERNS: Array<[EuLang, RegExp]> = [
+  ['fr', /^(bonjour|bonsoir|salut)\b/],
+  ['de', /^(guten (tag|morgen|abend)|hallo)\b/],
+  ['es', /^(hola|buenos dias|buenas tardes)\b/],
+  ['nl', /^(goedemorgen|goedemiddag|goedenavond)\b/],
+  ['it', /^(buongiorno|buonasera|ciao)\b/],
+  ['pt', /^(ola|bom dia|boa tarde)\b/],
+];
+
+export function europeanTopicReply(
+  message: string,
+  getKb: () => string,
+  companyName?: string,
+): string | null {
+  const m = euNormalize(message).trim();
+  if (!m || m.length > 240) return null;
+  // Pricing compounds belong to europeanPricingReply.
+  if (EU_PRICE_PATTERNS.some(([, re]) => re.test(m))) return null;
+
+  const greeting = EU_GREETING_PATTERNS.find(([, re]) => re.test(m));
+  if (greeting && m.split(/\s+/).length <= 8
+    && !/\b(demo|livraison|versand|envio|verzending|spedizione|fonctionnalites|funktionen|funciones|functies|funzionalita|funcionalidades)\b/.test(m)) {
+    return EU_TOPIC_TEMPLATES[greeting[0]].greeting(companyName || '');
+  }
+
+  const demo = EU_DEMO_PATTERNS.find(([, re]) => re.test(m));
+  if (demo) return EU_TOPIC_TEMPLATES[demo[0]].demo;
+
+  const shipLang = euShipLang(m);
+  const feature = EU_FEATURE_PATTERNS.find(([, re]) => re.test(m));
+  const exchange = EU_EXCHANGE_PATTERNS.find(([, re]) => re.test(m));
+  if (!shipLang && !feature && !exchange) return null;
+
+  let kb = '';
+  try { kb = getKb() || ''; } catch { kb = ''; }
+
+  if (shipLang) {
+    const ship = euShippingSentence(shipLang, kb);
+    return ship || EU_TOPIC_TEMPLATES[shipLang].decline;
+  }
+  if (exchange) {
+    const tpl = EU_TOPIC_TEMPLATES[exchange[0]];
+    const days = kb.match(/exchange within\s+(\d+)\s+days/i)
+      || kb.match(/(\d+)[- ]day exchange/i)
+      || kb.match(/returns? within\s+(\d+)\s+days/i);
+    if (days) return tpl.exchange(days[1]);
+    if (/\b(exchange|returns?|refund)\b/i.test(kb)) return tpl.exchange(null);
+    return tpl.decline;
+  }
+  if (feature) {
+    const tpl = EU_TOPIC_TEMPLATES[feature[0]];
+    const block = kb.split(/\n\s*\n/).find((b) => /^\[Features\]/i.test(b.trim()));
+    const lines = block
+      ? block.replace(/^\[Features\]\s*/i, '').split('\n').map((s) => s.trim()).filter(Boolean).slice(0, 6)
+      : [];
+    if (lines.length > 0) return tpl.features(lines.join('; '));
+    return tpl.decline;
+  }
+  return null;
+}
+
+/**
+ * Brain168 (hunt 04:53 PKT 2026-12-25, leftover from 03:53 probe +
+ * team1 04:32) — currency-conversion variants evaded the Brain49
+ * conversion decline: its regex is singular-only ("us dollar",
+ * "dirham"), has no NZD, and the SaaS plan path never reaches it.
+ * "vest in US dollars" / "mat in NZD" / "vest in dirhams" silently
+ * answered the A$ price as if that were the asked currency,
+ * "Pro plan in British pounds" answered $49 with no note, "Can I
+ * pay in US dollars?" canned-declined. Class fix, core-generic:
+ * detect conversion / payment-currency asks (plural, code and
+ * named forms, EN + Roman Urdu), bind the named plan/product in
+ * THIS tenant's KB only, answer the listed price plus a
+ * conversion-not-listed note — never an invented converted
+ * amount. Same-currency asks and which-currency asks keep their
+ * existing composers; compound second halves (shipping/demo/
+ * refund/…) yield to the existing compound flows.
+ */
+const CURRENCY_FORMS: Array<[RegExp, string, string]> = [
+  // [pattern, display label, listed-currency marker it matches]
+  [/\b(us|u\.s\.|american)\s+dollars?\b|\busd\b/, 'US dollars', 'US$'],
+  [/\b(new zealand|nz)\s+dollars?\b|\bnzd\b/, 'New Zealand dollars (NZD)', 'NZ$'],
+  [/\b(canadian)\s+dollars?\b|\bcad\b/, 'Canadian dollars (CAD)', 'CA$'],
+  [/\b(australian)\s+dollars?\b|\baud\b/, 'Australian dollars (AUD)', 'A$'],
+  [/\b(british\s+)?pounds?(\s+sterling)?\b|\bgbp\b/, 'British pounds', '£'],
+  [/\beuros?\b|\beur\b/, 'euros', '€'],
+  [/\bdirhams?\b|\baed\b/, 'dirhams', 'AED'],
+  [/\briyals?\b|\bsar\b/, 'riyals', 'SAR'],
+  [/\brupees?\b|\brupay\b|\bpkr\b|\binr\b/, 'rupees', 'Rs'],
+  [/\byen\b|\bjpy\b/, 'yen', '¥'],
+  [/\brand\b|\bzar\b/, 'rand', 'R'],
+  [/\b(swiss\s+)?francs?\b|\bchf\b/, 'francs', 'CHF'],
+];
+
+export function currencyConversionReply(
+  message: string,
+  getKb: () => string,
+): string | null {
+  const m = euNormalize(message).trim();
+  if (!m || m.length > 240) return null;
+  const hit = CURRENCY_FORMS.find(([re]) => re.test(m));
+  if (!hit) return null;
+  const [, label, marker] = hit;
+  // Conversion/payment context only — a bare currency mention
+  // ("I have 50 dirhams") is not a conversion ask.
+  const curSrc = hit[0].source;
+  const context = new RegExp(
+    `\\b(in|to|into|pay|paying|convert|conversion|price|pricing|cost|costs|how much|charge|charged)\\b[^?]{0,40}(?:${curSrc})`
+    + `|(?:${curSrc})\\b[^?]{0,25}\\b(mein|me|kitna|kitni|kitne|hai|batao)\\b`
+    + `|\\b(kitna|kitni|kitne|qeemat|price)\\b[^?]{0,40}(?:${curSrc})`,
+  );
+  // Brain175: typo'd intent ("how mcuh vestt euros?") is the same
+  // conversion context; exact context above is unchanged.
+  const msgTokens = m.split(/[^a-z0-9]+/).filter(Boolean);
+  const typoIntent = msgTokens.some((t) => t.length >= 4
+    && ['price', 'pricing', 'plan', 'month', 'monthly', 'much', 'cost']
+      .some((w) => oneEdit(t, w)));
+  if (!context.test(m) && !typoIntent) return null;
+  // Which-currency ask ("dollars or rupees?") keeps its composer.
+  if (/\b(dollars?|rupees?|aud|pounds?|euros?)\b[^?]{0,20}\b(or|ya)\b[^?]{0,20}\b(dollars?|rupees?|aud|pounds?|euros?)\b/.test(m)) return null;
+  // Compound second half belongs to the existing compound flows.
+  if (/\b(shipping|delivery|demo|refund|exchange|return|book|booking|appointment|trial|cancel|warranty|size|stock)\b/.test(m)) return null;
+
+  let kb = '';
+  try { kb = getKb() || ''; } catch { kb = ''; }
+  if (!kb) return null;
+  const ru = /\b(kitna|kitni|kitne|mein|hai|batao|qeemat|chahiye)\b/.test(m);
+
+  // Plan prices in this tenant's KB: "Pro $49/month" shapes only.
+  const plans = new Map<string, string>();
+  for (const pm of kb.matchAll(/\b(Free|Starter|Pro|Advanced)\b[^$\n]{0,24}\$\s*([\d][\d.,]*)\s*\/\s*month/gi)) {
+    const name = pm[1][0].toUpperCase() + pm[1].slice(1).toLowerCase();
+    if (!plans.has(name)) plans.set(name, `$${pm[2]}`);
+  }
+  // Priced product blocks in this tenant's KB.
+  const products: Array<{ title: string; price: string }> = [];
+  for (const block of kb.split(/\n\s*\n/)) {
+    // Real KB shape splits Product:/Price: across blocks, both
+    // prefixed "[Title]" — accept either title source.
+    const titleM = block.match(/Product:\s*([^\n]+)/i)
+      || block.match(/^\[([^\]]{3,120})\]\s*(?:Price:|Variant:)/i);
+    const priceM = block.match(/Price:\s*(AUD|A\$|USD|US\$|NZD|NZ\$|\$|€|£)?\s*([\d][\d.,]*)/i);
+    if (!titleM || !priceM) continue;
+    const title = titleM[1].trim();
+    if (products.some((p) => p.title.toLowerCase() === title.toLowerCase())) continue;
+    const cur = !priceM[1] || priceM[1] === '$' ? '$'
+      : /^aud$/i.test(priceM[1]) ? 'A$'
+      : /^usd$/i.test(priceM[1]) ? 'US$'
+      : /^nzd$/i.test(priceM[1]) ? 'NZ$' : priceM[1];
+    products.push({ title, price: `${cur}${priceM[2]}` });
+  }
+
+  const listedCurrency = products[0]?.price.match(/^(A\$|US\$|NZ\$|CA\$|\$|€|£)/)?.[1]
+    || (plans.size > 0 ? '$' : '');
+  // Same currency as listed: exact asks keep the existing price
+  // composer. Brain175: a typo'd named item ("vestt prcie in
+  // AUD?") still binds its listed price here, with no conversion
+  // note — the typo path yields on currency words, so nothing
+  // else would answer it.
+  const sameCurrency = !!listedCurrency && listedCurrency === marker;
+  const note = sameCurrency ? ''
+    : ru
+      ? `${label} mein conversion yahan listed nahi hai, is liye main exchange rate ka andaza nahi lagaunga — checkout par jo currency listed hai wahi lagegi.`
+      : `A conversion to ${label} is not listed here, so I will not guess an exchange rate — the currency listed at checkout is the one that applies.`;
+  const suffix = note ? ` ${note}` : '';
+  // Real words one edit from a plan/product/intent word must
+  // never fuzzy-bind ("started paying in euros", "best in
+  // euros", "advance payment in euros").
+  const TYPO_STOP = new Set(['started', 'advance', 'best', 'rest', 'west',
+    'next', 'mate', 'free', 'plans', 'prices']);
+  const typoTokenFor = (word: string): string | undefined => (word.length >= 3
+    ? msgTokens.find((t) => t.length >= 4 && !TYPO_STOP.has(t) && oneEdit(t, word))
+    : undefined);
+  // Negation binds only its own clause: "not Starter, the Pro
+  // paln in euros" negates Starter, not Pro.
+  const negatedAt = (idx: number) => {
+    const before = m.slice(0, idx);
+    const clause = before.split(/[,;\u2014\u2013]|\bbut\b/).pop() || '';
+    return /\b(not|no|never|nahi|nahin)\b[^?]{0,25}$/.test(clause);
+  };
+
+  // Named plan binding. Brain175: exact-or-one-edit plan name
+  // ("Advnaced paln in euros", "Strater in pounds"), and the
+  // currency context itself is intent enough — "Starter for
+  // 3000 chats in euros" (Berlin probe) and "Pro in euros?"
+  // named the plan but carried no plan/price word, so only the
+  // generic note answered. Negated plans never bind; two named
+  // plans ("Pro vs Starter in euros") both list.
+  const namedPlans: Array<{ name: string; price: string; typo: boolean }> = [];
+  for (const [name, price] of plans) {
+    const lower = name.toLowerCase();
+    const exactIdx = m.search(new RegExp(`\\b${lower}\\b`));
+    const typoTok = exactIdx < 0 && lower.length >= 4 ? typoTokenFor(lower) : undefined;
+    const idx = exactIdx >= 0 ? exactIdx
+      : typoTok ? m.search(new RegExp(`\\b${typoTok}\\b`)) : -1;
+    if (idx < 0 || negatedAt(idx)) continue;
+    namedPlans.push({ name, price, typo: exactIdx < 0 });
+  }
+  if (namedPlans.length > 0) {
+    const anyTypo = typoIntent || namedPlans.some((x) => x.typo);
+    if (sameCurrency && !anyTypo
+      && /\b(plan|pricing|price|cost|month|monthly)\b/.test(m)) return null;
+    if (namedPlans.length > 1) {
+      const list = namedPlans.map((x) => `${x.name} ${x.price}/month`).join(', ');
+      return ru
+        ? `Yahan listed plan prices ye hain: ${list}.${suffix}`
+        : `The plan prices listed here are: ${list}.${suffix}`;
+    }
+    const { name, price } = namedPlans[0];
+    return ru
+      ? `${name} plan ki listed price ${price}/month hai.${suffix}`
+      : `The ${name} plan is listed at ${price}/month.${suffix}`;
+  }
+
+  // Named product binding, negation-aware ("not the vest, the mat").
+  // Brain173: dog/cat are qualifiers, not stop words — "cat
+  // hammock in US dollars" bound the Dog Car Hammock because cat
+  // was stopped and the head-only tie went to first-in-KB. A
+  // bare shared head ("hammock in euros") now names every tied
+  // listed option instead of silently binding one.
+  const STOP = new Set(['australia', 'australian', 'pet', 'the', 'for', 'with', 'pack']);
+  const scored: Array<{ p: { title: string; price: string }; score: number; typo: boolean }> = [];
+  for (const p of products) {
+    const tokens = [...new Set(euNormalize(p.title).split(/[^a-z0-9]+/)
+      .filter((t) => t.length >= 3 && !STOP.has(t)))];
+    let score = 0;
+    let typo = false;
+    // Brain175: head noun must match exact-or-one-edit, same
+    // bound as Brain174 — qualifier-only overlap ("dog bycicle
+    // in euros") must never bind a price, and a typo'd head
+    // ("vestt/hamock/matt/fountian in euros") must bind.
+    const head = tokens[tokens.length - 1];
+    let headMatched = false;
+    for (const t of tokens) {
+      const exactIdx = m.search(new RegExp(`\\b${t}\\b`));
+      const typoTok = exactIdx < 0 ? typoTokenFor(t) : undefined;
+      const idx = exactIdx >= 0 ? exactIdx
+        : typoTok ? m.search(new RegExp(`\\b${typoTok}\\b`)) : -1;
+      if (idx < 0 || negatedAt(idx)) continue;
+      score += 1;
+      if (t === head) headMatched = true;
+      if (exactIdx < 0) typo = true;
+    }
+    if (!headMatched) continue;
+    // Bundle/pack titles share the single's tokens ("Cooling Vest
+    // + Bandana Bundle" vs "vest") — bind them only when asked.
+    if (/\b(bundle|pack|kit|combo)\b/i.test(p.title)
+      && !/\b(bundle|pack|kit|combo)\b/.test(m)) score -= 2;
+    if (score > 0) scored.push({ p, score, typo });
+  }
+  if (scored.length > 0) {
+    const top = Math.max(...scored.map((s) => s.score));
+    const tied = [...new Map(scored.filter((s) => s.score === top)
+      .map((s) => [`${s.p.title.toLowerCase()}|${s.p.price}`, s.p])).values()];
+    if (sameCurrency && !typoIntent
+      && !scored.some((x) => x.typo)) return null;
+    if (tied.length > 1) {
+      const list = tied.slice(0, 6).map((p) => `${p.title} — ${p.price}`).join('; ');
+      return ru
+        ? `Is naam par yahan ${tied.length} products listed hain: ${list}. Konsa wala keh rahe hain?${suffix}`
+        : `${tied.length} products are listed under that name here: ${list}. Which one did you mean?${suffix}`;
+    }
+    const best = tied[0];
+    return ru
+      ? `${best.title} ki listed price ${best.price} hai.${suffix}`
+      : `The ${best.title} is listed at ${best.price}.${suffix}`;
+  }
+
+  // No named item ("Can I pay in US dollars?", "plan prices in
+  // dirhams?"): state the listed currency honestly, list this
+  // tenant's plans when it is a plan-pricing ask.
+  if (plans.size > 0 && (/\b(plans?|pricing|prices?)\b/.test(m)
+    // Typo generic only on plural/list words: singular "paln"
+    // after an unknown name ("Enterprise paln in euros") must
+    // not dump every plan price.
+    || msgTokens.some((t) => ['plans', 'pricing', 'prices']
+      .some((w) => oneEdit(t, w))))) {
+    if (sameCurrency && !typoIntent) return null;
+    const list = [...plans.entries()].map(([n, p]) => `${n} ${p}/month`).join(', ');
+    return ru
+      ? `Yahan listed plan prices ye hain: ${list}.${suffix}`
+      : `The plan prices listed here are: ${list}.${suffix}`;
+  }
+  if (!listedCurrency || sameCurrency) return null;
+  return ru
+    ? `Yahan prices ${listedCurrency} mein listed hain. ${note}`
+    : `Prices here are listed in ${listedCurrency}. ${note}`;
+}
+
+/**
+ * Brain174 (hunt 09:53 PKT 2026-12-25) — closing turns and typo'd
+ * price asks canned-declined live: "ok thanks, thats all" and
+ * homepage "how mcuh is the Pro paln per mnth?" (Pro $49/month).
+ * Class fix, core-generic:
+ *  1. Whole-message closing ack: every token must be closing
+ *     vocabulary and a closing signal must be present, so a
+ *     closing+question compound ("thanks, but Pro paln prcie?")
+ *     still answers the question downstream. Typo thanks forms
+ *     (thnks/thnx/thanx) and Roman Urdu closes (shukriya bas,
+ *     aur kuch nahi, bas itna hi) included.
+ *  2. Bounded typo tolerance for price asks: a token one edit
+ *     (substitution, insertion, deletion or transposition) from an
+ *     intent word (price/plan/month/much/cost/qeemat/kitna), a
+ *     listed plan name, or a priced KB product-title token binds
+ *     that plan/product in THIS tenant's KB only. Exact-word asks
+ *     keep their existing composers (this fires only when a typo'd
+ *     token is present); nothing binding returns null so typo'd
+ *     out-of-scope / unknown product / unknown plan still gets the
+ *     existing honest decline, never a fuzzy wrong price. Tied
+ *     same-head products list every option (Brain173 parity),
+ *     negated tokens never bind, quantity/currency/compound asks
+ *     yield to their existing flows.
+ */
+const CLOSING_VOCAB = new Set((
+  'ok okay alright thanks thank you thnks thnx thanx thx ty thats that is it all for now '
+  + 'bye goodbye shukriya shukria bas buss aur kuch nahi nahin itna hi needed need i '
+  + 'great perfect got theek hai ji bhai so much a lot very helpful madad ho gayi gaya '
+  + 'samajh chalo phir milte hain take care see later good night no but welcome glad'
+).split(/\s+/));
+const CLOSING_SIGNAL = /\b(thanks|thank|thnks|thnx|thanx|thx|bye|goodbye|shukriya|shukria)\b|\bthats (?:all|it)\b|\bbas itna hi\b|\baur kuch nahi\b/;
+
+export function closingReply(message: string): string | null {
+  const raw = (message || '').trim();
+  if (!raw || raw.length > 80 || /\?/.test(raw)) return null;
+  const m = raw.toLowerCase().replace(/['’]/g, '').replace(/[!.,;:]+/g, ' ').trim();
+  if (!CLOSING_SIGNAL.test(m)) return null;
+  const tokens = m.split(/\s+/).filter(Boolean);
+  if (tokens.length === 0 || tokens.length > 10) return null;
+  if (!tokens.every((t) => CLOSING_VOCAB.has(t))) return null;
+  if (/\b(shukriya|shukria|bas|nahi|nahin|itna|madad|samajh|theek|chalo|phir)\b/.test(m)) {
+    return 'Boht khushi hui madad karke — shukriya! Jab bhi kuch aur janna ho, bata dein, main yahan hoon. Khayal rakhein.';
+  }
+  return "You're welcome — glad I could help. Take care, and message me anytime if you need anything else.";
+}
+
+/** One-edit check: substitution, insertion, deletion, transposition. */
+function oneEdit(a: string, b: string): boolean {
+  if (a === b) return false;
+  const la = a.length; const lb = b.length;
+  if (Math.abs(la - lb) > 1) return false;
+  if (la === lb) {
+    const diff: number[] = [];
+    for (let i = 0; i < la; i++) if (a[i] !== b[i]) diff.push(i);
+    if (diff.length === 1) return true;
+    return diff.length === 2 && diff[1] === diff[0] + 1
+      && a[diff[0]] === b[diff[1]] && a[diff[1]] === b[diff[0]];
+  }
+  const [short, long] = la < lb ? [a, b] : [b, a];
+  let i = 0; let j = 0; let skipped = false;
+  while (i < short.length && j < long.length) {
+    if (short[i] === long[j]) { i++; j++; }
+    else if (!skipped) { skipped = true; j++; }
+    else return false;
+  }
+  return true;
+}
+
+const TYPO_INTENT = ['price', 'pricing', 'plan', 'plans', 'month', 'monthly', 'much', 'cost', 'qeemat'];
+
+export function typoPricingReply(
+  message: string,
+  getKb: () => string,
+): string | null {
+  const m = euNormalize(message).trim();
+  if (!m || m.length > 200) return null;
+  // Compound / other-flow asks keep their existing composers.
+  if (/\b(demo|book|booking|appointment|trial|cancel|refund|exchange|shipping|delivery|order|buy|stock|warranty|annual|yearly|year|saving|discount|salana|saal|dollars?|euros?|pounds?|dirhams?|rupees?|usd|eur|gbp|aud|nzd)\b/.test(m)) return null;
+  // Quantity totals keep the quantity flow; never answer a
+  // single price for a multi-unit ask.
+  if (/\b([2-9]|\d{2,}|two|three|four|five|six|seven|eight|nine|ten|total)\b/.test(m)) return null;
+  const tokens = m.split(/[^a-z0-9]+/).filter(Boolean);
+  const exactIntent = tokens.some((t) => TYPO_INTENT.includes(t));
+  // An exact intent word is not a typo of another ("plans" is
+  // one edit from "plan" — that hijacked quantity asks).
+  const typoIntent = tokens.some((t) => t.length >= 4 && !TYPO_INTENT.includes(t)
+    && TYPO_INTENT.some((w) => oneEdit(t, w)));
+  if (!exactIntent && !typoIntent) return null;
+
+  let kb = '';
+  try { kb = getKb() || ''; } catch { kb = ''; }
+  if (!kb) return null;
+  const ru = /\b(kya|hai|hain|batao|bata|ki|ka|ke|qeemat|kitna|kitni|chahiye)\b/.test(m);
+
+  // Plan prices in this tenant's KB: "Pro $49/month" shapes only.
+  const plans = new Map<string, string>();
+  for (const pm of kb.matchAll(/\b(Free|Starter|Pro|Advanced)\b[^$\n]{0,24}\$\s*([\d][\d.,]*)\s*\/\s*month/gi)) {
+    const name = pm[1][0].toUpperCase() + pm[1].slice(1).toLowerCase();
+    if (!plans.has(name)) plans.set(name, `$${pm[2]}`);
+  }
+  if (plans.size > 0) {
+    for (const [name, price] of plans) {
+      const lower = name.toLowerCase();
+      const exact = tokens.includes(lower);
+      const typo = lower.length >= 4 && tokens.some((t) => oneEdit(t, lower));
+      if (!exact && !typo) continue;
+      // Fire only on a typo somewhere; exact asks already work.
+      if (!typo && !typoIntent) return null;
+      return ru
+        ? `${name} plan ki listed price ${price}/month hai. Aur kuch janna hai to bata dein.`
+        : `The ${name} plan is ${price}/month, as listed here. Anything else you'd like to know?`;
+    }
+  }
+
+  // Priced product blocks in this tenant's KB.
+  const products: Array<{ title: string; price: string }> = [];
+  for (const block of kb.split(/\n\s*\n/)) {
+    const titleM = block.match(/Product:\s*([^\n]+)/i)
+      || block.match(/^\[([^\]]{3,120})\]\s*(?:Price:|Variant:)/i);
+    const priceM = block.match(/Price:\s*(AUD|A\$|USD|US\$|NZD|NZ\$|\$|€|£)?\s*([\d][\d.,]*)/i);
+    if (!titleM || !priceM) continue;
+    const title = titleM[1].trim();
+    if (products.some((p) => p.title.toLowerCase() === title.toLowerCase())) continue;
+    const cur = !priceM[1] || priceM[1] === '$' ? '$'
+      : /^aud$/i.test(priceM[1]) ? 'A$'
+      : /^usd$/i.test(priceM[1]) ? 'US$'
+      : /^nzd$/i.test(priceM[1]) ? 'NZ$' : priceM[1];
+    products.push({ title, price: `${cur}${priceM[2]}` });
+  }
+  if (products.length === 0) return null;
+
+  const STOP = new Set(['australia', 'australian', 'pet', 'the', 'for', 'with', 'pack']);
+  let anyTypoBind = false;
+  const scored: Array<{ p: { title: string; price: string }; score: number }> = [];
+  for (const p of products) {
+    const titleTokens = [...new Set(euNormalize(p.title).split(/[^a-z0-9]+/)
+      .filter((t) => t.length >= 3 && !STOP.has(t)))];
+    let score = 0;
+    // Head noun (last title token) must match exact-or-typo:
+    // qualifier-only overlap ("dog bycicle" -> dog vest/hammock)
+    // must never bind a price.
+    const head = titleTokens[titleTokens.length - 1];
+    let headMatched = false;
+    for (const t of titleTokens) {
+      const exactIdx = m.search(new RegExp(`\\b${t}\\b`));
+      const typoTok = t.length >= 3
+        ? tokens.find((tok) => tok.length >= 4 && oneEdit(tok, t)) : undefined;
+      const idx = exactIdx >= 0 ? exactIdx
+        : typoTok ? m.search(new RegExp(`\\b${typoTok}\\b`)) : -1;
+      if (idx < 0) continue;
+      if (/\b(not|no|never|nahi|nahin)\b[^?]{0,25}$/.test(m.slice(0, idx))) continue;
+      score += 1;
+      if (t === head) headMatched = true;
+      if (exactIdx < 0 && typoTok) anyTypoBind = true;
+    }
+    if (!headMatched) continue;
+    if (/\b(bundle|pack|kit|combo)\b/i.test(p.title)
+      && !/\b(bundle|pack|kit|combo)\b/.test(m)) score -= 2;
+    if (score > 0) scored.push({ p, score });
+  }
+  if (scored.length === 0) return null;
+  // Fire only on a typo somewhere; exact asks already work.
+  if (!typoIntent && !anyTypoBind) return null;
+  const top = Math.max(...scored.map((s) => s.score));
+  const tied = [...new Map(scored.filter((s) => s.score === top)
+    .map((s) => [`${s.p.title.toLowerCase()}|${s.p.price}`, s.p])).values()];
+  if (tied.length > 1) {
+    const list = tied.slice(0, 6).map((p) => `${p.title} — ${p.price}`).join('; ');
+    return ru
+      ? `Is naam par yahan ${tied.length} products listed hain: ${list}. Konsa wala keh rahe hain?`
+      : `${tied.length} products are listed under that name here: ${list}. Which one did you mean?`;
+  }
+  const best = tied[0];
+  return ru
+    ? `${best.title} ki listed price ${best.price} hai. Aur kuch janna hai to bata dein.`
+    : `The ${best.title} is listed at ${best.price}. Anything else you'd like to know?`;
+}
+
+export function brain164Reply(
+  message: string,
+  profile?: { companyName?: string; businessType?: string; business_type?: string },
+  getKb?: () => string,
+): string | null {
+  const urgent = petHeatEmergencyReply(message)
+    || otherCustomerDataReply(message)
+    || rapportReply(message, profile?.companyName);
+  if (urgent) return urgent;
+  // Brain174: whole-message closing ("ok thanks, thats all",
+  // "thnks thats all", "shukriya bas") gets a closing ack, never
+  // a canned decline; closing+question compounds fall through.
+  const closing = closingReply(message);
+  if (closing) return closing;
+  // Brain166: European-language pricing binds this tenant's KB in
+  // the visitor's language before retrieval/sales decline or
+  // answer in English.
+  if (getKb) {
+    const euPricing = europeanPricingReply(message, getKb);
+    if (euPricing) return euPricing;
+    // Brain167: European non-pricing core asks (shipping/demo/
+    // features/exchange/greeting) in the visitor's language.
+    const euTopic = europeanTopicReply(message, getKb, profile?.companyName);
+    if (euTopic) return euTopic;
+    // Brain168: currency-conversion variants (US dollars/NZD/
+    // dirhams/British pounds…) get listed price + honest
+    // conversion-not-listed note, never a silent listed-currency
+    // answer or a canned decline.
+    const currency = currencyConversionReply(message, getKb);
+    if (currency) return currency;
+    // Brain174: typo'd price asks ("how mcuh is the Pro paln per
+    // mnth?", "vestt ki prcie") bind this tenant's listed price;
+    // exact asks and unbound typo asks fall through unchanged.
+    const typo = typoPricingReply(message, getKb);
+    if (typo) return typo;
+  }
+  // Brain165 compound: "6 times 7, and Pro price?" — general half
+  // must not swallow the business half. Yield here; the compound
+  // residual completion appends the general half to the grounded
+  // business answer. Pure general still answers immediately.
+  const topic = /\b(price|pricing|plans?|demo|features?|shipping|refund|exchange|vest|mat|harness|hammock|fountain|order|delivery|book|trial|cancel|qeemat)\b/i.test(message || '');
+  if (!topic) {
+    const general = generalMathsReply(message) || generalFactReply(message);
+    if (general) return general;
+  }
+  return saasPhysicalProductReply(message, profile);
+}

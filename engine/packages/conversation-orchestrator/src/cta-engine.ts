@@ -222,7 +222,7 @@ export function selectCTA(input: CTAInput): CTASelectionResult {
     if (!isRejected(rejectedCTAs, 'book_demo')) {
       return {
         primaryCTA: 'book_demo',
-        label: 'Watch Demo',
+        label: 'Book a Demo',
         link: '/demo',
         secondaryCTA: 'start_free_trial',
         secondaryLabel: 'Start Free',

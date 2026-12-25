@@ -278,6 +278,41 @@ export function buildCapabilityAnswer(
   const plans = parsePlanTable(knowledge || '');
   const hasPlans = plans.length >= 2;
 
+  // Brain163 (live 00:53 PKT 2026-12-25): cart-abandon proactive
+  // messaging capability ask ("visitors ko khud message kar sakta
+  // hai jab wo cart chhor dein?") answered with a pricing dump;
+  // the EN form generic-declined and the follow-up form affirmed
+  // from a generic "follow-ups" feature line. A capability ask
+  // answers capability from this tenant's own KB only: evidenced
+  // only by a cart-abandon/recovery messaging line (generic
+  // follow-ups never evidence it), otherwise honest not-listed
+  // plus team/demo — never pricing.
+  const cartAbandonAsk163 = !/\b(nahi chahiye|nahin chahiye|don't want|do not want|not interested)\b/.test(m)
+    && ((/\bcart\b/.test(m)
+        && /\b(abandon\w*|chhor\w*|chor\w*|leave|left|recover\w*|adhura|incomplete)\b/.test(m)
+        && /\b(message|msg|follow[- ]?up|email|remind\w*|bhej\w*|khud|proactive\w*|sakta|sakti|can)\b/.test(m))
+      || (/\b(proactive\w*|khud)\b/.test(m)
+        && /\b(message|msg|follow[- ]?up|bhej\w*)\b/.test(m)
+        && /\b(visitor\w*|cart|customer\w*|shop)\b/.test(m)));
+  if (cartAbandonAsk163) {
+    const evidence163 = kbLines(kb)
+      .flatMap((line) => line.split(/(?<=[.!?])\s+/))
+      .map((s) => s.replace(/^\s*\[[^\]]*\]\s*/, '').replace(/\s+/g, ' ').trim())
+      .find((s) => s.length >= 20 && s.length <= 320
+        && /\bcart\b/i.test(s)
+        && /\b(abandon\w*|recover\w*|chhor\w*|left|leave)\b/i.test(s)
+        && /\b(message|follow[- ]?up|email|remind\w*|recovery)\b/i.test(s)
+        && !/\b(not listed|not available|no native|does not|doesn't|cannot|can't)\b/i.test(s));
+    if (evidence163) {
+      return say(language,
+        `Yes — that is listed here: ${/[.!?]$/.test(evidence163) ? evidence163 : `${evidence163}.`} Want me to book a demo so you can see how it is set up?`,
+        `Ji, ye yahan listed hai: ${/[.!?]$/.test(evidence163) ? evidence163 : `${evidence163}.`} Demo book kar dun taake aap setup dekh saken?`);
+    }
+    return say(language,
+      'Proactive cart-abandonment messaging — messaging visitors who leave their cart — is not listed here, so I cannot promise it. I can connect you with the team to confirm, or book a demo so you can see what is listed.',
+      'Cart chhorne walay visitors ko khud message karna (cart-abandonment messaging) yahan listed nahi hai, is liye main is ka wada nahi kar sakta. Team se confirm karwa dun, ya demo book kar dun taake aap listed features dekh saken?');
+  }
+
   // P-3 channel routing: a channel-capability ask must never fall
   // into the contact-details decline. A contact ask ("WhatsApp
   // number?") is not this intent.

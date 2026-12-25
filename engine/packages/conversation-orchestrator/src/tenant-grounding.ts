@@ -2310,7 +2310,7 @@ const VERTICAL_STARTERS: Record<Vertical, string[]> = {
   pet: ['Check a price', 'Size help', 'Shipping & delivery', 'Returns & exchange'],
   beauty: ['Check a price', 'Shade & skin help', 'Shipping & delivery', 'Returns & exchange'],
   home: ['Check a price', 'Delivery & assembly', 'Dimensions & materials', 'Returns & exchange'],
-  saas: ['View Pricing', 'See Features', 'Watch Demo', 'Start Free'],
+  saas: ['View Pricing', 'See Features', 'Book a Demo', 'Start Free'],
   restaurant: ['View the menu', 'Make a reservation', 'Opening hours', 'Delivery options'],
   clinic: ['Book an appointment', 'View services', 'Check pricing', 'Opening hours'],
   'real-estate': ['View listings', 'Schedule a viewing', 'Rentals & prices', 'Areas covered'],
@@ -3903,14 +3903,26 @@ export function buildGroundedExtractiveAnswer(
   }
 
   // "What if I buy two vests?" is a 2-pack price question.
-  if (/\b(two|2)\b[^?]{0,30}\b(vests?|bandanas?|mats?|hammocks?|toys?|bottles?|products?|items?)\b/i.test(message)
+  const twoPackAsk163 = message.match(
+    /\b(two|2)\b[^?]{0,30}\b(vests?|bandanas?|mats?|hammocks?|toys?|bottles?|products?|items?)\b/i);
+  if (twoPackAsk163
     && !/\b(bundle|kit|combo)\b/i.test(message)) {
     const named = contentTerms(message).filter((t) =>
       !/^(two|buy|get|order|what|price|cost)$/.test(t));
     if (named.length > 0) {
       const packAnswer = buildGroundedExtractiveAnswer(
         `${named.join(' ')} 2-pack price`, knowledge, language);
-      if (packAnswer) return packAnswer;
+      // Brain163: "2 cooling mat total" returned the vest 2-pack
+      // (shared "cooling" + 2-pack chunk) — a pack answer that
+      // never names the asked product's head noun is a
+      // neighbour's pack, never this product's total. Fall
+      // through so the bound quantity maths answers instead.
+      const head163 = twoPackAsk163[2].toLowerCase().replace(/s$/, '');
+      if (packAnswer
+        && (head163 === 'product' || head163 === 'item'
+          || new RegExp(`\\b${head163}s?\\b`, 'i').test(packAnswer))) {
+        return packAnswer;
+      }
     }
   }
 
@@ -4104,6 +4116,24 @@ export function buildGroundedExtractiveAnswer(
       && !cleanUnits.some((t) => /\b(faulty|damaged|broken|defective)\b/i.test(t))) return null;
     if (/\brefund\b/i.test(message)
       && !cleanUnits.some((t) => /\brefund\b/i.test(t))) return null;
+    // Brain162: refund DATE/timing ask ("refund approve ho gaya
+    // tha, paisay card mein kis tareekh ko wapas aayenge") was
+    // answered with wrong-size exchange + return postage live.
+    // Timing is its own topic: honest not-listed, faulty route
+    // only when listed, never exchange/postage.
+    if (/\brefund\b/i.test(message)
+      && /\b(tareekh|tarikh|date|approve|approved|card|kab|wapas (aayenge|ayenge|honge|milenge)|kitne din|how long|when)\b/i.test(message)
+      && !/\b(faulty|damaged|kharab|defective|broken)\b/i.test(message)) {
+      const faultyListed = cleanUnits.some((t) => /\b(faulty|damaged)\b/i.test(t) && /\brefund\b/i.test(t));
+      if (language === 'roman-urdu') {
+        return 'Refund ki pakki date ya kitne din mein paisay account/card mein wapas aayenge, ye timing yahan listed nahi hai, is liye main pakki tareekh ka wada nahi kar sakta.'
+          + (faultyListed ? ' Faulty ya damaged item par photo proof ke saath refund ya replacement listed hai.' : '')
+          + ' Apna order number bhej dein, team exact status confirm kar degi.';
+      }
+      return 'The exact refund date — when the money will land in your account or card — is not listed here, so I cannot promise a date.'
+        + (faultyListed ? ' For a faulty or damaged item, a refund or replacement with photo proof is listed.' : '')
+        + ' Send your order number and the team will confirm the exact status.';
+    }
 
     const relevant = cleanUnits.filter((t) =>
       /\b(return(?:s|ed|ing)?|exchang\w*|refund\w*|faulty|damaged|photo proof|wrong size)\b/i.test(t)
