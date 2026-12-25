@@ -84,7 +84,7 @@ import {
   isStoreProfile,
 } from './tenant-grounding';
 import {
-  detectVisitorLanguage, languageInstruction, extractProductCards,
+  detectVisitorLanguage, chipLanguageFor, localizeChips, localizeChipLabel, languageInstruction, extractProductCards,
   relevantProductCards, extractCitations, dynamicChips,
   buildComparisonAnswer, buildSizeAnswer, buildObjectionAnswer, bindNamedCards,
   qualificationPrompt, detectSalesIntent, ProductCard, Citation,
@@ -3419,6 +3419,9 @@ buyingIntentDetected: memory.buyingIntentDetected,
     return extra.length ? `${base} ${[...new Set(extra)].join(' ')}` : base;
   })();
   const visitorLanguage = detectVisitorLanguage(message, historyTexts);
+  // Brain178: chip labels follow the visitor's language (incl.
+  // ES/FR/DE/RU, which VisitorLanguage does not carry).
+  const chipLang = chipLanguageFor(message, historyTexts);
   // Multi-item total ask ("1 vest aur 1 mat ka total?") carries no
   // scalar quantity > 1, so quantity gates keyed on
   // parseRequestedQuantity alone missed it (brain10).
@@ -3925,6 +3928,10 @@ buyingIntentDetected: memory.buyingIntentDetected,
     const demoDump = !!declineReply && /\bdemo\b/i.test(routingMessage)
       && !!salesReply && /\bdemo\b/i.test(salesReply)
       && !/demo request|request note|note kar/i.test(declineReply)
+      // Brain177: an honest not-taken redirect (clinic/restaurant
+      // "demo bookings are not taken here", store no-demo) is a
+      // substantive answer, never a dump the capture may replace.
+      && !/not taken here|book nahi hoti|booking nahi hoti/i.test(declineReply)
       && !/\$\d|A\$\d/.test(declineReply);
     if (salesReply && (!declineReply || genericCanned || demoDecline || demoDump)) {
       declineReply = salesReply;
@@ -5966,6 +5973,8 @@ buyingIntentDetected: memory.buyingIntentDetected,
       }
     }
   }
+
+  quickReplies = localizeChips(quickReplies, chipLang);
 
   // recommendPlan kept for output metadata only — buildStrategyResponse already handles plan recommendations
   const recommended = recommendPlan(memory, businessProfile ? { plans: businessProfile.cta?.label ? [businessProfile.cta.label] : undefined, ctaLabel: businessProfile.cta?.label } : undefined);
@@ -9284,7 +9293,7 @@ funnelStage: ciResult.funnelStage,
     && enrichedResponse.includes(scopeProtectedReply.slice(0, 40));
   if (finalDecline) {
     turnCards = [];
-    if (!substantiveScopeAnswerEarly) quickReplies = starterReplies();
+    if (!substantiveScopeAnswerEarly) quickReplies = localizeChips(starterReplies(), chipLang);
     uiState.suggestedActions = quickReplies.map((qr: any) => ({
       id: qr.id, label: qr.label, action: qr.action,
       payload: qr.payload, variant: qr.variant,
@@ -9360,7 +9369,7 @@ funnelStage: ciResult.funnelStage,
     decisionTrace,
     debugPanel: buildDebugPanel(memory, plan, ciResult, quickReplies, nextBestAction, momentum),
     extractedLead: mergeLeadFields(extractLeadDetails(message), structuredLeadFields, message),
-    suggestedOptions: groundedSuggestedOptions,
+    suggestedOptions: groundedSuggestedOptions.map((o: string) => localizeChipLabel(o, chipLang)),
     productCards: turnCards,
     citations,
     orderContext: orderFlow && !finalDecline ? orderFlow.orderContext : null,

@@ -153,10 +153,19 @@ function normalizeTone(text: string, state: OrchestratorState): string {
 function cleanupPunctuation(text: string): string {
   let result = text;
   result = result.replace(/\?\s*\?/g, '?');
+  // Brain178 (VM visual 2026-12-25): Arabic/Urdu terminal ؟/۔ is a
+  // sentence ending — the ASCII-only check below appended a second
+  // "." ("…تجريبيًا؟."). Collapse mixed doubles to the RTL mark and
+  // never append after one.
+  result = result.replace(/؟\s*؟/g, '؟').replace(/۔\s*۔/g, '۔');
+  result = result.replace(/([؟۔])\s*\./g, '$1').replace(/\.\s*([؟۔])/g, '$1');
+  // A price glued to an Arabic-script word ("هو$49", "هوA$59.95")
+  // reads as one token in RTL; keep the separating space.
+  result = result.replace(/([\u0600-\u06FF])(A\$|US\$|NZ\$|\$|€|£|\d)/g, '$1 $2');
   result = result.replace(/\s{2,}/g, ' ');
   result = result.replace(/\s+([.,!?;:])/g, '$1');
   result = result.trim();
-  if (result.length > 0 && !/[.!?]$/.test(result)) {
+  if (result.length > 0 && !/[.!?؟۔…]$/.test(result)) {
     result += '.';
   }
   return result;
