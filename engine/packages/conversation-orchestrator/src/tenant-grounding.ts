@@ -1467,10 +1467,16 @@ function hasUngroundedNonPriceClaim(reply: string, kbRaw: string): boolean {
               && !/\b(no|not|never|does ?n[o']t|do ?n[o']t|is ?n[o']t)\b[^.]{0,40}\bfree (shipping|delivery|postage)\b/i.test(l);
           });
         if (kbFree.length === 0) return true;
-        const kbConditional = kbFree.every((l) =>
-          /\b(over|above|orders? (?:of|over)|minimum|spend|selected|eligible|qualifying)\b[^.]{0,30}\d/i.test(l)
-          || /\b(selected|eligible|qualifying)\b/i.test(l));
-        const replyConditional = /\b(over|above|orders? (?:of|over)|minimum|spend|eligible|qualifying)\b/i.test(sentence);
+        // Brain180: currency-code thresholds ("free over EUR 75")
+        // and a listed charge beside the free line both make the
+        // offer conditional — the shared fact analysis decides,
+        // not a symbol-only regex.
+        const kbConditional = analyzeFreeShipping(kb).kind !== 'unconditional'
+          || kbFree.every((l) =>
+            /\b(over|above|orders? (?:of|over)|minimum|spend|selected|eligible|qualifying)\b[^.]{0,30}\d/i.test(l)
+            || /\b(selected|eligible|qualifying)\b/i.test(l));
+        const replyConditional = /\b(over|above|orders? (?:of|over)|minimum|spend|eligible|qualifying)\b/i.test(sentence)
+          || /\b(shipping|delivery) charge is\b/i.test(sentence);
         if (kbConditional && !replyConditional) return true;
         // Scope: Australia-wide free shipping does not ground
         // "free shipping worldwide".
@@ -2091,10 +2097,18 @@ export function replaceUngroundedPlatformSpeech(reply: string, knowledge: string
         const rawUnit = (period[1] || period[2]).replace(/ly$/, '');
         const unitWord = UNIT_ALIASES[rawUnit] || rawUnit;
         const forms = unitForms(unitWord);
+        // Brain184: period evidence inside the same KB block may
+        // sit on neighbouring lines ("[Monthly Advisory] Service:
+        // Monthly Advisory / Price: USD 1200.00 / Details: ...
+        // billed monthly") — the newline-blind window declined a
+        // clean services list whole. A single newline within the
+        // block is allowed; a blank line or the next bracket
+        // heading (another block) still breaks the evidence.
+        const blockSeg = String.raw`(?:[^.\n]|\n(?!\s*(?:\[|$))){0,40}`;
         const kbPeriod = new RegExp(
-          `${amountRe}[^.\\n]{0,24}(?:per\\s+|/\\s*|a\\s+|an\\s+|each\\s+)(?:${forms})\\b`
-          + `|${amountRe}[^.\\n]{0,24}\\b(?:${unitWord})ly\\b`
-          + `|\\b(?:${unitWord})ly\\b[^.\\n]{0,24}${amountRe}`
+          `${amountRe}${blockSeg}(?:per\\s+|/\\s*|a\\s+|an\\s+|each\\s+)(?:${forms})\\b`
+          + `|${amountRe}${blockSeg}\\b(?:${unitWord})ly\\b`
+          + `|\\b(?:${unitWord})ly\\b${blockSeg}${amountRe}`
           + `|(?:per\\s+|/\\s*)(?:${forms})\\b[^.\\n]{0,16}${amountRe}`,
           'i');
         // Derived difference inherits the period only when both
@@ -3811,7 +3825,7 @@ export function buildGroundedExtractiveAnswer(
       const sentences = kbSentencesLinesNoQ(knowledge)
         .map((t) => t.replace(/^\[[^\]]{1,80}\]\s*/, '').replace(/\s+/g, ' ').trim())
         .filter((t) => t.length >= 12 && t.length <= 220
-          && /\b(dispatched|dispatch|estimated delivery|delivery is|delivery within)\b/i.test(t)
+          && /\b(dispatched|dispatch|estimated delivery|delivery is|delivery within|delivery takes)\b/i.test(t)
           && !/\b(subtotal|cart|checkout|free shipping)\b/i.test(t));
       const timing = [...new Set(sentences)].slice(0, 2);
       if (localized) {
@@ -4283,9 +4297,17 @@ export function buildGroundedExtractiveAnswer(
     const shipCost = clean.find((t) => t !== freeShip && t !== timeframe
       && /(shipping|delivery|postage)/i.test(t)
       && /(charge|fee|cost|flat|rate|\$|free)/i.test(t));
-    const factUnits = [...specificUnits.slice(0, 1), freeShip, dispatch,
+    // Brain180: conditional/charged shipping composes from the
+    // parsed fact (charge + threshold together) — the raw free
+    // line alone read as unconditional free shipping live, and a
+    // charge-only policy (furniture GBP 29) never stated its
+    // charge beside the delivery window.
+    const composedShip = (freeFact.kind === 'conditional' || freeFact.kind === 'charged')
+      ? freeShippingSentence(freeFact, language === 'urdu' ? 'roman-urdu' : language)
+      : null;
+    const factUnits = [...specificUnits.slice(0, 1), composedShip || freeShip, dispatch,
       delivery && delivery !== dispatch ? delivery : undefined,
-      !freeShip ? shipCost : undefined]
+      !freeShip && !composedShip ? shipCost : undefined]
       .filter((t): t is string => !!t)
       .filter((t, i, arr) => arr.indexOf(t) === i);
     const facts = factUnits.map((t) => (/[.!]$/.test(t) ? t : `${t}.`));
@@ -4333,6 +4355,7 @@ export function buildGroundedExtractiveAnswer(
       'new zealand': ['new zealand', 'nz', 'auckland', 'wellington', 'christchurch', 'hamilton'],
       india: ['india', 'indian', 'mumbai', 'delhi', 'bangalore', 'bengaluru', 'chennai', 'hyderabad', 'kolkata', 'pune', 'ahmedabad'],
       canada: ['canada', 'canadian', 'toronto', 'vancouver', 'montreal', 'calgary', 'ottawa', 'edmonton'],
+      europe: ['europe', 'european', 'germany', 'berlin', 'munich', 'hamburg', 'france', 'paris', 'netherlands', 'amsterdam', 'spain', 'madrid', 'barcelona', 'italy', 'rome', 'milan', 'ireland', 'dublin', 'austria', 'vienna', 'poland', 'warsaw', 'sweden', 'stockholm', 'denmark', 'copenhagen', 'norway', 'oslo', 'finland', 'helsinki', 'portugal', 'lisbon', 'greece', 'athens', 'belgium', 'brussels', 'switzerland', 'zurich', 'prague'],
     };
     const regionOf = (place: string): string | null => {
       const key = place.toLowerCase().trim();
@@ -4411,14 +4434,17 @@ export function buildGroundedExtractiveAnswer(
         // exact numbers from the chunks, never leak English sentences.
         const parts: string[] = [];
         if (priceLine) parts.push(priceLine);
+        const freeOnlyRu = freeFact.kind === 'unconditional'
+          ? `free shipping sirf ${scopeLabel} ke liye listed hai`
+          : `shipping sirf ${scopeLabel} ke liye listed hai`;
         if (destinationOutsideScope && destination) {
           parts.push(scopedShipping
-            ? `${destination} delivery mere paas listed nahi hai — free shipping sirf ${scopeLabel} ke liye listed hai, is liye main ${destination} delivery ka wada nahi kar sakta.`
+            ? `${destination} delivery mere paas listed nahi hai — ${freeOnlyRu}, is liye main ${destination} delivery ka wada nahi kar sakta.`
             : `${destination} delivery mere paas listed nahi hai, is liye main ${destination} delivery ka wada nahi kar sakta.`);
         }
         if (destinationYes) {
           parts.push(scopedShipping
-            ? `Ji haan — ${destinationLabel} delivery listed hai, aur free shipping sirf ${scopeLabel} ke liye listed hai.`
+            ? `Ji haan — ${destinationLabel} delivery listed hai, aur ${freeOnlyRu}.`
             : `Ji haan — ${destinationLabel} delivery listed hai.`);
         }
         if (guaranteeAsk && !kbGuarantees) {
@@ -4429,7 +4455,7 @@ export function buildGroundedExtractiveAnswer(
         // ship within Australia... Shipping is free") — an
         // unqualified free line after an out-of-scope decline
         // read as covering Karachi live (brain9).
-        const shipSentence = freeShip
+        const shipSentence = (freeShip || composedShip)
           ? freeShippingSentence(
             freeFact.scope || !scopeLabel ? freeFact : { ...freeFact, scope: scopeLabel },
             language === 'urdu' ? 'roman-urdu' : language)
@@ -4459,12 +4485,15 @@ export function buildGroundedExtractiveAnswer(
           && (!scopeLabel || regionOf(place) !== regionOf(scopeLabel)));
       const askedOutsideScope = !!askedPlace
         || /\b(international|overseas|worldwide)\b/i.test(message);
+      const freeOnlyEn = freeFact.kind === 'unconditional'
+        ? `free shipping is listed for ${scopeLabel} only`
+        : `shipping is listed for ${scopeLabel} only`;
       const scopeLine = destinationOutsideScope && destination
         ? (scopedShipping
-          ? `I don't have delivery to ${destination} listed here — free shipping is listed for ${scopeLabel} only, so I can't promise delivery to ${destination}.`
+          ? `I don't have delivery to ${destination} listed here — ${freeOnlyEn}, so I can't promise delivery to ${destination}.`
           : `I don't have delivery to ${destination} listed here, so I can't promise delivery to ${destination}.`)
         : askedOutsideScope && scopedShipping && !worldwideListed
-        ? `Free shipping is listed for ${scopeLabel} only — I don't have free shipping outside that scope listed here, so I can't promise it there.`
+        ? `${freeOnlyEn.charAt(0).toUpperCase()}${freeOnlyEn.slice(1)} — I don't have shipping outside that scope listed here, so I can't promise it there.`
         : null;
       const trackingLine = trackingPromised && !destinationOutsideScope
         && !facts.join(' ').match(/\btracking\b/i)
@@ -4478,7 +4507,7 @@ export function buildGroundedExtractiveAnswer(
           .filter(Boolean)
         : facts;
       const yesLine = destinationYes
-        ? (scopedShipping
+        ? (scopedShipping && freeFact.kind === 'unconditional'
           ? `Yes — we ship to ${destinationLabel}. Free shipping is listed for ${scopeLabel} only.`
           : `Yes — we ship to ${destinationLabel}.`)
         : null;

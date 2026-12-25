@@ -14,6 +14,8 @@
  * working through the same flows.
  */
 
+import { emergencyGuidanceReply } from './emergency-intercept';
+
 const RU = /\b(mera|meri|kutta|kutte|billi|garam|garmi|sust|kya|karoon|karun|hai|ho gaya|batao|chahiye)\b/i;
 
 export function petHeatEmergencyReply(message: string): string | null {
@@ -314,6 +316,52 @@ const EU_PRODUCT_NOUNS: Array<[RegExp, string]> = [
   [/\b(fontaines?|fuentes?|fonteinen?|fontan[ae]|fontes?)\b|brunnen\b/, 'fountain'],
   [/\b(harnais|arneses?|geschirre?|harnassen?|imbracatur[ae]|peitora(?:l|is))\b/, 'harness'],
   [/\b(colliers?|collares?|halsbander?|halsbanden?|collar[ei]|coleiras?)\b/, 'collar'],
+  // Brain179 core-generic check: the noun map was pet-only, so a
+  // Spanish clinic/bakery price ask ("¿Cuánto cuesta la limpieza
+  // dental?", "…el pastel de chocolate?") canned-declined in
+  // Spanish while the SaaS plan ask answered. Same generic
+  // catalogue-noun class for service/food tenants; binding still
+  // requires the English token in a priced KB block of THIS
+  // tenant, and tied same-head options list instead of binding.
+  [/\b(limpieza|limpeza|nettoyage|reinigung|zahnreinigung|reiniging|pulizia)\b/, 'cleaning'],
+  [/\b(blanqueamiento|blanchiment|aufhellung|bleaching|bleken|sbiancamento|clareamento)\b/, 'whitening'],
+  [/\b(pastel|pasteles|tarta|tartas|gateau|gateaux|kuchen|torte|torten|taart|taarten|torta|torte|bolo|bolos)\b/, 'cake'],
+  [/\b(pan|pain|brot|brood|pane|pao)\b/, 'bread'],
+  [/\b(cafe|kaffee|koffie|caffe)\b/, 'coffee'],
+  [/\b(corte de pelo|coiffure|haarschnitt|knipbeurt|taglio di capelli|corte de cabelo)\b/, 'haircut'],
+  // Brain182 (demo-stores probe 2026-12-25): the lexicon above
+  // only carried pet-store nouns, so EU asks on new verticals
+  // declined ("chaqueta vaquera", "clavier mécanique",
+  // "Eichentisch"). Common catalogue heads for fashion /
+  // electronics / furniture in ES/FR/DE (+nl/it/pt where the
+  // form is unambiguous). German compounds carry the head at
+  // the end (Lederjacke, Eichentisch, Stoffsofa), so those
+  // forms match without a leading word boundary. Lamp precedes
+  // table ("lampe de table" is a lamp, not a dining table).
+  // Binding still requires the English token in a priced KB
+  // product title of THIS tenant — no title, honest decline.
+  [/\b(chaquetas?|vestes?)\b|jacken?\b/, 'jacket'],
+  [/\b(abrigos?|manteaux?|jassen?|cappotti?|casacos?)\b|mantel\b/, 'coat'],
+  [/\b(camisas?|camisetas?|chemises?|overhemden?|camicie?|camisas?)\b|hemd(?:en)?\b/, 'shirt'],
+  [/\b(vestidos?|robes?|jurken?|abiti?)\b|kleider?\b/, 'dress'],
+  [/\b(zapatos?|zapatillas?|chaussures?|baskets?|schoenen?|scarpe?|sapatos?|tenis)\b|schuh(?:e|en)?\b/, 'shoes?'],
+  [/\b(teclados?|claviers?|toetsenborden?|tastiere?)\b|tastatur(?:en)?\b/, 'keyboard'],
+  [/\b(auriculares|casques?|koptelefoons?|cuffie?|fones)\b|kopfhorern?\b/, 'headphones?'],
+  [/\b(altavoces|altavoz|enceintes?|haut[-\s]?parleurs?|luidsprekers?|altoparlanti?|colunas?)\b|lautsprechern?\b/, 'speaker'],
+  [/\b(cables?|kabels?|cavi|cabos?)\b|kabeln?\b/, 'cable'],
+  [/\b(lamparas?|lampes?|lampen?|lampade?|candeeiros?)\b|lampen?\b/, 'lamp'],
+  [/\b(mesas?|tables?|tafels?|tavoli?|tavolo)\b|tisch(?:e|en)?\b/, 'table'],
+  [/\b(sillas?|chaises?|stoelen?|sedie?|cadeiras?)\b|stuhl(?:e|en)?\b/, 'chair'],
+  [/\b(sofas?|canapes?|banken?|divani?|divano)\b|sofas?\b/, 'sofa'],
+  // Brain184 (demo-tenants-6 probe): restaurant/consultant heads
+  // declined the same way ("pizza margarita", "consultation
+  // stratégique", "consulta de estrategia", "Strategieberatung").
+  // Pizza is spelled the same across EU languages; consultation
+  // heads vary (consulta/consulenza/Beratung, German compound
+  // suffix included). Binding still requires the English token
+  // in a priced KB block of THIS tenant.
+  [/\b(pizzas?)\b/, 'pizza'],
+  [/\b(consultations?|consultas?|consulenz[ae]|beratungen?|adviesgesprek\w*)\b|beratung\b/, 'consultation'],
 ];
 // Brain172 quantity words for EU quantity totals ("dos hamacas",
 // "deux tapis", "zwei Kühlwesten") — digits parse too.
@@ -339,7 +387,56 @@ const EU_QUALIFIERS: Array<[RegExp, string]> = [
   [/\b(perros?|perras?|chiens?|hunde|hund|honden|hond|cani|cane|caes|cao)\b/, 'dog'],
   [/\b(agua|eau|wasser|acqua)\b/, 'water'],
   [/\b(refrigerantes?|refrescantes?|rafraichissants?|kuhl\w*|koelende|rinfrescanti)\b/, 'cooling'],
+  // Brain179: clinic/bakery qualifiers — "limpieza dental" ties
+  // Dental vs Deep Dental Cleaning (options), "pastel de
+  // chocolate" ties cake vs slice, a slice/vanilla/deep word
+  // still binds its single listed option.
+  [/\b(dental|dentales|dientes|dentaire|dentaires|dents|zahn\w*|tand\w*|dentale|denti|dentaria|dentario)\b/, 'dental'],
+  [/\b(profunda|profundo|profond|profonde|tief\w*|diepe|profonda|profondo)\b/, 'deep'],
+  [/\b(chocolate|chocolat|schokolade|schoko|chocolade|cioccolato)\b/, 'chocolate'],
+  [/\b(vainilla|vanille|vaniglia|baunilha)\b/, 'vanilla'],
+  [/\b(rebanada|porcion|tranche|part|stuck|scheibe|plak|punt|fetta|fatia)\b/, 'slice'],
+  // Brain182 qualifiers for the new verticals: material/style
+  // words that pick the exact sibling ("chaqueta vaquera" =
+  // Denim Jacket, not Leather; "Eichentisch" = Oak, not Walnut;
+  // German qualifier prefixes sit inside the compound, so
+  // leder/eichen/stoff/leinen match without a leading boundary).
+  [/\b(vaquer[ao]s?|jean|denim)\b/, 'denim'],
+  [/\b(cuero|cuir|leer|pelle|couro)\b|leder/, 'leather'],
+  [/\b(lana|laine|wol|wolle|woll)\b/, 'wool'],
+  [/\b(lino|lin|linnen|linho)\b|leinen/, 'linen'],
+  [/\b(verano|ete|sommer|zomer|estate|verao)\b/, 'summer'],
+  [/\b(correr|course|hardlopen|corsa|corrida)\b|lauf/, 'running'],
+  [/\b(mecanic[ao]s?|mecaniques?|mechanisch\w*|mechanisch\w*|meccanica|mecanico)\b/, 'mechanical'],
+  [/\b(inalambric[ao]s?|sans fil|kabellos\w*|draadloos|senza fili|sem fio)\b/, 'wireless'],
+  [/\b(inteligentes?|intelligentes?|slimme?|intelligente)\b/, 'smart'],
+  [/\b(roble|chene|eiken|quercia|carvalho)\b|\beichen?\b|eichen(?=tisch|holz|stuhl)/, 'oak'],
+  [/\b(nogal|noyer|noten|noce|nogueira)\b|nussbaum|walnuss/, 'walnut'],
+  [/\b(comedor|esszimmer|eetkamer|sala da pranzo)\b/, 'dining'],
+  [/\b(de pie|sur pied|staande?|da terra|de pe)\b|steh/, 'floor'],
+  [/\b(tela|tissu|stof|tessuto|tecido)\b|stoff/, 'fabric'],
+  // Brain184 qualifiers: menu flavour/style words pick the exact
+  // sibling ("pizza margarita" = Margherita, not Pepperoni;
+  // "consultation stratégique" = Strategy Consultation, not a
+  // bare/implant consultation). German Strategie- sits inside
+  // the compound (Strategieberatung).
+  [/\b(margarita|margherita|marguerite)\b/, 'margherita'],
+  [/\b(pepperoni|peperoni)\b/, 'pepperoni'],
+  [/\b(strategique|strategiques|estrategica|estrategico|estrategia|strategie|strategisch\w*|strategica|strategico)\b|strategie(?=beratung)/, 'strategy'],
 ];
+// Brain184: distinguishing qualifiers (material/style/flavour/
+// service kind) must match a candidate title — "consultation
+// stratégique" on a dentist listing only Implant Consultation
+// silently bound GBP 75, a different service. Audience/domain
+// qualifiers stay lenient ("tapis rafraîchissant pour chien"
+// binds XL Pet Cooling Mat, "limpieza dental" binds Teeth
+// Cleaning — neither title carries dog/dental).
+const EU_STRICT_QUALIFIERS = new Set([
+  'deep', 'chocolate', 'vanilla', 'slice', 'denim', 'leather',
+  'wool', 'linen', 'summer', 'running', 'mechanical', 'wireless',
+  'smart', 'oak', 'walnut', 'dining', 'floor', 'fabric',
+  'margherita', 'pepperoni', 'strategy',
+]);
 const EU_TEMPLATES: Record<EuLang, {
   plan: (name: string, price: string) => string;
   plans: (list: string) => string;
@@ -430,7 +527,7 @@ function europeanPricingReplyInner(
   if (!kb) return null;
   const tpl = EU_TEMPLATES[lang];
   const euroAsk = /\b(euros?|eur)\b|€/.test(m);
-  const euroNote = (price: string) => (euroAsk && !price.includes('€') ? tpl.euroNote : '');
+  const euroNote = (price: string) => (euroAsk && !/€|EUR/.test(price) ? tpl.euroNote : '');
 
   // Plan prices in this tenant's KB: "Pro $49/month" shapes only.
   const plans = new Map<string, string>();
@@ -447,13 +544,22 @@ function europeanPricingReplyInner(
     packSize: number; packAmount: number;
   }> = [];
   for (const block of kb.split(/\n\s*\n/)) {
-    const titleM = block.match(/Product:\s*([^\n]+)/i);
-    const priceM = block.match(/Price:\s*(AUD|A\$|USD|\$|€|£)?\s*([\d][\d.,]*)/i);
+    // Brain184: service/menu tenants label priced blocks
+    // "Service:"/"Dish:" (dentist Teeth Cleaning GBP 65,
+    // restaurant Margherita Pizza EUR 12.50) — Product:-only
+    // parsing made every EU noun on those verticals decline
+    // even when the noun was already in the lexicon (limpieza).
+    const titleM = block.match(/(?:Product|Service|Dish|Course|Treatment|Item):\s*([^\n]+)/i);
+    // Brain182: EUR/GBP listed prices ("Price: EUR 79.95") never
+    // parsed, so EU-vertical products were invisible to binding.
+    const priceM = block.match(/Price:\s*(AUD|A\$|USD|EUR|GBP|\$|€|£)?\s*([\d][\d.,]*)/i);
     if (!titleM || !priceM) continue;
     const cur = !priceM[1] || priceM[1] === '$' ? '$'
-      : /^aud$/i.test(priceM[1]) ? 'A$' : priceM[1];
+      : /^aud$/i.test(priceM[1]) ? 'A$'
+      : /^(usd|eur|gbp)$/i.test(priceM[1]) ? `${priceM[1].toUpperCase()} `
+      : priceM[1];
     let packSize = 0; let packAmount = 0;
-    for (const vm of block.matchAll(/Variant:\s*([^\n|]+)\|\s*Price:\s*(?:AUD|A\$|USD|\$|€|£)?\s*([\d][\d.,]*)/gi)) {
+    for (const vm of block.matchAll(/Variant:\s*([^\n|]+)\|\s*Price:\s*(?:AUD|A\$|USD|EUR|GBP|\$|€|£)?\s*([\d][\d.,]*)/gi)) {
       const packM = vm[1].match(/\b(\d+)\s*[- ]?pack\b/i);
       if (packM) { packSize = parseInt(packM[1], 10); packAmount = parseFloat(vm[2].replace(/,/g, '')); }
     }
@@ -520,6 +626,18 @@ function europeanPricingReplyInner(
     if (EU_NEGATION.test(m.slice(0, nm.index))) continue;
     const candidates = products.filter((p) => new RegExp(`\\b${token}\\b`, 'i').test(p.title));
     if (candidates.length === 0) return tpl.decline;
+    // Brain184 strict-qualifier guard (see EU_STRICT_QUALIFIERS):
+    // a distinguishing qualifier no candidate carries means the
+    // named variant is not listed — honest decline in-language,
+    // never the sole same-head sibling.
+    for (const [qre, qtoken] of EU_QUALIFIERS) {
+      if (!EU_STRICT_QUALIFIERS.has(qtoken)) continue;
+      const qm = qre.exec(m);
+      if (!qm || EU_NEGATION.test(m.slice(0, qm.index))) continue;
+      if (!candidates.some((p) => new RegExp(`\\b${qtoken}\\b`, 'i').test(p.title))) {
+        return tpl.decline;
+      }
+    }
     const scored = candidates.map((p) => {
       const titleTokens = new Set(euNormalize(p.title).split(/[^a-z0-9]+/).filter(Boolean));
       let score = 0;
@@ -574,6 +692,18 @@ function europeanPricingReplyInner(
     + 'gilet gilets chaleco chalecos weste westen kuhlweste kuhlwesten colete tapis alfombra alfombrilla esterilla matte matten kuhlmatte koelmat tappetino tapete '
     + 'hamac hamacs hamaca hamacas hangematte hangmat amaca fontaine fuente brunnen fontein fontana fonte harnais arnes geschirr harnas imbracatura peitoral '
     + 'collier collar halsband collare coleira plan plano piano forfait abonnement tarif '
+    + 'limpieza limpeza nettoyage reinigung zahnreinigung reiniging pulizia blanqueamiento blanchiment aufhellung bleaching bleken sbiancamento clareamento '
+    + 'pastel pasteles tarta tartas gateau gateaux kuchen torte torten taart taarten torta bolo bolos pan pain brot brood pane pao cafe kaffee koffie caffe '
+    + 'dental dentales dientes dentaire dentaires dents profunda profundo profond profonde diepe profonda chocolate chocolat schokolade schoko chocolade cioccolato '
+    + 'vainilla vanille vaniglia baunilha rebanada porcion tranche stuck scheibe plak punt fetta fatia '
+    + 'chaqueta chaquetas vaquera vaqueras veste vestes jacke jacken abrigo abrigos manteau manteaux mantel camisa camisas camiseta chemise hemd '
+    + 'vestido vestidos robe robes kleid zapatos zapatillas chaussures schuhe teclado teclados clavier claviers tastatur auriculares casque casques '
+    + 'kopfhorer altavoz altavoces enceinte enceintes lautsprecher cable cables kabel lampara lamparas lampe lampes mesa mesas table tables '
+    + 'tisch silla sillas chaise chaises stuhl sofa sofas canape canapes cuero cuir leder lana laine wolle lino lin leinen verano ete sommer '
+    + 'mecanico mecanica mecanique mechanisch mechanische inteligente intelligent roble chene eiche eichen nogal noyer tela tissu stoff '
+    + 'inalambrico inalambricos kabellos comedor esszimmer '
+    + 'pizza pizzas margarita margherita pepperoni consultation consultations consulta consultas consulenza beratung strategique estrategia strategie '
+
     + 'producto productos produit produits produkt produkte articolo articoli artigo artigos artikel artikelen '
     + 'gratis gratuita gratuito gratuite kostenlos gratis gratis gratuita haben habt hab avez ont avete hebben tem tems '
     + 'por favor please bitte merci gracias danke obrigado grazie dank '
@@ -1282,10 +1412,15 @@ export function typoPricingReply(
 
 export function brain164Reply(
   message: string,
-  profile?: { companyName?: string; businessType?: string; business_type?: string },
+  profile?: { companyName?: string; businessType?: string; business_type?: string; industry?: string },
   getKb?: () => string,
 ): string | null {
+  // Brain183: emergency/safety guidance (severe pain/swelling/
+  // bleeding/fever/chest pain/allergic reaction) — KB guidance
+  // quote + urgent steer + capture, canned decline kabhi nahi.
+  // Pet heat pehle (us ka cooling guidance mehfooz), phir ye.
   const urgent = petHeatEmergencyReply(message)
+    || emergencyGuidanceReply(message, profile, getKb)
     || otherCustomerDataReply(message)
     || rapportReply(message, profile?.companyName);
   if (urgent) return urgent;

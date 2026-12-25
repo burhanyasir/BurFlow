@@ -192,9 +192,9 @@ export function detectVisitorLanguage(message: string, history: string[] = []): 
 export type ChipLanguage = 'en' | 'es' | 'fr' | 'de' | 'ru' | 'arabic' | 'urdu' | 'roman-urdu' | 'hindi';
 
 const CHIP_LANG_PATTERNS: Array<[ChipLanguage, RegExp]> = [
-  ['es', /\b(cuanto|cuesta|cuestan|vale|valen|precio|precios|tarifas|envio|entrega|demostracion|funciones|hola|gracias|quiero|quisiera|reservar|chaleco|hamaca|alfombrilla|fuente|perros?|gatos?)\b/],
-  ['fr', /\b(combien|coute|coutent|vaut|valent|prix|tarifs|livraison|demonstration|fonctionnalites|bonjour|merci|gilet|hamac|fontaine|chien|chat|forfait)\b/],
-  ['de', /\b(wie viel|kostet|kosten|preis|preise|tarife|versand|lieferung|funktionen|hallo|danke|kuhlweste|hangematte|trinkbrunnen|hund|katze)\b/],
+  ['es', /\b(cuanto|cuesta|cuestan|vale|valen|precio|precios|tarifas|envio|entrega|demostracion|funciones|hola|gracias|quiero|quisiera|reservar|chaleco|hamaca|alfombrilla|fuente|perros?|gatos?|chaquetas?|abrigos?|camisas?|vestidos?|zapatillas?|teclados?|auriculares|altavoz|mesas?|sillas?|sofas?|lamparas?|limpieza|consulta|margarita)\b/],
+  ['fr', /\b(combien|coute|coutent|vaut|valent|prix|tarifs|livraison|demonstration|fonctionnalites|bonjour|merci|gilet|hamac|fontaine|chien|chat|forfait|vestes?|manteaux?|chemises?|robes?|chaussures?|claviers?|casques?|enceintes?|tables?|chaises?|canapes?|lampes?|strategique)\b/],
+  ['de', /\b(wie viel|kostet|kosten|preis|preise|tarife|versand|lieferung|funktionen|hallo|danke|kuhlweste|hangematte|trinkbrunnen|hund|katze|jacke|mantel|hemd|kleid|schuhe|tastatur|kopfhorer|lautsprecher|kabel|tisch|stuhl|sofa|lampe|strategieberatung|beratung)\b/],
 ];
 
 export function chipLanguageFor(message: string, history: string[] = []): ChipLanguage {
@@ -358,6 +358,19 @@ const URDU_SCRIPT_WORDS: Record<string, string> = {
   'بطانية': 'blanket', 'منشفة': 'towel', 'فرشاة': 'brush',
   'شامبو': 'shampoo', 'طعام': 'food', 'رمل': 'litter',
   'للقطة': 'cat', 'القطط': 'cat', 'قطط': 'cat',
+  // Brain179 core-generic check: Arabic nouns were pet/SaaS-only,
+  // so "كم سعر تنظيف الأسنان؟" (clinic) and "كم سعر كعكة
+  // الشوكولاتة؟" (bakery) canned-declined in Arabic while the
+  // SaaS/store Arabic asks answered. Same generic routing map
+  // for service/food tenants; binding still needs the English
+  // token in THIS tenant's KB, tied heads list options.
+  'تنظيف': 'cleaning', 'أسنان': 'dental', 'اسنان': 'dental',
+  'عيادة': 'clinic', 'موعد': 'appointment', 'حجز': 'book',
+  'تبييض': 'whitening', 'كعكة': 'cake', 'كيك': 'cake',
+  'شوكولاتة': 'chocolate', 'فانيليا': 'vanilla', 'شريحة': 'slice',
+  'مخبز': 'bakery', 'خبز': 'bread', 'قهوة': 'coffee',
+  'صفائی': 'cleaning', 'دانت': 'dental', 'چاکلیٹ': 'chocolate',
+  'ونیلا': 'vanilla', 'اپائنٹمنٹ': 'appointment', 'کیک': 'cake',
 };
 export function normalizeUrduScript(message: string): string {
   const text = message || '';
@@ -1417,7 +1430,14 @@ export function isWrongSizeAsk(message: string): boolean {
     || /\bsize\s+ki jagah\b/.test(m)
     || /\b(chota|chhota|choti|bara|bada|bari)\b[^?.]{0,30}\b(nikla|nikli|nikle|ho gaya|ho gayi)\b[^?.]{0,30}\b(size|mil jayega|badal|exchange)\b/.test(m)
     || /\bsize\s+(bara|bada|chota|chhota)\b[^?.]{0,30}\b(badal|change|exchange|chahiye hoga)\b/.test(m)
-    || /\bexchange\b[^?.]{0,20}\b(ho sakta|ho sakti|ho sakte|possible|kar sakta|kar sakte)\b/.test(m);
+    || /\bexchange\b[^?.]{0,20}\b(ho sakta|ho sakti|ho sakte|possible|kar sakta|kar sakte)\b/.test(m)
+    // Brain181 chip/typed parity (demo fashion store 2026-12-25):
+    // the exact starter chip "Can I exchange a size?" declined
+    // while the typed paraphrase "...if it does not fit?" gave
+    // the 30-day terms — exchange+size in either order IS the
+    // wrong-size exchange ask, chip or typed.
+    || /\bexchange\b[^?.]{0,24}\bsize\b/.test(m)
+    || /\bsize\b[^?.]{0,24}\bexchange\b/.test(m);
 }
 
 /** General return/refund/exchange-policy ask ("What is your return
@@ -2459,16 +2479,27 @@ function extractedOfferingLines(knowledge: string, vertical: string): string[] {
   // items because heading lines without a lexicon/topic hit were
   // dropped). Section ends at the next bracketed heading.
   let inOfferingSection = false;
+  // Brain184: lines under a policy/hours heading are not
+  // offerings — the consultant services list dumped "Consultations
+  // and discovery calls can be requested through this chat" from
+  // [Booking policy] because it carries a topic word.
+  let inPolicySection = false;
   for (const rawLine of kbUnitsBullet(knowledge || '')) {
     const heading = rawLine.trim().match(/^\[([^\]]{1,80})\]\s*(.*)$/);
     if (heading) {
       inOfferingSection = /\b(features?|services?|offerings?|what'?s included|included)\b/i.test(heading[1]);
+      inPolicySection = /\b(policy|policies|hours|terms|privacy|booking|reservations?|delivery|shipping|returns?|refunds?)\b/i.test(heading[1])
+        && !inOfferingSection;
     } else if (/^\s*(features?|services?|what'?s included)\s*:\s*$/i.test(rawLine)) {
       inOfferingSection = true;
       continue;
     }
+    if (inPolicySection) continue;
     const line = rawLine.replace(/^[\s\-*#>]+/, '')
       .replace(/^\[[^\]]{1,80}\]\s*/, '')
+      // Brain184: raw record labels are not customer copy —
+      // "Service: Strategy Consultation" listed verbatim.
+      .replace(/^(?:service|dish|product|course|treatment|item)\s*:\s*/i, '')
       .replace(/\s+/g, ' ').trim();
     if (line.length < 3 || line.length > 110) continue;
     if (!inOfferingSection && line.length < 8) continue;
@@ -2568,11 +2599,40 @@ export function featuresReply(
   const kb = filterToolPageKnowledge(knowledge || '', message);
   const lexicon = FEATURE_LEXICON[vertical] || [];
   const evidenced = lexicon.filter(([, re]) => re.test(kb)).map(([label]) => label);
+  // Brain184: labelled priced blocks ("Service: Strategy
+  // Consultation / Price: USD 150.00", "Dish: Margherita Pizza /
+  // Price: EUR 12.50") are the tenant's own catalogue — list
+  // title + listed price clean, instead of raw "Service:" lines
+  // with no prices beside a booking-policy dump. Two or more
+  // blocks replace the generic lexicon/extracted mix.
+  const labelledItems: string[] = [];
+  if (vertical !== 'saas') {
+    for (const block of kb.split(/\n\s*\n/)) {
+      // Label sits after the bracket heading on the same line
+      // ("[Strategy Consultation] Service: Strategy Consultation").
+      const titleM = block.match(/\b(?:Service|Dish|Course|Treatment|Item):\s*([^\n]+)/i);
+      const priceM = block.match(/Price:\s*((?:AUD|A\$|USD|EUR|GBP|\$|€|£)\s?[\d][\d.,]*)/i);
+      if (!titleM) continue;
+      const title = titleM[1].trim().replace(/[.:]+$/, '');
+      if (title.length < 3 || title.length > 80) continue;
+      // A listed zero price ("Discovery Call USD 0.00", details
+      // say free) reads as an ungrounded amount to the verifier
+      // and declined the whole list — say free only when the
+      // block itself says free, otherwise title alone.
+      const zeroPrice = priceM && parseFloat(priceM[1].replace(/[^0-9.]/g, '')) === 0;
+      labelledItems.push(zeroPrice
+        ? (/\bfree\b/i.test(block) ? `${title} — free` : title)
+        : priceM ? `${title} — ${priceM[1].replace(/\s+/g, ' ').trim()}` : title);
+      if (labelledItems.length >= 10) break;
+    }
+  }
   // Lexicon labels are generic (Appointments/Quotes); the tenant's
   // own offering lines (plumbing repair, task boards) must still
   // appear — two generic labels never suppress the real list.
-  const items = [...new Set([...evidenced, ...extractedOfferingLines(kb, vertical)])]
-    .slice(0, 10);
+  const items = labelledItems.length >= 2
+    ? [...new Set(labelledItems)].slice(0, 10)
+    : [...new Set([...evidenced, ...extractedOfferingLines(kb, vertical)])]
+      .slice(0, 10);
   if (items.length === 0) {
     // Honest no-list answer with the vertical's real next step —
     // never a bare "see it in action" dead end, never invented items.
@@ -3288,6 +3348,48 @@ export function absentOfferingExistenceReply(
   return capability.ordering
     ? `We don't have ${named} listed here — it's not in our catalogue, so I won't guess. Tell me what you need it for and I'll point you to the closest listed option.`
     : `I don't have ${named} listed in the information here, so I won't guess. Tell me what you're looking for and I'll point you to the closest listed option.`;
+}
+
+/**
+ * Assembly-service ask (brain181 chip/typed parity, demo
+ * furniture store 2026-12-25): the exact starter chip "Do you
+ * offer assembly?" got the absent-offering decline ("We don't
+ * have assembly listed here") because assembly is a service in
+ * the policy prose, not a catalogue title — while the typed
+ * "...and what does it cost?" priced the policy block as a
+ * product ("The Assembly and returns policy is GBP 49"). Quote
+ * the tenant's own assembly sentence, chip or typed, in clean
+ * wording. Null when the tenant lists no assembly service, so
+ * the honest absent-offering decline still owns that turn.
+ */
+export function assemblyServiceReply(
+  message: string,
+  knowledge: string,
+  language?: VisitorLanguage,
+): string | null {
+  const m = (message || '').toLowerCase();
+  if (!/\bassembly\b|\bassemble\b/.test(m)) return null;
+  // Negated assembly ("assembly nahi chahiye, sirf price") is a
+  // product/price turn, never a service quote.
+  if (/\b(don'?t|do not|no|not|nahi|nahin)\b[^?.]{0,24}\bassembly\b/.test(m)
+    || /\bassembly\b[^?.]{0,16}\b(nahi|nahin)\b/.test(m)) return null;
+  const sentences = kbSentencesLines(knowledge || '')
+    .map((s) => s.replace(/^\[[^\]]{1,120}\]\s*/, '').replace(/\s+/g, ' ').trim())
+    .filter((s) => s.length >= 15 && s.length <= 260 && !/\?$/.test(s)
+      && /\bassembly\b/i.test(s)
+      && !/^product:|^price:|^variant:/i.test(s));
+  if (!sentences.length) return null;
+  // The priced service sentence wins over a passing mention.
+  const sentence = sentences.find((s) =>
+    /\b(costs?|price|charge|fee|per item|booked|available|offered|included)\b/i.test(s)
+    || /(?:GBP|EUR|USD|AUD|A\$|US\$|\$|€|£)\s?\d/.test(s)) || sentences[0];
+  const body = sentence.replace(/[.:]+$/, '');
+  if (language === 'roman-urdu') {
+    return `Assembly ki tafseel yahan listed hai: ${body}.`;
+  }
+  const lowered = /^[A-Z][a-z]/.test(body)
+    ? body.charAt(0).toLowerCase() + body.slice(1) : body;
+  return `Yes — ${lowered}.`;
 }
 
 /**
@@ -4540,8 +4642,8 @@ export function deliveryEstimateReply(
     const ruMin = language === 'roman-urdu' || /\b(kitna|chahiye|hona)\b/.test(m);
     if (fact.kind === 'conditional' && fact.threshold) {
       return ruMin
-        ? `Free shipping ke liye minimum order ${fact.threshold} se zyada ka listed hai — us se kam par shipping charge checkout par confirm hoga.`
-        : `Free shipping is listed on orders over ${fact.threshold} — below that, any shipping charge is confirmed at checkout.`;
+        ? `Free shipping ke liye minimum order ${fact.threshold} se zyada ka listed hai — us se kam par ${fact.charge ? `shipping charge ${fact.charge} hai` : 'shipping charge checkout par confirm hoga'}.`
+        : `Free shipping is listed on orders over ${fact.threshold} — below that, ${fact.charge ? `the shipping charge is ${fact.charge}` : 'any shipping charge is confirmed at checkout'}.`;
     }
     if (fact.kind === 'unconditional') {
       return ruMin
@@ -4550,27 +4652,36 @@ export function deliveryEstimateReply(
     }
     if (fact.kind === 'conditional') {
       return ruMin
-        ? 'Free shipping kuch orders par listed hai, lekin minimum order ki exact rakam yahan listed nahi hai — product page ya team se confirm kar dein.'
-        : 'Free shipping is listed for some orders, but the exact minimum order amount is not listed here — please confirm on the product page or with the team.';
+        ? `Free shipping kuch orders par listed hai, lekin minimum order ki exact rakam yahan listed nahi hai${fact.charge ? ` — shipping charge ${fact.charge} hai` : ''} — product page ya team se confirm kar dein.`
+        : `Free shipping is listed for some orders, but the exact minimum order amount is not listed here${fact.charge ? ` — the shipping charge is ${fact.charge}` : ''} — please confirm on the product page or with the team.`;
+    }
+    if (fact.kind === 'charged') {
+      return ruMin
+        ? `Free shipping yahan listed nahi hai — shipping charge ${fact.charge} listed hai, is liye minimum order wala free-shipping offer bhi listed nahi hai.`
+        : `Free shipping is not listed here — the shipping charge is ${fact.charge}, so no minimum-order free-shipping offer is listed either.`;
     }
     return ruMin
       ? 'Free shipping yahan listed nahi hai, is liye minimum order ka sawal bhi listed nahi hai — shipping charges checkout par confirm honge, ya team se confirm kar dein.'
       : 'Free shipping is not listed here, so no minimum order for it is listed either — shipping charges are confirmed at checkout, or the team can confirm.';
   }
-  const dispatch = kb.match(/dispatch(?:ed)?[^.\n]{0,40}?within\s+(\d+\s*(?:-|\bto\b)\s*\d+)\s*business days/i)?.[1]
-    || kb.match(/(\d+\s*(?:-|\bto\b)\s*\d+)\s*business days[^.\n]{0,30}dispatch/i)?.[1];
+  const dispatch = kb.match(/dispatch(?:ed)?[^.\n]{0,40}?within\s+(\d+\s*(?:-|\bto\b)\s*\d+)\s*(?:business|working) days/i)?.[1]
+    || kb.match(/(\d+\s*(?:-|\bto\b)\s*\d+)\s*(?:business|working) days[^.\n]{0,30}dispatch/i)?.[1];
   // Generic listed windows for every ordering tenant, not only
   // the dispatch+days shape: "Furniture delivery takes 5-10
   // business days. Delivery fee is A$19." / "Delivery takes
   // 45-60 minutes. Delivery fee is A$4.95" (multi-business
   // regression when the how-long shape widened).
-  const deliveryMatch = kb.match(/delivery[^.\n]{0,40}?(\d+\s*(?:-|\bto\b)\s*\d+)\s*(business days|days|minutes|mins|hours|hrs)\b/i)
-    || kb.match(/\btakes?\s+(\d+\s*(?:-|\bto\b)\s*\d+)\s*(business days|days|minutes|mins|hours|hrs)\b/i);
+  // "working days" is the same window as business days — the
+  // furniture demo store's 7-10 working days read as "delivery
+  // days are not listed" (brain180).
+  const deliveryMatch = kb.match(/delivery[^.\n]{0,40}?(\d+\s*(?:-|\bto\b)\s*\d+)\s*(business days|working days|days|minutes|mins|hours|hrs)\b/i)
+    || kb.match(/\btakes?\s+(\d+\s*(?:-|\bto\b)\s*\d+)\s*(business days|working days|days|minutes|mins|hours|hrs)\b/i);
   const delivery = deliveryMatch?.[1];
   const deliveryUnit = (deliveryMatch?.[2] || 'days').toLowerCase();
-  const feeMatch = kb.match(/\b(?:shipping|delivery|postage)\s+(?:fee|charge|cost)\s+is\s+(A\$|US\$|NZ\$|\$|£|€)\s?(\d[\d,]*(?:\.\d{1,2})?)/i)
-    || kb.match(/\b(?:shipping|delivery|postage)\s+is\s+(A\$|US\$|NZ\$|\$|£|€)\s?(\d[\d,]*(?:\.\d{1,2})?)/i);
-  const fee = feeMatch ? `${feeMatch[1]}${feeMatch[2]}` : null;
+  // Fee from the shared charge extraction: currency codes
+  // (EUR/USD/GBP) and compact shapes ("UK delivery GBP 29")
+  // count, not only symbol fees (brain180).
+  const fee = shippingChargeOf(kb)?.charge || null;
   const trackingListed = /\btracking\b[^.\n]{0,40}\b(provided|included|available|sent|shared)\b/i.test(kb)
     || /\b(provided|included)\b[^.\n]{0,20}\btracking\b/i.test(kb);
   const ru = language === 'roman-urdu'
@@ -4607,22 +4718,23 @@ export function deliveryEstimateReply(
   // gets the listed scope + windows — geography is never
   // invented for it, the listed scope decides.
   const genericCity = !city
-    ? ((message || '').match(/\b(?:ship|deliver|send)(?:ping)?\s+to\s+([A-Z][a-z]+(?:\s[A-Z][a-z]+)?)\b/)?.[1]
+    ? ((message || '').match(/\b(?:ship|deliver|send)(?:ping)?\s+to\s+(?:the\s+)?([A-Z][A-Za-z]+(?:\s[A-Z][A-Za-z]+)?)\b/)?.[1]
       || (message || '').match(/\b([A-Z][a-z]+)\s+tak\b/)?.[1]
       || null)
     : null;
   const cityName = city
     ? city.replace(/\b\w/g, (ch) => ch.toUpperCase()) : genericCity;
-  if (city && scope && CITY_COUNTRY[city].toLowerCase() !== scope.toLowerCase()) {
+  if (city && scope && !scopeContainsPlace(scope, CITY_COUNTRY[city])) {
     return ru
       ? `${cityName} tak delivery yahan listed nahi hai — shipping sirf ${scope} ke liye listed hai, is liye main ${cityName} ke dinon ya charges ka wada nahi kar sakta.`
       : `I don't have delivery to ${cityName} listed here — delivery there is not listed, shipping is listed only for ${scope}, so I cannot promise ${cityName} timing or charges.`;
   }
-  const COUNTRIES = ['new zealand', 'australia', 'pakistan', 'india', 'united states', 'usa', 'united kingdom', 'uk', 'canada', 'uae', 'dubai', 'saudi arabia', 'singapore', 'malaysia', 'bangladesh', 'sri lanka', 'nepal', 'china', 'japan', 'germany', 'france', 'spain', 'italy', 'netherlands', 'ireland', 'south africa', 'qatar', 'kuwait', 'oman', 'bahrain'];
+  const COUNTRIES = ['new zealand', 'australia', 'pakistan', 'india', 'united states', 'usa', 'us', 'united kingdom', 'uk', 'europe', 'canada', 'uae', 'dubai', 'saudi arabia', 'singapore', 'malaysia', 'bangladesh', 'sri lanka', 'nepal', 'china', 'japan', 'germany', 'france', 'spain', 'italy', 'netherlands', 'ireland', 'south africa', 'qatar', 'kuwait', 'oman', 'bahrain', 'austria', 'poland', 'sweden', 'denmark', 'norway', 'finland', 'portugal', 'greece', 'belgium', 'switzerland'];
   const country = COUNTRIES.find((c) => new RegExp(`\\b${c}\\b`).test(m));
   const countryName = country
-    ? country.replace(/\b\w/g, (ch) => ch.toUpperCase()) : null;
-  if (country && scope && country !== scope.toLowerCase()) {
+    ? ({ us: 'US', usa: 'USA', uk: 'UK', uae: 'UAE' } as Record<string, string>)[country]
+      || country.replace(/\b\w/g, (ch) => ch.toUpperCase()) : null;
+  if (country && scope && !scopeContainsPlace(scope, country)) {
     return ru
       ? `${countryName} tak delivery yahan listed nahi hai — shipping sirf ${scope} ke delivery addresses ke liye listed hai, is liye main ${countryName} ke dinon ya charges ka wada nahi kar sakta.`
       : `I don't have delivery to ${countryName} listed here — delivery there is not listed, shipping is listed only for ${scope} delivery addresses, so I cannot promise ${countryName} timing or charges.`;
@@ -4639,7 +4751,7 @@ export function deliveryEstimateReply(
       ? 'Bahar/international delivery ki tafseel yahan listed nahi hai, is liye main is ka wada nahi kar sakta — team se confirm kar dein.'
       : 'International delivery is not listed here, so I cannot promise it — please confirm with the team.';
   }
-  const cityBit = country && scope && country === scope.toLowerCase()
+  const cityBit = country && scope && scopeContainsPlace(scope, country)
     ? (ru
       ? `Ji haan — ${countryName} tak shipping listed hai, sirf ${scope} ke delivery addresses ke liye. `
       : `Yes — we ship to ${countryName}: shipping is listed only for ${scope} delivery addresses. `)
@@ -4647,7 +4759,11 @@ export function deliveryEstimateReply(
     ? (ru
       ? `Ji haan — ${cityName} ${scope} mein hai, is liye wahan bhi yehi listed shipping lagegi. `
       : `Yes — ${cityName} is in ${scope}, so the same listed shipping applies there. `)
-    : genericCity && scope
+    : genericCity && scope && scopeContainsPlace(scope, genericCity)
+      ? (ru
+        ? `Ji haan — ${genericCity} tak shipping listed hai, sirf ${scope} ke delivery addresses ke liye. `
+        : `Yes — we ship to ${genericCity}: shipping is listed only for ${scope} delivery addresses. `)
+      : genericCity && scope
       ? (ru
         ? `${genericCity} ke liye alag se listed nahi hai — shipping ${scope} ke delivery addresses ke liye listed hai, agar aap ka address ${scope} mein hai to yehi listed shipping lagegi. `
         : `${genericCity} is not listed separately — shipping is listed for ${scope} delivery addresses, so if your address is in ${scope} the same listed shipping applies. `)
@@ -5971,11 +6087,57 @@ const CITY_COUNTRY: Record<string, string> = {
   faisalabad: 'Pakistan', rawalpindi: 'Pakistan', multan: 'Pakistan',
   dubai: 'UAE', 'abu dhabi': 'UAE', sharjah: 'UAE',
   riyadh: 'Saudi Arabia', jeddah: 'Saudi Arabia',
-  london: 'United Kingdom', 'new york': 'United States',
-  toronto: 'Canada', auckland: 'New Zealand', wellington: 'New Zealand',
+  london: 'United Kingdom', manchester: 'United Kingdom',
+  birmingham: 'United Kingdom', edinburgh: 'United Kingdom',
+  glasgow: 'United Kingdom', leeds: 'United Kingdom',
+  liverpool: 'United Kingdom', bristol: 'United Kingdom',
+  berlin: 'Germany', munich: 'Germany', hamburg: 'Germany',
+  paris: 'France', amsterdam: 'Netherlands', madrid: 'Spain',
+  barcelona: 'Spain', rome: 'Italy', milan: 'Italy',
+  dublin: 'Ireland', vienna: 'Austria', warsaw: 'Poland',
+  stockholm: 'Sweden', copenhagen: 'Denmark', oslo: 'Norway',
+  helsinki: 'Finland', lisbon: 'Portugal', athens: 'Greece',
+  brussels: 'Belgium', zurich: 'Switzerland', prague: 'Czech Republic',
+  'new york': 'United States', 'los angeles': 'United States',
+  chicago: 'United States', houston: 'United States',
+  miami: 'United States', seattle: 'United States',
+  toronto: 'Canada', vancouver: 'Canada', montreal: 'Canada',
+  auckland: 'New Zealand', wellington: 'New Zealand',
   christchurch: 'New Zealand', hamilton: 'New Zealand',
   'new zealand': 'New Zealand',
 };
+
+/** Place alias normalisation for scope checks: "UK" scope covers
+ *  London, "US" scope is the United States, "Europe" scope covers
+ *  its member countries (brain180: London declined on a UK-
+ *  delivery store). Geography only — the listed scope decides. */
+function normalizePlaceName(place: string): string {
+  const key = (place || '').toLowerCase().trim();
+  const aliases: Record<string, string> = {
+    uk: 'united kingdom', 'great britain': 'united kingdom',
+    britain: 'united kingdom', england: 'united kingdom',
+    scotland: 'united kingdom', wales: 'united kingdom',
+    us: 'united states', usa: 'united states',
+    america: 'united states', uae: 'united arab emirates',
+    nz: 'new zealand', au: 'australia',
+  };
+  return aliases[key] || key;
+}
+const EUROPE_COUNTRIES = new Set(['germany', 'france', 'netherlands',
+  'spain', 'italy', 'ireland', 'austria', 'poland', 'sweden',
+  'denmark', 'norway', 'finland', 'portugal', 'greece', 'belgium',
+  'switzerland', 'czech republic', 'hungary', 'romania', 'bulgaria',
+  'croatia', 'slovakia', 'slovenia', 'estonia', 'latvia', 'lithuania',
+  'luxembourg', 'malta', 'cyprus', 'iceland']);
+function scopeContainsPlace(scope: string, place: string): boolean {
+  const s = normalizePlaceName(scope);
+  const p = normalizePlaceName(place);
+  if (!s || !p) return false;
+  if (s === p) return true;
+  if (s === 'worldwide' || s === 'nationwide') return true;
+  if (s === 'europe' && EUROPE_COUNTRIES.has(p)) return true;
+  return false;
+}
 
 /**
  * Gift / direct-to-recipient shipping (brain17 probe 75):
@@ -6017,7 +6179,7 @@ export function giftShippingReply(
     ? ' Gift wrap ya gift message yahan listed nahi hai.'
     : ' Gift wrap or a gift message is not listed here.');
   if (city && scope) {
-    if (CITY_COUNTRY[city].toLowerCase() === scope.toLowerCase()) {
+    if (scopeContainsPlace(scope, CITY_COUNTRY[city])) {
       return ru
         ? `Ji, ${cityName} ${scope} mein hai aur yahan ${scope} ke delivery addresses par shipping listed hai${ship ? ` — ${ship.replace(/\.$/, '').toLowerCase()}` : ''}. Checkout par ${recipientRu} ${cityName} wala delivery address likh dein, order direct wahi bheja jayega.${wrapBit}`
         : `Yes — ${cityName} is in ${scope}, and shipping to ${scope} delivery addresses is listed here${ship ? ` (${ship.replace(/\.$/, '').toLowerCase()})` : ''}. Enter ${recipientEn} ${cityName} delivery address at checkout and the order ships direct there.${wrapBit}`;
@@ -6100,9 +6262,9 @@ export function shippingHalfReply(
     || /\b(pohchny|pohnchny|pohanch|pohnch\w*)\b/.test(m)
     || /\b(delivery|shipping)\s+time\b/.test(m)
     || /\b(kab|kab tak)\b[^?]{0,25}\b(milega|milegi|ayega|aayega|pohonchega|pohnchega)\b/.test(m);
-  const dispatch = kb.match(/dispatch(?:ed)?[^.\n]{0,40}?within\s+(\d+\s*-\s*\d+)\s*business days/i)?.[1]
-    || kb.match(/(\d+\s*-\s*\d+)\s*business days[^.\n]{0,30}dispatch/i)?.[1];
-  const delivery = kb.match(/delivery[^.\n]{0,40}?(\d+\s*-\s*\d+)\s*days/i)?.[1];
+  const dispatch = kb.match(/dispatch(?:ed)?[^.\n]{0,40}?within\s+(\d+\s*-\s*\d+)\s*(?:business|working) days/i)?.[1]
+    || kb.match(/(\d+\s*-\s*\d+)\s*(?:business|working) days[^.\n]{0,30}dispatch/i)?.[1];
+  const delivery = kb.match(/delivery[^.\n]{0,40}?(\d+\s*-\s*\d+)\s*(?:working\s+|business\s+)?days/i)?.[1];
   const windows = daysAsk ? [
     dispatch ? (ru ? `dispatch aam tor par ${dispatch.replace(/\s*to\s*/g, '-').replace(/\s/g, '')} business days mein hota hai`
       : `dispatch is usually within ${dispatch.replace(/\s*to\s*/g, '-').replace(/\s/g, '')} business days`) : '',
@@ -6128,7 +6290,7 @@ export function shippingHalfReply(
   const cityName = city
     ? city.replace(/\b\w/g, (ch) => ch.toUpperCase()) : null;
   if (city && scope) {
-    if (CITY_COUNTRY[city].toLowerCase() === scope.toLowerCase()) {
+    if (scopeContainsPlace(scope, CITY_COUNTRY[city])) {
       return ru
         ? `${cityName} ${scope} mein hai${ship ? ` aur ${ship.replace(/\.$/, '').toLowerCase()}` : ' aur wahan shipping listed hai'}, is liye ${cityName} tak bhi yehi listed shipping lagegi.${daysBit}`
         : `${cityName} is in ${scope}${ship ? ` and ${ship.replace(/\.$/, '').toLowerCase()}` : ' and shipping there is listed'}, so the same listed shipping applies to ${cityName}.${daysBit}`;
@@ -7708,13 +7870,37 @@ export function packVariantPrice(
   // XS/Single A$59.95, headline A$59.95–A$99.95): the high end is
   // the other priced form in the feed — the 2-Pack variant the
   // chunk truncated. Grounded in the card's own range.
+  // Brain181 (demo stores 2026-12-25): that inference invented a
+  // pack whenever the range high end was a LARGER pack — dining
+  // chair Single GBP 79 / 4-Pack GBP 279 quoted "two chairs =
+  // GBP 279, Dining Chair 2-Pack", USB-C cable Single USD 12.99 /
+  // 3-Pack USD 29.99 quoted a 2-Pack at the 3-Pack price. The
+  // high end is only read as a 2-Pack when no other pack size is
+  // evidenced on the card AND the price is a plausible 2-pack
+  // (never above two singles). A quantity that matches no listed
+  // pack size pays unit x quantity — a pack form is never
+  // invented.
   if (qty === 2 && card.price?.includes('–')) {
+    const otherPackEvidenced = (packSizeOf(card.title) !== null
+      && packSizeOf(card.title) !== 2)
+      || (card.variantPrices || []).some((vp) => {
+        const size = packSizeOf(vp.variant);
+        return size !== null && size !== 2;
+      })
+      || (card.variants || []).some((v) => {
+        const size = packSizeOf(v);
+        return size !== null && size !== 2;
+      });
     const single = (card.variantPrices || [])
       .find((vp) => /\bsingle\b/i.test(vp.variant));
     const [low, high] = card.price.split('–').map((p) => p.trim());
-    if (single && low && high
-      && moneyValue(low) === moneyValue(single.price)
-      && (moneyValue(high) ?? 0) > (moneyValue(low) ?? 0)) {
+    const lowValue = low ? moneyValue(low) : null;
+    const highValue = high ? moneyValue(high) : null;
+    if (!otherPackEvidenced && single && low && high
+      && lowValue !== null && highValue !== null
+      && lowValue === moneyValue(single.price)
+      && highValue > lowValue
+      && highValue <= lowValue * 2 + 0.001) {
       return { variant: '2-Pack', price: high };
     }
   }
@@ -8446,56 +8632,148 @@ function dedupeRichestCards(cards: ProductCard[]): ProductCard[] {
 }
 
 export interface FreeShippingFact {
-  kind: 'unconditional' | 'conditional' | 'negated' | 'none';
+  kind: 'unconditional' | 'conditional' | 'charged' | 'negated' | 'none';
   line?: string;
   threshold?: string;
   scope?: string;
+  /** Listed standard shipping/delivery charge, as written in the
+   *  knowledge ("EUR 4.95", "GBP 29"). A charge beside a free
+   *  offer makes the offer conditional — never unconditional. */
+  charge?: string;
+  chargeNoun?: 'shipping' | 'delivery';
 }
 
 /**
  * Shipping scope label parsed from a knowledge line, for ANY tenant:
  * "free shipping in Pakistan", "delivery across the UAE",
- * "Australia-wide", "nationwide". The scope is evidence from the
+ * "Australia-wide", "nationwide", "UK delivery is GBP 29",
+ * "Europe shipping EUR 4.95". The scope is evidence from the
  * tenant's own knowledge, never a hardcoded country — a store in
- * Karachi and a store in Sydney run the same core.
+ * Karachi and a store in Sydney run the same core. Keywords are
+ * case-tolerant ("Delivery across the UK…" sentence-initial was
+ * missed by the lowercase-only pattern, brain180) while the place
+ * itself must stay capitalised evidence.
  */
 export function parseShippingScope(line: string): string | undefined {
   const s = line || '';
   const wide = s.match(/\b([A-Z][A-Za-z]+(?:\s+[A-Z][A-Za-z]+)?)-wide\b/);
   if (wide) return wide[1];
-  if (/\b(worldwide|international(?:ly)?)\b/i.test(s)) return 'worldwide';
+  if (/\b(worldwide|international(?:ly)?)\b/i.test(s)
+    && /\b(ship|shipping|deliver|delivery|postage)\b/i.test(s)) return 'worldwide';
   if (/\bnationwide\b/i.test(s)) return 'nationwide';
-  const m = s.match(/\b(?:ship\w*|deliver\w*|shipping|delivery|postage)\b[^.]{0,40}?\b(?:in|across|throughout|within|to)\s+(?:the\s+)?([A-Z][A-Za-z]+(?:\s+(?:[A-Z][A-Za-z]+|of|the)){0,3})/)
-    || s.match(/\b(?:in|across|throughout|within)\s+(?:the\s+)?([A-Z][A-Za-z]+(?:\s+(?:[A-Z][A-Za-z]+|of|the)){0,3})\b[^.]{0,30}?\b(?:free\s+)?(?:shipping|delivery)\b/);
+  const m = s.match(/\b(?:[Ss]hip\w*|[Dd]eliver\w*|[Ss]hipping|[Dd]elivery|[Pp]ostage)\b[^.]{0,40}?\b(?:in|across|throughout|within|to)\s+(?:the\s+)?([A-Z][A-Za-z]+(?:\s+(?:[A-Z][A-Za-z]+|of|the)){0,3})/)
+    || s.match(/\b(?:in|across|throughout|within)\s+(?:the\s+)?([A-Z][A-Za-z]+(?:\s+(?:[A-Z][A-Za-z]+|of|the)){0,3})\b[^.]{0,30}?\b(?:[Ff]ree\s+)?(?:[Ss]hipping|[Dd]elivery)\b/)
+    // Place-first policy shape: "UK delivery is GBP 29",
+    // "Europe shipping EUR 4.95, free over EUR 75".
+    || s.match(/(?:^|[.;:]\s*|\]\s*)([A-Z][A-Za-z]+(?:\s+[A-Z][A-Za-z]+)?)\s+(?:shipping|delivery)\b/);
   if (!m) return undefined;
   const place = m[1].replace(/\s+(?:of|the)$/i, '').trim();
-  if (/^(Free|Shipping|Delivery|Orders?|Checkout|Stock|Business|Days?)$/i.test(place)) return undefined;
+  if (/^(Free|Standard|Express|International|Same|Next|Cash|Shipping|Delivery|Orders?|Checkout|Stock|Business|Days?)$/i.test(place)) return undefined;
   return place;
+}
+
+/** Money as listed: symbol or ISO code, prefix or suffix
+ *  ("EUR 4.95", "€4.95", "75 EUR", "A$59.95"). Currency CODES
+ *  were the brain180 root cause: "free over EUR 75" matched no
+ *  threshold, so conditional free shipping read unconditional. */
+const SHIP_MONEY_RE = /(?:A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£|EUR|USD|GBP|AUD|NZD|CAD|PKR|AED|INR|Rs\.?)\s?\d[\d,]*(?:\.\d{1,2})?|\d[\d,]*(?:\.\d{1,2})?\s?(?:EUR|USD|GBP|AUD|NZD|CAD|euros?|pounds?)/gi;
+
+function formatShipMoney(raw: string): string {
+  return raw.replace(/\s+/g, ' ').trim();
+}
+
+/** Threshold money in a free-shipping line, formatted as listed
+ *  ("EUR 75", "A$100.00" keeps the historic symbol shape). */
+function shipThresholdOf(line: string): string | undefined {
+  const m = line.match(/\b(?:over|above|more than|at least|orders?\s+(?:of|over|above)|minimum(?:\s+order)?(?:\s+of)?|spend(?:ing)?(?:\s+of)?)\s+((?:A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£|EUR|USD|GBP|AUD|NZD|CAD|PKR|AED|INR|Rs\.?)\s?\d[\d,]*(?:\.\d{1,2})?|\d[\d,]*(?:\.\d{1,2})?\s?(?:EUR|USD|GBP|AUD|NZD|CAD|euros?|pounds?))/i)
+    || line.match(/\bfree\s+(?:shipping|delivery|postage)\b[^.]{0,30}?((?:EUR|USD|GBP|AUD|€|£|\$|A\$)\s?\d[\d,]*(?:\.\d{1,2})?)\s*\+/i);
+  if (!m) return undefined;
+  const raw = formatShipMoney(m[1]);
+  // Historic symbol-only shape ("$75.00") for bare-symbol amounts
+  // with no decimals listed; codes stay exactly as listed.
+  if (/^(?:A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)\d[\d,]*$/.test(raw)) {
+    const sym = raw.match(/^(?:A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)/)![0];
+    return `${sym}${parseFloat(raw.slice(sym.length).replace(/,/g, '')).toFixed(2)}`;
+  }
+  return raw;
+}
+
+/**
+ * Listed standard shipping/delivery charge from the knowledge, for
+ * ANY tenant/currency: "Shipping is EUR 4.95", "Europe shipping
+ * EUR 4.95, free over EUR 75", "US shipping: USD 6.99 flat",
+ * "UK delivery is GBP 29", "Delivery across the UK costs GBP 29".
+ * Threshold money, return postage, express tiers, assembly and
+ * product prices beside a free-shipping mention are never the
+ * charge.
+ */
+export function shippingChargeOf(knowledge: string): { charge: string; noun: 'shipping' | 'delivery' } | undefined {
+  const sentences = kbLines((knowledge || ''))
+    .flatMap((l) => l.split(/(?<=[.!])\s+/))
+    .map((l) => l.replace(/^\[[^\]]{1,120}\]\s*/, '').trim())
+    .filter((l) => /\b(ship|shipping|deliver|delivery|postage)\b/i.test(l)
+      && !/\?\s*$/.test(l)
+      && !/\b(return|exchange|refund|assembly|installation|cash on delivery|cod)\b/i.test(l));
+  for (const sentence of sentences) {
+    const shipWord = sentence.match(/\b(shipping|delivery|postage|ship|deliver)\b/i);
+    if (!shipWord || shipWord.index === undefined) continue;
+    for (const money of sentence.matchAll(SHIP_MONEY_RE)) {
+      if (money.index === undefined) continue;
+      const before = sentence.slice(Math.max(0, money.index - 32), money.index);
+      // Threshold / saving / was-price money is not the charge.
+      if (/\b(over|above|more than|at least|minimum|spend|orders?\s+(?:of|over|above)|save|saving|was|rrp|worth)\b[^.]*$/i.test(before)) continue;
+      const gapStart = shipWord.index + shipWord[0].length;
+      const between = money.index >= gapStart
+        ? sentence.slice(gapStart, money.index) : '';
+      const moneyBeforeShip = money.index < shipWord.index
+        && shipWord.index - (money.index + money[0].length) <= 16;
+      const chargeShape = moneyBeforeShip
+        || (between.length <= 48
+          && (/^\s*[:\-—]?\s*$/.test(between)
+            || /\b(is|costs?|fee|charge|flat|rate|of)\b/i.test(between)));
+      if (!chargeShape) continue;
+      // Express/overnight tier beside the amount is not standard.
+      if (/\b(express|overnight|same[- ]day|next[- ]day|priority)\b/i.test(
+        sentence.slice(Math.max(0, Math.min(shipWord.index, money.index) - 24),
+          Math.max(shipWord.index, money.index)))) continue;
+      const noun = /^deliver/i.test(shipWord[1]) ? 'delivery' : 'shipping';
+      return { charge: formatShipMoney(money[0]), noun };
+    }
+  }
+  return undefined;
 }
 
 /**
  * What the knowledge actually says about free shipping. A threshold,
- * a region scope or a negation changes the claim — "free shipping
- * over A$75" and "no free shipping" must never become an
- * unconditional "shipping is free".
+ * a listed charge, a region scope or a negation changes the claim —
+ * "free shipping over EUR 75" beside a EUR 4.95 charge and "no free
+ * shipping" must never become an unconditional "shipping is free"
+ * (brain180 demo stores: fashion EUR + electronics USD both read
+ * unconditional because currency codes matched no threshold and
+ * the charge was never extracted).
  */
 export function analyzeFreeShipping(knowledge: string): FreeShippingFact {
-  const lines = kbLines((knowledge || ''))
+  const sentences = kbLines((knowledge || ''))
     .flatMap((l) => l.split(/(?<=[.!])\s+/))
     .map((l) => l.replace(/^\[[^\]]{1,120}\]\s*/, '').trim())
-    .filter((l) => /free (shipping|delivery|postage)|no shipping charge|shipping is free/i.test(l)
-      && !/\?\s*$/.test(l));
+    .filter((l) => !/\?\s*$/.test(l));
+  const lines = sentences.filter((l) =>
+    /free (shipping|delivery|postage)|no shipping charge|shipping is free|delivery is free|ships? free/i.test(l)
+    // Compact policy shape: "Europe shipping EUR 4.95, free over
+    // EUR 75" — no "free shipping" words, still a conditional
+    // free offer (brain180).
+    || (/\b(ship|shipping|deliver|delivery|postage)\b/i.test(l)
+      && /\bfree (over|above|on orders?)\b/i.test(l)));
+  const chargeFact = shippingChargeOf(knowledge || '');
   let conditional: FreeShippingFact | null = null;
+  let unconditional: FreeShippingFact | null = null;
   let negated = false;
   // Scope often sits in the neighbouring shipping sentence ("We
   // ship within Australia... Shipping is free") — the free line
   // alone carried no scope, so delivery replies never named the
   // only region served (Karachi/Arabic-delivery class, brain13).
-  const corpusScope = kbLines((knowledge || ''))
-    .flatMap((l) => l.split(/(?<=[.!])\s+/))
-    .map((l) => l.replace(/^\[[^\]]{1,120}\]\s*/, '').trim())
-    .filter((l) => /\b(ship|shipping|deliver|delivery|postage)\b/i.test(l)
-      && !/\?\s*$/.test(l))
+  const corpusScope = sentences
+    .filter((l) => /\b(ship|shipping|deliver|delivery|postage)\b/i.test(l))
     .map((l) => parseShippingScope(l)).find(Boolean);
   for (const line of lines) {
     if (/\b(no|not|never|does ?n[o']t|do ?n[o']t|is ?n[o']t|without)\b[^.]{0,40}\bfree (shipping|delivery|postage)\b/i.test(line)
@@ -8503,30 +8781,39 @@ export function analyzeFreeShipping(knowledge: string): FreeShippingFact {
       negated = true;
       continue;
     }
-    const threshold = line.match(/\b(?:over|above|orders? (?:of|over)|minimum(?: order)?(?: of)?|spend)\s*(A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)?\s?(\d[\d,]*(?:\.\d{1,2})?)/i);
+    const threshold = shipThresholdOf(line);
     const scope = parseShippingScope(line) || corpusScope;
     if (threshold || /\b(selected|eligible|qualifying|certain|some)\b/i.test(line)) {
-      conditional = conditional || {
-        kind: 'conditional',
-        line,
-        threshold: threshold ? `${threshold[1] || '$'}${parseFloat(threshold[2].replace(/,/g, '')).toFixed(2)}` : undefined,
-        scope,
-      };
+      conditional = conditional || { kind: 'conditional', line, threshold, scope };
       continue;
     }
-    return { kind: 'unconditional', line, scope };
+    unconditional = unconditional || { kind: 'unconditional', line, scope };
   }
-  if (conditional) return conditional;
+  const withCharge = (fact: FreeShippingFact): FreeShippingFact => chargeFact
+    ? { ...fact, charge: chargeFact.charge, chargeNoun: chargeFact.noun } : fact;
+  if (conditional) return withCharge(conditional);
+  // A listed charge beside an unconditional-sounding free line:
+  // the charge is real money the visitor pays below whatever the
+  // condition is — conditional, charge stated, never plain free.
+  if (unconditional && chargeFact) {
+    return withCharge({ ...unconditional, kind: 'conditional' });
+  }
+  if (unconditional) return unconditional;
+  if (chargeFact) {
+    return withCharge({ kind: 'charged', scope: corpusScope });
+  }
   if (negated) return { kind: 'negated' };
   return { kind: 'none' };
 }
 
-/** Honest free-shipping sentence for a fact, or null when there is
- *  no free shipping to claim. Scope/threshold are preserved. */
+/** Honest shipping sentence for a fact, or null when no shipping
+ *  fact is listed. Charge + threshold are always stated together;
+ *  charge alone is stated alone; asal free stays free. */
 export function freeShippingSentence(
   fact: FreeShippingFact,
   language: VisitorLanguage = 'en',
 ): string | null {
+  const noun = fact.chargeNoun === 'delivery' ? 'Delivery' : 'Shipping';
   if (fact.kind === 'unconditional') {
     if (language === 'arabic') {
       return fact.scope && !/^(nationwide|worldwide)$/i.test(fact.scope)
@@ -8549,23 +8836,41 @@ export function freeShippingSentence(
   }
   if (fact.kind === 'conditional') {
     if (language === 'arabic') {
+      if (fact.charge && fact.threshold) return `رسوم الشحن ${fact.charge} — والشحن مجاني للطلبات التي تزيد عن ${fact.threshold}.`;
+      if (fact.charge) return `رسوم الشحن ${fact.charge} — والشحن المجاني مدرج لبعض الطلبات، والشرط مؤكد عند الدفع.`;
       return fact.threshold
         ? `الشحن مجاني للطلبات التي تزيد عن ${fact.threshold}.`
         : 'الشحن مجاني لبعض الطلبات — الشرط مذكور في صفحة المنتج.';
     }
     if (language === 'urdu') {
+      if (fact.charge && fact.threshold) return `شپنگ چارج ${fact.charge} ہے — ${fact.threshold} سے زیادہ کے آرڈرز پر شپنگ مفت ہے۔`;
+      if (fact.charge) return `شپنگ چارج ${fact.charge} ہے — کچھ آرڈرز پر شپنگ مفت درج ہے، شرط چیک آؤٹ پر کنفرم ہوگی۔`;
       return fact.threshold
         ? `${fact.threshold} سے زیادہ کے آرڈرز پر شپنگ مفت ہے۔`
         : 'کچھ آرڈرز پر شپنگ مفت ہے — شرط پروڈکٹ پیج پر لکھی ہے۔';
     }
     if (language === 'roman-urdu') {
+      if (fact.charge && fact.threshold) return `Shipping charge ${fact.charge} hai — ${fact.threshold} se zyada ke orders par shipping free hai.`;
+      if (fact.charge) return `Shipping charge ${fact.charge} hai — kuch orders par free shipping listed hai, shart checkout par confirm hogi.`;
       return fact.threshold
         ? `Shipping ${fact.threshold} se zyada ke orders par free hai.`
         : 'Kuch orders par shipping free hai — shart product page par likhi hai.';
     }
+    if (fact.charge && fact.threshold) {
+      return `${noun} charge is ${fact.charge} — free on orders over ${fact.threshold}.`;
+    }
+    if (fact.charge) {
+      return `${noun} charge is ${fact.charge} — free shipping is also listed here, and the exact condition is confirmed at checkout.`;
+    }
     return fact.threshold
       ? `Shipping is free on orders over ${fact.threshold}.`
       : 'Free shipping applies to eligible orders — the condition is listed on the product page.';
+  }
+  if (fact.kind === 'charged' && fact.charge) {
+    if (language === 'arabic') return `رسوم الشحن ${fact.charge}.`;
+    if (language === 'urdu') return `شپنگ چارج ${fact.charge} ہے۔`;
+    if (language === 'roman-urdu') return `Shipping charge ${fact.charge} hai.`;
+    return `${noun} charge is ${fact.charge}.`;
   }
   return null;
 }
@@ -12271,9 +12576,15 @@ export function buildReturnPolicyAnswer(
   const customerPaysPostage =
     /\b(you pay|customer pays?|buyer pays?|at your (?:own )?cost)\b[^.!?]{0,40}\b(return )?(postage|shipping)\b/i.test(kb)
     || /\b(return postage|return shipping)\b[^.!?]{0,30}\b(your|customer'?s) (cost|responsibility)\b/i.test(kb);
+  // Brain181: "A free return label is included" matched
+  // free+return and composed "Return postage is free" — a claim
+  // the KB never made, which the grounding verifier then
+  // declined wholesale (the fashion exchange chip). A free
+  // label is quoted as a label, never upgraded to free postage.
   const freeReturnPostage =
-    /\bfree (?:returns?|return postage|return shipping)\b/i.test(kb)
+    /\bfree (?:returns?|return postage|return shipping)\b(?!\s+label)/i.test(kb)
     || /\bwe (?:cover|pay)\b[^.!?]{0,30}\breturn (?:postage|shipping)\b/i.test(kb);
+  const freeReturnLabel = /\bfree return label\b/i.test(kb);
   const replacementFree =
     /\breplacement\b[^.!?]{0,40}\bfree(?: of charge)?\b/i.test(kb)
     || /\bsend the replacement free\b/i.test(kb);
@@ -12421,6 +12732,9 @@ export function buildReturnPolicyAnswer(
       parts.push(`You pay the return postage${replacementFree ? ', and we will send the replacement free of charge' : ''}.`);
     } else if (freeReturnPostage) {
       parts.push('Return postage is free.');
+      if (replacementFree) parts.push('We will send the replacement free of charge.');
+    } else if (freeReturnLabel) {
+      parts.push('A free return label is included.');
       if (replacementFree) parts.push('We will send the replacement free of charge.');
     } else if (replacementFree) {
       parts.push('We will send the replacement free of charge.');
@@ -15379,6 +15693,47 @@ export function verticalTypedReply(
     }
   }
 
+  // Brain179 core-generic check: filler/plain order intent on a
+  // restaurant/bakery tenant ("haha nice, order a chocolate
+  // cake") canned-declined or dumped the KB intro, while the
+  // same tenant's table booking captured and a clinic booking
+  // captured. Order intent naming a priced item in THIS
+  // tenant's KB is the same capture-not-confirm class: note the
+  // order request (ambiguous named items list options + which,
+  // never a silent bind), ask name + phone/email, team confirms.
+  // Price/how-much, cancel/track/refund and negated orders keep
+  // their existing paths; SaaS plan orders keep checkout flows.
+  if (vertical === 'restaurant'
+    && /\b(order|buy|purchase)\b/.test(m)
+    && !/\b(price|how much|kitna|kitne|kitni|qeemat|cancel|track|refund|where is my|status of my)\b/.test(m)
+    && !/\b(don'?t|do not|dont|never|nahi|nahin|nhi|mat)\b[^?]{0,25}\b(order|buy)\b/.test(m)
+    && !/\b(demo|table|reservation)\b/.test(m)) {
+    const namedOrder = bindNamedCards(singles, raw)
+      .filter((c) => singleVariantPrice(c));
+    const uniqOrder = [...new Map(namedOrder.map((c) => [
+      `${baseProductTitle(c.title)}|${singleVariantPrice(c)}`, c,
+    ])).values()];
+    if (uniqOrder.length > 1) {
+      const list = uniqOrder.slice(0, 6)
+        .map((c) => `${cleanDisplayTitle(c.title)} — ${singleVariantPrice(c)}`).join('; ');
+      return ru
+        ? `Order ke liye yahan ye options listed hain: ${list}. Konsa wala chahiye? Saath apna naam aur phone number ya email bata dein, main order request note kar dunga — ye abhi confirmed nahi hogi, team confirm karegi.`
+        : `For an order, these options are listed here: ${list}. Which one would you like? Tell me that plus your name and phone number or email and I will note the order request — it will not be confirmed yet; the team will confirm.`;
+    }
+    const item = uniqOrder.length === 1
+      ? priced.find((x) => x.card.title === uniqOrder[0].title) || null
+      : null;
+    if (item) {
+      const name = slotName(raw);
+      const when = slotTime(raw);
+      const have = [cleanDisplayTitle(item.card.title),
+        ...(when ? [when] : []), ...(name ? [ru ? `naam ${name}` : `name ${name}`] : [])];
+      return ru
+        ? `Ji, main yahin aap ki order request note kar deta hoon — abhi tak: ${have.join(', ')}. Ye abhi confirmed nahi hogi, team confirm karegi.${priceBit(item)} Bas ${name ? 'apna phone number ya email' : 'apna naam aur phone number ya email'} bata dein, main request mukammal note kar dunga.`
+        : `I can note your order request right here — so far: ${have.join(', ')}. It will not be confirmed yet; the team will confirm.${priceBit(item)} Just tell me ${name ? 'your phone number or email' : 'your name and phone number or email'} and I will note the complete request.`;
+    }
+  }
+
   // Booking completion behind the chat: the visitor already gave
   // details (day/time/name/party) — capture and summarise them,
   // ask only for contact, never claim confirmed, never store
@@ -15629,6 +15984,18 @@ export function verticalTypedReply(
   if (vertical === 'restaurant' && /\b(delivery)\b/.test(m)
     && /\b(charges?|fee|cost|kitne|kitna|free)\b/.test(m)
     && !/\b(kitni dair|how long|time)\b/.test(m)) {
+    // Brain184 (demo-tenants-6): typed "what is the delivery
+    // charge?" quoted only "Delivery is free on orders over
+    // EUR 30" and dropped the listed EUR 2.95 charge — the
+    // free-line-first quote below. When a charge is listed, the
+    // shared Brain180 fact states charge + threshold together
+    // (EUR code and € symbol shapes alike); threshold-only KBs
+    // keep the quote + honest under-threshold note below.
+    const shipFact184 = analyzeFreeShipping(kb);
+    if (shipFact184.charge) {
+      const sentence184 = freeShippingSentence(shipFact184, ru ? 'roman-urdu' : 'en');
+      if (sentence184) return sentence184;
+    }
     const line = kbLine(/\bfree delivery\b/i) || kbLine(/\bdelivery\b[^.]*\b(over|above|charge|fee)\b/i);
     if (line) {
       const over = line.match(/\bover\s+(?:aud\s*)?\$?\s*(\d+(?:\.\d+)?)/i);
@@ -15650,7 +16017,14 @@ export function verticalTypedReply(
       ? kbLine(/\bdelivery\b[^.]*\b(fee|charge|charges|cost)\b/i)
         || kbLine(/\bfree delivery\b/i)
       : null;
+    // Brain184: combined time+fee — a listed charge states
+    // charge + free threshold together (shared fact), never
+    // only the free-over line the quote below picks.
+    const shipFact184 = feeAsk ? analyzeFreeShipping(kb) : null;
+    const feeSentence184 = shipFact184?.charge
+      ? freeShippingSentence(shipFact184, ru ? 'roman-urdu' : 'en') : null;
     const feeBit = !feeAsk ? ''
+      : feeSentence184 ? ` ${feeSentence184}`
       : feeLine && feeLine !== timed
         ? (ru ? ` Delivery charges ke baray mein ye listed hai: ${feeLine}.`
           : ` On the delivery fee, this is listed: ${feeLine}.`)
@@ -18266,9 +18640,17 @@ export function everydayParaphraseReply(
     // dog ki skin ke liye safe" live quoted the snuffle mat's
     // fabric line): never another product's line — honest
     // listed-nahi plus which product.
-    if (/\b(material|fabric|kapra|kapde|kis cheez se bana)\b/.test(m)
+    // Brain182: "how much is the fabric soaf?" (demo-stores
+    // probe) — "fabric" there is the product-title adjective in
+    // a PRICE ask, not a material question; the deflection hid
+    // the listed GBP 799. A price ask with no material/skin/
+    // safety question word yields to the price/typo binding.
+    const fabricPriceAsk52 = /\bfabric\b/.test(m)
+      && /\b(how much|price|cost|kitna|kitne|qeemat|prcie)\b/.test(m)
+      && !/\b(material|skin|safe|safety|made of|kis cheez)\b/.test(m);
+    if (!fabricPriceAsk52 && (/\b(material|fabric|kapra|kapde|kis cheez se bana)\b/.test(m)
       || /\bskin\b[^?]{0,25}\b(safe|safety)\b/.test(m)
-      || /\b(safe|safety)\b[^?]{0,25}\bskin\b/.test(m)) {
+      || /\b(safe|safety)\b[^?]{0,25}\bskin\b/.test(m))) {
       if (!headNamed52.length) {
         return ru
           ? 'Material aur skin safety ki tafseel yahan listed nahi hai, is liye main kisi product ke material ka dawa nahi karunga. Aap konsa product keh rahe hain? Product ka naam bata dein, main us ki listed tafseel aur price bata deta hoon, aur material team se confirm karwa dunga.'
@@ -21835,6 +22217,16 @@ export function everydayParaphraseReply(
     if (/\b(material|matirial|materiel|fabric|fabrik|kapra|kapde|kis cheez se bana|made of)\b/.test(m)) {
       const line = kbLine(/\b(material|fabric|made of|mesh|nylon|polyester|cotton)\b/i);
       const bound = boundSingle();
+      // Brain182: "how much is the fabric soaf?" — fabric is the
+      // title adjective in a price ask (head typo'd), not a
+      // material question: answer the bound listed price clean.
+      if (bound && /\bfabric\b/.test(m)
+        && /\b(how much|price|cost|kitna|kitne|qeemat|prcie)\b/.test(m)
+        && !/\b(material|skin|safe|safety|made of|kis cheez)\b/.test(m)) {
+        return ru
+          ? `${cleanDisplayTitle(bound.title)} ki listed price ${singleVariantPrice(bound)} hai.`
+          : `The ${cleanDisplayTitle(bound.title)} is listed at ${singleVariantPrice(bound)}.`;
+      }
       // Brain54: another product's fabric line is not this
       // product's material ("vest ka kapra" quoted the snuffle
       // mat) — the line must name the bound product's head.
