@@ -60,6 +60,12 @@ export interface BookingDraft {
   /** Viewing/counselling qualification asked (answered or skipped). */
   qualificationAnswered?: boolean;
   businessType?: string;
+  /** Visitor reply language for this flow (facets 1753): a Roman
+   * Urdu booking ask ("table book karni hai kal raat 8 baje")
+   * was prompted in English. Detected from the visitor's own
+   * turns, persisted on the draft so neutral field answers
+   * (name/email/date) keep the flow in their language. */
+  language?: 'en' | 'roman-urdu';
   /** Visitor IANA timezone when the widget sent one; slot date/time are
    * wall-clock in this zone. Absent = timezone unknown, never guessed. */
   timezone?: string;
@@ -618,6 +624,13 @@ function extractDate(text: string, now: Date, timezone?: string): DateResult {
   for (const m of lower.matchAll(/\btoday\b/g)) {
     add(m, { date: todayIso, dateText: 'today' });
   }
+  // Roman Urdu relative dates (facets 1753): in a booking ask
+  // kal is tomorrow, aaj today, parson the day after tomorrow.
+  for (const m of lower.matchAll(/\b(aaj|kal|parson)\b/g)) {
+    const date = new Date(today);
+    date.setUTCDate(date.getUTCDate() + (m[1] === 'aaj' ? 0 : m[1] === 'kal' ? 1 : 2));
+    add(m, { date: toIso(date), dateText: m[1] });
+  }
   for (const m of lower.matchAll(/\b(next\s+)?(sunday|monday|tuesday|wednesday|thursday|friday|saturday)\b/g)) {
     const target = WEEKDAYS[m[2]];
     let delta = (target - today.getUTCDay() + 7) % 7;
@@ -645,6 +658,19 @@ function extractTime(text: string): TimeResult {
 
   for (const m of lower.matchAll(/\b(noon|midday)\b/g)) add(m, { time: '12:00', timeText: 'noon' });
   for (const m of lower.matchAll(/\bmidnight\b/g)) add(m, { time: '00:00', timeText: 'midnight' });
+  // Roman Urdu daypart times (facets 1753): "raat 8 baje" is
+  // 20:00, "shaam 5 baje" 17:00, "subah 10 baje" 10:00,
+  // "dopahar 1 baje" 13:00. A bare "8 baje" with no daypart
+  // stays ambiguous and is re-asked, never guessed.
+  for (const m of lower.matchAll(/\b(raat|shaam|sham|subah|dopahar)\s+(\d{1,2})(?:[:.](\d{2}))?\s*baje\b/g)) {
+    let hour = +m[2];
+    const minute = m[3] ? +m[3] : 0;
+    if (hour < 1 || hour > 12 || minute > 59) { add(m, { invalid: m[0] }); continue; }
+    if ((m[1] === 'raat' || m[1] === 'shaam' || m[1] === 'sham') && hour !== 12) hour += 12;
+    if (m[1] === 'dopahar' && hour !== 12) hour += 12;
+    if (m[1] === 'subah' && hour === 12) hour = 0;
+    add(m, { time: `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`, timeText: m[0] });
+  }
   for (const m of lower.matchAll(/\b(\d{1,2})(?:[:.](\d{2}))?\s*(am|pm)\b/g)) {
     let hour = +m[1];
     const minute = m[2] ? +m[2] : 0;
@@ -699,6 +725,8 @@ const WORD_NUMBERS: Record<string, number> = {
   one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8,
   nine: 9, ten: 10, eleven: 11, twelve: 12, thirteen: 13, fourteen: 14,
   fifteen: 15, sixteen: 16, seventeen: 17, eighteen: 18, nineteen: 19, twenty: 20,
+  ek: 1, do: 2, teen: 3, char: 4, chaar: 4, paanch: 5, panch: 5, chhe: 6,
+  saat: 7, aath: 8, nau: 9, das: 10,
 };
 
 export function parsePartySize(value: string): number | undefined {
@@ -715,6 +743,8 @@ function extractService(text: string, draft: BookingDraft): 'rejected' | undefin
   const party = draft.kind === 'table'
     ? text.match(/\btable\s+for\s+(\d{1,3}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty)\b/i)
       || text.match(/\bfor\s+(\d{1,3}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty)\s+(?:people|persons|guests)\b/i)
+      // Roman Urdu party size (facets 1753): "4 log hain".
+      || text.match(/\b(\d{1,3}|ek|do|teen|char|chaar|paanch|panch|chhe|saat|aath|nau|das)\s+(?:log|bande|banday|mehmaan|afraad)\b/i)
     : null;
   if (party) {
     const size = parsePartySize(party[1]);
@@ -896,8 +926,37 @@ function applyExtracted(draft: BookingDraft, text: string, now: Date, timezone?:
   return invalid;
 }
 
+/** Facets 1753: booking prompts follow the visitor's language.
+ * Roman Urdu markers in the visitor's own turn; a neutral field
+ * answer (name, email, bare date) returns null and keeps the
+ * draft's language; a clear English sentence switches back. */
+const ROMAN_URDU_BOOKING_WORDS = new Set([
+  'karni', 'karna', 'karun', 'karoon', 'karo', 'kar', 'chahiye', 'chaiye',
+  'kal', 'aaj', 'parson', 'raat', 'shaam', 'sham', 'subah', 'dopahar',
+  'baje', 'log', 'hain', 'hai', 'mujhe', 'mera', 'meri', 'naam', 'batao',
+  'bata', 'leni', 'lena', 'liye', 'mehmaan', 'bande', 'banday', 'karwana',
+  'karwani', 'dein', 'doon', 'hoga', 'hogi', 'kitne', 'kitna', 'konsa',
+]);
+const ROMAN_URDU_BOOKING_STRONG = new Set([
+  'karni', 'karna', 'chahiye', 'chaiye', 'baje', 'mujhe', 'karwana', 'leni',
+]);
+export function detectBookingLanguage(
+  text: string,
+): 'en' | 'roman-urdu' | null {
+  const words = (text || '').toLowerCase().replace(/[^a-z\s]/g, ' ')
+    .split(/\s+/).filter(Boolean);
+  if (!words.length) return null;
+  const hits = words.filter((w) => ROMAN_URDU_BOOKING_WORDS.has(w)).length;
+  const strong = words.filter((w) => ROMAN_URDU_BOOKING_STRONG.has(w)).length;
+  if (hits >= 2 || strong >= 1) return 'roman-urdu';
+  if (words.some((w) => ['what', 'how', 'when', 'where', 'please',
+    'would', 'could', 'tomorrow', 'thanks', 'thank'].includes(w))) return 'en';
+  return null;
+}
+
 function promptFor(field: BookingField, draft: BookingDraft, invalid = false): string {
   const label = kindLabel(draft.kind);
+  const ru = draft.language === 'roman-urdu';
   switch (field) {
     case 'kind': {
       // A known tenant kind is never a menu: only that vertical's
@@ -905,58 +964,84 @@ function promptFor(field: BookingField, draft: BookingDraft, invalid = false): s
       // tenants whose type we do not know.
       const mapped = bookingKindForBusinessType(draft.businessType);
       if (mapped && mapped !== 'none') {
-        return `Happy to take a ${kindLabel(mapped)} request for the team.`;
+        return ru
+          ? `Zaroor, aap ki ${kindLabel(mapped)} request team ke liye note kar leta hoon.`
+          : `Happy to take a ${kindLabel(mapped)} request for the team.`;
       }
-      return 'Happy to take a booking request for the team. What would you like to request — a demo, an appointment, a table, a property viewing, or counselling?';
+      return ru
+        ? 'Zaroor, booking request team ke liye note kar leta hoon. Aap kya book karna chahte hain — demo, appointment, table, property viewing, ya counselling?'
+        : 'Happy to take a booking request for the team. What would you like to request — a demo, an appointment, a table, a property viewing, or counselling?';
     }
     case 'name':
+      if (ru) return invalid
+        ? 'Naam samajh nahi aya. Team kis naam se rabta kare?'
+        : `Team ${label} request par konsa naam likhe?`;
       return invalid
         ? 'I did not catch your name there. What name should the team ask for?'
         : `What name should the team put on the ${label} request?`;
     case 'contact':
+      if (ru) return invalid
+        ? 'Ye contact mukammal nahi lag raha. Apna email address ya phone number bhej dein jis par team jawab de sake.'
+        : 'Team confirm karne ke liye kis email address ya phone number par jawab de?';
       return invalid
         ? 'That contact does not look complete. Please share an email address or phone number the team can reply on.'
         : 'What email address or phone number can the team reply on to confirm?';
     case 'date':
+      if (ru) return invalid
+        ? 'Ye date theek nahi lag rahi — guzri hui ya ghalat ho sakti hai. Konsi aanay wali date chahiye? Masalan kal ya 2027-01-20.'
+        : `${label} ke liye konsi date chahiye? Masalan kal ya 2027-01-20.`;
       return invalid
         ? 'That date does not work — it may be in the past or not a real date. What future date would you prefer? For example, tomorrow or 2027-01-20.'
         : `What date would you prefer for the ${label}? For example, tomorrow or 2027-01-20.`;
     case 'time':
+      if (ru) return invalid
+        ? 'Ye time theek nahi lag raha — guzar chuka ho sakta hai. Konsa time chahiye? Masalan shaam 5 baje ya 15:30.'
+        : 'Konsa time chahiye? Masalan shaam 5 baje ya 15:30.';
       return invalid
         ? 'That time does not work — it may already have passed or not be a real time. What time would you prefer? For example, 3pm or 15:30.'
         : 'What time would you prefer? For example, 3pm or 15:30.';
     case 'service':
-      if (draft.kind === 'table') return 'How many people is the table for?';
-      if (draft.kind === 'demo') return 'What would you like the demo to focus on?';
-      if (draft.kind === 'viewing') return 'Which property or area would you like to view?';
-      if (draft.kind === 'counselling') return 'Which course or goal is the counselling for?';
+      if (draft.kind === 'table') return ru ? 'Table kitne logon ke liye hai?' : 'How many people is the table for?';
+      if (draft.kind === 'demo') return ru ? 'Demo mein kis cheez par focus karna chahte hain?' : 'What would you like the demo to focus on?';
+      if (draft.kind === 'viewing') return ru ? 'Konsi property ya area dekhna chahte hain?' : 'Which property or area would you like to view?';
+      if (draft.kind === 'counselling') return ru ? 'Counselling kis course ya goal ke liye hai?' : 'Which course or goal is the counselling for?';
       // Clinic tenants (and unknown-type appointments, most often a
       // clinic starter) keep the medical-history guard; known
       // services tenants (salon, repair, legal, pet care…) get
       // plain wording.
       if (isClinicBusinessType(draft.businessType)
         || bookingKindForBusinessType(draft.businessType) === undefined) {
-        return 'Which service or treatment is the appointment for? Please keep it brief — no detailed medical history here.';
+        return ru
+          ? 'Appointment kis service ya treatment ke liye hai? Mukhtasar bata dein — yahan tafseeli medical history na bhejein.'
+          : 'Which service or treatment is the appointment for? Please keep it brief — no detailed medical history here.';
       }
-      return 'Which service is the appointment for?';
+      return ru ? 'Appointment kis service ke liye hai?' : 'Which service is the appointment for?';
     case 'qualification':
       if (draft.kind === 'viewing') {
-        return 'To help the team prepare: are you looking to buy or rent, what budget range, and how many bedrooms do you need? You can also say skip.';
+        return ru
+          ? 'Team ki tayyari ke liye: aap kharidna chahte hain ya rent par lena, budget range kya hai, aur kitne bedrooms chahiye? Aap chhor dein bhi keh sakte hain.'
+          : 'To help the team prepare: are you looking to buy or rent, what budget range, and how many bedrooms do you need? You can also say skip.';
       }
-      return 'To help the team prepare: what is your current level or qualification, and when would you like to start? You can also say skip.';
+      return ru
+        ? 'Team ki tayyari ke liye: aap ka current level ya qualification kya hai, aur kab start karna chahte hain? Aap chhor dein bhi keh sakte hain.'
+        : 'To help the team prepare: what is your current level or qualification, and when would you like to start? You can also say skip.';
   }
 }
 
 function optionsFor(field: BookingField, draft?: BookingDraft): string[] {
+  const ru = draft?.language === 'roman-urdu';
   if (field === 'kind') {
     const mapped = bookingKindForBusinessType(draft?.businessType);
     if (mapped === 'none') return [];
     const cta = mapped ? bookingCtaLabel(mapped) : null;
     if (cta) return [cta];
-    return ['Book a demo', 'Book an appointment', 'Reserve a table', 'Schedule a viewing', 'Book counselling'];
+    // RU labels keep the kind word so a chip click still parses.
+    return ru
+      ? ['Demo book karo', 'Appointment book karo', 'Table reserve karo', 'Viewing book karo', 'Counselling book karo']
+      : ['Book a demo', 'Book an appointment', 'Reserve a table', 'Schedule a viewing', 'Book counselling'];
   }
-  if (field === 'date') return ['Tomorrow'];
-  if (field === 'qualification') return ['Skip'];
+  if (field === 'date') return [ru ? 'Kal' : 'Tomorrow'];
+  if (field === 'qualification') return [ru ? 'Chhor dein' : 'Skip'];
   return [];
 }
 
@@ -1075,6 +1160,9 @@ export function advanceBooking(
         updatedAt: now.toISOString(),
       };
   if (options.businessType) draft.businessType = options.businessType;
+  const detectedLanguage = detectBookingLanguage(text);
+  if (detectedLanguage) draft.language = detectedLanguage;
+  const ru = draft.language === 'roman-urdu';
   if (options.timezone && isValidTimezone(options.timezone)) draft.timezone = options.timezone;
 
   // Tenant kind is authoritative for a restored draft too. A draft
@@ -1088,7 +1176,9 @@ export function advanceBooking(
     draft.updatedAt = now.toISOString();
     return {
       draft,
-      reply: 'Sorry — booking requests are not taken here, so I have dropped that request and nothing was sent to the team. I can still help with products, prices, shipping and returns.',
+      reply: ru
+        ? 'Mazrat — yahan booking requests nahi li jatin, is liye main ne ye request chhor di hai aur team ko kuch nahi bheja. Main products, prices, shipping aur returns mein madad kar sakta hoon.'
+        : 'Sorry — booking requests are not taken here, so I have dropped that request and nothing was sent to the team. I can still help with products, prices, shipping and returns.',
       suggestedOptions: [],
       complete: false,
       cancelled: true,
@@ -1113,13 +1203,16 @@ export function advanceBooking(
     return { draft, reply: '', suggestedOptions: [], complete: false, cancelled: false, escaped: true };
   }
 
-  if (/\b(cancel|never mind|nevermind|stop|forget it)\b/i.test(text) && !isNew) {
+  if (!isNew && (/\b(cancel|never mind|nevermind|stop|forget it)\b/i.test(text)
+    || /\b(rehne dein|rehne do|cancel kar dein|cancel kar do)\b/i.test(text))) {
     draft.status = 'collecting';
     draft.awaiting = undefined;
     draft.updatedAt = now.toISOString();
     return {
       draft,
-      reply: 'No problem — I have dropped that booking request and nothing was sent to the team.',
+      reply: ru
+        ? 'Koi baat nahi — main ne booking request chhor di hai aur team ko kuch nahi bheja.'
+        : 'No problem — I have dropped that booking request and nothing was sent to the team.',
       suggestedOptions: [],
       complete: false,
       cancelled: true,
@@ -1212,7 +1305,7 @@ export function advanceBooking(
     } else invalid = invalid || 'service';
   }
   if (!isNew && awaitingBefore === 'qualification' && !draft.qualificationAnswered) {
-    if (/^(skip|no|none|not sure|later|prefer not to say)[.!]?$/i.test(text)) {
+    if (/^(skip|no|none|not sure|later|prefer not to say|chhor dein|chor dein|rehne dein)[.!]?$/i.test(text)) {
       draft.qualification = { ...(draft.qualification || {}), notes: 'skipped' };
     } else {
       draft.qualification = { ...(draft.qualification || {}), notes: text.slice(0, 200) };
@@ -1244,9 +1337,11 @@ export function advanceBooking(
     draft.requestedAt = now.toISOString();
     return {
       draft,
-      reply:
-        `Thanks${draft.name ? `, ${draft.name.split(' ')[0]}` : ''} — I have sent your ${bookingSummary(draft)} to the team. ` +
-        `This is a request, not a confirmed booking yet. The team will contact you at ${draft.contact} to confirm or suggest another time.`,
+      reply: ru
+        ? `Shukriya${draft.name ? `, ${draft.name.split(' ')[0]}` : ''} — aap ki ${bookingSummary(draft)} team ko bhej di hai. ` +
+          `Ye abhi request hai, confirmed booking nahi hai. Team ${draft.contact} par confirm karne ya doosra time batane ke liye rabta karegi.`
+        : `Thanks${draft.name ? `, ${draft.name.split(' ')[0]}` : ''} — I have sent your ${bookingSummary(draft)} to the team. ` +
+          `This is a request, not a confirmed booking yet. The team will contact you at ${draft.contact} to confirm or suggest another time.`,
       suggestedOptions: [],
       complete: true,
       cancelled: false,
@@ -1258,18 +1353,22 @@ export function advanceBooking(
   const safetyNote = draft.kind === 'appointment'
     && (isClinicBusinessType(draft.businessType)
       || bookingKindForBusinessType(draft.businessType) === undefined)
-    ? 'I cannot confirm a specific doctor or insurance cover here, and please do not share detailed medical history in this chat. '
+    ? (ru
+      ? 'Main yahan kisi khaas doctor ya insurance cover ki confirmation nahi de sakta, aur barah-e-karam is chat mein tafseeli medical history na bhejein. '
+      : 'I cannot confirm a specific doctor or insurance cover here, and please do not share detailed medical history in this chat. ')
     : draft.kind === 'appointment'
-      ? 'Appointment availability is not confirmed here. '
+      ? (ru ? 'Appointment ki availability yahan confirm nahi hoti. ' : 'Appointment availability is not confirmed here. ')
       : draft.kind === 'viewing'
-      ? 'Property availability is not confirmed here. '
+      ? (ru ? 'Property ki availability yahan confirm nahi hoti. ' : 'Property availability is not confirmed here. ')
       : draft.kind === 'counselling'
-        ? 'A seat and the exact fee are not confirmed here. '
+        ? (ru ? 'Seat aur exact fee yahan confirm nahi hoti. ' : 'A seat and the exact fee are not confirmed here. ')
         : draft.kind === 'table'
-          ? 'Table availability is not confirmed here. '
+          ? (ru ? 'Table ki availability yahan confirm nahi hoti. ' : 'Table availability is not confirmed here. ')
           : '';
   const intro = isNew
-    ? `Happy to take that ${kindLabel(draft.kind)} request for the team. Please note it is not confirmed until they reply to you. ${safetyNote}`
+    ? (ru
+      ? `Zaroor, aap ki ${kindLabel(draft.kind)} request team ke liye note kar leta hoon. Ye abhi confirm nahi hai — team ke jawab ke baad hi confirm hogi. ${safetyNote}`
+      : `Happy to take that ${kindLabel(draft.kind)} request for the team. Please note it is not confirmed until they reply to you. ${safetyNote}`)
     : '';
   return {
     draft,

@@ -1,7 +1,7 @@
 import { Router, Request, Response } from 'express';
 import {
   WebhookRepository, WebhookDeliveryRepository, AuditLogRepository,
-  WebhookEvent, isPrivateHostname, isAllowedUrlPort,
+  WebhookEvent, isPrivateHostname, isAllowedUrlPort, ResourceLimitError,
 } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { requireJsonObject, validateRequiredString, validateUUID, validationError } from '../middleware/validate';
@@ -95,6 +95,9 @@ export function createWebhookRoutes(webhookRepo: WebhookRepository, deliveryRepo
       auditRepo.record(req.tenantId!, { userId: req.user!.sub, userName: req.user!.name, eventType: 'webhook.created', resourceType: 'webhook', resourceId: webhook.id, details: `Webhook created for host: ${safeWebhookHost(url)}` });
       res.status(201).json({ id: webhook.id, url: webhook.url, events: webhook.events, isActive: webhook.isActive, signingSecret });
     } catch (err: any) {
+      if (err instanceof ResourceLimitError) {
+        return res.status(400).json({ error: err.message, code: err.code });
+      }
       createContextLogger(logger).error({ err }, 'Create webhook failed');
       res.status(500).json({ error: 'Failed to create webhook' });
     }

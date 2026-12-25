@@ -1,6 +1,6 @@
 import { Router, Request, Response } from 'express';
 import type { EnhancedApiKeyRepository, TenantRepository, AuditLogRepository, EnhancedApiKey } from '@conversation-engine/saas-core';
-import { normalizeApiKeyPermissions, defaultApiKeyPermissions, effectiveApiKeyPermissions } from '@conversation-engine/saas-core';
+import { normalizeApiKeyPermissions, defaultApiKeyPermissions, effectiveApiKeyPermissions, ResourceLimitError } from '@conversation-engine/saas-core';
 import {
   requireJsonObject, validateRequiredString, validateRequiredEnum,
   validationError, LABEL_MAX, validateUUID,
@@ -119,6 +119,9 @@ export function createApiKeyRoutes(
         },
       });
     } catch (err: any) {
+      if (err instanceof ResourceLimitError) {
+        return res.status(400).json({ error: err.message, code: err.code });
+      }
       createContextLogger(logger).error({ err }, 'Create API key failed');
       res.status(500).json({ error: 'Failed to create API key' });
     }

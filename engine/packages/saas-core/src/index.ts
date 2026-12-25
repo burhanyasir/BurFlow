@@ -38,6 +38,7 @@ export {
   TeamMemberRepository, InvitationRepository, ActivityRepository,
   AuditLogRepository, EnhancedApiKeyRepository,
   WebhookRepository, WebhookDeliveryRepository,
+  MAX_WEBHOOKS_PER_TENANT, MAX_API_KEYS_PER_TENANT, ResourceLimitError,
   UptimeRepository, SecurityStatusRepository, IncidentRepository,
   ComplianceDocumentRepository, DpaRepository, SubprocessorRepository,
   TopicResponseTemplateRepository,

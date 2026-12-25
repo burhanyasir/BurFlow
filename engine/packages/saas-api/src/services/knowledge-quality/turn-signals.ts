@@ -615,6 +615,121 @@ function isAdcopySurveyPressPerformNow(q: string): boolean {
   if (HOWTO_ASK.test(q) || !OWN_DOC_BENEFICIARY.test(q)) return false;
   return ADCOPY_SURVEY_PRESS_CREATE.test(q) && !TENANT_FORM_PRESS_ASK.test(q);
 }
+/** Newsletter/email-campaign, job description and product
+ *  description forms join the same absolute class (1632) at
+ *  the same strict bar as adcopy/survey/press: these nouns
+ *  are the tenant's own service/asset/workflow itself
+ *  (agency newsletter/email-campaign service, tenant hiring
+ *  job description/posting, tenant catalogue product
+ *  description), so "mere liye newsletter likh do, fee?",
+ *  "job description bhej do, apply kaise karoon?" and "is
+ *  product ki description bhej do, price?" are tenant
+ *  service/asset asks, owner-fixable gaps — likh do / mere
+ *  liye alone is NOT perform-now here. Absolute needs the
+ *  visitor's own client/customer, own team, or own
+ *  business/shop/store/company as beneficiary ("newsletter
+ *  likh do mere shop ke liye", "job description likh do
+ *  mere company ke liye", "product description likh do
+ *  mere store ke liye") — content generation for the
+ *  visitor's own work, which no tenant KB can fix. A
+ *  how-to/kaise ask is product help. Offering asks
+ *  (newsletter/email-campaign/hiring/catalogue-copy service,
+ *  newsletter tool, noun alone) carry no create+beneficiary
+ *  pair. Email already sits in the DOC class, so a
+ *  campaign-qualified email ("email campaign", "marketing
+ *  email") without the own-beneficiary pair is carved out
+ *  of DOC below: it is the tenant's campaign service, while
+ *  plain "mera email likh do mere liye" stays DOC absolute.
+ *  Recipe generation and legal-advice policy stay pending/
+ *  separate decisions, not in this class. */
+const NEWSLETTER_JOB_PROD_NOUN = String.raw`(?:newsletter|email campaign|marketing email|job description|product description)`;
+const NEWSLETTER_JOB_PROD_CREATE = new RegExp(
+  String.raw`\b(?:generate|make|create|prepare|design|draft|write|bana do|bana dein|likh do|likh dein)\b[^.]{0,30}\b${NEWSLETTER_JOB_PROD_NOUN}\b` +
+    String.raw`|\b${NEWSLETTER_JOB_PROD_NOUN}\b[^.]{0,30}\b(?:bana do|bana dein|likh do|likh dein|generate karo|create karo|make karo|design karo|draft karo|prepare karo)\b`,
+  'i',
+);
+const EMAIL_CAMPAIGN_NOUN = /\b(?:email campaign|marketing email)\b/i;
+function isNewsletterJobProdPerformNow(q: string): boolean {
+  if (HOWTO_ASK.test(q) || !OWN_DOC_BENEFICIARY.test(q)) return false;
+  return NEWSLETTER_JOB_PROD_CREATE.test(q);
+}
+function isEmailCampaignTenantServiceAsk(q: string): boolean {
+  return EMAIL_CAMPAIGN_NOUN.test(q) && !isNewsletterJobProdPerformNow(q);
+}
+/** Brochure/flyer/leaflet and business plan forms join the
+ *  same absolute class (1832) at the same strict bar as
+ *  newsletter/jobdesc/proddesc: these nouns are the tenant's
+ *  own service/asset itself (print/design agency brochure/
+ *  flyer service, tenant product brochure/sale flyer,
+ *  consultancy business-plan service), so "mere liye
+ *  brochure bana do, fee?", "product brochure bhej do,
+ *  price?" and "mere liye business plan likh do, consultancy
+ *  fee?" are tenant service/asset asks, owner-fixable gaps —
+ *  bana do / mere liye alone is NOT perform-now here.
+ *  Absolute needs the visitor's own client/customer, own
+ *  team, or own business/shop/store/company as beneficiary
+ *  ("brochure bana do mere shop ke liye", "flyer design kar
+ *  do mere client ke liye", "business plan likh do mere
+ *  company ke liye") — content generation for the visitor's
+ *  own work, which no tenant KB can fix. A how-to/kaise ask
+ *  is product help. Logo already sits in the creative class
+ *  above, so its overlap is deliberately untouched here:
+ *  logo design service stays a gap, "logo design kar do
+ *  mere company ke liye" / "mera logo bana do" stay creative
+ *  perform-now absolute. Offering asks (brochure/flyer/
+ *  business-plan service, template/tool, noun alone) carry
+ *  no create+beneficiary pair. Recipe generation and
+ *  legal-advice policy stay pending/separate decisions, not
+ *  in this class. */
+const BROCHURE_FLYER_BIZPLAN_NOUN = String.raw`(?:brochure|flyer|leaflet|pamphlet|business plan)`;
+const BROCHURE_FLYER_BIZPLAN_CREATE = new RegExp(
+  String.raw`\b(?:generate|make|create|prepare|design|draft|write|bana do|bana dein|likh do|likh dein)\b[^.]{0,30}\b${BROCHURE_FLYER_BIZPLAN_NOUN}\b` +
+    String.raw`|\b${BROCHURE_FLYER_BIZPLAN_NOUN}\b[^.]{0,30}\b(?:bana do|bana dein|likh do|likh dein|generate karo|create karo|make karo|design karo|design kar do|draft karo|prepare karo)\b`,
+  'i',
+);
+function isBrochureFlyerBizplanPerformNow(q: string): boolean {
+  if (HOWTO_ASK.test(q) || !OWN_DOC_BENEFICIARY.test(q)) return false;
+  return BROCHURE_FLYER_BIZPLAN_CREATE.test(q);
+}
+/** Resume/CV, cover letter and slogan/tagline forms join the
+ *  same absolute class (2032). Resume/CV and cover letter
+ *  (letter) already sit in the DOC class above, so its
+ *  overlap is deliberately untouched: resume/CV/cover-letter
+ *  writing service stays a gap, "mere liye resume bana do" /
+ *  "cover letter likh do mere liye" / "mere client ke liye
+ *  CV bana do" stay DOC perform-now absolute. The leak was
+ *  the generate/create/prepare/design verbs DOC does not
+ *  carry, plus slogan/tagline in no class at all. Slogan/
+ *  tagline are the tenant's own branding service itself, so
+ *  "mere liye slogan bana do, branding fee?" and slogan/
+ *  tagline service asks are tenant service asks, owner-
+ *  fixable gaps — bana do / mere liye alone is NOT perform-
+ *  now here. Absolute needs the visitor's own client/
+ *  customer, own team, or own business/shop/store/company
+ *  as beneficiary ("generate a resume for my client",
+ *  "slogan bana do mere shop ke liye", "write a tagline for
+ *  my business") — content generation for the visitor's own
+ *  work, which no tenant KB can fix. A how-to/kaise ask is
+ *  product help, including resume/CV/cover-letter how-to,
+ *  which the DOC class previously swallowed as a task.
+ *  Offering asks (writing/branding service, template/tool,
+ *  noun alone) carry no create+beneficiary pair. Recipe
+ *  generation and legal-advice policy stay pending/separate
+ *  decisions, not in this class. */
+const RESUME_COVER_SLOGAN_NOUN = String.raw`(?:resume|cv|cover letter|slogan|tagline)`;
+const RESUME_COVER_SLOGAN_CREATE = new RegExp(
+  String.raw`\b(?:generate|make|create|prepare|design|draft|write|bana do|bana dein|likh do|likh dein)\b[^.]{0,30}\b${RESUME_COVER_SLOGAN_NOUN}\b` +
+    String.raw`|\b${RESUME_COVER_SLOGAN_NOUN}\b[^.]{0,30}\b(?:bana do|bana dein|likh do|likh dein|generate karo|create karo|make karo|design karo|design kar do|draft karo|prepare karo)\b`,
+  'i',
+);
+const RESUME_COVER_NOUN = /\b(?:resume|cv|cover letter)\b/i;
+function isResumeCoverSloganPerformNow(q: string): boolean {
+  if (HOWTO_ASK.test(q) || !OWN_DOC_BENEFICIARY.test(q)) return false;
+  return RESUME_COVER_SLOGAN_CREATE.test(q);
+}
+function isResumeCoverHowtoAsk(q: string): boolean {
+  return HOWTO_ASK.test(q) && RESUME_COVER_NOUN.test(q);
+}
 const OTHER_STORE = /\b(doosri|dusri) (shop|store|company)|other (store|shop|brand)s?\b/i;
 const COMPARE_WORD = /\b(sasta|sasti|cheap|cheaper|compare|comparison|versus|vs|better|behtar|farq)\b/i;
 
@@ -787,7 +902,7 @@ function isOutOfScope(question: string, topic: string): boolean {
   if (TASK_REQUEST.some((re) => re.test(q)) && !isTaskOfferingAsk(q)) return true;
   if (OTHER_STORE.test(q) && COMPARE_WORD.test(q)) return true;
   if (CODE_TASK.test(q) && !INTEGRATION_CONTEXT.test(q) && !isCodeOfferingAsk(q)) return true;
-  if (DOC_TASK.test(q) && !isDocOfferingAsk(q)) return true;
+  if (DOC_TASK.test(q) && !isDocOfferingAsk(q) && !isEmailCampaignTenantServiceAsk(q) && !isResumeCoverHowtoAsk(q)) return true;
   if (MATH_TASK.test(q) && !isMathOfferingAsk(q) && !TENANT_CALC_ASK.test(q)) return true;
   if (CREATIVE_TASK.test(q) && !isCreativeOfferingAsk(q)) return true;
   if (isAgentInvoicePerformNow(q)) return true;
@@ -795,6 +910,9 @@ function isOutOfScope(question: string, topic: string): boolean {
   if (isDocSchedulePerformNow(q)) return true;
   if (isDeckSheetPostPerformNow(q)) return true;
   if (isAdcopySurveyPressPerformNow(q)) return true;
+  if (isNewsletterJobProdPerformNow(q)) return true;
+  if (isBrochureFlyerBizplanPerformNow(q)) return true;
+  if (isResumeCoverSloganPerformNow(q)) return true;
   // Contextual OOS word + a real per-vertical topic = the tenant's
   // own question ("homework classes ki fee"), not an OOS ask.
   if (topic !== 'general') return false;

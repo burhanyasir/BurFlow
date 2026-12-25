@@ -7,7 +7,7 @@ import {
   WebsiteScan, ScannedPageStatus, ScanSchedule,
 } from '../types';
 import { BrandExtractor } from './brand-extractor';
-import { extractJsonLdText, formatShopifyProducts, linearRemoveHtmlComments, linearRemoveTagBlocks, linearStripTags, linearTagBlockInners } from './structured-data';
+import { extractJsonLdText, formatShopifyProducts, linearRemoveHtmlComments, linearRemoveTagBlocks, linearStripTags, linearTagBlockInners, normalizeCrawlCurrency, normalizeCrawlLocale } from './structured-data';
 
 export { extractJsonLdText, formatShopifyProducts } from './structured-data';
 import { assertPublicUrl, isPrivateHostname, isAllowedRedirectTarget } from './ssrf-guard';
@@ -570,8 +570,10 @@ export class WebsiteScannerService {
   }
 
   private requestHeaders(acceptJson = false): Record<string, string> {
-    const locale = this.options.locale || process.env.CRAWL_LOCALE;
-    const currency = this.options.currency || process.env.CRAWL_CURRENCY;
+    // Normalized (ops 1632): junk locale threw inside fetch Headers
+    // (CRLF) and junk currency became the cart_currency cookie value.
+    const locale = normalizeCrawlLocale(this.options.locale || process.env.CRAWL_LOCALE);
+    const currency = normalizeCrawlCurrency(this.options.currency || process.env.CRAWL_CURRENCY);
     const headers: Record<string, string> = {
       'User-Agent': 'BurFlowBot/1.0 (+https://burflow.com/bot)',
       Accept: acceptJson
@@ -812,7 +814,7 @@ export class WebsiteScannerService {
         )
         : null;
       if (feedText && feedText.trim().startsWith('{')) {
-        const currency = this.options.currency || process.env.CRAWL_CURRENCY;
+        const currency = normalizeCrawlCurrency(this.options.currency || process.env.CRAWL_CURRENCY);
         const allRecords = formatShopifyProducts(JSON.parse(feedText), root.origin, currency);
         const records = allRecords.slice(0, 100);
         if (allRecords.length > records.length) {
