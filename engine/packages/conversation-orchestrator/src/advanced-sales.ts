@@ -23269,6 +23269,13 @@ export function compoundTwoQuestionCompletion(
         // never the named-product price clause ("shipping
         // charge and vest price?" bound no product at all).
         && !/^\s*(the\s+)?(shipping|delivery|postage)\s+(charges?|cost|fee)\b/i.test(c)
+        // Brain189: "what is the delivery fee and minimum
+        // order?" — fee/minimum clauses are delivery facets,
+        // never the named-product price clause; binding one
+        // marked namedPrice covered by the fee amount and
+        // the minimum-order half dropped.
+        && !/\b(delivery|shipping|postage)\b[^?]{0,25}\b(fee|charges?|cost)\b/i.test(c)
+        && !/\bminimum\s+(order|spend|delivery)\b/i.test(c)
         || (/\bhow much\b/i.test(c) && !/\bhow much (time|water|paani|pani)\b/i.test(c))
         || (/\b(kitna|kitne|kitni)\b/i.test(c)
           && !/\b(kitna|kitne|kitni)\s+(din|days?|time|der|dair|paani|pani|wazan|weight)\b/i.test(c)))
@@ -23279,7 +23286,7 @@ export function compoundTwoQuestionCompletion(
     // matched a paw-cleaner "price per unit" line on
     // 'per' alone. The quoted unit must name a
     // distinctive word of the price clause.
-    const stop = new Set(['price', 'cost', 'qeemat', 'keemat', 'rate', 'charge', 'charges', 'kya', 'hai', 'hain', 'kitna', 'kitne', 'kitni', 'batao', 'bata', 'ka', 'ki', 'ke', 'is', 'the', 'what', 'how', 'much', 'for', 'aur', 'and', 'mein', 'mera', 'meri', 'yeh', 'ye', 'woh', 'us', 'with', 'shipping', 'delivery', 'postage', 'stock', 'per', 'person', 'persons', 'people', 'unit', 'each', 'milti', 'milta', 'milte', 'milegi', 'milega', 'hoti', 'hota', 'hote', 'booking']);
+    const stop = new Set(['price', 'cost', 'qeemat', 'keemat', 'rate', 'charge', 'charges', 'kya', 'hai', 'hain', 'kitna', 'kitne', 'kitni', 'batao', 'bata', 'ka', 'ki', 'ke', 'is', 'the', 'what', 'how', 'much', 'for', 'aur', 'and', 'mein', 'mera', 'meri', 'yeh', 'ye', 'woh', 'us', 'with', 'shipping', 'delivery', 'postage', 'stock', 'fee', 'minimum', 'order', 'spend', 'per', 'person', 'persons', 'people', 'unit', 'each', 'milti', 'milta', 'milte', 'milegi', 'milega', 'hoti', 'hota', 'hote', 'booking']);
     const words = priceClause.toLowerCase().replace(/[^a-z ]/g, ' ').split(/\s+/)
       .filter((w) => w.length > 2 && !stop.has(w));
     const moneyRe = /(?:A\$|US\$|NZ\$|CA\$|\$|€|£|AUD|USD|EUR|GBP|PKR|Rs\.?)\s?\d/;
@@ -23293,14 +23300,88 @@ export function compoundTwoQuestionCompletion(
     const packAsk = /\b(pack|packs|bundle|combo)\b/i.test(ask)
       || (parseRequestedQuantity(ask) ?? 0) >= 2;
     let segment: string | null = null;
+    // Brain189 typed head-noun binding (live: "vest price and
+    // shipping charge?" bound Dog Cooling Vest Harness A$79.95
+    // ranked before the single vest A$59.95): score each priced
+    // record by its title — the asked word as the title's head
+    // noun (last title token before any dash suffix) beats the
+    // same word as a modifier of another product (Vest vs Vest
+    // Harness); asked-word coverage next, unasked title tokens
+    // penalised. A genuine tie between distinct titles at
+    // distinct prices is ambiguous: list the options, never
+    // silently bind whichever ranked first.
+    const titleTokens = (title: string) => title
+      .split(/\s+[\u2014\u2013-]\s+/)[0]
+      .toLowerCase().replace(/[^a-z0-9 ]/g, ' ').split(/\s+/)
+      .filter((w) => w.length > 1 && !['the', 'a', 'an', 'product'].includes(w));
+    const headScore = (title: string) => {
+      const toks = titleTokens(title);
+      if (!toks.length) return -999;
+      const head = toks[toks.length - 1];
+      const covered = words.filter((w) => toks.includes(w)).length;
+      const extra = toks.filter((t) => !words.includes(t)).length;
+      return (words.includes(head) ? 100 : 0) + covered * 10 - extra * 2;
+    };
+    const amountOf = (text: string) => text
+      .match(/(?:price|rent|fee)[^0-9]{0,12}((?:A\$|US\$|\$|\u20ac|\u00a3|AUD|USD|EUR|GBP)\s?\d+(?:\.\d{1,2})?)/i)?.[1]
+      || text.match(/((?:A\$|US\$|\$|\u20ac|\u00a3|AUD|USD|EUR|GBP)\s?\d+(?:\.\d{1,2})?)/)?.[1];
+    const prettyAmt = (amount: string) => amount.replace(/\s+/g, '')
+      .replace(/^AUD/i, 'A$').replace(/^USD/i, 'US$')
+      .replace(/^EUR/i, '€').replace(/^GBP/i, '£');
+    const unitTitle = (u: string) => u
+      .replace(/^product:\s*/i, '')
+      .split(/\s+(?:is|are|costs?)\s+|\s*[:|]\s*/i)[0].trim();
+    // Qualified-sibling tiebreak (vestbind 1553, same live
+    // defect): when head scores tie — e.g. two "Variant: … /
+    // 2-Pack" lines, harness Yellow A$159.90 ranked before base
+    // XS A$99.95 — the record whose title words the visitor
+    // named most, with fewest unnamed qualifiers, binds; never
+    // retrieval order. A qualifier binds only when named.
+    const askStems = new Set(words.map((w) => stemWord(w)));
+    const qualifierScore = (title: string) => {
+      const terms = titleTerms(title);
+      const matched = terms.filter((t) => askStems.has(stemWord(t))).length;
+      return { matched, extra: terms.length - matched };
+    };
+    const rankByHead = <T,>(
+      cands: T[],
+      titleOf: (c: T) => string,
+      qualifierTitleOf: (c: T) => string = titleOf,
+    ): T[] => [...cands].sort((a, b) => {
+      const head = headScore(titleOf(b)) - headScore(titleOf(a));
+      if (head) return head;
+      const qa = qualifierScore(qualifierTitleOf(a));
+      const qb = qualifierScore(qualifierTitleOf(b));
+      return qb.matched - qa.matched || qa.extra - qb.extra;
+    });
+    const qualifierTied = (a: string, b: string) => {
+      const qa = qualifierScore(a);
+      const qb = qualifierScore(b);
+      return qa.matched === qb.matched && qa.extra === qb.extra;
+    };
     const unitCandidates = units.filter((u) => moneyRe.test(u)
       && words.some((w) => new RegExp(`\\b${w}`, 'i').test(u)));
-    const unit = packAsk
-      ? unitCandidates.find((u) => isBundleForm(u) || isComboBundle(u))
-        || unitCandidates.find((u) => !isComboBundle(u))
-      : unitCandidates.find((u) => !isBundleForm(u) && !isComboBundle(u))
-        || unitCandidates.find((u) => !isComboBundle(u));
-    if (unit) {
+    const unitPool = packAsk
+      ? (unitCandidates.filter((u) => isBundleForm(u) || isComboBundle(u)).length
+        ? unitCandidates.filter((u) => isBundleForm(u) || isComboBundle(u))
+        : unitCandidates.filter((u) => !isComboBundle(u)))
+      : (unitCandidates.filter((u) => !isBundleForm(u) && !isComboBundle(u)).length
+        ? unitCandidates.filter((u) => !isBundleForm(u) && !isComboBundle(u))
+        : unitCandidates.filter((u) => !isComboBundle(u)));
+    const unitQualifierTitle = (u: string) => u.split(moneyRe)[0];
+    const rankedUnits = rankByHead(unitPool, unitTitle, unitQualifierTitle);
+    const unit = rankedUnits[0];
+    const unitTie = rankedUnits.length > 1
+      && headScore(unitTitle(rankedUnits[0])) === headScore(unitTitle(rankedUnits[1]))
+      && qualifierTied(unitQualifierTitle(rankedUnits[0]), unitQualifierTitle(rankedUnits[1]))
+      && unitTitle(rankedUnits[0]).toLowerCase() !== unitTitle(rankedUnits[1]).toLowerCase()
+      && amountOf(rankedUnits[0]) !== amountOf(rankedUnits[1]);
+    if (unit && unitTie) {
+      const opts = rankedUnits.slice(0, 2)
+        .map((u) => `${unitTitle(u)} ${prettyAmt(amountOf(u) as string)}`).join(', ');
+      segment = ru ? `Price ke options listed ye hain: ${opts}.`
+        : `Listed price options: ${opts}.`;
+    } else if (unit) {
       segment = ru ? `Price ke baray mein listed ye hai: ${/[.!?]$/.test(unit) ? unit : `${unit}.`}`
         : `On price, listed here: ${/[.!?]$/.test(unit) ? unit : `${unit}.`}`;
     } else {
@@ -23315,11 +23396,22 @@ export function compoundTwoQuestionCompletion(
       };
       const blockCandidates = blocks.filter((b) => moneyRe.test(b)
         && words.some((w) => new RegExp(`\\b${w}`, 'i').test(b)));
-      const block = packAsk
-        ? blockCandidates.find((b) => isBundleForm(headOf(b)) || isComboBundle(headOf(b)))
-          || blockCandidates.find((b) => !isComboBundle(headOf(b)))
-        : blockCandidates.find((b) => !isBundleForm(headOf(b)) && !isComboBundle(headOf(b)))
-          || blockCandidates.find((b) => !isComboBundle(headOf(b)));
+      const blockPool = packAsk
+        ? (blockCandidates.filter((b) => isBundleForm(headOf(b)) || isComboBundle(headOf(b))).length
+          ? blockCandidates.filter((b) => isBundleForm(headOf(b)) || isComboBundle(headOf(b)))
+          : blockCandidates.filter((b) => !isComboBundle(headOf(b))))
+        : (blockCandidates.filter((b) => !isBundleForm(headOf(b)) && !isComboBundle(headOf(b))).length
+          ? blockCandidates.filter((b) => !isBundleForm(headOf(b)) && !isComboBundle(headOf(b)))
+          : blockCandidates.filter((b) => !isComboBundle(headOf(b))));
+      const blockLabel = (b: string) =>
+        b.match(/^\s*\[([^\]]+)\]/)?.[1]?.trim() || headOf(b);
+      const rankedBlocks = rankByHead(blockPool, blockLabel, headOf);
+      const block = rankedBlocks[0];
+      const blockTie = rankedBlocks.length > 1
+        && headScore(blockLabel(rankedBlocks[0])) === headScore(blockLabel(rankedBlocks[1]))
+        && qualifierTied(headOf(rankedBlocks[0]), headOf(rankedBlocks[1]))
+        && blockLabel(rankedBlocks[0]).toLowerCase() !== blockLabel(rankedBlocks[1]).toLowerCase()
+        && amountOf(rankedBlocks[0]) !== amountOf(rankedBlocks[1]);
       // The asked form's variant price inside the bound record
       // (Single vs 2-Pack variant lines) beats the headline,
       // which may be the other form's amount or a range.
@@ -23335,14 +23427,34 @@ export function compoundTwoQuestionCompletion(
         || block?.match(/(?:price|rent|fee)[^0-9]{0,12}((?:A\$|US\$|\$|€|£|AUD|USD|EUR|GBP)\s?\d+(?:\.\d{1,2})?)/i)?.[1]
         || block?.match(/((?:A\$|US\$|\$|€|£)\s?\d+(?:\.\d{1,2})?)/)?.[1];
       const label = block?.match(/^\s*\[([^\]]+)\]/)?.[1]?.trim();
-      if (block && amount && label) {
-        const pretty = amount.replace(/\s+/g, '')
-          .replace(/^AUD/i, 'A$').replace(/^USD/i, 'US$')
-          .replace(/^EUR/i, '€').replace(/^GBP/i, '£');
+      if (block && amount && label && blockTie) {
+        const opts = rankedBlocks.slice(0, 2)
+          .map((b) => `${blockLabel(b)} ${prettyAmt(amountOf(b) as string)}`).join(', ');
+        segment = ru ? `Price ke options listed ye hain: ${opts}.`
+          : `Listed price options: ${opts}.`;
+      } else if (block && amount && label) {
+        const pretty = prettyAmt(amount);
         segment = ru ? `${label} ki price ${pretty} listed hai.` : `${label} is listed at ${pretty}.`;
       }
     }
-    add('namedPrice', true, moneyRe.test(answer), segment);
+    // Brain189 facet verifier: covered means the bound
+    // record's amount is in the answer — any money (a
+    // shipping charge EUR 4.95) no longer marks the jacket
+    // price half covered and drops it.
+    const segmentAmounts = segment
+      ? [...segment.matchAll(/(?:A\$|US\$|\$|€|£|AUD|USD|EUR|GBP)\s?(\d+(?:\.\d{1,2})?)/g)]
+        .map((m) => m[1])
+      : [];
+    const answerAmounts = new Set(
+      [...answer.matchAll(/(?:A\$|US\$|\$|€|£|AUD|USD|EUR|GBP)\s?(\d+(?:\.\d{1,2})?)/g)]
+        .map((m) => m[1]));
+    add('namedPrice', true,
+      segmentAmounts.length
+        ? (/\boptions\b/i.test(segment as string)
+          ? segmentAmounts.every((a) => answerAmounts.has(a))
+          : segmentAmounts.some((a) => answerAmounts.has(a)))
+        : moneyRe.test(answer),
+      segment);
   }
   // Plan pricing beside another ask (demo + pricing): listed
   // plan pairs only, prepended before a capture question.
@@ -23529,12 +23641,20 @@ export function compoundTwoQuestionCompletion(
       /\b(analytics|time on page|entry pages)\b/i)
       || honest('Visitor tracking mein kya dikhta hai, ye tafseel',
         'What visitor tracking shows'));
+  // Brain189: duration substance includes days/weeks ranges
+  // ("delivery takes 7-10 days") — covered-check and KB quote
+  // only knew minutes/hours, so the honest "duration is not
+  // listed" appended beside the 7-10 day estimate and the
+  // answer contradicted itself.
+  const durationQty = /\b\d+\s*(?:[-\u2013]\s*\d+\s*)?(minutes?|mins?|hours?|ghante|days?|din|weeks?|hafte)\b/i;
   add('duration',
     /\b(kitna time|kitni der|kitni dair|duration|how long)\b/i.test(ask),
-    /\b\d+\s*(minutes?|mins?|hours?|ghante)\b/i.test(answer)
+    durationQty.test(answer)
       || (/\b(duration|time|dair|der)\b/i.test(answer) && /\b(listed nahi|not listed|listed hai|listed ye)\b/i.test(answer)),
     quoted('Time/duration ke baray mein', 'On how long it takes',
-      /\b\d+\s*(minutes?|mins?|hours?)\b/i)
+      /\b(delivery|delivered|dispatch|shipping)\b[^.]{0,80}\b\d+\s*(?:[-\u2013]\s*\d+\s*)?(days?|weeks?)\b/i)
+      || quoted('Time/duration ke baray mein', 'On how long it takes',
+        /\b\d+\s*(?:[-\u2013]\s*\d+\s*)?(minutes?|mins?|hours?|days?|weeks?)\b/i)
       || honest(/\bthanda\b/i.test(ask)
         ? 'Kitni der thanda rakhta hai, ye duration'
         : 'Kitna time lagega, ye duration',
@@ -23576,7 +23696,7 @@ export function compoundTwoQuestionCompletion(
         : 'I can note the demo request here — tell me your name and the team will confirm.'));
   add('shipping',
     /\b(shipping|postage)\b/i.test(ask)
-      || /\bdelivery\b[^?]{0,30}\b(free|charges?|kitne)\b/i.test(ask),
+      || /\bdelivery\b[^?]{0,30}\b(free|charges?|fee|cost|kitne)\b/i.test(ask),
     // Brain135: "delivery ke 30 din ke andar exchange" is an
     // exchange answer, not shipping coverage — shipping facet
     // needs a shipping/postage statement or delivery charge.
@@ -23595,7 +23715,22 @@ export function compoundTwoQuestionCompletion(
         || /\bdelivery\b[^.]{0,30}\b(free|charges?)\b/i.test(shipAnswer);
     })(),
     quoted('Shipping ke baray mein', 'On shipping', /\bshipping is free\b|\bfree shipping\b|\bdelivery is free\b/i)
+      || quoted('Shipping ke baray mein', 'On shipping',
+        /\b(delivery|shipping)\b[^.]{0,60}\b(charge|fee|cost)\b[^.]{0,40}(?:A\$|US\$|\$|€|£|AUD|USD|EUR|GBP)\s?\d/i)
       || honest('Shipping charges ki tafseel', 'Shipping charge details'));
+  // Brain189: minimum-order facet had no topic at all, so
+  // "delivery fee and minimum order?" answered the fee and
+  // dropped the minimum (EUR 15 listed). Typed facet: covered
+  // only when the answer states the minimum amount (or its
+  // honest absence); segment quotes the KB minimum record.
+  add('minimumOrder',
+    /\bminimum\s+(order|spend|delivery)\b|\bmin\.?\s+order\b/i.test(ask),
+    /\bminimum\b/i.test(answer)
+      && (/(?:A\$|US\$|\$|€|£|AUD|USD|EUR|GBP)\s?\d/.test(answer)
+        || /\b(not listed|listed nahi|no minimum)\b/i.test(answer)),
+    quoted('Minimum order ke baray mein', 'On the minimum order',
+      /\bminimum\s+(order|spend|delivery)\b[^.]{0,80}(?:A\$|US\$|\$|€|£|AUD|USD|EUR|GBP)\s?\d/i)
+      || honest('Minimum order ki rakam', 'The minimum order amount'));
   // Brain135 facets that had no topic at all, so a compound
   // carrying one returned null and dropped every other half:
   // exchange/return, install/embed, cancel-anytime, stock.
@@ -23711,12 +23846,21 @@ export function compoundTwoQuestionCompletion(
       // change-of-mind half of refund-vs-exchange are the
       // same dropped-half class a replace completer strips.
       ['namedPrice', 'shipping', 'exchangeReturn', 'privacy', 'privacyFacet',
-        'demo', 'cardRequirement', 'changeOfMindRefund']
+        'demo', 'cardRequirement', 'changeOfMindRefund', 'minimumOrder',
+        'duration', 'deliveryDays']
         .includes(t.key)
       && !(t.key === 'namedPrice'
         && /\bFree \$0\/month\b[^.]*\bStarter \$29\b/i.test(t.segment as string)
         && !/\b(plan|plans|pricing)\b/i.test(ask)));
   }
+  // Brain189 contradiction verifier: a "not listed" segment
+  // never appends beside an answer that already states that
+  // facet's substance (duration range in the answer vs a
+  // duration-not-listed honest was the live contradiction).
+  missing = missing.filter((t) => !(
+    /\b(not listed|listed nahi)\b/i.test(t.segment as string)
+    && ((t.key === 'duration' || t.key === 'deliveryDays')
+      && /\b\d+\s*(?:[-\u2013]\s*\d+\s*)?(minutes?|mins?|hours?|days?|din|weeks?)\b/i.test(answer))));
   if (!missing.length) return null;
   const segments = missing.map((t) => t.segment as string);
   // A generic canned decline covering neither half is replaced
