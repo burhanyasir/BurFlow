@@ -133,11 +133,15 @@ describe('batch J — Roman Urdu everyday phrasing', () => {
     expect(detectVisitorLanguage('discount milegi kya', [])).toBe('roman-urdu');
     expect(detectVisitorLanguage('order karun kaise', [])).toBe('roman-urdu');
   });
-  it('clicking a Roman Urdu chip (English payload) keeps Roman Urdu', () => {
+  it('chip text is a current message: English chip after Roman Urdu history is English', () => {
+    // Ship batch 2026-12-25 15:03 PKT superseded the old chip
+    // stickiness: the English pricing chip answered in Roman Urdu
+    // was the live defect. Current message language wins; history
+    // only fills a language-neutral turn.
     expect(detectVisitorLanguage(
       'How much is shipping and how long does delivery take?',
       ['vest ki price kitni hai'],
-    )).toBe('roman-urdu');
+    )).toBe('en');
     // Same payload with no prior language is English, and a typed
     // full English sentence still switches.
     expect(detectVisitorLanguage(

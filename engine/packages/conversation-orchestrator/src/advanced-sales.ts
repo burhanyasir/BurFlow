@@ -100,9 +100,54 @@ const ROMAN_HINDI_STRONG = new Set([
   'paise', 'samajh', 'nahin', 'kyon', 'accha', 'bhaiya',
 ]);
 
-export function detectVisitorLanguage(message: string, history: string[] = []): VisitorLanguage {
+/**
+ * Chip labels follow the visitor's language (incl. ES/FR/DE/RU,
+ * which VisitorLanguage does not carry — those replies live in
+ * brain164-intercept). One classification drives both the reply
+ * language and the chip language so they can never disagree about
+ * which turn's language counts.
+ */
+export type ChipLanguage = 'en' | 'es' | 'fr' | 'de' | 'ru' | 'arabic' | 'urdu' | 'roman-urdu' | 'hindi';
+
+const CHIP_LANG_PATTERNS: Array<[ChipLanguage, RegExp]> = [
+  ['es', /\b(cuanto|cuesta|cuestan|vale|valen|precio|precios|tarifas|envio|entrega|demostracion|funciones|hola|gracias|quiero|quisiera|reservar|chaleco|hamaca|alfombrilla|fuente|perros?|gatos?|chaquetas?|abrigos?|camisas?|vestidos?|zapatillas?|teclados?|auriculares|altavoz|mesas?|sillas?|sofas?|lamparas?|limpieza|consulta|margarita)\b/],
+  ['fr', /\b(combien|coute|coutent|vaut|valent|prix|tarifs|livraison|demonstration|fonctionnalites|bonjour|merci|gilet|hamac|fontaine|chien|chat|forfait|vestes?|manteaux?|chemises?|robes?|chaussures?|claviers?|casques?|enceintes?|tables?|chaises?|canapes?|lampes?|strategique)\b/],
+  ['de', /\b(wie viel|kostet|kosten|preis|preise|tarife|versand|lieferung|funktionen|hallo|danke|kuhlweste|hangematte|trinkbrunnen|hund|katze|jacke|mantel|hemd|kleid|schuhe|tastatur|kopfhorer|lautsprecher|kabel|tisch|stuhl|sofa|lampe|strategieberatung|beratung)\b/],
+];
+
+/**
+ * Tokens that carry no language of their own: acknowledgements and
+ * bare commerce nouns visitors use verbatim inside Roman Urdu /
+ * Spanish / French sentences too ("price?", "shipping?", "ok").
+ * A turn made only of these (or of no words at all — a bare number,
+ * emoji or price amount) is language-neutral and follows history.
+ * Anything else is a current message in its own language, chip
+ * payloads included: an English chip is an English turn.
+ */
+const LANGUAGE_NEUTRAL_TOKENS = new Set([
+  'ok', 'okay', 'yes', 'yeah', 'yep', 'yup', 'no', 'nope', 'sure',
+  'hmm', 'mm', 'mhm', 'aha',
+  'price', 'prices', 'pricing', 'cost', 'rate', 'rates', 'shipping',
+  'delivery', 'discount', 'stock', 'size', 'sizes', 'total',
+  'order', 'demo', 'plan', 'plans',
+  'aud', 'usd', 'eur', 'gbp', 'pkr', 'rs',
+  'xs', 's', 'm', 'l', 'xl', 'xxl', 'xxxl',
+]);
+
+/** English function words: their presence makes a Latin-script turn
+ *  English even when a noun in it ("table") also exists in French. */
+const ENGLISH_FUNCTION_WORDS = new Set([
+  'what', 'how', 'when', 'where', 'which', 'does', 'is', 'are',
+  'the', 'your', 'please', 'can', 'could', 'would',
+]);
+
+/**
+ * Classify ONE turn on its own text only — never history.
+ * 'neutral' means the turn carries no language signal.
+ */
+function classifyCurrentTurn(message: string): ChipLanguage | 'neutral' {
   const text = (message || '').trim();
-  if (!text) return 'en';
+  if (!text) return 'neutral';
   // Devanagari script is Hindi — it previously fell through to English.
   // One Devanagari word inside a Roman Urdu sentence does not flip
   // the script of the whole reply.
@@ -121,8 +166,12 @@ export function detectVisitorLanguage(message: string, history: string[] = []): 
     if (/(ہے|ہیں|کیا|مجھے|آپ|چاہیے|کتنا|کتنے)/.test(text)) return 'urdu';
     return 'arabic';
   }
+  if (/[\u0400-\u04FF]/.test(text)) return 'ru';
+  // Contact data (an email, a phone number) is not a language.
+  if (/@/.test(text) || (text.match(/\d/g) || []).length >= 7) return 'neutral';
   const words = text.toLowerCase().replace(/[^a-z\s]/g, ' ').split(/\s+/).filter(Boolean);
-  if (words.length === 0) return 'en';
+  // No words at all: a bare number, emoji or price amount.
+  if (words.length === 0) return 'neutral';
   const hindiHits = words.filter((w) => ROMAN_HINDI_STRONG.has(w)).length;
   if (hindiHits >= 2 || words.some((w) => ['namaste', 'dhanyavaad', 'dhanyavad', 'kripya', 'rupaye'].includes(w))) {
     return 'hindi';
@@ -144,77 +193,60 @@ export function detectVisitorLanguage(message: string, history: string[] = []): 
   if (strongHits >= 1 && ['hai', 'hain', 'kya', 'kia'].includes(words[words.length - 1])) {
     return 'roman-urdu';
   }
-  // Chip payloads are English by design (intent routing keys off
-  // them) while their labels are in the visitor's language: clicking
-  // a Roman Urdu chip sent a full English sentence and flipped the
-  // reply to English. A known chip payload keeps the language the
-  // visitor was already speaking.
-  if (CHIP_PAYLOADS.has(text)) {
-    for (let i = history.length - 1; i >= 0; i--) {
-      const prior = detectVisitorLanguage(history[i]);
-      if (prior !== 'en') return prior;
-      // A full English turn since the Roman Urdu one is a switch;
-      // scanning past it kept replying in Roman Urdu forever.
-      if ((history[i] || '').trim().split(/\s+/).filter(Boolean).length >= 5) break;
-    }
-    return 'en';
-  }
-  // Language stickiness: a short follow-up ("price?", "ok") carries
-  // no language signal of its own — keep the language the visitor
-  // was already speaking instead of flipping to English. A full
-  // English sentence is a real switch and wins.
-  const strongEnglish = words.length >= 5
-    && words.some((w) => ['what', 'how', 'when', 'where', 'which', 'does', 'can', 'the', 'your', 'please'].includes(w));
-  if (!strongEnglish && words.length <= 6) {
-    for (let i = history.length - 1; i >= 0; i--) {
-      const prior = detectVisitorLanguage(history[i]);
-      if (prior !== 'en') return prior;
-      // A full English turn since the Roman Urdu one is a switch;
-      // scanning past it kept replying in Roman Urdu forever.
-      if ((history[i] || '').trim().split(/\s+/).filter(Boolean).length >= 5) break;
+  if (words.every((w) => LANGUAGE_NEUTRAL_TOKENS.has(w))) return 'neutral';
+  // European languages: the current turn's own markers win over
+  // whatever language history was in (a Spanish ask after Roman
+  // Urdu history used to be classified Roman Urdu and never
+  // reached the Spanish patterns).
+  if (!words.some((w) => ENGLISH_FUNCTION_WORDS.has(w))) {
+    const folded = text.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+    for (const [lang, re] of CHIP_LANG_PATTERNS) {
+      if (re.test(folded)) return lang;
     }
   }
   return 'en';
 }
 
+/** Language of the most recent history turn that had one. */
+function historyLanguage(history: string[]): ChipLanguage {
+  for (let i = history.length - 1; i >= 0; i--) {
+    const prior = classifyCurrentTurn(history[i] || '');
+    if (prior !== 'neutral') return prior;
+  }
+  return 'en';
+}
+
+/**
+ * Reply language for this turn (ship batch 2026-12-25 15:03 PKT):
+ * the CURRENT message's language always wins — English chip or
+ * typed turn after Roman Urdu history answers in English, Roman
+ * Urdu after English answers in Roman Urdu, Spanish/Arabic alike.
+ * History is only a fallback for a language-neutral current turn
+ * (bare number / emoji / price amount / acknowledgement). The old
+ * stickiness kept any short turn (<= 6 words without an English
+ * function word) and every chip payload in the history language,
+ * so "vest price and shipping charge?" and the English pricing
+ * chip were answered in Roman Urdu.
+ */
+export function detectVisitorLanguage(message: string, history: string[] = []): VisitorLanguage {
+  const current = classifyCurrentTurn(message);
+  const lang = current === 'neutral' ? historyLanguage(history) : current;
+  // VisitorLanguage carries no ES/FR/DE/RU: those replies are the
+  // EU intercept's, keyed off the current message itself.
+  return lang === 'es' || lang === 'fr' || lang === 'de' || lang === 'ru' ? 'en' : lang;
+}
+
 /**
  * Brain178 (VM visual 2026-12-25 11:44 PKT): a Spanish reply
  * carried an English suggested chip ("How It Works") under it.
- * Chip labels are server-side, so they can follow the visitor's
- * language; payloads stay English routing keys. VisitorLanguage
- * has no ES/FR/DE/RU (the EU replies live in brain164-intercept),
- * so chip language is detected separately here and shared by the
- * brain's chip emission and the saas-api pipeline fallback chips
- * (the EU intercept returns no chips, so the pipeline fallback is
- * what a Spanish visitor actually saw). Unknown labels (product
- * names) pass through unchanged.
+ * Chip labels are server-side, so they follow the same
+ * current-turn language as the reply; payloads stay English
+ * routing keys, and clicking one is an English current turn.
+ * Unknown labels (product names) pass through unchanged.
  */
-export type ChipLanguage = 'en' | 'es' | 'fr' | 'de' | 'ru' | 'arabic' | 'urdu' | 'roman-urdu' | 'hindi';
-
-const CHIP_LANG_PATTERNS: Array<[ChipLanguage, RegExp]> = [
-  ['es', /\b(cuanto|cuesta|cuestan|vale|valen|precio|precios|tarifas|envio|entrega|demostracion|funciones|hola|gracias|quiero|quisiera|reservar|chaleco|hamaca|alfombrilla|fuente|perros?|gatos?|chaquetas?|abrigos?|camisas?|vestidos?|zapatillas?|teclados?|auriculares|altavoz|mesas?|sillas?|sofas?|lamparas?|limpieza|consulta|margarita)\b/],
-  ['fr', /\b(combien|coute|coutent|vaut|valent|prix|tarifs|livraison|demonstration|fonctionnalites|bonjour|merci|gilet|hamac|fontaine|chien|chat|forfait|vestes?|manteaux?|chemises?|robes?|chaussures?|claviers?|casques?|enceintes?|tables?|chaises?|canapes?|lampes?|strategique)\b/],
-  ['de', /\b(wie viel|kostet|kosten|preis|preise|tarife|versand|lieferung|funktionen|hallo|danke|kuhlweste|hangematte|trinkbrunnen|hund|katze|jacke|mantel|hemd|kleid|schuhe|tastatur|kopfhorer|lautsprecher|kabel|tisch|stuhl|sofa|lampe|strategieberatung|beratung)\b/],
-];
-
 export function chipLanguageFor(message: string, history: string[] = []): ChipLanguage {
-  const text = (message || '').trim();
-  if (/[\u0400-\u04FF]/.test(text)) return 'ru';
-  const base = detectVisitorLanguage(text, history);
-  if (base !== 'en') return base;
-  const folded = text.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-  for (const [lang, re] of CHIP_LANG_PATTERNS) {
-    if (re.test(folded)) return lang;
-  }
-  // Short follow-up after an EU/RU turn keeps that chip language.
-  if (folded.split(/\s+/).filter(Boolean).length <= 6) {
-    for (let i = history.length - 1; i >= 0; i--) {
-      const prior = chipLanguageFor(history[i]);
-      if (prior !== 'en') return prior;
-      if ((history[i] || '').trim().split(/\s+/).filter(Boolean).length >= 5) break;
-    }
-  }
-  return 'en';
+  const current = classifyCurrentTurn(message);
+  return current === 'neutral' ? historyLanguage(history) : current;
 }
 
 type ChipLabelMap = Partial<Record<Exclude<ChipLanguage, 'en'>, string>>;
@@ -1829,12 +1861,6 @@ const VERTICAL_CHIP_FLOW: Record<string, ChipDef[]> = {
 
 export interface DynamicChip { id: string; label: string; payload: string; topic: string; action?: 'send_text' | 'navigate' }
 
-/** Every chip payload text, for language stickiness on chip clicks. */
-const CHIP_PAYLOADS = new Set(
-  [...Object.values(CHIP_FLOW), ...Object.values(VERTICAL_CHIP_FLOW)]
-    .flat().map((chip) => chip.payload),
-);
-
 /**
  * Chips for the NEXT step of this conversation: driven by the
  * tenant's vertical first and the current intent second, filtered
@@ -2530,6 +2556,10 @@ function extractedOfferingLines(knowledge: string, vertical: string): string[] {
       .replace(/^(?:service|dish|product|course|treatment|item)\s*:\s*/i, '')
       .replace(/\s+/g, ' ').trim();
     if (line.length < 3 || line.length > 110) continue;
+    // Brain188: a bare section heading ("Our Services", "Menu")
+    // is a fragment of the page structure, not an offering.
+    if (/^(our\s+)?(services?|treatments?|dishes|menu|courses?|items?|offerings?|what we offer)$/i
+      .test(line.replace(/[.:]+$/, ''))) continue;
     if (!inOfferingSection && line.length < 8) continue;
     if (!topicRe.test(line) && !inOfferingSection) continue;
     // Price/plan lines inside a section are pricing, not features.
@@ -2632,33 +2662,72 @@ export function featuresReply(
   // Price: EUR 12.50") are the tenant's own catalogue — list
   // title + listed price clean, instead of raw "Service:" lines
   // with no prices beside a booking-policy dump. Two or more
-  // blocks replace the generic lexicon/extracted mix.
+  // records replace the generic lexicon/extracted mix.
+  // Brain188: scan the typed records themselves, not blank-line
+  // blocks — a flat single-newline corpus (one manual document
+  // chunked without blank lines) collapsed to one block and
+  // listed a single record, and the grounding+dump merge could
+  // list the same record twice when its price format drifted
+  // ("USD 150" vs "USD 150.00"). Every distinct record title
+  // lists once, for every business type; section-heading
+  // fragments ("Service: Our Services") are not offerings.
   const labelledItems: string[] = [];
   if (vertical !== 'saas') {
-    for (const block of kb.split(/\n\s*\n/)) {
-      // Label sits after the bracket heading on the same line
-      // ("[Strategy Consultation] Service: Strategy Consultation").
-      const titleM = block.match(/\b(?:Service|Dish|Course|Treatment|Item):\s*([^\n]+)/i);
-      const priceM = block.match(/Price:\s*((?:AUD|A\$|USD|EUR|GBP|\$|€|£)\s?[\d][\d.,]*)/i);
-      if (!titleM) continue;
-      const title = titleM[1].trim().replace(/[.:]+$/, '');
+    const recordMatches = [...kb.matchAll(
+      /\b(?:Service|Dish|Course|Treatment|Item):\s*([^\n]+)/gi,
+    )];
+    const seenAt = new Map<string, number>();
+    for (let i = 0; i < recordMatches.length; i++) {
+      const match = recordMatches[i];
+      // Same-line fields ("Service: Tax Filing Price: USD 200")
+      // and trailing bracket headings are not part of the title.
+      const title = match[1].trim()
+        .replace(/\s+(?:Price|Details|Variant|URL|Description):.*$/i, '')
+        .replace(/\s*\[[^\]]{1,80}\]\s*$/, '')
+        .replace(/[.:|]+$/, '').trim();
       if (title.length < 3 || title.length > 80) continue;
+      if (/^(our\s+)?(services?|treatments?|dishes|menu|courses?|items?|offerings?|what we offer)$/i
+        .test(title)) continue;
+      // The record's own span: up to the next record, the next
+      // bracketed section heading, or a blank line — a following
+      // policy chunk's price/free wording is never this record's.
+      const spanStart = match.index ?? 0;
+      let spanEnd = i + 1 < recordMatches.length
+        ? (recordMatches[i + 1].index ?? kb.length)
+        : kb.length;
+      const rest = kb.slice(spanStart, spanEnd);
+      const cut = rest.search(/\n\s*\n|\n\[[^\]]{1,80}\]/);
+      if (cut >= 0) spanEnd = spanStart + cut;
+      const span = kb.slice(spanStart, Math.min(spanEnd, spanStart + 800));
+      const priceM = span.match(/Price:\s*((?:AUD|A\$|USD|EUR|GBP|\$|€|£)\s?[\d][\d.,]*)/i);
       // A listed zero price ("Discovery Call USD 0.00", details
       // say free) reads as an ungrounded amount to the verifier
       // and declined the whole list — say free only when the
-      // block itself says free, otherwise title alone.
+      // record itself says free, otherwise title alone.
       const zeroPrice = priceM && parseFloat(priceM[1].replace(/[^0-9.]/g, '')) === 0;
-      labelledItems.push(zeroPrice
-        ? (/\bfree\b/i.test(block) ? `${title} — free` : title)
-        : priceM ? `${title} — ${priceM[1].replace(/\s+/g, ' ').trim()}` : title);
-      if (labelledItems.length >= 10) break;
+      const item = zeroPrice
+        ? (/\bfree\b/i.test(span) ? `${title} — free` : title)
+        : priceM ? `${title} — ${priceM[1].replace(/\s+/g, ' ').trim()}` : title;
+      const key = title.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+      const existing = seenAt.get(key);
+      if (existing !== undefined) {
+        // Duplicate copy of the same record: keep the priced
+        // form, never list the title twice.
+        if (!labelledItems[existing].includes(' — ') && item.includes(' — ')) {
+          labelledItems[existing] = item;
+        }
+        continue;
+      }
+      seenAt.set(key, labelledItems.length);
+      labelledItems.push(item);
+      if (labelledItems.length >= 20) break;
     }
   }
   // Lexicon labels are generic (Appointments/Quotes); the tenant's
   // own offering lines (plumbing repair, task boards) must still
   // appear — two generic labels never suppress the real list.
   const items = labelledItems.length >= 2
-    ? [...new Set(labelledItems)].slice(0, 10)
+    ? labelledItems.slice(0, 20)
     : [...new Set([...evidenced, ...extractedOfferingLines(kb, vertical)])]
       .slice(0, 10);
   if (items.length === 0) {
@@ -23195,7 +23264,11 @@ export function compoundTwoQuestionCompletion(
   // compound returned null. Duration/water shapes excluded.
   const exactStockAsk162 = /\b(kitne|kitni|how many|exact|exactly|tadaad|quantity|count)\b[^?]{0,45}\b(piece|pieces|units?|bache|bachi|reh gaye|remaining|left|stock)\b/i.test(ask);
   const priceClause = exactStockAsk162 ? undefined : ask.split(/\b(?:aur|and|also)\b|[,;+?]/i)
-    .find((c) => (/\b(price|qeemat|keemat|rate|fee|rent|kiraya|charges?)\b/i.test(c)
+    .find((c) => (/\b(price|cost|qeemat|keemat|rate|fee|rent|kiraya|charges?)\b/i.test(c)
+        // A bare shipping-charge clause is the shipping facet,
+        // never the named-product price clause ("shipping
+        // charge and vest price?" bound no product at all).
+        && !/^\s*(the\s+)?(shipping|delivery|postage)\s+(charges?|cost|fee)\b/i.test(c)
         || (/\bhow much\b/i.test(c) && !/\bhow much (time|water|paani|pani)\b/i.test(c))
         || (/\b(kitna|kitne|kitni)\b/i.test(c)
           && !/\b(kitna|kitne|kitni)\s+(din|days?|time|der|dair|paani|pani|wazan|weight)\b/i.test(c)))
@@ -23206,14 +23279,27 @@ export function compoundTwoQuestionCompletion(
     // matched a paw-cleaner "price per unit" line on
     // 'per' alone. The quoted unit must name a
     // distinctive word of the price clause.
-    const stop = new Set(['price', 'qeemat', 'keemat', 'rate', 'charge', 'charges', 'kya', 'hai', 'hain', 'kitna', 'kitne', 'kitni', 'batao', 'bata', 'ka', 'ki', 'ke', 'is', 'the', 'what', 'how', 'much', 'for', 'aur', 'and', 'mein', 'mera', 'meri', 'yeh', 'ye', 'woh', 'us', 'with', 'shipping', 'delivery', 'postage', 'stock', 'per', 'person', 'persons', 'people', 'unit', 'each', 'milti', 'milta', 'milte', 'milegi', 'milega', 'hoti', 'hota', 'hote', 'booking']);
+    const stop = new Set(['price', 'cost', 'qeemat', 'keemat', 'rate', 'charge', 'charges', 'kya', 'hai', 'hain', 'kitna', 'kitne', 'kitni', 'batao', 'bata', 'ka', 'ki', 'ke', 'is', 'the', 'what', 'how', 'much', 'for', 'aur', 'and', 'mein', 'mera', 'meri', 'yeh', 'ye', 'woh', 'us', 'with', 'shipping', 'delivery', 'postage', 'stock', 'per', 'person', 'persons', 'people', 'unit', 'each', 'milti', 'milta', 'milte', 'milegi', 'milega', 'hoti', 'hota', 'hote', 'booking']);
     const words = priceClause.toLowerCase().replace(/[^a-z ]/g, ' ').split(/\s+/)
       .filter((w) => w.length > 2 && !stop.has(w));
-    const moneyRe = /(?:A\$|US\$|NZ\$|CA\$|\$|€|£|AUD|PKR|Rs\.?)\s?\d/;
+    const moneyRe = /(?:A\$|US\$|NZ\$|CA\$|\$|€|£|AUD|USD|EUR|GBP|PKR|Rs\.?)\s?\d/;
+    // Typed form binding (live 2026-12-25: "vest price and
+    // shipping charge?" bound the 2-Pack record A$99.95 when it
+    // ranked before the single): a pack/bundle record binds only
+    // when the visitor asked for a pack, bundle or a quantity;
+    // otherwise the base/single record binds, whatever the
+    // retrieval order. A pack-only catalogue still quotes its
+    // pack (labelled in the title), never an invented single.
+    const packAsk = /\b(pack|packs|bundle|combo)\b/i.test(ask)
+      || (parseRequestedQuantity(ask) ?? 0) >= 2;
     let segment: string | null = null;
-    const unit = units.find((u) => moneyRe.test(u)
-      && words.some((w) => new RegExp(`\\b${w}`, 'i').test(u))
-      && !/\b(bundle|combo)\b/i.test(u));
+    const unitCandidates = units.filter((u) => moneyRe.test(u)
+      && words.some((w) => new RegExp(`\\b${w}`, 'i').test(u)));
+    const unit = packAsk
+      ? unitCandidates.find((u) => isBundleForm(u) || isComboBundle(u))
+        || unitCandidates.find((u) => !isComboBundle(u))
+      : unitCandidates.find((u) => !isBundleForm(u) && !isComboBundle(u))
+        || unitCandidates.find((u) => !isComboBundle(u));
     if (unit) {
       segment = ru ? `Price ke baray mein listed ye hai: ${/[.!?]$/.test(unit) ? unit : `${unit}.`}`
         : `On price, listed here: ${/[.!?]$/.test(unit) ? unit : `${unit}.`}`;
@@ -23221,19 +23307,38 @@ export function compoundTwoQuestionCompletion(
       // Priced record split across lines ("[XL Pet Cooling Mat]
       // Product: ... / Price: AUD 64.95"): bind the block label.
       const blocks = kbBlocksHeaded(kb);
-      const block = blocks.find((b) => {
-        if (!moneyRe.test(b)
-          || !words.some((w) => new RegExp(`\\b${w}`, 'i').test(b))) return false;
-        // First line only via indexOf, not split-all-lines
-        // (latency 2026-12-24 18:32).
+      // First line only via indexOf, not split-all-lines
+      // (latency 2026-12-24 18:32).
+      const headOf = (b: string) => {
         const nl = b.indexOf('\n');
-        return !/\b(bundle|combo)\b/i.test(nl >= 0 ? b.slice(0, nl) : b);
-      });
-      const amount = block?.match(/(?:price|rent|fee)[^0-9]{0,12}((?:A\$|US\$|\$|€|£|AUD)\s?\d+(?:\.\d{1,2})?)/i)?.[1]
+        return nl >= 0 ? b.slice(0, nl) : b;
+      };
+      const blockCandidates = blocks.filter((b) => moneyRe.test(b)
+        && words.some((w) => new RegExp(`\\b${w}`, 'i').test(b)));
+      const block = packAsk
+        ? blockCandidates.find((b) => isBundleForm(headOf(b)) || isComboBundle(headOf(b)))
+          || blockCandidates.find((b) => !isComboBundle(headOf(b)))
+        : blockCandidates.find((b) => !isBundleForm(headOf(b)) && !isComboBundle(headOf(b)))
+          || blockCandidates.find((b) => !isComboBundle(headOf(b)));
+      // The asked form's variant price inside the bound record
+      // (Single vs 2-Pack variant lines) beats the headline,
+      // which may be the other form's amount or a range.
+      const variantAmounts = block
+        ? [...block.matchAll(/variant:\s*([^|\n]+)\|\s*price:\s*((?:A\$|US\$|\$|€|£|AUD|USD|EUR|GBP)\s?\d+(?:\.\d{1,2})?)/gi)]
+          .map((m) => ({ variant: m[1], amount: m[2] }))
+        : [];
+      const formVariant = packAsk
+        ? variantAmounts.find((v) => packSizeOf(v.variant))
+        : variantAmounts.find((v) => /\bsingle\b/i.test(v.variant))
+          || variantAmounts.find((v) => !packSizeOf(v.variant));
+      const amount = formVariant?.amount
+        || block?.match(/(?:price|rent|fee)[^0-9]{0,12}((?:A\$|US\$|\$|€|£|AUD|USD|EUR|GBP)\s?\d+(?:\.\d{1,2})?)/i)?.[1]
         || block?.match(/((?:A\$|US\$|\$|€|£)\s?\d+(?:\.\d{1,2})?)/)?.[1];
       const label = block?.match(/^\s*\[([^\]]+)\]/)?.[1]?.trim();
       if (block && amount && label) {
-        const pretty = amount.replace(/\s+/g, '').replace(/^AUD/i, 'A$');
+        const pretty = amount.replace(/\s+/g, '')
+          .replace(/^AUD/i, 'A$').replace(/^USD/i, 'US$')
+          .replace(/^EUR/i, '€').replace(/^GBP/i, '£');
         segment = ru ? `${label} ki price ${pretty} listed hai.` : `${label} is listed at ${pretty}.`;
       }
     }

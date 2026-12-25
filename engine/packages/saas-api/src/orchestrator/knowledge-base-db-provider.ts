@@ -763,29 +763,51 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
       // Labelled records (feed/JSON-LD "Product:" lines) carry the
       // exact variant prices; PDP prose about the same product
       // does not, so records outrank prose whatever the URL says.
-      const labelled = /(^|\n)Product:\s/i.test(c.content);
+      // Brain188: the typed-record class is every business type,
+      // not products only — "Service:"/"Dish:"/"Course:"/
+      // "Treatment:"/"Item:" records carry the catalogue the
+      // services/menu list answers from, and ranked as generic
+      // prose they fell out of the dump (consultant chip listed
+      // 2 of 5 services live).
+      const labelled = /(^|\n)(Product|Service|Dish|Course|Treatment|Item):\s/i
+        .test(c.content);
       // A record split across chunks leaves its priced variant
       // lines in a chunk with no "Product:" head — those lines
       // are the single/pack prices, so they rank with records.
       const pricedVariants = /Variant:[^\n]*\|\s*Price:/i.test(c.content);
-      if (pricedVariants || (labelled && /\b(2[- ]?pack|variant:)/i.test(c.content))) return 1;
+      if (pricedVariants
+        || (labelled && /\b(2[- ]?pack|variant:|price:)/i.test(c.content))) return 1;
       if (labelled) return 2;
       if (/product|item|service|menu|pricing|plan/.test(t)
         && /\b(2[- ]?pack|variant:)/i.test(c.content)) return 3;
       if (/product|item|service|menu|pricing|plan/.test(t)) return 4;
       return 5;
     };
-    const ordered = [...chunks].sort((a, b) => priority(a) - priority(b));
+    const ordered = chunks
+      .map((c) => ({ c, p: priority(c) }))
+      .sort((a, b) => a.p - b.p);
     // Per-source cap + skip-on-overflow: one long page (privacy,
     // a guide) must not eat the whole budget, and one oversized
     // chunk must not stop smaller decisive chunks behind it from
     // filling the remaining budget.
+    // Brain188: the cap is for prose. A single-source catalogue
+    // (one manual document / menu page holding every record)
+    // lost every typed record after the third chunk, so the
+    // services list answered with 2 of 5 services. Typed-record
+    // chunks (and priced-variant continuations) get their own
+    // per-source allowance; the 36k budget still bounds the
+    // total, and legal/tool chunks (priority 6-7) stay capped
+    // as prose even if their copy contains a record label.
     const kept: string[] = [];
     const perSource = new Map<string, number>();
     let total = 0;
-    for (const c of ordered) {
+    for (const { c, p } of ordered) {
       const source = c.sourceUrl || c.title || '';
-      if ((perSource.get(source) || 0) >= 3) continue;
+      const typedRecord = p < 6
+        && (/(^|\n)(Product|Service|Dish|Course|Treatment|Item):\s/i.test(c.content)
+          || /Variant:[^\n]*\|\s*Price:/i.test(c.content));
+      const capKey = typedRecord ? `${source}\ntyped` : source;
+      if ((perSource.get(capKey) || 0) >= (typedRecord ? 16 : 3)) continue;
       const part = this.formatChunk(c, c.content.length > perChunkCap
         ? sliceChunkToBudget(c.content, c.title || '', perChunkCap)
         : c.content);
@@ -793,7 +815,7 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
       if (total + partLen > 36_000) continue;
       kept.push(part);
       total += partLen;
-      perSource.set(source, (perSource.get(source) || 0) + 1);
+      perSource.set(capKey, (perSource.get(capKey) || 0) + 1);
     }
     return kept.join('\n\n');
   }
