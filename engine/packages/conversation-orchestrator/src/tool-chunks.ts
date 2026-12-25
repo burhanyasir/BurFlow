@@ -41,6 +41,17 @@ export function isToolPageChunk(label: string, content: string): boolean {
     && /\b(free|generate|calculate|convert|upload|paste|no sign-?up|try it|instant)\b/i.test(content || '')) {
     return true;
   }
+  // MenuChip1953 live: "[AI Reply Generator | BurFlow] Product:
+  // AI Reply Generator BurFlow / Price: USD 0" — the label line's
+  // own body carries no free/generate marker (it sits in the next
+  // lines), so the chunk survived and its USD 0 card trailed the
+  // plan-pricing answer. An AI/free/online generator/calculator/
+  // converter title is a tool page by its own typed shape; a real
+  // product ("Diesel Generator") carries no such qualifier.
+  if (/\b(generator|calculator|converter)\b/i.test(head)
+    && /\b(ai|free|online|tool)\b/i.test(head)) {
+    return true;
+  }
   return TOOL_BODY_RE.test(content || '');
 }
 

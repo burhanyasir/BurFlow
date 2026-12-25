@@ -52,7 +52,8 @@ describe('date corrections (P1-8)', () => {
     const turn = advanceBooking(full(), 'nahi, 2020-01-01 kar dein', CLINIC)!;
     expect(turn.complete).toBe(false);
     expect(turn.draft.awaiting).toBe('date');
-    expect(turn.reply).toMatch(/does not work|future date/i);
+    // Facets 1753: RU correction gets the RU re-prompt.
+    expect(turn.reply).toMatch(/does not work|future date|date theek nahi/i);
   });
   it('plain date answer still works (no regression)', () => {
     const turn = advanceBooking(draft({ name: 'Ali', contact: 'ali@example.com', service: 'teeth cleaning', time: '15:00', awaiting: 'date' }), 'Saturday', CLINIC)!;
