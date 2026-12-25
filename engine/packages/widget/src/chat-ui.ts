@@ -827,8 +827,8 @@ export class ChatWidget {
       .cw-takeover { flex-shrink:0 !important; }
       .cw-handoff { flex-shrink:1 !important; min-height:0 !important; max-height:min(38%,300px) !important; overflow-y:auto !important; overscroll-behavior:contain !important; }
       .cw-header { flex-shrink:0 !important; }
-      .cw-handoff-close { flex-shrink:0 !important; width:36px !important; height:36px !important; min-width:36px !important; display:grid !important; place-items:center !important; border:1px solid #E5E7EB !important; border-radius:999px !important; background:#fff !important; color:#374151 !important; font-size:18px !important; line-height:1 !important; cursor:pointer !important; font-family:inherit !important; }
-      .cw-handoff-dismiss { display:block !important; width:100% !important; margin-top:10px !important; padding:9px 12px !important; min-height:40px !important; border:1px solid #E5E7EB !important; border-radius:10px !important; background:#fff !important; color:#374151 !important; font-size:13px !important; font-weight:500 !important; cursor:pointer !important; font-family:inherit !important; }
+      .cw-handoff-close { flex-shrink:0 !important; width:44px !important; height:44px !important; min-width:44px !important; display:grid !important; place-items:center !important; border:1px solid #E5E7EB !important; border-radius:999px !important; background:#fff !important; color:#374151 !important; font-size:18px !important; line-height:1 !important; cursor:pointer !important; font-family:inherit !important; }
+      .cw-handoff-dismiss { display:block !important; width:100% !important; margin-top:10px !important; padding:9px 12px !important; min-height:44px !important; border:1px solid #E5E7EB !important; border-radius:10px !important; background:#fff !important; color:#374151 !important; font-size:13px !important; font-weight:500 !important; cursor:pointer !important; font-family:inherit !important; }
       .cw-input:focus { border-color:var(--cw-primary-color,#006248) !important; box-shadow:0 0 0 3px color-mix(in srgb, var(--cw-primary-color,#006248) 12%, transparent) !important; background:#fff !important; }
       .cw-preopen-panel { border:1.5px solid #E8F5E9 !important; box-shadow:0 20px 60px rgba(0,98,72,0.12),0 4px 20px rgba(0,0,0,0.06) !important; }
       .cw-preopen-pill { background:color-mix(in srgb, var(--cw-primary-color,#006248) 10%, white) !important; color:var(--cw-primary-color,#006248) !important; border:1px solid color-mix(in srgb, var(--cw-primary-color,#006248) 20%, white) !important; }
@@ -909,8 +909,8 @@ export class ChatWidget {
         .cw-header .cw-logo { width:28px !important; height:28px !important; }
         .cw-messages { padding:12px 12px !important; gap:10px !important; }
         .cw-input-area { padding:0 12px !important; }
-        .cw-input { padding:8px 10px !important; font-size:16px !important; min-height:36px !important; border-radius:12px !important; }
-        .cw-send { width:36px !important; height:36px !important; border-radius:12px !important; }
+        .cw-input { padding:8px 10px !important; font-size:16px !important; min-height:44px !important; border-radius:12px !important; }
+        .cw-send { width:44px !important; height:44px !important; border-radius:12px !important; }
         .cw-action-panel { padding:8px 12px 6px !important; gap:8px !important; }
         .cw-welcome-card { padding:8px 10px !important; gap:8px !important; }
         .cw-welcome-card-icon { width:28px !important; height:28px !important; border-radius:9px !important; }
@@ -926,7 +926,11 @@ export class ChatWidget {
       .cw-messages:focus-visible, .cw-active-card:focus-visible {
         outline:3px solid var(--cw-primary-color,#006248) !important; outline-offset:2px !important; }
       .cw-handoff-input:focus { border-color:var(--cw-primary-color,#006248) !important; box-shadow:0 0 0 3px color-mix(in srgb, var(--cw-primary-color,#006248) 12%, transparent) !important; background:#fff !important; }
-      .cw-chip { min-height:36px; }
+      /* Every widget control meets the same 44px target pattern the
+         pre-open rows/escape, card ask and CTA already used (Team4
+         2026-12-25 22:32): header icons, send, composer, chips,
+         handoff and action buttons were 36-40px. */
+      .cw-chip { min-height:44px; }
       html[data-cw-theme='dark'] .cw-message-content a { color:#93c5fd !important; }
       @media (max-width:640px) {
         .cw-send { width:44px !important; height:44px !important; }
@@ -1630,7 +1634,7 @@ export class ChatWidget {
     closeBtn.className = 'cw-preopen-close';
     closeBtn.setAttribute('aria-label', t('preopen.dismiss', this.config.locale));
     closeBtn.textContent = '\u00d7';
-    closeBtn.style.cssText = 'border:none;background:transparent;color:#6B7280;font-size:16px;line-height:1;cursor:pointer;padding:0;width:40px;height:40px;display:grid;place-items:center;border-radius:8px;flex-shrink:0;';
+    closeBtn.style.cssText = 'border:none;background:transparent;color:#6B7280;font-size:16px;line-height:1;cursor:pointer;padding:0;width:44px;height:44px;display:grid;place-items:center;border-radius:8px;flex-shrink:0;';
     closeBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       if (this.proactivePrompt) {
@@ -1827,7 +1831,7 @@ export class ChatWidget {
     this.headerEl = header;
     const c = this.config.primaryColor || '#006248';
     const cDark = this.darkenHex(c, 0.3);
-    header.style.cssText = `background:linear-gradient(135deg,${cDark} 0%,${c} 100%);color:#fff;padding:14px 16px;display:flex;align-items:center;justify-content:space-between;border-radius:18px 18px 0 0;`;
+    header.style.cssText = `background:linear-gradient(135deg,${cDark} 0%,${c} 100%);color:#fff;padding:12px 16px;display:flex;align-items:center;justify-content:space-between;border-radius:18px 18px 0 0;`;
 
     const info = document.createElement('div');
     info.style.cssText = 'display:flex;align-items:center;gap:9px;min-width:0;';
@@ -1871,7 +1875,7 @@ export class ChatWidget {
     humanBtn.className = 'cw-human';
     humanBtn.setAttribute('aria-label', t('human.button', this.config.locale));
     humanBtn.title = t('human.button', this.config.locale);
-    humanBtn.style.cssText = 'background:none;border:none;color:#fff;cursor:pointer;padding:0;width:40px;height:40px;display:grid;place-items:center;border-radius:8px;font-size:16px;line-height:1;';
+    humanBtn.style.cssText = 'background:none;border:none;color:#fff;cursor:pointer;padding:0;width:44px;height:44px;display:grid;place-items:center;border-radius:8px;font-size:16px;line-height:1;';
     // Inline SVG, never a font/emoji glyph: U+1F464 (and the restart
     // U+21BB below) render as box-glyph tofu on systems without an
     // emoji/symbol font (VM visual 2026-12-25, both widgets). The
@@ -1884,7 +1888,7 @@ export class ChatWidget {
     restartBtn.type = 'button';
     restartBtn.className = 'cw-restart';
     restartBtn.setAttribute('aria-label', t('header.restart', this.config.locale));
-    restartBtn.style.cssText = 'background:none;border:none;color:#fff;cursor:pointer;padding:0;width:40px;height:40px;display:grid;place-items:center;border-radius:8px;font-size:16px;line-height:1;';
+    restartBtn.style.cssText = 'background:none;border:none;color:#fff;cursor:pointer;padding:0;width:44px;height:44px;display:grid;place-items:center;border-radius:8px;font-size:16px;line-height:1;';
     restartBtn.innerHTML = '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>';
     restartBtn.addEventListener('click', () => this.resetConversation());
     btnGroup.appendChild(restartBtn);
@@ -1893,7 +1897,7 @@ export class ChatWidget {
     closeBtn.type = 'button';
     closeBtn.className = 'cw-close';
     closeBtn.setAttribute('aria-label', t('header.close', this.config.locale));
-    closeBtn.style.cssText = 'background:none;border:none;color:#fff;cursor:pointer;padding:0;width:40px;height:40px;display:grid;place-items:center;border-radius:8px;font-size:18px;line-height:1;';
+    closeBtn.style.cssText = 'background:none;border:none;color:#fff;cursor:pointer;padding:0;width:44px;height:44px;display:grid;place-items:center;border-radius:8px;font-size:18px;line-height:1;';
     closeBtn.innerHTML = '&times;';
     closeBtn.addEventListener('click', () => this.toggle());
     btnGroup.appendChild(closeBtn);
@@ -1940,7 +1944,7 @@ export class ChatWidget {
     textarea.setAttribute('enterkeyhint', 'send');
     textarea.placeholder = this.placeholders[0];
     textarea.rows = 1;
-    textarea.style.cssText = 'flex:1;resize:none;border:1.5px solid #E0E4EB;border-radius:12px;padding:10px 12px;font-size:13.5px;font-family:inherit;outline:none;max-height:120px;min-height:40px;line-height:1.4;transition:border-color 0.15s ease,box-shadow 0.15s ease;background:#F8F9FB;';
+    textarea.style.cssText = 'flex:1;resize:none;border:1.5px solid #E0E4EB;border-radius:12px;padding:10px 12px;font-size:13.5px;font-family:inherit;outline:none;max-height:120px;min-height:44px;line-height:1.4;transition:border-color 0.15s ease,box-shadow 0.15s ease;background:#F8F9FB;';
 
     let phIdx = 0;
     this.placeholderInterval = setInterval(() => {
@@ -1988,7 +1992,7 @@ export class ChatWidget {
     sendBtn.className = 'cw-send';
     sendBtn.setAttribute('aria-label', t('input.send', this.config.locale));
     const sc = this.config.primaryColor || '#006248';
-    sendBtn.style.cssText = `background:linear-gradient(135deg,${sc} 0%,${this.darkenHex(sc, 0.2)} 100%);color:#fff;border:none;border-radius:12px;width:40px;height:40px;cursor:pointer;display:flex;align-items:center;justify-content:center;flex-shrink:0;box-shadow:0 4px 16px ${this.hexToRgba(sc, 0.3)};transition:transform 0.15s ease,box-shadow 0.15s ease;`;
+    sendBtn.style.cssText = `background:linear-gradient(135deg,${sc} 0%,${this.darkenHex(sc, 0.2)} 100%);color:#fff;border:none;border-radius:12px;width:44px;height:44px;cursor:pointer;display:flex;align-items:center;justify-content:center;flex-shrink:0;box-shadow:0 4px 16px ${this.hexToRgba(sc, 0.3)};transition:transform 0.15s ease,box-shadow 0.15s ease;`;
     sendBtn.innerHTML = this.getSendIconSvg();
     // ONE click handler for the button's whole life. Brain158
     // (visual 2026-12-24 20:07 PKT): updateSendButton() also
@@ -2163,7 +2167,7 @@ export class ChatWidget {
     if (!this.handoffEl) return;
     this.handoffShown = true;
     this.handoffEl.style.display = 'block';
-    const inputStyle = 'border:1.5px solid #E0E4EB;border-radius:10px;padding:8px 12px;font-size:13px;font-family:inherit;background:#F8F9FB;width:100%;box-sizing:border-box;min-height:40px;';
+    const inputStyle = 'border:1.5px solid #E0E4EB;border-radius:10px;padding:8px 12px;font-size:13px;font-family:inherit;background:#F8F9FB;width:100%;box-sizing:border-box;min-height:44px;';
     const labelStyle = 'display:block;font-size:11px;color:#4B5563;margin:0 0 4px;font-weight:500;';
     const uid = `cw-handoff-${++messageIdCounter}`;
     this.handoffEl.innerHTML = `
@@ -2175,7 +2179,7 @@ export class ChatWidget {
         <label for="${uid}-email" style="${labelStyle}">${t('handoff.email_label', this.config.locale)}</label>
         <div style="display:flex;gap:8px;margin-bottom:8px;">
           <input type="email" id="${uid}-email" name="email" autocomplete="email" inputmode="email" class="cw-handoff-email cw-handoff-input" placeholder="${t('handoff.email_placeholder', this.config.locale)}" aria-describedby="${uid}-error" style="flex:1;min-width:0;${inputStyle}" />
-          <button type="button" class="cw-handoff-submit" style="background:linear-gradient(135deg,${this.sanitizeColor(this.config.primaryColor)} 0%,${this.darkenHex(this.sanitizeColor(this.config.primaryColor), 0.2)} 100%);color:#fff;border:none;border-radius:10px;padding:8px 16px;min-height:40px;font-size:13px;font-weight:500;cursor:pointer;font-family:inherit;">${t('handoff.submit', this.config.locale)}</button>
+          <button type="button" class="cw-handoff-submit" style="background:linear-gradient(135deg,${this.sanitizeColor(this.config.primaryColor)} 0%,${this.darkenHex(this.sanitizeColor(this.config.primaryColor), 0.2)} 100%);color:#fff;border:none;border-radius:10px;padding:8px 16px;min-height:44px;font-size:13px;font-weight:500;cursor:pointer;font-family:inherit;">${t('handoff.submit', this.config.locale)}</button>
         </div>
         <p id="${uid}-error" class="cw-handoff-error" role="alert" style="display:none;font-size:12px;color:#B91C1C;margin:0 0 8px;"></p>
         <div style="margin-bottom:8px;">
@@ -2524,7 +2528,7 @@ export class ChatWidget {
       tryAgainBtn.type = 'button';
       tryAgainBtn.className = 'cw-try-again';
       tryAgainBtn.textContent = t('chat.try_again', this.config.locale);
-      tryAgainBtn.style.cssText = 'margin-top:8px;padding:8px 12px;min-height:36px;border:1px solid #D1D5DB;border-radius:8px;background:#fff;color:#374151;font-size:12px;font-weight:500;cursor:pointer;font-family:inherit;transition:all 0.15s ease;align-self:flex-start;';
+      tryAgainBtn.style.cssText = 'margin-top:8px;padding:8px 12px;min-height:44px;border:1px solid #D1D5DB;border-radius:8px;background:#fff;color:#374151;font-size:12px;font-weight:500;cursor:pointer;font-family:inherit;transition:all 0.15s ease;align-self:flex-start;';
       tryAgainBtn.addEventListener('mouseenter', () => { tryAgainBtn.style.background = '#F3F4F6'; });
       tryAgainBtn.addEventListener('mouseleave', () => { tryAgainBtn.style.background = '#fff'; });
       tryAgainBtn.addEventListener('click', () => {
@@ -3016,7 +3020,7 @@ export class ChatWidget {
     const uc = this.config.primaryColor || '#006248';
 
     const getChipStyle = (category: string, variant: string): string => {
-      const base = 'border-radius:16px;padding:8px 14px;min-height:36px;font-size:12px;cursor:pointer;white-space:normal;text-align:start;max-width:100%;overflow-wrap:anywhere;line-height:1.35;transition:all .15s;font-weight:500;border:1px solid;display:inline-flex;align-items:center;gap:4px;';
+      const base = 'border-radius:16px;padding:8px 14px;min-height:44px;font-size:12px;cursor:pointer;white-space:normal;text-align:start;max-width:100%;overflow-wrap:anywhere;line-height:1.35;transition:all .15s;font-weight:500;border:1px solid;display:inline-flex;align-items:center;gap:4px;';
       const catStyles: Record<string, string> = {
         demo: `background:${uc};color:#fff;border-color:${uc};`,
         pricing: 'background:#f0fdf4;color:#166534;border-color:#bbf7d0;',
@@ -3352,7 +3356,7 @@ export class ChatWidget {
     btn.type = 'button';
     btn.className = 'cw-action-button';
     btn.textContent = button.label;
-    btn.style.cssText = `padding:8px 12px;min-height:40px;max-width:100%;white-space:normal;overflow-wrap:anywhere;text-align:start;border-radius:999px;border:none;cursor:pointer;font-size:12.5px;transition:transform 0.15s ease, box-shadow 0.15s ease;${button.variant === 'primary' ? `background:${this.config.primaryColor || '#006248'};color:#fff;box-shadow:0 10px 20px rgba(0,98,72,0.16);` : 'background:#fff;color:#1F2937;border:1px solid #D1D5DB;'}`;
+    btn.style.cssText = `padding:8px 12px;min-height:44px;max-width:100%;white-space:normal;overflow-wrap:anywhere;text-align:start;border-radius:999px;border:none;cursor:pointer;font-size:12.5px;transition:transform 0.15s ease, box-shadow 0.15s ease;${button.variant === 'primary' ? `background:${this.config.primaryColor || '#006248'};color:#fff;box-shadow:0 10px 20px rgba(0,98,72,0.16);` : 'background:#fff;color:#1F2937;border:1px solid #D1D5DB;'}`;
     if (button.category) {
       // Inline SVG, not category emoji: emoji font na ho to suggested
       // actions tofu box se shuru hotay thay (host-font class, 0832).

@@ -87,7 +87,7 @@ import {
 import {
   detectVisitorLanguage, chipLanguageFor, localizeChips, localizeChipLabel, languageInstruction, extractProductCards,
   relevantProductCards, extractCitations, dynamicChips,
-  buildComparisonAnswer, buildSizeAnswer, buildObjectionAnswer, bindNamedCards,
+  buildComparisonAnswer, buildTotalsAnswer, buildSizeAnswer, buildObjectionAnswer, bindNamedCards,
   qualificationPrompt, detectSalesIntent, ProductCard, Citation,
   isComboBundle, isWrongSizeAsk, isReturnPolicyAsk, parseRequestedQuantity, buildQuantityAnswer,
   ensureQuantityTotal, correctNamedPriceHeadline, buildWrongSizeExchangeAnswer, buildReturnPolicyAnswer, returnPolicyNotListedReply, vagueBestProductReply, barePriceAskReply, featuresReply, catalogueListReply, isCatalogueListAsk, absentOfferingExistenceReply, assemblyServiceReply, installSetupReply, bookingHowToReply, planDetailReply, planLimitReply, planComparisonReply, productPriceSizeReply, deliveryEstimateReply, sizedProductPriceReply, shippingHalfReply, verticalCapabilityReply, followUpFeatureReply, namedSinglePriceReply, warrantyReply, paymentMethodReply, saasRefundReply, planChangeReply, leadCaptureReply, clientCountReply, singlePlanPriceReply, postOrderAddressChangeReply, mechanismSuitabilityReply, sizeChartReply, orderTrackingReply, productCareReply, giftShippingReply, storeScopeReply, saasStoreScopeReply, dealsReply, composePlanPricingReply, planRatesRecommendReply, saasCapabilityReply, burflowProductKnowledge, aiIdentityReply, competitorComparisonReply, freePlanDurationReply, subscriptionCancelReply, languageSupportReply, unlistedSizeReply, normalizeUrduScript, isMultiItemTotalAsk,
@@ -2774,7 +2774,7 @@ async function processConversationBrainInner(input: BrainInput): Promise<BrainOu
             }
           }
         } else if (isSizeAsk) {
-          canonReply = buildSizeAnswer(canon, dump, lang, []);
+          canonReply = buildSizeAnswer(canon, dump, lang, [], capability.pet);
         }
         if (canonReply) {
           const memoryCanon = fromLegacyMemory(legacyMemory);
@@ -4668,8 +4668,19 @@ buyingIntentDetected: memory.buyingIntentDetected,
   // often exclude the priced product record, so the extractive answer
   // carries shipping only. Retry price-only against the dump and
   // prepend — both halves must be answered.
+  // List2353: the price half must be a product-price clause.
+  // "sofa ki delivery kitne din mein hogi aur charge kitna
+  // hai?" carries kitne/kitna only inside delivery facets
+  // (days, charge) — prepending the unasked sofa price
+  // GBP 799 beside the delivery answer was the defect. A
+  // clause naming delivery/shipping/charge/days is that
+  // facet, never the product-price half.
+  const productPriceAsk2353 = message.split(/\b(?:aur|and|also)\b|[,;+?]/i)
+    .some((clause) => /\b(price|pricing|qeemat|keemat|qimat|daam)\b/i.test(clause)
+      || (/\b(cost|kitna|kitne|kitni|how much)\b/i.test(clause)
+        && !/\b(delivery|shipping|postage|charge|charges|din|days?|dispatch)\b/i.test(clause)));
   if (fastFactualAnswer && tenantOwnKnowledge
-    && /\b(price|cost|qeemat|keemat|qimat|daam|kitna|kitne|kitni)\b/i.test(message)
+    && productPriceAsk2353
     && /\b(ship|shipping|deliver|delivery|postage)\b/i.test(message)
     && !/\d+\.\d{2}/.test(fastFactualAnswer)
     && kbProvider?.getBusinessKnowledge) {
@@ -4709,7 +4720,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
   // Dump load can stall on the sync DB bridge; a second ranked
   // retrieval for the price half is the reliable path live.
   if (fastFactualAnswer && tenantOwnKnowledge
-    && /\b(price|cost|qeemat|keemat|qimat|daam|kitna|kitne|kitni)\b/i.test(message)
+    && productPriceAsk2353
     && /\b(ship|shipping|deliver|delivery|postage)\b/i.test(message)
     && !/\d+\.\d{2}/.test(fastFactualAnswer)
     && kbProvider?.getRelevantKnowledge) {
@@ -4738,7 +4749,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
   // answered price alone). Retrieve shipping and append — both
   // halves must be answered whichever half ranked first.
   if (fastFactualAnswer && tenantOwnKnowledge
-    && /\b(price|cost|qeemat|keemat|qimat|daam|kitna|kitne|kitni)\b/i.test(message)
+    && productPriceAsk2353
     && /\b(ship|shipping|deliver|delivery|postage)\b/i.test(message)
     && /\d+\.\d{2}/.test(fastFactualAnswer)
     && !/\b(shipping|delivery|dispatch)\b/i.test(fastFactualAnswer)
@@ -4807,7 +4818,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
     // per-unit pitch with no total.
     : quantityAsk || multiItemAsk ? buildQuantityAnswer(routingMessage, allCards, visitorLanguage, anchorHistoryTexts, { requirePack: true, knowledge: groundingKnowledge })
     : salesIntent === 'comparison' ? buildComparisonAnswer(allCards, visitorLanguage, effectiveQuery)
-    : salesIntent === 'size' && (capability.sizing || capability.pet) ? buildSizeAnswer(routingMessage, groundingKnowledge, visitorLanguage, anchorHistoryTexts)
+    : salesIntent === 'size' && (capability.sizing || capability.pet) ? buildSizeAnswer(routingMessage, groundingKnowledge, visitorLanguage, anchorHistoryTexts, capability.pet)
     : salesIntent === 'objection' ? buildObjectionAnswer(routingMessage, groundingKnowledge, allCards, visitorLanguage, anchorHistoryTexts)
     : null
   ) : null;
@@ -4829,6 +4840,26 @@ buyingIntentDetected: memory.buyingIntentDetected,
         && /sale|2-pack|bachat|saving/i.test(advancedAnswer)
         && /discount code listed|koi discount code/i.test(declineReply)))) {
     declineReply = null;
+  }
+  // Totals2153: two-item price difference / item+add-on total
+  // composed from bound priced cards beats the generic decline,
+  // the price-drop-difference decline and the add-on facet-only
+  // answer for the same turn (live 21:53: farq canned-declined,
+  // assembly quoted without the table or the total). Safety,
+  // capability and filler replies keep precedence; the composer
+  // returns null unless both sides bind listed prices.
+  let totalsReply2153: string | null = null;
+  if (tenantOwnKnowledge && !fillerReply && !capabilityReply
+    && !ambiguousReply
+    && !clinicSafetyReply(message, visitorLanguage)) {
+    totalsReply2153 = buildTotalsAnswer(
+      routingMessage, allCards, visitorLanguage,
+      `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`);
+    if (totalsReply2153) {
+      advancedAnswer = totalsReply2153;
+      declineReply = null;
+      scopeProtectedReply = null;
+    }
   }
   // Exchange terms may not be in the ranked chunks for a short
   // follow-up; retry against the dump before any other path.
@@ -4914,7 +4945,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
     try {
       const dump = kbProvider.getBusinessKnowledge(tenantId || 'default') || '';
       if (dump && dump !== groundingKnowledge) {
-        const retry = buildSizeAnswer(routingMessage, dump, visitorLanguage, anchorHistoryTexts)
+        const retry = buildSizeAnswer(routingMessage, dump, visitorLanguage, anchorHistoryTexts, capability.pet)
           || buildGroundedExtractiveAnswer(effectiveQuery, dump, visitorLanguage);
         // Ranked chunks listed only "S" live; a fuller dump list wins.
         if (retry && sizeCount(retry) > sizeCount(advancedAnswer)) {
@@ -4937,7 +4968,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
       ]);
       if (sizeKnowledge) {
         const merged = `${groundingKnowledge}\n${sizeKnowledge}`;
-        const retry = buildSizeAnswer(routingMessage, merged, visitorLanguage, anchorHistoryTexts)
+        const retry = buildSizeAnswer(routingMessage, merged, visitorLanguage, anchorHistoryTexts, capability.pet)
           || buildGroundedExtractiveAnswer(effectiveQuery, merged, visitorLanguage);
         if (retry && sizeCount(retry) > sizeCount(advancedAnswer)) {
           advancedAnswer = retry;
@@ -5239,7 +5270,8 @@ buyingIntentDetected: memory.buyingIntentDetected,
     // kitni hai?" canned-declined): headline the bound standalone
     // card's listed price from the corpus, never a pack/bundle.
     if (!fastFactualAnswer && !advancedAnswer && !quantityAsk
-      && /\b(price|cost|how much|kitna|kitne|kitni|qeemat|keemat|rates?|charges?|daam|padega|parega)\b/i.test(routingMessage)) {
+      && (productPriceAsk2353
+        || /\b(rates?|padega|parega)\b/i.test(routingMessage))) {
       // Head-noun / fuzzy binding too ("vest kitne ki hai bhai",
       // "coolin vest ka prce kya h" — routingMessage carries the
       // typo-fixed price word), single-variant price only.
@@ -5254,7 +5286,12 @@ buyingIntentDetected: memory.buyingIntentDetected,
     // Single-price ask headlining a pack/bundle amount (ranked
     // chunk carried only pack-variant lines): the bound standalone
     // card's single price wins, whatever path produced the headline.
-    if (fastFactualAnswer && !quantityAsk && !/\bpack\b/i.test(message)) {
+    // List2353: only a product-price clause may replace the
+    // headline with a named price — a delivery days/charge
+    // ask ("sofa ki delivery kitne din aur charge kitna")
+    // kept its shipping answer, never the unasked GBP 799.
+    if (fastFactualAnswer && !quantityAsk && !/\bpack\b/i.test(message)
+      && productPriceAsk2353) {
       const named = namedSinglePriceReply(
         routingMessage, extractProductCards(corpus, 96), visitorLanguage);
       const namedPrice = named?.match(/\d+\.\d{2}/)?.[0];
@@ -5293,7 +5330,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
     // as the product's price, and never canned-decline a priced
     // ask (brain9 live "well, how much..." A$99.95 / decline).
     if (!quantityAsk && !/\bpack\b/i.test(message)
-      && /\b(price|cost|how much|kitna|kitne|kitni|qeemat|keemat)\b/i.test(routingMessage)) {
+      && productPriceAsk2353) {
       const terms = [...new Set(message.toLowerCase().replace(/[^a-z ]/g, ' ')
         .split(/\s+/)
         .filter((w) => w.length > 2
@@ -6283,6 +6320,12 @@ buyingIntentDetected: memory.buyingIntentDetected,
   const isQuantityReply = (!!quantityAsk || multiItemAsk) && !!advancedAnswer
     && enrichedResponse === advancedAnswer
     && /\d+\.\d{2}/.test(enrichedResponse);
+  // Totals2153 deterministic difference/add-on total is grounded
+  // by construction (bound listed prices + shown equation); the
+  // derived difference/total must not read as ungrounded speech.
+  const isTotalsReply2153 = !!totalsReply2153
+    && (enrichedResponse === totalsReply2153
+      || enrichedResponse.includes(totalsReply2153.slice(0, 60)));
   // Last quantity rescue: a priced quantity ask must never end in
   // the generic deflection when a targeted pack retrieval can
   // surface the named product's pack record ("two vests total?"
@@ -6403,7 +6446,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
   const isPrivacyReply132 = !!privacyReplyText132
     && (enrichedResponse === privacyReplyText132
       || enrichedResponse.includes(privacyReplyText132.slice(0, 60)));
-  if (tenantOwnKnowledge && !isOrderFlowReply && !isFillerReply && !isQuantityReply && !isBarePriceReply && !isBrain21Reply && !isScopeReply && !isSwitchReply && !isPrivacyReply132) {
+  if (tenantOwnKnowledge && !isOrderFlowReply && !isFillerReply && !isQuantityReply && !isTotalsReply2153 && !isBarePriceReply && !isBrain21Reply && !isScopeReply && !isSwitchReply && !isPrivacyReply132) {
     const preVerifyResponse = enrichedResponse;
     enrichedResponse = replaceUngroundedPlatformSpeech(enrichedResponse, groundingKnowledge);
     if (enrichedResponse === OUT_OF_KNOWLEDGE_REPLY && preVerifyResponse !== OUT_OF_KNOWLEDGE_REPLY) {
@@ -6508,7 +6551,7 @@ funnelStage: ciResult.funnelStage,
     buttonCTR: Object.fromEntries(Object.entries(telemetrySnapshot.byButton).map(([buttonId, record]) => [buttonId, record.ctr])),
   };
 
-  if (!isOrderFlowReply && !isFillerReply && !isQuantityReply && !isBarePriceReply && !isBrain21Reply && !isScopeReply && !isSwitchReply) enrichedResponse = replaceUngroundedPlatformSpeech(enrichedResponse, groundingKnowledge);
+  if (!isOrderFlowReply && !isFillerReply && !isQuantityReply && !isTotalsReply2153 && !isBarePriceReply && !isBrain21Reply && !isScopeReply && !isSwitchReply) enrichedResponse = replaceUngroundedPlatformSpeech(enrichedResponse, groundingKnowledge);
   // Natural qualification on buying intent: one question, once.
   const qualify = tenantOwnBusiness && !declineReply && !orderFlow
     ? qualificationPrompt(message, historyTexts, visitorLanguage, capability) : null;
@@ -9465,6 +9508,16 @@ funnelStage: ciResult.funnelStage,
     && /Which one did you mean|konsa wala|أيها تقصد|کون سی والی/.test(ambiguousReply)
     && !enrichedResponse.includes(ambiguousReply.slice(0, 60))) {
     enrichedResponse = ambiguousReply;
+    declineReply = null;
+  }
+  // Totals2153: a composed difference/add-on total is never
+  // replaced wholesale by a late completion (RU farq answer was
+  // swapped back to the generic canned decline live). Appends
+  // that keep the totals head stand; a wholesale replace
+  // restores the grounded totals answer.
+  if (totalsReply2153
+    && !enrichedResponse.includes(totalsReply2153.slice(0, 60))) {
+    enrichedResponse = totalsReply2153;
     declineReply = null;
   }
   // Safety: symptom + pet/product compound mein vet line

@@ -3533,6 +3533,26 @@ function parseKnowledgeUnits(knowledge: string): KnowledgeUnit[] {
     if (!line) { if (!labelMatch) { context = ''; pendingVariant = ''; } continue; }
     const productMatch = line.match(/^Product:\s*(.+)$/i);
     if (productMatch) { context = productMatch[1].split('|')[0].trim(); pendingVariant = ''; }
+    // Brain2232: a scraped price-first card line ("A$59.95
+    // A$77.86 Sale Dog Cooling Vest — Wet, Wring & Wear") is
+    // its own typed record — its title is the tail after the
+    // amounts/Sale marker. Inheriting the previous heading
+    // made the primary answer name the BUSINESS as the
+    // product live ("WagBreeze Australia ki price A$59.95").
+    // Title-case tail with no policy/shipping words only, so
+    // prose starting with an amount ("EUR 75 se zyada...") and
+    // policy lines never become a product context.
+    if (!labelMatch && !productMatch) {
+      const cardLine = line.match(
+        /^(?:(?:A\$|US\$|NZ\$|CA\$|\$|€|£|AUD|USD|EUR|GBP)\s?\d+(?:\.\d{1,2})?\s+){1,2}(?:sale\s+)?([A-Z][^.!?]{4,80})$/i);
+      const cardTitle = cardLine?.[1]?.trim();
+      if (cardTitle
+        && (cardTitle.match(/\b[A-Z][a-z]+\b/g) || []).length >= 2
+        && !/\b(shipping|delivery|free|order|orders|policy|checkout|returns?|exchange|refund|warranty|discount|off)\b/i.test(cardTitle)) {
+        context = cardTitle;
+        pendingVariant = '';
+      }
+    }
     const variantMatch = line.match(/^Variants?:\s*([^|]+)/i);
     if (variantMatch && !/\bprice:/i.test(line)) {
       pendingVariant = variantMatch[1].trim();
@@ -3975,6 +3995,17 @@ function buildGroundedExtractiveAnswerInner(
   // Compose one grounded sub-answer per intent topic and join them;
   // each sub-answer still comes from the same verified extractive
   // path. Only when at least two topics actually answer.
+  // List2353: a product-price clause is typed per clause —
+  // "sofa ki delivery kitne din mein hogi aur charge kitna
+  // hai?" has kitne/kitna only inside delivery facets, so
+  // the price topic must not fire and prepend the unasked
+  // sofa price. Explicit price/qeemat words always count;
+  // cost/kitna/how-much inside a delivery clause is the
+  // delivery facet, never the product price.
+  const productPriceAsk2353 = message.split(/\b(?:aur|and|also)\b|[,;+?]/i)
+    .some((clause) => /\b(price|pricing|qeemat|keemat|qimat|daam)\b/i.test(clause)
+      || (/\b(cost|how much|kitna|kitne|kitni)\b/i.test(clause)
+        && !/\b(delivery|shipping|postage|charge|charges|din|days?|dispatch)\b/i.test(clause)));
   if (!internal) {
     const topics: Array<{ key: string; test: RegExp; ask: (named: string) => string }> = [
       { key: 'price', test: /\b(price|cost|how much|qeemat|keemat|kitna|kitne)\b/i, ask: (n) => `${n} price`.trim() },
@@ -3984,7 +4015,8 @@ function buildGroundedExtractiveAnswerInner(
       { key: 'warranty', test: /\b(warranty|guarantee)\b/i, ask: () => 'warranty guarantee policy' },
       { key: 'payment', test: /\b(pay|payment|checkout)\b/i, ask: () => 'payment checkout' },
     ];
-    const present = topics.filter((t) => t.test.test(message));
+    const present = topics.filter((t) =>
+      t.key === 'price' ? productPriceAsk2353 : t.test.test(message));
     const joined = /\b(and|also|aur|plus)\b|,/i.test(message);
     if (present.length >= 2 && joined) {
       const named = contentTerms(message).filter((t) =>
@@ -4082,12 +4114,11 @@ function buildGroundedExtractiveAnswerInner(
     // itself until stack overflow (brain27: "faulty cheez ka
     // refund kitne din mein milta hai?" degraded to EN handoff).
     if (internal) return null;
-    // kitne+din/time is a duration, never a price signal.
-    const priceProbe = message.replace(/\b(kitne|kitna|kitni)\s+(din|time|der)\b/gi, ' ');
-    const asksPrice = /\b(price|pricing|cost|how much|qeemat|keemat|qimat|daam|kitna|kitne|kitni)\b/i.test(priceProbe)
-      && !/\b(how much|what).{0,30}\b(ship|shipping|deliver|delivery|postage|return)\b/i.test(message)
-      && !/\b(refund|return|exchange|faulty|damaged)\b/i.test(message)
-        || (/\b(price|cost|how much|qeemat|keemat)\b/i.test(priceProbe)
+    // List2353 clause-typed price ask (above): kitne din /
+    // charge kitna are delivery facets, never a price signal.
+    const asksPrice = (productPriceAsk2353
+      && !/\b(refund|return|exchange|faulty|damaged)\b/i.test(message))
+        || (productPriceAsk2353
           && /\b(and|aur|plus)\b/i.test(message));
     if (!asksPrice) return null;
     const named = contentTerms(message).filter((t) =>
