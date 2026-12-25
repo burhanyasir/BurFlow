@@ -89,7 +89,7 @@ import {
   buildComparisonAnswer, buildSizeAnswer, buildObjectionAnswer, bindNamedCards,
   qualificationPrompt, detectSalesIntent, ProductCard, Citation,
   isComboBundle, isWrongSizeAsk, isReturnPolicyAsk, parseRequestedQuantity, buildQuantityAnswer,
-  ensureQuantityTotal, correctNamedPriceHeadline, buildWrongSizeExchangeAnswer, buildReturnPolicyAnswer, returnPolicyNotListedReply, vagueBestProductReply, barePriceAskReply, featuresReply, absentOfferingExistenceReply, installSetupReply, bookingHowToReply, planDetailReply, planLimitReply, planComparisonReply, productPriceSizeReply, deliveryEstimateReply, sizedProductPriceReply, shippingHalfReply, verticalCapabilityReply, followUpFeatureReply, namedSinglePriceReply, warrantyReply, paymentMethodReply, saasRefundReply, planChangeReply, leadCaptureReply, clientCountReply, singlePlanPriceReply, postOrderAddressChangeReply, mechanismSuitabilityReply, sizeChartReply, orderTrackingReply, productCareReply, giftShippingReply, storeScopeReply, saasStoreScopeReply, dealsReply, composePlanPricingReply, planRatesRecommendReply, saasCapabilityReply, burflowProductKnowledge, aiIdentityReply, competitorComparisonReply, freePlanDurationReply, subscriptionCancelReply, languageSupportReply, unlistedSizeReply, normalizeUrduScript, isMultiItemTotalAsk,
+  ensureQuantityTotal, correctNamedPriceHeadline, buildWrongSizeExchangeAnswer, buildReturnPolicyAnswer, returnPolicyNotListedReply, vagueBestProductReply, barePriceAskReply, featuresReply, absentOfferingExistenceReply, assemblyServiceReply, installSetupReply, bookingHowToReply, planDetailReply, planLimitReply, planComparisonReply, productPriceSizeReply, deliveryEstimateReply, sizedProductPriceReply, shippingHalfReply, verticalCapabilityReply, followUpFeatureReply, namedSinglePriceReply, warrantyReply, paymentMethodReply, saasRefundReply, planChangeReply, leadCaptureReply, clientCountReply, singlePlanPriceReply, postOrderAddressChangeReply, mechanismSuitabilityReply, sizeChartReply, orderTrackingReply, productCareReply, giftShippingReply, storeScopeReply, saasStoreScopeReply, dealsReply, composePlanPricingReply, planRatesRecommendReply, saasCapabilityReply, burflowProductKnowledge, aiIdentityReply, competitorComparisonReply, freePlanDurationReply, subscriptionCancelReply, languageSupportReply, unlistedSizeReply, normalizeUrduScript, isMultiItemTotalAsk,
   termInText, kbLines, cleanDisplayTitle, decodeHtmlEntities, buildProductOrderFlow, isProductOrderIntent, ProductOrderFlow, OrderContext,
   buildPackDisambiguationAnswer, buildStatedFactsRecall, extractStatedFacts,
   singleVariantPrice, mergeProductCard, packSizeOfCard, parseNegatedIntent, buildPetHeatReply, parseShippingScope, negatedProductSwitchReply, petAgeSpeciesSafetyReply, medicalClaimReply, haggleReply, originReply, bundlePriceReply, privacyDataReply, sellForMeReply,
@@ -4138,9 +4138,22 @@ buyingIntentDetected: memory.buyingIntentDetected,
   // honest not-listed answer wins over the nearest retrieval chunk.
   // Evidenced offerings return null and keep the grounded/LLM path.
   if (!declineReply && tenantOwnKnowledge) {
-    // Unlisted letter size (brain11): "XXL?" names the listed
-    // sizes instead of a generic absent-offering decline.
-    declineReply = unlistedSizeReply(routingMessage, capability,
+    // Assembly service (brain181): a listed service in policy
+    // prose is not an absent catalogue offering — the exact
+    // starter chip "Do you offer assembly?" declined while the
+    // typed cost ask priced the policy block as a product.
+    // Quote the tenant's own assembly sentence either way; the
+    // verifier grounds it against the corpus it came from
+    // (dump included — the typed cost ask's ranked subset can
+    // miss the policy sentence the chip's subset carries).
+    const assemblyKb181 = `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`;
+    const assemblyReply181 = assemblyServiceReply(routingMessage,
+      assemblyKb181, visitorLanguage);
+    if (assemblyReply181) groundingKnowledge = assemblyKb181;
+    declineReply = assemblyReply181
+      // Unlisted letter size (brain11): "XXL?" names the listed
+      // sizes instead of a generic absent-offering decline.
+      || unlistedSizeReply(routingMessage, capability,
       `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
       visitorLanguage)
       || absentOfferingExistenceReply(routingMessage, capability,
@@ -5238,7 +5251,12 @@ buyingIntentDetected: memory.buyingIntentDetected,
   // Exact-title price headline ("prce of vest" intermittent decline):
   // verifier corpus is the quoted record only, not ranked chunks
   // carrying compare-at/sibling amounts that flip price roles.
-  if (fastFactualAnswer && tenantOwnKnowledge) {
+  // Brain181: narrow only when the headline itself ships — the
+  // typed assembly cost ask's fast-factual headline ("The
+  // Assembly and returns policy is GBP 49") replaced the corpus
+  // under the composed assembly answer, and the verifier then
+  // declined that answer wholesale.
+  if (fastFactualAnswer && tenantOwnKnowledge && !declineReply && !advancedAnswer) {
     const headline = fastFactualAnswer.match(/^The (.+?) is ((?:A\$|US\$|\$|£|€)\s?\d+\.\d{2})\.$/);
     if (headline) {
       groundingKnowledge = `Product: ${headline[1]} | Price: ${headline[2]}`;
@@ -6354,7 +6372,7 @@ funnelStage: ciResult.funnelStage,
     // A substantive shipping statement, not a bare echo of the
     // visitor's words ("shipping free kya sydney tak" in the
     // garbled live reply suppressed this append, brain19).
-    && !/(free shipping (is|listed|hai)|shipping (is )?(free|listed)|shipping free hai|delivery (is )?listed|dispatch|shipping lagegi)/i.test(enrichedResponse)) {
+    && !/(free shipping (is|listed|hai)|shipping (is )?(free|listed)|shipping free hai|delivery (is )?listed|dispatch|shipping lagegi|(shipping|delivery) charge is|free on orders over)/i.test(enrichedResponse)) {
     const shipHalf = shippingHalfReply(routingMessage,
       `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
       visitorLanguage);
