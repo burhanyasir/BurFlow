@@ -2357,7 +2357,8 @@ export function healthSampleReason(sample, prefix = 'health') {
   // Real health.ts values are Math.round integers.
   for (const field of ['uptime', 'rssMb', 'eventLoopLagP95Ms', 'eventLoopLagMaxMs', 'heapUsedMb', 'heapTotalMb',
     'detailedUptime', 'detailedRssMb', 'detailedLagP95Ms', 'detailedLagMaxMs', 'detailedHeapUsedMb', 'detailedHeapTotalMb',
-    'eventLoopLagRecentP95Ms', 'eventLoopLagRecentMaxMs', 'detailedLagRecentP95Ms', 'detailedLagRecentMaxMs']) {
+    'eventLoopLagRecentP95Ms', 'eventLoopLagRecentMaxMs', 'detailedLagRecentP95Ms', 'detailedLagRecentMaxMs',
+    'eventLoopLagRecentWindowMs', 'eventLoopLagRecentSamples', 'detailedLagRecentWindowMs', 'detailedLagRecentSamples']) {
     if (sample[field] != null && !Number.isInteger(sample[field])) {
       return `${prefix} ${field}=${JSON.stringify(sample[field])} is not a finite number (integer required) — sample cannot support a verdict`;
     }
@@ -2367,7 +2368,8 @@ export function healthSampleReason(sample, prefix = 'health') {
   for (const field of ['uptime', 'rssMb', 'eventLoopLagP95Ms', 'eventLoopLagMaxMs', 'heapUsedMb', 'heapTotalMb',
     'healthMs', 'detailedMs', 'detailedUptime', 'detailedRssMb', 'detailedLagP95Ms', 'detailedLagMaxMs',
     'detailedHeapUsedMb', 'detailedHeapTotalMb', 'eventLoopLagRecentP95Ms', 'eventLoopLagRecentMaxMs',
-    'detailedLagRecentP95Ms', 'detailedLagRecentMaxMs']) {
+    'detailedLagRecentP95Ms', 'detailedLagRecentMaxMs',
+    'eventLoopLagRecentWindowMs', 'eventLoopLagRecentSamples', 'detailedLagRecentWindowMs', 'detailedLagRecentSamples']) {
     if (sample[field] != null && Number.isFinite(sample[field]) && sample[field] < 0) {
       return `${prefix} ${field}=${sample[field]} is negative — impossible sample, verdict invalid`;
     }
@@ -2863,6 +2865,8 @@ async function main() {
       detailedLagMaxMs: detailed.body?.eventLoopLagMaxMs ?? null,
       detailedLagRecentP95Ms: detailed.body?.eventLoopLagRecentP95Ms ?? null,
       detailedLagRecentMaxMs: detailed.body?.eventLoopLagRecentMaxMs ?? null,
+      detailedLagRecentWindowMs: detailed.body?.eventLoopLagRecentWindowMs ?? null,
+      detailedLagRecentSamples: detailed.body?.eventLoopLagRecentSamples ?? null,
       detailedTimestamp: detailed.body?.timestamp ?? null,
       commit: h.commit ?? null,
       version: h.version ?? null,
@@ -2874,6 +2878,8 @@ async function main() {
       eventLoopLagMaxMs: h.eventLoopLagMaxMs ?? null,
       eventLoopLagRecentP95Ms: h.eventLoopLagRecentP95Ms ?? null,
       eventLoopLagRecentMaxMs: h.eventLoopLagRecentMaxMs ?? null,
+      eventLoopLagRecentWindowMs: h.eventLoopLagRecentWindowMs ?? null,
+      eventLoopLagRecentSamples: h.eventLoopLagRecentSamples ?? null,
       timestamp: h.timestamp ?? null,
       database: h.database ?? null,
       asyncPool: detailed.body?.checks?.database?.asyncPool ?? null,
@@ -2899,7 +2905,7 @@ async function main() {
         && ('error' in detailed.body.checks.database || 'code' in detailed.body.checks.database),
       // error keys inside checks.email/dataSourceEncryption/ops
       // PASSed — only checks.database was captured (1232 mock).
-      detailedChecksHasErrorKey: ['email', 'dataSourceEncryption', 'migrations', 'ops'].some((k) => {
+      detailedChecksHasErrorKey: ['email', 'dataSourceEncryption', 'migrations', 'ops', 'eventLoop'].some((k) => {
         const block = detailed.body?.checks?.[k];
         return !!block && typeof block === 'object' && ('error' in block || 'code' in block);
       }),
@@ -2908,20 +2914,26 @@ async function main() {
       // cumulative pair, and detailed checks gained the migrations
       // block. The pre-#214 sets (12/13/4) made every run against
       // the current server abort at warmup as "not this API".
+      // Ops 0032 added recent-window age + samples (16/17) so a
+      // recent-lag reading can be timed inside its reset window.
+      // Ops 0232 added checks.eventLoop (checks 5->6): keyword-
+      // alertable lag status beside the numeric recent-max field.
       bodyShapeBad: !!health.body && typeof health.body === 'object' && !(
-        Object.keys(health.body).length === 14
+        Object.keys(health.body).length === 16
         && ['status', 'service', 'version', 'database', 'commit', 'rssMb', 'heapUsedMb', 'heapTotalMb',
           'eventLoopLagP95Ms', 'eventLoopLagMaxMs', 'eventLoopLagRecentP95Ms', 'eventLoopLagRecentMaxMs',
+          'eventLoopLagRecentWindowMs', 'eventLoopLagRecentSamples',
           'uptime', 'timestamp'].every((k) => k in health.body)),
       detailedShapeBad: !!detailed.body && typeof detailed.body === 'object' && !(
-        Object.keys(detailed.body).length === 15
+        Object.keys(detailed.body).length === 17
         && ['status', 'service', 'version', 'commit', 'rssMb', 'heapUsedMb', 'heapTotalMb',
           'eventLoopLagP95Ms', 'eventLoopLagMaxMs', 'eventLoopLagRecentP95Ms', 'eventLoopLagRecentMaxMs',
+          'eventLoopLagRecentWindowMs', 'eventLoopLagRecentSamples',
           'uptime', 'checks', 'startedAt', 'timestamp']
           .every((k) => k in detailed.body)
         && !!detailed.body.checks && typeof detailed.body.checks === 'object'
-        && Object.keys(detailed.body.checks).length === 5
-        && ['database', 'email', 'dataSourceEncryption', 'migrations', 'ops'].every((k) => k in detailed.body.checks)
+        && Object.keys(detailed.body.checks).length === 6
+        && ['database', 'email', 'dataSourceEncryption', 'migrations', 'ops', 'eventLoop'].every((k) => k in detailed.body.checks)
         && Object.keys(detailed.body.checks.database || {}).every((k) => ['status', 'latencyMs', 'asyncPool'].includes(k))
         && Object.keys(detailed.body.checks.email || {}).length === 2
         && Object.keys(detailed.body.checks.dataSourceEncryption || {}).length === 1
@@ -2931,7 +2943,11 @@ async function main() {
           || typeof detailed.body.checks.migrations.latestApplied === 'string')
         && (detailed.body.checks.migrations.qualityTurns025Applied === null
           || typeof detailed.body.checks.migrations.qualityTurns025Applied === 'boolean')
-        && Object.keys(detailed.body.checks.ops || {}).length === 3),
+        && Object.keys(detailed.body.checks.ops || {}).length === 3
+        && Object.keys(detailed.body.checks.eventLoop || {}).length === 3
+        && ['healthy', 'degraded'].includes(detailed.body.checks.eventLoop?.status)
+        && Number.isInteger(detailed.body.checks.eventLoop?.recentMaxMs)
+        && Number.isInteger(detailed.body.checks.eventLoop?.thresholdMs)),
       cacheHit: isCacheHitHeaders(health.headers),
       detailedCacheHit: isCacheHitHeaders(detailed.headers),
       bodyDuplicateKeys: health.duplicateKeys === true,

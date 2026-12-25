@@ -172,6 +172,18 @@ function isMalformedBrainKey(value, provider) {
 }
 const BRAIN_KEY_NAMES = [...Object.keys(BRAIN_KEY_PROVIDERS), 'LLM_API_KEY'];
 
+/** Mirror of usableModelName (conversation-brain.ts) /
+ *  usableEmbeddingModelName (embedding mirrors), ops 0032: a
+ *  placeholder/quoted/spaced model override fails every provider
+ *  call while keys read configured. Keep in sync. */
+function isUnusableModelName(value) {
+  const model = String(value || '').trim();
+  if (!model) return false;
+  return isPlaceholderBrainKey(model) || /\s/.test(model) || /^["']/.test(model);
+}
+const MODEL_ENV_NAMES = ['GROQ_MODEL', 'GROK_MODEL', 'OPENROUTER_MODEL', 'EMBEDDING_MODEL'];
+const LLM_PROVIDER_PINS = ['groq', 'grok', 'xai', 'openrouter', 'anthropic', 'gemini'];
+
 /** Mirror of isPublicFrontendHost in saas-api services/frontend-url.ts:
  *  reserved/example names, intranet suffixes, single-label names and
  *  private/loopback/link-local IPs cannot carry customer email
@@ -364,6 +376,23 @@ function validateEnv(env = process.env) {
       .some((name) => get(name) && !isPlaceholderBrainKey(get(name)) && !isMalformedBrainKey(get(name), name === 'OPENROUTER_API_KEY' ? 'openrouter' : BRAIN_KEY_PROVIDERS[name]));
     if (!usableBrainKey) {
       warnings.push('brain provider keys: no usable GROQ/XAI/GROK/OPENROUTER/ANTHROPIC/GEMINI key — chat answers fall back to heuristics, not the LLM brain; set a real provider key');
+    }
+    // LLM_PROVIDER pin typo/unknown value silently auto-detected a
+    // different provider (cost/latency/quality surprise) with
+    // preflight green; groq/gemini pins did nothing at all before
+    // ops 0032. Error by name; unset = auto-detect stays valid.
+    const llmProviderPin = get('LLM_PROVIDER').trim().toLowerCase();
+    if (llmProviderPin && !LLM_PROVIDER_PINS.includes(llmProviderPin)) {
+      errors.push('LLM_PROVIDER: set to an unknown provider pin — expected one of groq|grok|xai|openrouter|anthropic|gemini or unset for auto-detect; an unknown value silently serves from a different provider');
+    }
+    // Model overrides: placeholder/quoted/spaced names fail every
+    // provider call while the key reads configured (ops 0032).
+    // Runtime falls back to the default model; the dashboard value
+    // must still be fixed or unset.
+    for (const name of MODEL_ENV_NAMES) {
+      if (isUnusableModelName(get(name))) {
+        errors.push(`${name}: set to an unusable model name (placeholder, quoted or spaced paste) — provider calls with it fail; set a real model id or unset it for the default`);
+      }
     }
     if (!get('RESEND_API_KEY') && !get('SENDGRID_API_KEY')) {
       errors.push('RESEND_API_KEY (or legacy SENDGRID_API_KEY): required in production for auth email');
@@ -587,11 +616,86 @@ function validateEnv(env = process.env) {
       warnings.push(`${key}: set but not a single valid email address — it is silently ignored at runtime`);
     }
   }
-  if (production && get('MAILER_SMTP_HOST')) {
-    // MailerService.fromEnv prefers SMTP over Resend for lead alerts,
-    // while auth mail always uses Resend — a stale SMTP host silently
-    // splits the two stacks after a verified-domain switch.
-    warnings.push('MAILER_SMTP_HOST: set — lead-alert mail uses SMTP, not Resend (auth mail still uses Resend); unset it unless SMTP is intended');
+  // WhatsApp channel (routes/whatsapp.ts + saas-core whatsapp-client
+  // + copilot-autopilot): all five names or none. A partial set
+  // previously preflighted green while inbound was silently dropped
+  // (tenant/phone mismatch), 500-refused (no app secret), 403 on the
+  // Meta handshake (no verify token) or outbound failed per message
+  // (no token/phone id) — the operator believed the channel live.
+  // All-unset is the designed optional-off state and stays silent.
+  // Warning, not error: the app boots and other channels work.
+  // Names only, never values.
+  if (production) {
+    const waNames = ['WHATSAPP_VERIFY_TOKEN', 'WHATSAPP_APP_SECRET',
+      'WHATSAPP_TENANT_ID', 'WHATSAPP_PHONE_NUMBER_ID', 'WHATSAPP_TOKEN'];
+    const waSet = waNames.filter((k) => (env[k] || '') !== '');
+    const waMissing = waNames.filter((k) => !get(k));
+    if (waSet.length && waMissing.length) {
+      warnings.push(`WHATSAPP_*: partially configured — missing ${waMissing.join(', ')}; inbound WhatsApp is dropped/refused and outbound fails until all five WHATSAPP_* values are set, or unset all five to disable the channel`);
+    } else if (waSet.length) {
+      const waPadded = waNames.filter((k) => env[k] !== get(k));
+      if (waPadded.length) {
+        warnings.push(`${waPadded.join(', ')}: has surrounding whitespace — the runtime trims it, but fix the dashboard value to the exact value with no leading/trailing whitespace`);
+      }
+      if (!/^\d+$/.test(get('WHATSAPP_PHONE_NUMBER_ID'))) {
+        warnings.push('WHATSAPP_PHONE_NUMBER_ID: set but not numeric — Meta phone_number_id is a numeric id, not the phone number; a phone-number paste never matches inbound payloads and outbound calls fail');
+      }
+      for (const key of ['WHATSAPP_TOKEN', 'WHATSAPP_APP_SECRET', 'WHATSAPP_VERIFY_TOKEN']) {
+        if (isPlaceholder(get(key)) || /x{4,}/i.test(get(key))) {
+          warnings.push(`${key}: set to a placeholder value — WhatsApp handshake/signature/outbound auth will fail; set the real Meta value`);
+        }
+      }
+      for (const key of ['WHATSAPP_TOKEN', 'WHATSAPP_APP_SECRET', 'WHATSAPP_TENANT_ID']) {
+        if (/\s/.test(get(key))) {
+          warnings.push(`${key}: contains internal whitespace — a wrapped paste can never authenticate or match; re-paste the exact value with no spaces or line breaks`);
+        }
+      }
+    }
+  }
+  if (production) {
+    // Mirror MailerService.fromEnv (saas-core mailer.ts) exactly:
+    // SMTP is used only with a non-blank MAILER_SMTP_HOST AND a
+    // digits-only in-range MAILER_SMTP_PORT (both trimmed). This
+    // previously warned "lead-alert mail uses SMTP" on host alone,
+    // while host without a valid port silently fell back to
+    // Resend/console, parseInt junk ('587abc', '0', '99999') became
+    // a per-send-failing transport, and port/user/pass/secure
+    // without a host were silently ignored. Names/rules only.
+    const smtpHost = get('MAILER_SMTP_HOST');
+    const smtpPortRaw = get('MAILER_SMTP_PORT');
+    const smtpPortValid = /^\d+$/.test(smtpPortRaw)
+      && Number(smtpPortRaw) >= 1 && Number(smtpPortRaw) <= 65535;
+    const smtpOthers = ['MAILER_SMTP_PORT', 'MAILER_SMTP_USER',
+      'MAILER_SMTP_PASS', 'MAILER_SMTP_SECURE'].filter((k) => get(k));
+    if (!smtpHost && smtpOthers.length) {
+      warnings.push(`MAILER_SMTP_HOST: missing or blank while ${smtpOthers.join(', ')} set — the partial SMTP set is ignored and lead-alert mail uses Resend/console; set MAILER_SMTP_HOST with a valid MAILER_SMTP_PORT, or unset the MAILER_SMTP_* values`);
+    } else if (smtpHost && !smtpPortValid) {
+      warnings.push('MAILER_SMTP_PORT: missing or invalid (digits only, 1-65535) while MAILER_SMTP_HOST is set — SMTP is ignored and lead-alert mail falls back to Resend/console; set a valid MAILER_SMTP_PORT or unset MAILER_SMTP_HOST');
+    } else if (smtpHost) {
+      // MailerService.fromEnv prefers SMTP over Resend for lead
+      // alerts, while auth mail always uses Resend — a stale SMTP
+      // host silently splits the two stacks after a verified-domain
+      // switch.
+      warnings.push('MAILER_SMTP_HOST: set — lead-alert mail uses SMTP, not Resend (auth mail still uses Resend); unset it unless SMTP is intended');
+      if ((env.MAILER_SMTP_HOST || '') !== smtpHost) {
+        warnings.push('MAILER_SMTP_HOST: has surrounding whitespace — the runtime trims it, but fix the dashboard value to the exact host with no leading/trailing whitespace');
+      }
+      if (isPlaceholder(smtpHost) || /^your[-_]/i.test(smtpHost)) {
+        warnings.push('MAILER_SMTP_HOST: set to a placeholder value — SMTP delivery will fail per send; set the real SMTP host or unset the MAILER_SMTP_* values');
+      }
+      if (get('MAILER_SMTP_USER') && !get('MAILER_SMTP_PASS')) {
+        warnings.push('MAILER_SMTP_PASS: missing while MAILER_SMTP_USER is set — SMTP auth will fail per send; set both or neither');
+      }
+      if (!get('MAILER_SMTP_USER') && get('MAILER_SMTP_PASS')) {
+        warnings.push('MAILER_SMTP_USER: missing while MAILER_SMTP_PASS is set — the password is ignored and SMTP sends unauthenticated; set both or neither');
+      }
+      const secure = env.MAILER_SMTP_SECURE || '';
+      if (secure && secure !== 'true' && secure !== 'false') {
+        warnings.push('MAILER_SMTP_SECURE: only the exact values "true"/"false" are honoured — this value is treated as false (no implicit TLS); set it to exactly "true" for port 465-style implicit TLS');
+      } else if (Number(smtpPortRaw) === 465 && secure !== 'true') {
+        warnings.push('MAILER_SMTP_PORT: 465 is the implicit-TLS port but MAILER_SMTP_SECURE is not exactly "true" — the plaintext attempt will fail against an implicit-TLS server; set MAILER_SMTP_SECURE=true or use the STARTTLS port (usually 587)');
+      }
+    }
   }
   if (get('DATA_SOURCE_ENCRYPTION_KEY') && !isValidEncryptionKey(get('DATA_SOURCE_ENCRYPTION_KEY'))) {
     errors.push('DATA_SOURCE_ENCRYPTION_KEY: set but invalid — expected base64-encoded 32 bytes or a 64-character hex string');
