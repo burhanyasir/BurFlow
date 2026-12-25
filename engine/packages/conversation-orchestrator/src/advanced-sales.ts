@@ -8091,12 +8091,17 @@ export function formPriceOf(card: ProductCard, message: string): string | null {
 const TRADE_SYNONYMS: Record<string, string> = {
   electrical: 'electrician', plumber: 'plumbing', carpenter: 'carpentry',
   painter: 'painting', cleaner: 'cleaning', gardener: 'gardening',
+  // TypedBind1553: Roman Urdu / generic service nouns name the
+  // consultation record ("mashwara chahiye, fees kitni hai?"
+  // canned-declined beside a listed Strategy Consultation).
+  mashwara: 'consultation', mashware: 'consultation',
+  mashwaray: 'consultation', advice: 'consultation',
 };
 
 export function bindNamedCards(cards: ProductCard[], message: string): ProductCard[] {
   // Visitors name the trade ("electrical callout"), cards name the
   // tradesperson ("Electrician Callout") — expand synonyms so both bind.
-  const expanded = (message || '').toLowerCase().replace(/\b(electrical|plumber|carpenter|painter|cleaner|gardener)\b/g,
+  const expanded = (message || '').toLowerCase().replace(/\b(electrical|plumber|carpenter|painter|cleaner|gardener|mashwara|mashware|mashwaray|advice)\b/g,
     (w) => `${w} ${TRADE_SYNONYMS[w]}`);
   const m = ` ${expanded.replace(/[^a-z0-9 ]/g, ' ')} `;
   if (!m.trim()) return [];
@@ -8109,6 +8114,26 @@ export function bindNamedCards(cards: ProductCard[], message: string): ProductCa
   }
   const wantsCombo = /\b(bundle|combo)\b/i.test(message);
   const wantsPack = /\b(2[- ]?pack|two[- ]?pack|3[- ]?pack|pack)\b/i.test(message);
+  // TypedBind1553 head-noun mismatch: exactly one catalogue term
+  // named, it is only a MODIFIER in every card carrying it, and
+  // those cards are one base product ("laptop ki price" beside
+  // a lone Laptop Stand) — the visitor named a different head
+  // noun, so the substring neighbour must not bind as that
+  // product. Several distinct neighbours stay bindable (the
+  // ambiguity composers list them); a named head noun binds.
+  {
+    const namedTerms = [...termCards.keys()]
+      .filter((t) => m.includes(` ${t} `) || m.includes(` ${t}s `));
+    if (namedTerms.length === 1) {
+      const carriers = priced.filter((c) =>
+        titleTerms(c.title).includes(namedTerms[0]));
+      const bases = new Set(carriers.map((c) => baseProductTitle(c.title)));
+      if (carriers.length && bases.size === 1
+        && !carriers.some((c) => headTermOf(c.title) === stemTerm(namedTerms[0]))) {
+        return [];
+      }
+    }
+  }
   const scored = priced.map((card, index) => {
     const terms = titleTerms(card.title);
     let score = 0;
@@ -8280,7 +8305,7 @@ export function namedSinglePriceReply(
     'padega', 'parega'];
   const signalTokens = priceSignal.replace(/[^a-z0-9 ]/g, ' ')
     .split(/\s+/).filter(Boolean);
-  const hasPriceSignal = /\b(price|cost|how much|kitna|kitne|kitni|qeemat|keemat|qimat|daam|rates?|charges?|padega|parega)\b/.test(priceSignal)
+  const hasPriceSignal = /\b(price|cost|how much|kitna|kitne|kitni|qeemat|keemat|qimat|daam|rates?|charges?|fees?|kharcha|padega|parega)\b/.test(priceSignal)
     || signalTokens.some((t) => t.length >= 4
       && intentWords.some((w) => fuzzyTermMatch(t, w)));
   const colourAsk = /\b(colour|color|rang|colors|colours|couler|coler|colur)\b/.test(m);
@@ -8290,7 +8315,8 @@ export function namedSinglePriceReply(
     'keemat', 'hai', 'hain', 'bhai', 'ka', 'ki', 'ke', 'kya', 'h',
     'is', 'are', 'does', 'single', 'one', 'ek', 'padega', 'parega',
     'rate', 'rates', 'charges', 'charge', 'daam', 'batao', 'bata',
-    'dein', 'batayein', 'batain',
+    'dein', 'batayein', 'batain', 'fee', 'fees', 'kharcha', 'chahiye',
+    'liye',
     // Colour half of a price+colour ask names no product
     // ("car hammock kitne ka hai aur colour kaun sa milega?"
     // brain24: wrong hammock + colour dropped).
@@ -8304,6 +8330,17 @@ export function namedSinglePriceReply(
       && ![...stop].some((s) => s.length >= 3 && fuzzyTermMatch(w, s)))
     .map(stemTerm)));
   if (!terms.length) return null;
+  // TypedBind1553: generic service nouns bind the typed service
+  // record ("mashwara chahiye, fees kitni hai?" beside a listed
+  // Strategy Consultation). Advisory-only catalogues bind the
+  // advisory record instead — never both, never invented.
+  const SERVICE_NOUN: Record<string, string> = {
+    mashwara: 'consultation', mashware: 'consultation',
+    mashwaray: 'consultation', advice: 'consultation',
+  };
+  for (let i = 0; i < terms.length; i++) {
+    if (SERVICE_NOUN[terms[i]]) terms[i] = SERVICE_NOUN[terms[i]];
+  }
   // Colour-only asks bind pack-only products too (brain46:
   // "bandana ka couler konsa hai?" — the bandana exists only as
   // a 2-Pack card, the singles-only pool nulled the colour
@@ -8312,6 +8349,13 @@ export function namedSinglePriceReply(
     && !isComboBundle(c.title)
     && (!packSizeOf(c.title) || (colourAsk && !hasPriceSignal))
     && (singleVariantPrice(c) || (c.price && !c.price.includes('\u2013')))));
+  if (terms.includes('consultation')
+    && !pool.some((c) => titleTerms(c.title).includes('consultation'))
+    && pool.some((c) => titleTerms(c.title).includes('advisory'))) {
+    for (let i = 0; i < terms.length; i++) {
+      if (terms[i] === 'consultation') terms[i] = 'advisory';
+    }
+  }
   const scored = pool.map((card) => {
     const title = titleTerms(card.title).map(stemTerm);
     const hits = terms.filter((t) =>
@@ -8322,6 +8366,22 @@ export function namedSinglePriceReply(
   }).filter((x) => x.hits >= 1 && (x.headHit || x.hits >= 2
     || terms.length === 1));
   if (!scored.length) return null;
+  // TypedBind1553 head-noun mismatch: one named term, modifier-
+  // only, one candidate base ("laptop" -> lone Laptop Stand).
+  // Honest clarify naming the listed neighbour, never its price
+  // presented as the named product's. Distinct neighbours keep
+  // the ambiguity list below; a named head noun binds single.
+  if (terms.length === 1 && !scored.some((x) => x.headHit)
+    && new Set(scored.map((x) => baseProductTitle(x.card.title))).size === 1) {
+    const neighbour = cleanDisplayTitle(scored[0].card.title);
+    return language === 'roman-urdu'
+      ? `Sirf "${terms[0]}" naam ka product yahan listed nahi hai — listed product ${neighbour} hai. Kya aap ${neighbour} ki price pooch rahe hain?`
+      : language === 'arabic'
+        ? `لا يوجد منتج باسم "${terms[0]}" فقط مدرج هنا — المنتج المدرج هو ${neighbour}. هل تقصد سعر ${neighbour}؟`
+        : language === 'urdu'
+          ? `صرف "${terms[0]}" نام کی پروڈکٹ یہاں درج نہیں ہے — درج پروڈکٹ ${neighbour} ہے۔ کیا آپ ${neighbour} کی قیمت پوچھ رہے ہیں؟`
+          : `A product called just "${terms[0]}" is not listed here — the listed product is the ${neighbour}. Did you mean the price of the ${neighbour}?`;
+  }
   const maxHits = Math.max(...scored.map((x) => x.hits));
   // Bare shared-head PRICE ask (brain51 live class: "hammock
   // kitne ka hai" silently quoted only the Cat Window Hammock
@@ -10613,6 +10673,7 @@ function bareHeadCandidates(
 }
 
 const BARE_HEAD_FILLER = new Set(['ek', 'aik', 'one', 'do', 'teen', 'char',
+  'dono', 'both', 'teeno', 'teenon', 'charon', 'mila', 'kar', 'milakar',
   'chaar', 'panch', 'paanch', 'chhe', 'chay', 'saat', 'aath', 'nau', 'das',
   'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten',
   'wala', 'wali', 'walay', 'bhi', 'sirf', 'only', 'the', 'a', 'an', 'please',
@@ -10736,6 +10797,17 @@ function bindForQuantity(
   // No title-term hit at all: bindNamedCards may still bind via
   // synonym expansion ("electrical" -> Electrician Callout).
   if (scored.length === 0) return bindNamedCards(pool, text);
+  // TypedBind1553: one named term, modifier-only, one base
+  // ("2 laptop total" beside a lone Laptop Stand) never totals
+  // the substring neighbour.
+  if (terms.size === 1) {
+    const only = [...terms][0];
+    const carriers = scored.filter((s) =>
+      titleTerms(s.card.title).map(stemTerm).includes(only));
+    if (carriers.length
+      && new Set(carriers.map((s) => baseProductTitle(s.card.title))).size === 1
+      && !carriers.some((s) => headTermOf(s.card.title) === only)) return [];
+  }
   const top = scored.filter((s) => s.hits === scored[0].hits);
   const topBases = new Set(top.map((s) => baseProductTitle(s.card.title)));
   if (topBases.size === 1) return top.map((s) => s.card);
@@ -11247,6 +11319,12 @@ export function buildMultiItemTotalReply(
   }
   const items: Array<{ qty: number; title: string; label: string; price: string; value: number; valueHigh?: number; addends: string[] }> = [];
   const packNotes: string[] = [];
+  // TypedBind1553 compound total with an unlisted item
+  // ("keyboard aur mouse dono ka total?" — no mouse listed):
+  // the whole total used to null and canned-decline / dodge
+  // into widget-accessibility. Quote the listed item(s), name
+  // the unlisted one honestly, never invent a combined total.
+  const unlistedSegs: string[] = [];
   const seenBases = new Set<string>();
   for (const [segIndex, segment] of segments.entries()) {
     const qtyMatch = segment.match(/\b(\d{1,2})\b/)
@@ -11359,7 +11437,36 @@ export function buildMultiItemTotalReply(
     if (!bound.length && ambSeg47) {
       bound = [ambSeg47.candidates[0].card];
     }
-    if (!bound.length) return null;
+    if (!bound.length) {
+      // Partial only when the segment names something this
+      // catalogue does not carry at all (no title term hits),
+      // or a head-noun mismatch neighbour ("laptop" beside a
+      // lone Laptop Stand). Ambiguous/known segments keep the
+      // null so their own composers own the answer.
+      const segTerms = segment.replace(/[^a-z0-9 ]/g, ' ').split(/\s+/)
+        .filter((w) => w.length > 2
+          && !/^(dono|both|teeno|teenon|charon|mila|kar|milakar|ek|aik|one|two|three|four|five|six|do|teen|char|chaar|panch|paanch|wala|wali|walay|bhi|also|the|please|sirf|only|what|whats|how|much|total|price|cost|kitna|kitne|kitni|qeemat|keemat|not|just|batao|bata|hoga|hogi|hai|hain|kya|kia|aur|and|plus|with|for|mein|par|se|ka|ki|ke)$/.test(w))
+        .map(stemTerm);
+      const allTitleTerms = new Set(priced.flatMap((c) =>
+        titleTerms(c.title).map(stemTerm)));
+      const hits = segTerms.filter((t) => allTitleTerms.has(t));
+      const mismatchOnly = hits.length === 1 && segTerms.length === 1
+        && !priced.some((c) => headTermOf(c.title) === hits[0]);
+      // Narrow gate (full-suite regression hunt): only an
+      // explicit total ask with a short noun segment is an
+      // unlisted ITEM. Compound price+policy halves ("vest
+      // price and is shipping free", "exchange charges",
+      // "whats the total" tail) keep their own composers.
+      const explicitTotal = /\b(total|dono|both|combined|altogether|mila kar|milakar)\b/.test(m);
+      const policySegment = /\b(ship|shipping|deliver|delivery|postage|return|exchange|refund|free|charge|charges|warranty|guarantee|size|sizing|colour|color|rang|weight|limit|fit|discount|coupon|stock|available|policy|install|setup|feature|features)\b/.test(segment);
+      if (explicitTotal && !policySegment
+        && segTerms.length >= 1 && segTerms.length <= 2
+        && (hits.length === 0 || mismatchOnly)) {
+        unlistedSegs.push(segTerms.join(' '));
+        continue;
+      }
+      return null;
+    }
     const anchor = bound.find((c) => singleVariantPrice(c)) || bound[0];
     const base = baseProductTitle(anchor.title);
     // Pack + one more single of the same product ("vest 2-pack
@@ -11535,7 +11642,16 @@ export function buildMultiItemTotalReply(
       addends: combo.parts.map((f) => f.price),
     });
   }
-  if (items.length < 2) return null;
+  if (items.length < 2) {
+    if (items.length === 1 && unlistedSegs.length) {
+      const it = items[0];
+      const missing = unlistedSegs.join(', ');
+      return language === 'roman-urdu'
+        ? `${it.label} ki listed price ${it.price} hai. Lekin ${missing} yahan listed nahi hai, is liye dono ka combined total main nahi bana sakta — ${missing} ki price listed honay par hi total banega.`
+        : `The ${it.label} is listed at ${it.price}. But ${missing} is not listed here, so I cannot give a combined total for both — that needs a listed ${missing} price.`;
+    }
+    return null;
+  }
   const currencies = new Set(items.map((i) => currencyOf(i.price)));
   if (currencies.size > 1) return null;
   const cur = currencyOf(items[0].price);
@@ -11588,10 +11704,15 @@ export function buildMultiItemTotalReply(
         : ` Note: ${notes47.join('. ')}. Which one did you mean?`;
     }
   }
+  const unlistedNote = unlistedSegs.length
+    ? (language === 'roman-urdu'
+      ? ` Note: ${unlistedSegs.join(', ')} yahan listed nahi hai, is liye ye total sirf listed items ka hai — ${unlistedSegs.join(', ')} is mein shamil nahi.`
+      : ` Note: ${unlistedSegs.join(', ')} is not listed here, so this total covers the listed items only — ${unlistedSegs.join(', ')} is not included.`)
+    : '';
   return (language === 'roman-urdu'
     ? `Total ${totalText} hoga — ${desc}: ${equation}.`
     : `That would be ${totalText} in total — ${desc}: ${equation}.`)
-    + ambiguityNote
+    + ambiguityNote + unlistedNote
     + (packNotes.length ? ` ${packNotes.join(' ')}` : '') + shippingNote;
 }
 
@@ -14371,9 +14492,38 @@ export function verticalTypedReply(
         /\b(reschedul\w*|make[- ]?up|missed lessons?)\b/i);
     }
     // First consultation free-or-fee ask (legal/clinic/services).
+    // TypedBind1553: fees/charges ALONE is a generic price ask,
+    // not a first-consultation-free ask — "consultation charges
+    // kya hain?" was hijacked into "Pehli consultation ki fees
+    // listed nahi" beside a listed Strategy Consultation
+    // USD 150 typed record (sentence search cannot see the
+    // Service:/Price: record lines). Bind the typed record(s);
+    // several distinct consultations list, never a silent pick.
     if (/\bconsultation\b/.test(m)
-      && /\b(free|pehli|pehla|first|fees?|charges?)\b/.test(m)
+      && /\b(free|pehli|pehla|first|fees?|charges?|kharcha|rate|price|cost|kitna|kitni|kitne)\b/.test(m)
       && !/\b(book|appointment lena|appointment chahiye)\b/.test(m)) {
+      const firstFree = /\b(free|pehli|pehla|first)\b/.test(m);
+      if (!firstFree) {
+        const consults = priced.filter((x) =>
+          titleTerms(x.card.title).includes('consultation'));
+        if (consults.length === 1) {
+          return ru
+            ? `${cleanDisplayTitle(consults[0].card.title)} ki listed price ${consults[0].price} hai.`
+            : `The ${cleanDisplayTitle(consults[0].card.title)} is listed at ${consults[0].price}.`;
+        }
+        if (consults.length > 1) {
+          const list = consults.map((x) =>
+            `${cleanDisplayTitle(x.card.title)} — ${x.price}`).join('; ');
+          return ru
+            ? `Yahan consultation services ye listed hain: ${list}. Aap konsi wali keh rahe hain?`
+            : `These consultation services are listed here: ${list}. Which one did you mean?`;
+        }
+        const feeLine = kbLine(/\bconsultation\b[^.]*(\$|fees?|charges?)\b/i);
+        if (feeLine) return ru
+          ? `Consultation ke baray mein ye listed hai: ${feeLine}.`
+          : `On consultation, this is listed: ${feeLine}.`;
+        return honest('Consultation ki fees', 'the consultation fee', null);
+      }
       const line = kbLine(/\bconsultation\b[^.]*\bfree\b|\bfree\b[^.]*\bconsultation\b/i)
         || kbLine(/\bconsultation\b[^.]*(\$|fees?|charges?)\b/i);
       if (line) return ru
@@ -25802,8 +25952,19 @@ export function suitabilitySafetyCareCompletion(
       labelRu: `${ageNum ? `${ageNum} saal ki ` : ''}umar (age) par membership eligibility`,
       labelEn: `Membership eligibility at age ${ageNum || 'that age'}`,
       related: /\bmembership\b[^.]*A\$|A\$[^.]*\bper week\b/i },
-    { when: /\bkeyboard\b/i.test(msg) && /\b(widget|mouse|screen|chal|use)\b/i.test(msg),
-      key: /keyboard/i, kbRe: /\bkeyboard\b/i,
+    // TypedBind1553: "keyboard aur mouse dono ka total?" hit
+    // this shape via the product noun "mouse" and replaced the
+    // compound total with a widget-accessibility decline; and
+    // "widget keyboard se chal sakta hai?" was "covered" by a
+    // Mechanical Keyboard price answer (bare /keyboard/ key +
+    // any listed-nahi). Mouse alone is a product noun, a
+    // price/total ask is a product ask, and coverage needs
+    // access wording, not a product name.
+    { when: /\bkeyboard\b/i.test(msg)
+        && /\b(widget|screen|chal|use|access|accessible|navigate|navigation)\b/i.test(msg)
+        && !/\b(total|price|cost|kitna|kitne|kitni|qeemat|keemat|charges?|fees?|rate|dono|both)\b/i.test(msg),
+      key: /keyboard[- ]only|keyboard access|keyboard se|keyboard navigation/i,
+      kbRe: /\bkeyboard[- ]only\b|\bkeyboard (access|navigation|accessible)\b/i,
       labelRu: 'Widget ka keyboard-only access', labelEn: 'Keyboard-only widget access' },
     // Brain164: language capability is core-knowable (26 widget
     // locales) and owned by languageSupportReply — a KB-listed

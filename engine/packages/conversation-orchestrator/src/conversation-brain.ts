@@ -5234,9 +5234,16 @@ buyingIntentDetected: memory.buyingIntentDetected,
       // amount happens to be the ambiguity list's first price.
       const ambiguityNamed = !!named
         && /konsa wala keh rahe|which one did you mean/i.test(named);
-      if (named && namedPrice
-        && (!fastFactualAnswer.includes(namedPrice) || rangeHeadline
-          || ambiguityNamed)) {
+      // TypedBind1553: a head-noun-mismatch clarify ("laptop"
+      // beside a lone Laptop Stand) carries no price digits, so
+      // the namedPrice gate never replaced the extractive
+      // substring bind ("Laptop Stand ki price US$39.99 hai").
+      // The clarify is the grounded answer; it replaces.
+      const mismatchClarify = !!named
+        && /naam ka product yahan listed nahi hai|is not listed here — the listed product/i.test(named);
+      if (named && (namedPrice || mismatchClarify)
+        && (!namedPrice || !fastFactualAnswer.includes(namedPrice)
+          || rangeHeadline || ambiguityNamed || mismatchClarify)) {
         fastFactualAnswer = named;
         groundingKnowledge = corpus;
         declineReply = null;
