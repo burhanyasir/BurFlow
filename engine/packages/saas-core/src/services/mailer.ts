@@ -476,15 +476,25 @@ export class MailerService {
     const fromEmail = [env.EMAIL_FROM, env.MAILER_FROM_EMAIL, env.RESEND_FROM_EMAIL]
       .map((v) => (v || '').trim()).find(Boolean) || 'BurFlow <onboarding@resend.dev>';
 
-    const smtpHost = env.MAILER_SMTP_HOST;
-    const smtpPort = env.MAILER_SMTP_PORT ? parseInt(env.MAILER_SMTP_PORT, 10) : NaN;
-    if (smtpHost && !isNaN(smtpPort)) {
+    // Strict SMTP selection (ops 1032): host AND a digits-only
+    // in-range port, both trimmed. parseInt junk ('587abc' -> 587,
+    // '0'/'99999'/'-587' -> a transport that fails per send while
+    // isConfigured read true) and a whitespace-only host (truthy
+    // raw, SMTP to a blank host) previously preflighted/booted as
+    // "lead-alert mail uses SMTP"; host without a valid port
+    // silently fell back to Resend/console under the same claim.
+    // Now anything short of host+valid port falls back, and
+    // validate-env + the boot log say SMTP is ignored.
+    const smtpHost = (env.MAILER_SMTP_HOST || '').trim();
+    const smtpPortRaw = (env.MAILER_SMTP_PORT || '').trim();
+    const smtpPort = /^\d+$/.test(smtpPortRaw) ? Number(smtpPortRaw) : NaN;
+    if (smtpHost && smtpPort >= 1 && smtpPort <= 65535) {
       return new MailerService({
         transport: createNodemailerSmtpTransport({
           host: smtpHost,
           port: smtpPort,
           secure: env.MAILER_SMTP_SECURE === 'true',
-          user: env.MAILER_SMTP_USER,
+          user: (env.MAILER_SMTP_USER || '').trim() || undefined,
           pass: env.MAILER_SMTP_PASS,
           from: fromEmail,
         }),

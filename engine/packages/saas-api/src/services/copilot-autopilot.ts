@@ -164,6 +164,23 @@ export function sanitizeAutopilotConfig(input: unknown, base: AutopilotConfig = 
   };
 }
 
+/**
+ * Pre-hijack plant check (security48): does `next` newly arm an
+ * autopilot exfil/spam schedule relative to `current` — a NEW ROI
+ * recipient, ROI schedule switched on, or followup/autoQueue switched
+ * on? Round-tripping the stored config, disabling, removing
+ * recipients, and unrelated edits (SLA, cadence, currency) are not
+ * plants, so wholesale settings saves by an unverified owner stay open.
+ */
+export function isNewAutopilotPlant(current: AutopilotConfig, next: AutopilotConfig): boolean {
+  const storedRecipients = new Set(current.roi.recipients);
+  if (next.roi.recipients.some((r) => !storedRecipients.has(r))) return true;
+  if (next.roi.enabled && !current.roi.enabled) return true;
+  if (next.followup.enabled && !current.followup.enabled) return true;
+  if (next.followup.autoQueue && !current.followup.autoQueue) return true;
+  return false;
+}
+
 export function channelOfConversation(conversation: Conversation): 'website' | 'whatsapp' {
   return conversation.sessionId.startsWith('whatsapp:') ? 'whatsapp' : 'website';
 }

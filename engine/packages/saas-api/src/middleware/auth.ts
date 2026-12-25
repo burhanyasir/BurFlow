@@ -1,7 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import jwt from 'jsonwebtoken';
 import { JwtPayload, verifyApiKey, isApiKeyExpired, apiKeyCan, TenantRepository, WidgetConfigRepository, PAST_DUE_GRACE_DAYS } from '@conversation-engine/saas-core';
-import type { ApiKeyRepository } from '@conversation-engine/saas-core';
+import type { ApiKeyRepository, AsyncSqlDatabase } from '@conversation-engine/saas-core';
 import { DEMO_TENANT_IDS } from './tenant';
 import { isExplicitDevOrTestEnv } from '../utils/env-config';
 import { getWidgetSecret, verifyWidgetTokenPayload, WidgetTokenPayload } from '../utils/widget-token';
@@ -137,6 +137,34 @@ function resolveTenant(tenantRepo: TenantRepository, idOrSlug: string): TenantLi
   }
 }
 
+/**
+ * Async-pool twin of resolveTenant (latency-0632): identical cache,
+ * stale-on-error and positive-only semantics, but a cache miss reads
+ * through the pool instead of freezing the event loop on the sync
+ * Atomics.wait bridge (3.5s watchdog + respawn/retry in one block).
+ * findByIdOrSlugAsync keeps the id-before-slug precedence in one query.
+ */
+async function resolveTenantAsync(
+  asyncDb: AsyncSqlDatabase,
+  tenantRepo: TenantRepository,
+  idOrSlug: string,
+): Promise<TenantLike | null> {
+  const cached = tenantCache.get(idOrSlug);
+  if (cached && Date.now() - cached.ts < TENANT_CACHE_TTL_MS) return cached.tenant;
+  try {
+    const tenant = (await tenantRepo.findByIdOrSlugAsync(asyncDb, idOrSlug)) as TenantLike | null;
+    if (tenant) setBounded(tenantCache, idOrSlug, { tenant, ts: Date.now() });
+    else tenantCache.delete(idOrSlug);
+    return tenant;
+  } catch (err) {
+    if (cached && Date.now() - cached.ts < TENANT_CACHE_STALE_MS) {
+      console.error(`[auth] tenant lookup failed, serving cached tenant ${idOrSlug}:`, err instanceof Error ? err.message : err);
+      return cached.tenant;
+    }
+    throw err;
+  }
+}
+
 /** Hostname from Origin, falling back to Referer. Null when absent/unparseable. */
 function requestOriginHost(req: Request): string | null {
   const raw = req.get('Origin') || req.get('Referer') || '';
@@ -256,6 +284,25 @@ type OriginCheck =
  * legacy tenant (every creation path now writes one) and stays
  * allow-all.
  */
+function evaluateOrigin(config: WidgetGateConfig | null, req: Request): OriginCheck {
+  if (config?.widgetPaused === true) {
+    return { ok: false, status: 403, error: 'Widget is paused', code: 'WIDGET_PAUSED' };
+  }
+  const allowed = config?.allowedDomains;
+  if (!Array.isArray(allowed) || allowed.length === 0) {
+    if (config?.allowlistRequired === true) {
+      return { ok: false, status: 403, error: 'Domain not allowed', code: 'ALLOWLIST_NOT_CONFIGURED' };
+    }
+    return { ok: true };
+  }
+  const host = requestOriginHost(req);
+  if (!host) return { ok: false, status: 403, error: 'Domain not allowed' };
+  if (!originMatchesAllowlist(host, allowed as string[])) {
+    return { ok: false, status: 403, error: 'Domain not allowed' };
+  }
+  return { ok: true };
+}
+
 export function checkAllowedOrigin(
   widgetConfigRepo: WidgetConfigRepository,
   tenantId: string,
@@ -277,22 +324,34 @@ export function checkAllowedOrigin(
       return { ok: false, status: 503, error: 'Widget configuration unavailable' };
     }
   }
-  if (config?.widgetPaused === true) {
-    return { ok: false, status: 403, error: 'Widget is paused', code: 'WIDGET_PAUSED' };
-  }
-  const allowed = config?.allowedDomains;
-  if (!Array.isArray(allowed) || allowed.length === 0) {
-    if (config?.allowlistRequired === true) {
-      return { ok: false, status: 403, error: 'Domain not allowed', code: 'ALLOWLIST_NOT_CONFIGURED' };
+  return evaluateOrigin(config, req);
+}
+
+/** Async-pool twin of checkAllowedOrigin (latency-0632): same cache,
+ *  stale-on-error and decision; a cache miss never touches the sync
+ *  bridge when the pool is present. */
+async function checkAllowedOriginAsync(
+  asyncDb: AsyncSqlDatabase,
+  widgetConfigRepo: WidgetConfigRepository,
+  tenantId: string,
+  req: Request,
+): Promise<OriginCheck> {
+  let config: WidgetGateConfig | null;
+  const fresh = widgetConfigCache.get(tenantId);
+  if (fresh && Date.now() - fresh.ts < TENANT_CACHE_TTL_MS) {
+    config = fresh.config;
+  } else try {
+    config = (await widgetConfigRepo.getAsync(asyncDb, tenantId)) as WidgetGateConfig | null;
+    if (config) setBounded(widgetConfigCache, tenantId, { config, ts: Date.now() });
+  } catch {
+    const cached = widgetConfigCache.get(tenantId);
+    if (cached && Date.now() - cached.ts < TENANT_CACHE_STALE_MS) {
+      config = cached.config;
+    } else {
+      return { ok: false, status: 503, error: 'Widget configuration unavailable' };
     }
-    return { ok: true };
   }
-  const host = requestOriginHost(req);
-  if (!host) return { ok: false, status: 403, error: 'Domain not allowed' };
-  if (!originMatchesAllowlist(host, allowed as string[])) {
-    return { ok: false, status: 403, error: 'Domain not allowed' };
-  }
-  return { ok: true };
+  return evaluateOrigin(config, req);
 }
 
 /**
@@ -326,6 +385,37 @@ function validatePublicWidgetTenant(
     return { ok: false, status: 404, error: 'Tenant not found' };
   }
   const origin = checkAllowedOrigin(widgetConfigRepo, tenant.id, req);
+  if (!origin.ok) return origin;
+  return { ok: true, tenantId: tenant.id };
+}
+
+type PublicTenantValidation =
+  | { ok: true; tenantId: string }
+  | { ok: false; status: number; error: string; code?: string };
+
+/** Async-pool twin of validatePublicWidgetTenant (latency-0632):
+ *  identical statuses/codes/enumeration uniformity, pool reads only. */
+async function validatePublicWidgetTenantAsync(
+  asyncDb: AsyncSqlDatabase,
+  tenantRepo: TenantRepository,
+  widgetConfigRepo: WidgetConfigRepository,
+  requestedId: string,
+  req: Request,
+): Promise<PublicTenantValidation> {
+  let tenant: TenantLike | null;
+  try {
+    tenant = await resolveTenantAsync(asyncDb, tenantRepo, requestedId);
+  } catch {
+    return { ok: false, status: 503, error: 'Tenant lookup unavailable' };
+  }
+  if (!tenant) return { ok: false, status: 404, error: 'Tenant not found' };
+  if (isDemoTenant(tenant, requestedId) && !isDemoSeedAllowed()) {
+    return { ok: false, status: 404, error: 'Tenant not found' };
+  }
+  if (!isServableTenant(tenant)) {
+    return { ok: false, status: 404, error: 'Tenant not found' };
+  }
+  const origin = await checkAllowedOriginAsync(asyncDb, widgetConfigRepo, tenant.id, req);
   if (!origin.ok) return origin;
   return { ok: true, tenantId: tenant.id };
 }
@@ -389,8 +479,8 @@ export function authMiddleware(secret: string, userRepo?: TokenVersionLookup) {
   };
 }
 
-export function publicChatAuth(secret: string, apiKeyRepo?: ApiKeyRepository, tenantRepo?: TenantRepository, userRepo?: TokenVersionLookup) {
-  return (req: Request, res: Response, next: NextFunction) => {
+export function publicChatAuth(secret: string, apiKeyRepo?: ApiKeyRepository, tenantRepo?: TenantRepository, userRepo?: TokenVersionLookup, asyncDb?: AsyncSqlDatabase | null) {
+  return async (req: Request, res: Response, next: NextFunction) => {
     // Try JWT Bearer first (admin dashboard users)
     const authHeader = req.headers.authorization;
     if (authHeader?.startsWith('Bearer ')) {
@@ -417,7 +507,9 @@ export function publicChatAuth(secret: string, apiKeyRepo?: ApiKeyRepository, te
           // servable, and not be a demo/hardcoded tenant in production.
           let resolved: TenantLike | null;
           try {
-            resolved = resolveTenant(tenantRepo, tenantId);
+            resolved = asyncDb
+              ? await resolveTenantAsync(asyncDb, tenantRepo, tenantId)
+              : resolveTenant(tenantRepo, tenantId);
           } catch {
             return res.status(503).json({ error: 'Tenant lookup unavailable' });
           }
@@ -590,26 +682,34 @@ export function requireTenant(req: Request, res: Response, next: NextFunction) {
 export function requireAllowedOrigin(
   widgetConfigRepo: WidgetConfigRepository,
   tenantRepo?: TenantRepository,
+  asyncDb?: AsyncSqlDatabase | null,
 ) {
-  return (req: Request, res: Response, next: NextFunction) => {
+  return async (req: Request, res: Response, next: NextFunction) => {
     const tenantId = req.tenantId;
     if (!tenantId) {
       return res.status(403).json({ error: 'Tenant context required' });
     }
-
-    if (tenantRepo) {
-      const result = validatePublicWidgetTenant(tenantRepo, widgetConfigRepo, tenantId, req);
-      if (!result.ok) return res.status(result.status).json({ error: result.error, ...(result.code ? { code: result.code } : {}) });
-      req.tenantId = result.tenantId;
+    try {
+      if (tenantRepo) {
+        const result = asyncDb
+          ? await validatePublicWidgetTenantAsync(asyncDb, tenantRepo, widgetConfigRepo, tenantId, req)
+          : validatePublicWidgetTenant(tenantRepo, widgetConfigRepo, tenantId, req);
+        if (!result.ok) return res.status(result.status).json({ error: result.error, ...(result.code ? { code: result.code } : {}) });
+        req.tenantId = result.tenantId;
+        return next();
+      }
+      if (isDemoTenantId(tenantId) && !isDemoSeedAllowed()) {
+        return res.status(404).json({ error: 'Tenant not found' });
+      }
+      const origin = asyncDb
+        ? await checkAllowedOriginAsync(asyncDb, widgetConfigRepo, tenantId, req)
+        : checkAllowedOrigin(widgetConfigRepo, tenantId, req);
+      if (!origin.ok) return res.status(origin.status).json({ error: origin.error, ...(origin.code ? { code: origin.code } : {}) });
       return next();
+    } catch {
+      // Express 4 does not catch async rejections; fail closed, never hang.
+      return res.status(503).json({ error: 'Tenant lookup unavailable' });
     }
-
-    if (isDemoTenantId(tenantId) && !isDemoSeedAllowed()) {
-      return res.status(404).json({ error: 'Tenant not found' });
-    }
-    const origin = checkAllowedOrigin(widgetConfigRepo, tenantId, req);
-    if (!origin.ok) return res.status(origin.status).json({ error: origin.error, ...(origin.code ? { code: origin.code } : {}) });
-    return next();
   };
 }
 
@@ -626,8 +726,9 @@ export function requireAllowedOrigin(
 export function guardPublicWidgetRoutes(
   tenantRepo: TenantRepository,
   widgetConfigRepo: WidgetConfigRepository,
+  asyncDb?: AsyncSqlDatabase | null,
 ) {
-  return (req: Request, res: Response, next: NextFunction) => {
+  return async (req: Request, res: Response, next: NextFunction) => {
     // Express routing is case-insensitive and trailing-slash tolerant
     // (no case-sensitive/strict routing configured), and HEAD is served
     // by GET routes — so exact-path matching here let
@@ -648,7 +749,7 @@ export function guardPublicWidgetRoutes(
     if (method === 'GET' && lowerPath === '/public-token') {
       const requestedId = typeof req.query.tenantId === 'string' ? req.query.tenantId : '';
       if (!requestedId) return next(); // route returns the 400 for a missing id
-      const result = validatePublicWidgetTenant(tenantRepo, widgetConfigRepo, requestedId, req);
+      const result = asyncDb ? await validatePublicWidgetTenantAsync(asyncDb, tenantRepo, widgetConfigRepo, requestedId, req) : validatePublicWidgetTenant(tenantRepo, widgetConfigRepo, requestedId, req);
       if (!result.ok) return res.status(result.status).json({ error: result.error, ...(result.code ? { code: result.code } : {}) });
       req.tenantId = result.tenantId;
       return next();
@@ -659,7 +760,7 @@ export function guardPublicWidgetRoutes(
     if (configById) {
       let requestedId = configById[1];
       try { requestedId = decodeURIComponent(requestedId); } catch { /* keep raw */ }
-      const result = validatePublicWidgetTenant(tenantRepo, widgetConfigRepo, requestedId, req);
+      const result = asyncDb ? await validatePublicWidgetTenantAsync(asyncDb, tenantRepo, widgetConfigRepo, requestedId, req) : validatePublicWidgetTenant(tenantRepo, widgetConfigRepo, requestedId, req);
       if (!result.ok) return res.status(result.status).json({ error: result.error, ...(result.code ? { code: result.code } : {}) });
       req.tenantId = result.tenantId;
       // The route looks config up by the path segment; rewrite a slug to the
@@ -721,7 +822,7 @@ export function guardPublicWidgetRoutes(
         } catch { /* undecodable — route returns 401/400 */ }
       }
       if (!claimedTenantId) return next();
-      const result = validatePublicWidgetTenant(tenantRepo, widgetConfigRepo, claimedTenantId, req);
+      const result = asyncDb ? await validatePublicWidgetTenantAsync(asyncDb, tenantRepo, widgetConfigRepo, claimedTenantId, req) : validatePublicWidgetTenant(tenantRepo, widgetConfigRepo, claimedTenantId, req);
       if (!result.ok) return res.status(result.status).json({ error: result.error, ...(result.code ? { code: result.code } : {}) });
       req.tenantId = result.tenantId;
       return next();

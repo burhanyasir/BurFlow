@@ -5,10 +5,13 @@ import {
   ConversationRepository,
   MessageRepository,
   PgPoolDatabase,
+  TeamMemberRepository,
   TenantRepository,
   UnansweredQuestionRepository,
   UsageRepository,
   UserRepository,
+  WebhookDeliveryRepository,
+  WebhookRepository,
   WidgetConfigRepository,
   asyncDbPoolMax,
   createAsyncDatabase,
@@ -407,6 +410,26 @@ describe('repository async reads — parity with sync', () => {
       tenants.findBySlug(tenant.slug),
     );
     await expect(tenants.findByIdOrSlugAsync(asyncDb, 'missing')).resolves.toBeNull();
+    // Latency-0832 lead-notify reads: exact-id tenant (never slug),
+    // owner user, team members — async twins match sync reads.
+    const teams = new TeamMemberRepository(sync);
+    teams.add(tenant.id, user.id, 'owner@example.com', 'Owner', 'owner', user.id);
+    await expect(tenants.findByIdAsync(asyncDb, tenant.id)).resolves.toEqual(tenants.findById(tenant.id));
+    await expect(tenants.findByIdAsync(asyncDb, tenant.slug)).resolves.toBeNull();
+    await expect(users.findByIdAsync(asyncDb, user.id)).resolves.toEqual(users.findById(user.id));
+    await expect(users.findByIdAsync(asyncDb, 'missing')).resolves.toBeNull();
+    await expect(teams.findByTenantAsync(asyncDb, tenant.id)).resolves.toEqual(teams.findByTenant(tenant.id));
+    await expect(teams.findByTenantAsync(asyncDb, 'missing')).resolves.toEqual([]);
+    // Latency-1032 webhook dispatch: list + delivery create async
+    // twins match sync rows/order and stored schema defaults.
+    const webhooks = new WebhookRepository(sync);
+    const deliveries = new WebhookDeliveryRepository(sync);
+    const hook = webhooks.create(tenant.id, 'https://example.com/hook', ['lead.captured'], 'secret');
+    await expect(webhooks.listByTenantAsync(asyncDb, tenant.id)).resolves.toEqual(webhooks.listByTenant(tenant.id));
+    await expect(webhooks.listByTenantAsync(asyncDb, 'missing')).resolves.toEqual([]);
+    const delivery = await deliveries.createAsync(asyncDb, hook.id, tenant.id, 'lead.captured', '{"event":"lead.captured"}');
+    expect(deliveries.findById(delivery.id)).toEqual(delivery);
+    expect(delivery).toMatchObject({ webhookId: hook.id, tenantId: tenant.id, eventType: 'lead.captured', maxAttempts: 3 });
     await asyncDb.close();
     sync.close();
   });

@@ -30,7 +30,7 @@ import {
   SessionHandoffService,
   WebsiteScanRepository, ScannedPageRepository, KbChunkRepository,
   WebsiteScannerService, BrandExtractor,
-  MailerService, Lead,
+  MailerService,
   SignupEventRepository, effectivePlanId, getPlanConfig, isUnlimited,
 } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger, metrics } from '@conversation-engine/logger';
@@ -94,9 +94,10 @@ import { createSitemapRoutes } from './routes/sitemap';
 import { createAgentChatRoutes } from './routes/agent-chat';
 import { createWebsiteScannerRoutes } from './routes/website-scanner';
 import { createAgencyRoutes } from './routes/agency';
-import { dispatchLeadAlerts, LeadNotificationConfig } from './services/lead-notifier';
+import { createLeadCapturedNotifier } from './services/lead-notifier';
 import { assertStrongProductionSecret, parseTrustProxy, parseCorsOrigin, assertNoDangerousProductionFlags, requiresProductionHardening } from './utils/env-config';
 import { countTenantKnowledgeChunks, enqueueReindexIfKnowledgeEmpty } from './utils/knowledge-chunks';
+import { scheduleBootKnowledgeHealthCheck } from './utils/boot-health-check';
 import { embeddingProviderFromEnv, configuredEmbeddingApiKey, chosenEmbeddingKeyEnv, isPlaceholderEmbeddingKey, isMalformedEmbeddingKey } from './utils/knowledge-indexing';
 import { KbJobQueue, KbIndexWorker, WebhookDeliveryWorker } from './workers';
 import { knowledgeQualityEnabled } from './services/knowledge-quality/knowledge-quality-store';
@@ -270,9 +271,22 @@ if (PRODUCTION_HARDENING) {
       'REQUIRE_EMAIL_VERIFICATION=true while EMAIL_FROM cannot deliver to customers — unverified users are locked out and cannot receive a verification link. Verify the sending domain or set REQUIRE_EMAIL_VERIFICATION=false.',
     );
   }
-  if (process.env.MAILER_SMTP_HOST) {
+  // Mirror MailerService.fromEnv: SMTP only with a non-blank host
+  // AND a digits-only in-range port. Host alone previously logged
+  // "lead-alert mail uses SMTP" while it silently fell back to
+  // Resend/console (ops 1032).
+  const smtpHost = (process.env.MAILER_SMTP_HOST || '').trim();
+  const smtpPortRaw = (process.env.MAILER_SMTP_PORT || '').trim();
+  const smtpPortValid = /^\d+$/.test(smtpPortRaw)
+    && Number(smtpPortRaw) >= 1 && Number(smtpPortRaw) <= 65535;
+  if (smtpHost && smtpPortValid) {
     logger.warn(
       'MAILER_SMTP_HOST is set — lead-alert mail uses SMTP while auth mail uses Resend; unset it unless SMTP is intended.',
+    );
+  } else if (smtpHost || smtpPortRaw || (process.env.MAILER_SMTP_USER || '').trim()
+    || (process.env.MAILER_SMTP_PASS || '').trim() || (process.env.MAILER_SMTP_SECURE || '').trim()) {
+    logger.warn(
+      'MAILER_SMTP_* is partially configured (SMTP needs MAILER_SMTP_HOST plus a valid MAILER_SMTP_PORT, digits only 1-65535) — SMTP is ignored and lead-alert mail falls back to Resend/console.',
     );
   }
 }
@@ -658,7 +672,7 @@ app.use('/api/auth/refresh', createRateLimit({ windowMs: 900000, max: 60 }));
 // still-unverified (possibly squatted) account via Google or password
 // reset, planted API keys / team members / invites / webhooks are
 // purged. See services/prehijack-purge.ts.
-const prehijackDeps: PrehijackPurgeDeps = { tenantRepo, apiKeyRepo, teamMemberRepo, invitationRepo, webhookRepo, widgetConfigRepo };
+const prehijackDeps: PrehijackPurgeDeps = { tenantRepo, apiKeyRepo, teamMemberRepo, invitationRepo, webhookRepo, widgetConfigRepo, db };
 app.use('/api/auth', createAuthRoutes(userRepo, tenantRepo, refreshTokenRepo, JWT_SECRET, widgetConfigRepo, kbJobQueue, signupEventRepo, undefined, prehijackDeps));
 app.use('/api/auth', createPasswordResetRoutes(userRepo, refreshTokenRepo, prehijackDeps));
 app.use('/api/auth', createVerifyRoutes(userRepo, JWT_SECRET, refreshTokenRepo, prehijackDeps));
@@ -671,7 +685,7 @@ app.use('/api/widget/public-token', createRateLimit({
   max: 60,
   keyFn: (req) => `widget-token:${req.ip || 'unknown'}:${typeof req.query.tenantId === 'string' ? req.query.tenantId : ''}`,
 }));
-app.use('/api/widget', guardPublicWidgetRoutes(tenantRepo, widgetConfigRepo), createWidgetRoutes(widgetConfigRepo, JWT_SECRET, tenantRepo, { primaryDb: db, knowledgeDb, asyncDb }, userRepo));
+app.use('/api/widget', guardPublicWidgetRoutes(tenantRepo, widgetConfigRepo, asyncDb), createWidgetRoutes(widgetConfigRepo, JWT_SECRET, tenantRepo, { primaryDb: db, knowledgeDb, asyncDb }, userRepo));
 
 // Protected routes
 const auth = authMiddleware(JWT_SECRET, userRepo);
@@ -679,22 +693,30 @@ const tenantGuard = requireTenant(tenantRepo);
 
 // Blocks chat traffic once the current-month conversation count hits the plan limit
 const chatQuotaGuard = createQuotaGuard({
-  getCurrentMonthConversations: (tenantId) => usageRepo.getCurrentMonthConversations(tenantId),
-  getSubscription: (tenantId) => subRepo.findByTenant(tenantId),
+  // Async pool when wired: subscription is still read fresh on every
+  // POST (plan changes apply immediately) and the count still
+  // revalidates at the limit — just without freezing the event loop
+  // on the sync Atomics.wait bridge.
+  getCurrentMonthConversations: (tenantId) => asyncDb
+    ? usageRepo.getCurrentMonthConversationsAsync(asyncDb, tenantId)
+    : usageRepo.getCurrentMonthConversations(tenantId),
+  getSubscription: (tenantId) => asyncDb
+    ? subRepo.findByTenantAsync(asyncDb, tenantId)
+    : subRepo.findByTenant(tenantId),
 });
 
 // Visitor behavior ingest: same widget-token auth + tenant + origin checks
 // as chat, with a dedicated per-IP+tenant rate limit. Mounted as an exact
 // path so it never collides with the generic widget router above.
-app.use('/api/widget/behavior', publicChatAuth(JWT_SECRET, apiKeyRepo, tenantRepo, userRepo), requireTenant(tenantRepo, { allowDemoTenants: isDemoSeedAllowed() }), requireAllowedOrigin(widgetConfigRepo, tenantRepo), createRateLimit({
+app.use('/api/widget/behavior', publicChatAuth(JWT_SECRET, apiKeyRepo, tenantRepo, userRepo, asyncDb), requireTenant(tenantRepo, { allowDemoTenants: isDemoSeedAllowed(), asyncDb }), requireAllowedOrigin(widgetConfigRepo, tenantRepo, asyncDb), createRateLimit({
   windowMs: 60_000,
   max: 60,
   keyFn: (req) => `visitor-behavior:${req.ip || 'unknown'}:${req.tenantId || ''}`,
 }), createVisitorBehaviorIngestRoutes(db));
 
 // Widget handoff route (uses widget token auth like /api/chat)
-const widgetHandoffAuth = publicChatAuth(JWT_SECRET, apiKeyRepo, tenantRepo, userRepo);
-app.post('/api/widget/handoff', widgetHandoffAuth, requireAllowedOrigin(widgetConfigRepo, tenantRepo), widgetHandoffIpLimiter, widgetHandoffTenantLimiter, createWidgetHandoffHandler({
+const widgetHandoffAuth = publicChatAuth(JWT_SECRET, apiKeyRepo, tenantRepo, userRepo, asyncDb);
+app.post('/api/widget/handoff', widgetHandoffAuth, requireAllowedOrigin(widgetConfigRepo, tenantRepo, asyncDb), widgetHandoffIpLimiter, widgetHandoffTenantLimiter, createWidgetHandoffHandler({
   conversationRepo,
   handoffRepo,
   leadRepo,
@@ -749,7 +771,7 @@ app.use('/api/tenants', auth, tenantGuard, enforceTenantAccess(), createTenantRo
 // when the caller's token is scoped to a workspace being deleted.
 app.use('/api/account', auth, createAccountRoutes(userRepo, tenantRepo, { knowledgeDb: knowledgeDb || db }));
 app.use('/api/tenants', auth, tenantGuard, enforceTenantAccess(), createKbStatusRoutes({ db, kbJobQueue }));
-app.use('/api/data-sources', auth, tenantGuard, enforceTenantAccess(), createDataSourceRoutes(db, { store: dataSourceStore, subRepo }));
+app.use('/api/data-sources', auth, tenantGuard, enforceTenantAccess(), requireVerifiedForPersistence(userRepo), createDataSourceRoutes(db, { store: dataSourceStore, subRepo }));
 app.use('/api/api-keys', auth, tenantGuard, requireVerifiedForPersistence(userRepo), createApiKeyRoutes(enhancedApiKeyRepo, tenantRepo, auditLogRepo));
 app.use('/api/conversations', auth, tenantGuard, createConversationRoutes(conversationRepo, messageRepo));
 app.use('/api/usage', auth, tenantGuard, createUsageRoutes(usageRepo));
@@ -810,39 +832,12 @@ sessionHandoff.onDeadManTimeout = (tenantId, sessionId, conversationId) => {
 
 // Transactional mailer (Nodemailer SMTP → Resend → console) + instant lead alerts
 const mailer = MailerService.fromEnv();
-const notifyLeadCaptured = (lead: Lead, context: { message: string }) => {
-  try {
-    const widgetConfig = widgetConfigRepo.get(lead.tenantId);
-    const tenant = tenantRepo.findById(lead.tenantId);
-    // Settings > Notifications is stored on tenant.settings; wire it in
-    // here (it previously saved values nothing ever read): the email
-    // toggle gates lead-alert email, and the Slack URL is a fallback
-    // when the widget config has none.
-    const tenantSettings: Record<string, unknown> =
-      (tenant?.settings && typeof tenant.settings === 'object') ? tenant.settings as any : {};
-    const config: LeadNotificationConfig = {
-      notificationEmail: widgetConfig?.notificationEmail,
-      slackWebhookUrl: widgetConfig?.slackWebhookUrl
-        || (typeof tenantSettings.slackWebhookUrl === 'string' && tenantSettings.slackWebhookUrl
-          ? tenantSettings.slackWebhookUrl : undefined),
-      customWebhookUrl: widgetConfig?.customWebhookUrl,
-      alertEmails: widgetConfig?.alertEmails,
-      notifyThreshold: widgetConfig?.notifyThreshold,
-      emailLeadAlerts: tenantSettings.emailLeadAlerts !== false,
-    };
-    dispatchLeadAlerts(mailer, {
-      config,
-      tenantNotificationEmail: tenant?.notificationEmail,
-      teamMembers: teamMemberRepo.findByTenant(lead.tenantId),
-      ownerEmail: tenant?.ownerId ? userRepo.findById(tenant.ownerId)?.email : undefined,
-      lead,
-      tenantName: tenant?.name,
-      conversationSummary: context.message.slice(0, 500),
-    });
-  } catch (err: any) {
-    createContextLogger(logger).error({ err }, 'Lead alert dispatch failed');
-  }
-};
+// Latency-0832: config reads go through the async pool when present
+// (fire-and-forget; the visitor turn never waits on them and never
+// pays sync-bridge Atomics.wait ops). Sync fallback unchanged.
+const notifyLeadCaptured = createLeadCapturedNotifier({
+  mailer, asyncDb, widgetConfigRepo, tenantRepo, teamMemberRepo, userRepo,
+});
 // Public inbound lead capture (contact / demo / scan forms) — unauthenticated,
 // rate-limited so marketing traffic can never drown the API.
 app.use('/api/public', createRateLimit({ windowMs: 60_000, max: 30, keyFn: (req) => `public:${req.ip || 'unknown'}` }), createPublicRoutes(leadRepo, tenantRepo));
@@ -852,7 +847,7 @@ app.use('/api/public', createRateLimit({ windowMs: 60_000, max: 30, keyFn: (req)
 // middleware, so rate-limited/abusive or over-cap POSTs are rejected
 // without paying sync DB ops on the bridge. Both are POST-only;
 // history/events polls keep their existing path and budgets.
-app.use('/api/chat', createChatMountIpLimiter(), createChatConcurrencyCap(), publicChatAuth(JWT_SECRET, apiKeyRepo, tenantRepo, userRepo), requireTenant(tenantRepo, { allowDemoTenants: isDemoSeedAllowed() }), requireAllowedOrigin(widgetConfigRepo, tenantRepo), chatQuotaGuard, createChatRoutes(conversationRepo, messageRepo, usageRepo, chatKbProvider, {
+app.use('/api/chat', createChatMountIpLimiter(), createChatConcurrencyCap(), publicChatAuth(JWT_SECRET, apiKeyRepo, tenantRepo, userRepo, asyncDb), requireTenant(tenantRepo, { allowDemoTenants: isDemoSeedAllowed(), asyncDb }), requireAllowedOrigin(widgetConfigRepo, tenantRepo, asyncDb), chatQuotaGuard, createChatRoutes(conversationRepo, messageRepo, usageRepo, chatKbProvider, {
   leadService,
   leadRepo,
   webhookRepo,
@@ -921,6 +916,7 @@ app.use('/api/agency', auth, tenantGuard, createAgencyRoutes({
   jwtSecret: JWT_SECRET,
   widgetConfigRepo,
   teamRepo: teamMemberRepo,
+  userRepo,
 }));
 
 // Knowledge pipeline routes (protected)
@@ -986,7 +982,7 @@ app.use('/api/audit', auth, tenantGuard, createAuditRoutes(auditLogRepo));
 // Fail closed: no demo/default tenant fallback. Without an explicit
 // WHATSAPP_TENANT_ID + WHATSAPP_PHONE_NUMBER_ID mapping, inbound
 // WhatsApp webhooks are dropped by the route, never routed to demo.
-const whatsappTenantId = process.env.WHATSAPP_TENANT_ID || undefined;
+const whatsappTenantId = (process.env.WHATSAPP_TENANT_ID || '').trim() || undefined;
 app.use('/api/webhooks/whatsapp', createWhatsAppRoutes({
   conversationRepo,
   messageRepo,
@@ -999,11 +995,11 @@ app.use('/api/webhooks/whatsapp', createWhatsAppRoutes({
   // default tenants with no WhatsApp lead alert at all.
   leadOptions: { leadService, leadRepo, webhookRepo, webhookDeliveryRepo, notifyLeadCaptured, getNotificationConfig: (tenantId) => widgetConfigRepo.get(tenantId) },
   widgetConfigRepo,
-  whatsappClient: process.env.WHATSAPP_PHONE_NUMBER_ID && process.env.WHATSAPP_TOKEN
-    ? new WhatsAppClient({ phoneNumberId: process.env.WHATSAPP_PHONE_NUMBER_ID, token: process.env.WHATSAPP_TOKEN })
+  whatsappClient: (process.env.WHATSAPP_PHONE_NUMBER_ID || '').trim() && (process.env.WHATSAPP_TOKEN || '').trim()
+    ? new WhatsAppClient({ phoneNumberId: (process.env.WHATSAPP_PHONE_NUMBER_ID || '').trim(), token: (process.env.WHATSAPP_TOKEN || '').trim() })
     : new WhatsAppClient(),
   tenantId: whatsappTenantId,
-  phoneNumberId: process.env.WHATSAPP_PHONE_NUMBER_ID,
+  phoneNumberId: (process.env.WHATSAPP_PHONE_NUMBER_ID || '').trim() || undefined,
   // Same conversation quota as the widget chat guard; WhatsApp turns
   // previously bypassed the plan limit entirely.
   checkConversationQuota: (tenantId: string) => {
@@ -1049,7 +1045,7 @@ app.use('/api/analytics', createRateLimit({ windowMs: 60_000, max: 300, keyFn: (
 app.use('/api/analytics', auth, tenantGuard, createAnalyticsRoutes(analyticsService, db));
 
 // Copilot drafts, SLA + presence, follow-up autopilot, channel hub, ROI reports
-const autopilotDeps = { tenantRepo, conversationRepo, messageRepo, leadRepo, widgetConfigRepo, db };
+const autopilotDeps = { tenantRepo, conversationRepo, messageRepo, leadRepo, widgetConfigRepo, db, userRepo };
 app.use('/api/autopilot', createRateLimit({ windowMs: 60_000, max: 300, keyFn: (req) => `autopilot:${req.ip || 'unknown'}` }));
 app.use('/api/autopilot', auth, tenantGuard, createCopilotAutopilotRoutes(autopilotDeps));
 
@@ -1172,52 +1168,45 @@ if (require.main === module) {
     logger.info({ port: PORT, env: process.env.NODE_ENV || 'development' }, 'SaaS API started');
     setInterval(() => refreshTokenRepo.cleanExpired(), 3600000).unref();
 
-    // C4: Startup health check — alert when tenants have active widgets but 0 knowledge chunks
-    try {
-      const tenants = db.prepare('SELECT id, name FROM tenants').all() as Array<{ id: string; name: string }>;
-      for (const tenant of tenants) {
-        const config = widgetConfigRepo.get(tenant.id);
-        if (!config) continue; // No widget configured
-        // kb_chunks lives on the primary db; snapshots on the knowledge db.
-        const chunkCount = countTenantKnowledgeChunks(db, knowledgeDb, tenant.id);
-        if (chunkCount === 0) {
-          console.warn(`[HealthCheck] TENANT_NO_KNOWLEDGE — tenant=${tenant.id} (${tenant.name}) has widget configured but 0 knowledge chunks`);
-          // Self-heal: knowledge indexed before durable kb_chunks
-          // persistence lived only in the ephemeral SQLite snapshot
-          // store and is gone after a deploy. Re-crawl the tenant's
-          // known website (onboarding record, else latest crawled
-          // document) instead of leaving the assistant empty.
+    // C4: Startup health check — alert when tenants have active widgets but 0 knowledge chunks.
+    // Deferred + yielding (latency-0432): this loop is several sync
+    // bridge ops per tenant and used to run synchronously inside the
+    // listen callback, freezing the first health/chat requests after
+    // a cold wake. Maintenance, not readiness — schedule it past the
+    // first-request window (see utils/boot-health-check.ts).
+    scheduleBootKnowledgeHealthCheck({
+      listTenants: () =>
+        db.prepare('SELECT id, name FROM tenants').all() as Array<{ id: string; name: string }>,
+      getWidgetConfig: (tenantId) => widgetConfigRepo.get(tenantId),
+      // kb_chunks lives on the primary db; snapshots on the knowledge db.
+      countChunks: (tenantId) => countTenantKnowledgeChunks(db, knowledgeDb, tenantId),
+      resolveWebsiteUrl: (tenant, config) => {
+        let websiteUrl: string | null = null;
+        try {
+          const row = db.prepare('SELECT primary_website FROM onboarding_progress WHERE tenant_id = ?').get(tenant.id) as any;
+          websiteUrl = row?.primary_website || null;
+        } catch { /* onboarding table may be absent */ }
+        if (!websiteUrl) {
           try {
-            let websiteUrl: string | null = null;
-            try {
-              const row = db.prepare('SELECT primary_website FROM onboarding_progress WHERE tenant_id = ?').get(tenant.id) as any;
-              websiteUrl = row?.primary_website || null;
-            } catch { /* onboarding table may be absent */ }
-            if (!websiteUrl) {
-              try {
-                const row = db.prepare(
-                  "SELECT source_url FROM kb_documents WHERE tenant_id = ? AND source_url LIKE 'http%' ORDER BY created_at DESC LIMIT 1",
-                ).get(tenant.id) as any;
-                websiteUrl = row?.source_url || null;
-              } catch { /* kb_documents may be absent */ }
-            }
-            if (!websiteUrl && config.allowedDomains?.length) {
-              websiteUrl = config.allowedDomains[0];
-            }
-            const jobId = enqueueReindexIfKnowledgeEmpty({
-              primaryDb: db, tenantId: tenant.id, websiteUrl, queue: kbJobQueue,
-            });
-            if (jobId) {
-              console.warn(`[HealthCheck] Boot reindex enqueued for tenant=${tenant.id} url=${websiteUrl} job=${jobId}`);
-            }
-          } catch (err) {
-            logger.error({ err, tenantId: tenant.id }, 'Boot reindex enqueue failed');
-          }
+            const row = db.prepare(
+              "SELECT source_url FROM kb_documents WHERE tenant_id = ? AND source_url LIKE 'http%' ORDER BY created_at DESC LIMIT 1",
+            ).get(tenant.id) as any;
+            websiteUrl = row?.source_url || null;
+          } catch { /* kb_documents may be absent */ }
         }
-      }
-    } catch (err) {
-      logger.error({ err }, 'Startup health check failed');
-    }
+        if (!websiteUrl && config.allowedDomains?.length) {
+          websiteUrl = config.allowedDomains[0];
+        }
+        return websiteUrl;
+      },
+      enqueueReindex: (tenant, websiteUrl) =>
+        enqueueReindexIfKnowledgeEmpty({
+          primaryDb: db, tenantId: tenant.id, websiteUrl, queue: kbJobQueue,
+        }),
+      warn: (message) => console.warn(message),
+      error: (err, message, tenantId) =>
+        logger.error(tenantId ? { err, tenantId } : { err }, message),
+    });
 
     try {
       webhookDeliveryWorker.start();

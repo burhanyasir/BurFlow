@@ -6,9 +6,10 @@ import type { UserRepository } from '@conversation-engine/saas-core';
  *
  * Signup issues a full owner session before the email is verified, so
  * an attacker who pre-registers a victim's email could plant durable
- * access/exfil vectors — API keys, team invites/members, webhooks —
+ * access/exfil vectors — API keys, team invites/members, webhooks,
+ * external data-source credentials (security48) —
  * that survive the victim later claiming the account. Mounted on the
- * api-keys, webhooks and team routers: mutating requests from an
+ * api-keys, webhooks, team and data-sources routers: mutating requests from an
  * account whose email is not yet verified are refused until the
  * mailbox is proven. Reads and DELETEs (revoking a key, removing a
  * member, deleting a webhook) stay allowed so an unverified owner
@@ -34,7 +35,7 @@ export function requireVerifiedForPersistence(userRepo: UserRepository) {
     }
     if (verified) return next();
     return res.status(403).json({
-      error: 'Verify your email address before creating API keys, inviting team members, or adding webhooks. Check your inbox for the verification link.',
+      error: 'Verify your email address before creating API keys, inviting team members, adding webhooks, or connecting data sources. Check your inbox for the verification link.',
       code: 'EMAIL_NOT_VERIFIED',
     });
   };

@@ -151,6 +151,17 @@ export function createSupportRoutes(
     message: 'Too many support tickets. Please try again later.',
   });
 
+  // security50: payment confirmations had no per-account cap and no
+  // pending dedupe (unlike plan requests), so one free account could
+  // bury real payments under unbounded pending rows in the owner
+  // inbox. Same generous bucket as ticket creation.
+  const paymentConfirmLimit = createRateLimit({
+    windowMs: 3600000,
+    max: 10,
+    keyFn: (req: Request) => `support-payment-confirm:${req.user?.sub || req.ip || 'unknown'}`,
+    message: 'Too many payment confirmations. Please try again later.',
+  });
+
   // ─── OWNER: Inbox — aggregated view ─────────────────────────────────
   router.get('/inbox', ownerOnly, (_req: Request, res: Response) => {
     try {
@@ -301,7 +312,7 @@ export function createSupportRoutes(
   });
 
   // ─── USER: Submit payment confirmation ──────────────────────────────
-  router.post('/payment-confirm', userAuth, (req: Request, res: Response) => {
+  router.post('/payment-confirm', userAuth, paymentConfirmLimit, (req: Request, res: Response) => {
     try {
       const authHeader = req.headers.authorization!;
       const payload = jwt.verify(authHeader.slice(7), jwtSecret, { algorithms: ['HS256'] }) as any;

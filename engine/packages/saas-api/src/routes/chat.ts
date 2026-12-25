@@ -30,7 +30,7 @@ import {
 } from '@conversation-engine/conversation-orchestrator';
 import { executePipeline, getState } from '../orchestrator';
 import { DEFAULT_TENANT_POLICY } from '../orchestrator/types';
-import { dispatchLeadWebhook } from '../services/webhook-dispatcher';
+import { dispatchLeadWebhook, dispatchLeadWebhookAsync } from '../services/webhook-dispatcher';
 import { dispatchLeadNotifications, LeadNotificationConfig } from '../services/lead-notifier';
 import { advanceBooking, bookingSummary, bookingKindForBusinessType, bookingCtaLabel, bookingCardLabel, BookingDraft, detectEmergency, EMERGENCY_REPLY, detectDiagnosisRequest, DIAGNOSIS_REPLY, DIAGNOSIS_REPLY_NO_BOOKING, storeBookingBlockedReply, mismatchedBookingBlockedReply, STORE_BOOKING_BLOCKED_OPTIONS } from '../services/booking';
 import { consentRecord, isStopMessage, STOP_REPLY } from '../services/booking-lifecycle';
@@ -157,6 +157,23 @@ const widgetConfigCache = new Map<string, { wc: any; ts: number }>();
 // Plan + spend-cap reads were 2 sync DB ops before every brain turn.
 // 60s cache; spend cap is monthly, a minute of staleness is harmless.
 const planCostCache = new Map<string, { planId: string; cost: number; ts: number }>();
+const starterOptionsCache = new Map<string, { options: string[]; ts: number }>();
+function getCachedStarterOptions(
+  getStarterOptions: (tenantId: string) => string[] | undefined,
+  tenantId: string,
+): string[] {
+  const cached = starterOptionsCache.get(tenantId);
+  if (cached && Date.now() - cached.ts < 60_000) return cached.options;
+  try {
+    const options = getStarterOptions(tenantId) || [];
+    if (starterOptionsCache.size >= 1000) starterOptionsCache.clear();
+    starterOptionsCache.set(tenantId, { options, ts: Date.now() });
+    return options;
+  } catch {
+    return cached?.options || [];
+  }
+}
+
 async function getCachedWidgetConfig(repo: WidgetConfigRepository, tenantId: string, asyncDb?: AsyncSqlDatabase | null): Promise<any> {
   const cached = widgetConfigCache.get(tenantId);
   if (cached && Date.now() - cached.ts < 60_000) return cached.wc;
@@ -321,11 +338,11 @@ export function createChatRoutes(
   widgetConfigRepo?: WidgetConfigRepository,
   subRepo?: SubscriptionRepository,
   // Async DB pool (optional): when present, conversation/message/usage/
-  // analytics/unanswered/widget-config ops go through the async repo
-  // variants instead of blocking the event loop on the sync bridge.
-  // Absent/null keeps every path on the sync repos exactly as before.
-  // Lead capture/restore stays sync — LeadRepository has no async
-  // variant yet.
+  // analytics/unanswered/widget-config ops and lead session reads
+  // (booking-draft restore ran sync on nearly every turn) go through
+  // the async repo variants instead of blocking the event loop on
+  // the sync bridge. Absent/null keeps every path on the sync repos
+  // exactly as before. Lead writes (upsert/update) stay sync.
   asyncDb?: AsyncSqlDatabase | null,
 ): Router {
   // Async-or-sync repo helpers: one seam so call sites stay identical
@@ -352,6 +369,41 @@ export function createChatRoutes(
   const incrementUsageMessages = async (tenantId: string, period: string) => {
     if (asyncDb) await usageRepo.incrementMessagesAsync(asyncDb, tenantId, period);
     else usageRepo.incrementMessages(tenantId, period);
+  };
+  // Lead session read (booking-draft restore / STOP / booking prior):
+  // async pool when wired — the sync variant froze the event loop on
+  // the Atomics.wait bridge on nearly every ordinary turn.
+  const findLeadBySession = async (tenantId: string, sessionId: string) => {
+    if (!leadOptions?.leadRepo) return null;
+    return asyncDb
+      ? leadOptions.leadRepo.findBySessionAsync(asyncDb, tenantId, sessionId)
+      : leadOptions.leadRepo.findBySession(tenantId, sessionId);
+  };
+  // Lead/booking webhook enqueue (latency-1032): with the async pool
+  // the list + delivery inserts run fire-and-forget on the pool —
+  // the sync chain (listByTenant + create INSERT/requery per webhook)
+  // ran inside the visitor turn (booking: before the reply; lead
+  // capture: post-response setImmediate) and froze the event loop on
+  // the Atomics.wait bridge for every other visitor. The lead row is
+  // already saved before this fires, so the reply stays truthful;
+  // enqueue failure is logged, never thrown into the turn. Without a
+  // pool the old sync dispatch runs in the same tick, unchanged.
+  const dispatchLeadWebhookTurn = (
+    tenantId: string,
+    eventType: 'lead.captured' | 'lead.qualified',
+    payload: Record<string, unknown>,
+  ) => {
+    if (!leadOptions?.webhookRepo || !leadOptions?.webhookDeliveryRepo) return;
+    if (asyncDb) {
+      void dispatchLeadWebhookAsync(
+        leadOptions.webhookRepo, leadOptions.webhookDeliveryRepo,
+        asyncDb, tenantId, eventType, payload,
+      ).catch((err: any) => {
+        createContextLogger(logger).error({ err, tenantId, eventType }, 'Lead webhook dispatch failed');
+      });
+    } else {
+      dispatchLeadWebhook(leadOptions.webhookRepo, leadOptions.webhookDeliveryRepo, tenantId, eventType, payload);
+    }
   };
   const kb = kbProvider || new DefaultKnowledgeBaseProvider();
   const router = Router();
@@ -434,10 +486,10 @@ export function createChatRoutes(
         updatedAt: result.lead.updatedAt,
       };
       if (result.isNew && leadOptions.webhookRepo && leadOptions.webhookDeliveryRepo) {
-        dispatchLeadWebhook(leadOptions.webhookRepo, leadOptions.webhookDeliveryRepo, input.tenantId, 'lead.captured', payload);
+        dispatchLeadWebhookTurn(input.tenantId, 'lead.captured', payload);
       }
       if (result.qualificationChanged && result.lead.qualificationStatus === 'sales_qualified' && leadOptions.webhookRepo && leadOptions.webhookDeliveryRepo) {
-        dispatchLeadWebhook(leadOptions.webhookRepo, leadOptions.webhookDeliveryRepo, input.tenantId, 'lead.qualified', payload);
+        dispatchLeadWebhookTurn(input.tenantId, 'lead.qualified', payload);
       }
 
       if (result.isNew || (result.qualificationChanged && result.lead.qualificationStatus === 'sales_qualified')) {
@@ -518,7 +570,14 @@ export function createChatRoutes(
 
       if (leadOptions?.analyticsRepo && leadOptions?.getStarterOptions) {
         try {
-          const starterOptions = leadOptions.getStarterOptions(tenantId!) || [];
+          // Latency 2026-12-25 (Team 3): getStarterOptions is a sync
+          // widget-config DB read in prod wiring and ran on EVERY
+          // turn, bypassing the 60s widget-config cache above — one
+          // more Atomics.wait bridge op that can freeze the event
+          // loop on a dropped connection. Starter options change
+          // rarely and only gate chip-click analytics: cache 60s
+          // per tenant, stale-on-error.
+          const starterOptions = getCachedStarterOptions(leadOptions.getStarterOptions, tenantId!);
           if (starterOptions.some(option => option.trim() === normalizedText.trim())) {
             if (asyncDb) {
               await leadOptions.analyticsRepo.recordAsync(asyncDb, tenantId!, 'starter_chip_click', { option: normalizedText, sessionId: convSessionId });
@@ -685,7 +744,7 @@ export function createChatRoutes(
       // quota/booking/brain so "STOP" never becomes a sales turn.
       if (isStopMessage(normalizedText)) {
         try {
-          const prior: any = leadOptions?.leadRepo?.findBySession(tenantId!, convSessionId);
+          const prior: any = await findLeadBySession(tenantId!, convSessionId);
           const optOutMeta = { ...((prior?.metadata as any) || {}), optOut: true, consent: false, optOutAt: new Date().toISOString() };
           if (prior) {
             // updateLead, not a partial upsertBySession: the partial
@@ -742,7 +801,9 @@ export function createChatRoutes(
         planId = cachedPlan.planId; currentCost = cachedPlan.cost;
       } else {
         try {
-          const sub = subRepo?.findByTenant(tenantId!) || null;
+          const sub = subRepo
+            ? (asyncDb ? await subRepo.findByTenantAsync(asyncDb, tenantId!) : subRepo.findByTenant(tenantId!))
+            : null;
           // Entitled plan: stored-plan reading kept a cancelled
           // Advanced workspace on the $500 spend cap (and legacy
           // 'enterprise' fell through to the $50 default).
@@ -1072,7 +1133,7 @@ export function createChatRoutes(
         let existingDraft = getBookingDraft(tenantId!, convSessionId);
         if (!existingDraft && leadOptions?.leadRepo) {
           try {
-            const lead = leadOptions.leadRepo.findBySession(tenantId!, convSessionId);
+            const lead = await findLeadBySession(tenantId!, convSessionId);
             const stored = (lead?.metadata as any)?.booking as BookingDraft | undefined;
             if (stored && stored.status === 'collecting' &&
                 Date.now() - new Date(stored.updatedAt).getTime() < BOOKING_DRAFT_TTL_MS) {
@@ -1086,7 +1147,7 @@ export function createChatRoutes(
           // to the normal pipeline for the new intent.
           setBookingDraft(tenantId!, convSessionId, null);
           try {
-            const prior = leadOptions?.leadRepo?.findBySession(tenantId!, convSessionId);
+            const prior = await findLeadBySession(tenantId!, convSessionId);
             if (prior) {
               leadOptions!.leadRepo!.upsertBySession({
                 tenantId: tenantId!, sessionId: convSessionId, conversationId: conversation.id,
@@ -1109,7 +1170,7 @@ export function createChatRoutes(
               // customer's booking history into this session's lead
               // (and the repo no longer merges by email — see
               // LeadRepository.upsertBySession).
-              const prior = leadOptions?.leadRepo?.findBySession(tenantId!, convSessionId);
+              const prior = await findLeadBySession(tenantId!, convSessionId);
               const priorRequests: any[] = Array.isArray((prior?.metadata as any)?.bookingRequests)
                 ? (prior!.metadata as any).bookingRequests : [];
               // Double-submit / re-booking the identical slot minutes
@@ -1164,7 +1225,7 @@ export function createChatRoutes(
             // the lead restores on the next message and cancel undoes
             // itself.
             try {
-              const prior = leadOptions.leadRepo.findBySession(tenantId!, convSessionId);
+              const prior = await findLeadBySession(tenantId!, convSessionId);
               if (prior) {
                 leadOptions.leadRepo.upsertBySession({
                   tenantId: tenantId!, sessionId: convSessionId, conversationId: conversation.id,
@@ -1183,7 +1244,7 @@ export function createChatRoutes(
             try {
               const payload = { ...savedLead, booking: draft };
               if (leadOptions?.webhookRepo && leadOptions?.webhookDeliveryRepo) {
-                dispatchLeadWebhook(leadOptions.webhookRepo, leadOptions.webhookDeliveryRepo, tenantId!, 'lead.captured', payload as any);
+                dispatchLeadWebhookTurn(tenantId!, 'lead.captured', payload as any);
               }
               if (leadOptions?.notifyLeadCaptured) {
                 leadOptions.notifyLeadCaptured(savedLead, { message: bookingSummary(draft) });

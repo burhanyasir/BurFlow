@@ -80,6 +80,7 @@ describe('validate-env ops gates', () => {
       EMAIL_REPLY_TO: 'not-an-email',
       SALES_NOTIFY_EMAIL: 'a@example.com, b@example.com',
       MAILER_SMTP_HOST: 'smtp.example.com',
+      MAILER_SMTP_PORT: '587',
     });
     expect(warnings.join('\n')).toMatch(/EMAIL_REPLY_TO: set but not a single valid/);
     expect(warnings.join('\n')).toMatch(/SALES_NOTIFY_EMAIL: set but not a single valid/);

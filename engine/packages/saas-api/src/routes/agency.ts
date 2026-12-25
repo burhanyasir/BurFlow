@@ -1,5 +1,5 @@
 import { Router, Request, Response } from 'express';
-import { TenantRepository, TeamMemberRepository, WidgetConfigRepository, generateToken } from '@conversation-engine/saas-core';
+import { TenantRepository, TeamMemberRepository, WidgetConfigRepository, UserRepository, generateToken } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { adminOrOwner } from '../middleware/roles';
 import { isSafeImageUrl, isHexColor, customCssError } from '../utils/branding-validation';
@@ -14,6 +14,7 @@ export interface AgencyRouteDeps {
   jwtSecret: string;
   widgetConfigRepo?: WidgetConfigRepository;
   teamRepo?: TeamMemberRepository;
+  userRepo?: UserRepository;
 }
 
 function serializeWorkspace(t: any) {
@@ -28,7 +29,24 @@ function serializeWorkspace(t: any) {
   };
 }
 
-export function createAgencyRoutes({ tenantRepo, jwtSecret, widgetConfigRepo, teamRepo }: AgencyRouteDeps): Router {
+export function createAgencyRoutes({ tenantRepo, jwtSecret, widgetConfigRepo, teamRepo, userRepo }: AgencyRouteDeps): Router {
+  // Pre-hijack gate (security49): customDomain is a globally-unique
+  // domain claim with no ownership proof. An unverified account
+  // (possibly a squatter on the mailbox owner's email, holding a full
+  // owner session from signup) must not claim a NEW domain — squatted
+  // domains block legit agency tenants with 409 and survive the
+  // mailbox owner's claim (the purge never touches custom_domain).
+  // Clearing, round-tripping the stored domain, and branding-only
+  // saves stay open; verified actors are unaffected. Legacy callers
+  // without userRepo keep prior behaviour; production wires it.
+  const unverifiedDomainPlant = (req: Request, domain: string | null | undefined, stored?: string | null): boolean => {
+    if (!domain || domain === (stored || null) || !userRepo || !req.user?.sub) return false;
+    try { return !userRepo.findById(req.user.sub)?.emailVerified; } catch { return true; }
+  };
+  const rejectUnverifiedDomain = (res: Response) => res.status(403).json({
+    error: 'Verify your email address before claiming a custom domain. Check your inbox for the verification link.',
+    code: 'EMAIL_NOT_VERIFIED',
+  });
   const router = Router();
 
   const adminOnly = adminOrOwner(tenantRepo);
@@ -82,6 +100,7 @@ export function createAgencyRoutes({ tenantRepo, jwtSecret, widgetConfigRepo, te
           return res.status(409).json({ error: 'customDomain is already in use' });
         }
       }
+      if (unverifiedDomainPlant(req, domain)) return rejectUnverifiedDomain(res);
       // The client workspace belongs to the agency OWNER, not to
       // whoever clicked create: an agency admin previously became the
       // child's sole owner (owner-only delete/billing/export powers,
@@ -204,6 +223,9 @@ export function createAgencyRoutes({ tenantRepo, jwtSecret, widgetConfigRepo, te
             return res.status(409).json({ error: 'customDomain is already in use' });
           }
         }
+      }
+      if (unverifiedDomainPlant(req, domain, tenantRepo.findById(req.tenantId!)?.customDomain)) {
+        return rejectUnverifiedDomain(res);
       }
       const branding: Record<string, unknown> = {};
       // Branding is set by an agency admin for client workspaces and

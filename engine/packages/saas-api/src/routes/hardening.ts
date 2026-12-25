@@ -21,8 +21,11 @@ export function createHardeningRoutes(getDependencies: () => HealthCheckDependen
     return Math.floor((Date.now() - startTime) / 1000);
   }
 
-  // GET /health/detailed
+  // GET /health/detailed (shadowed by health.ts in index.ts; kept at
+  // parity so a mount-order change cannot reintroduce cacheable or
+  // sync-bridge health answers unnoticed — ops 0232)
   router.get('/health/detailed', (_req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
     try {
       const dependencies = getDependencies();
       const checks: Record<string, { status: string; latencyMs: number; error?: string }> = {};
@@ -77,6 +80,7 @@ export function createHardeningRoutes(getDependencies: () => HealthCheckDependen
 
   // GET /health/ready
   router.get('/health/ready', (_req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
     try {
       const dependencies = getDependencies();
       const dbDep = dependencies.find((d) => d.name === 'database');
@@ -109,6 +113,7 @@ export function createHardeningRoutes(getDependencies: () => HealthCheckDependen
 
   // GET /health/live
   router.get('/health/live', (_req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
     res.json({
       status: 'alive',
       service: serviceName,

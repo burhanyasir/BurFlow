@@ -225,12 +225,41 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
   private topicRows(tenantId: string): any[] {
     const cached = this.topicCache.get(tenantId);
     if (cached && Date.now() - cached.ts < this.CACHE_TTL) return cached.rows;
+    // Latency 2026-12-25 (Team 3): with the async pool present this
+    // was the last sync-bridge read in the chat turn — repo
+    // findByTenant blocks the event loop on Atomics.wait (3.5s
+    // watchdog + worker respawn on a dropped Neon connection,
+    // freezing every timer). Cache-only here, like
+    // hasOwnKnowledge/getBusinessKnowledge; ensureWarm refreshes
+    // the rows through the pool before the sync getters run.
+    if (this.asyncDb) return cached?.rows || [];
     try {
       const rows = this.repo.findByTenant(tenantId) as any[];
       this.setCapped(this.topicCache, tenantId, { rows, ts: Date.now() }, DbKnowledgeBaseProvider.MAX_CACHED_TENANTS * 5);
       return rows;
     } catch {
       return cached?.rows || [];
+    }
+  }
+
+  /** Async-pool twin of topicRows load (same SQL/order as repo). */
+  private async loadTopicRowsAsync(tenantId: string): Promise<void> {
+    if (!this.asyncDb) return;
+    const cached = this.topicCache.get(tenantId);
+    if (cached && Date.now() - cached.ts < this.CACHE_TTL) return;
+    try {
+      const rows = await this.asyncDb.query(
+        'SELECT * FROM topic_response_templates WHERE tenant_id = ? ORDER BY topic, depth',
+        [tenantId], { timeoutMs: 700 },
+      ) as any[];
+      const mapped = rows.map((r: any) => ({
+        id: r.id, tenantId: r.tenant_id, topic: r.topic, depth: r.depth,
+        answer: r.answer, sources: r.sources,
+        createdAt: r.created_at, updatedAt: r.updated_at,
+      }));
+      this.setCapped(this.topicCache, tenantId, { rows: mapped, ts: Date.now() }, DbKnowledgeBaseProvider.MAX_CACHED_TENANTS * 5);
+    } catch {
+      // Stale-on-error: keep serving the cached rows (topicRows).
     }
   }
 
@@ -424,13 +453,17 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
   /** Warm corpus+dump caches via the async pool (single-flight). */
   async ensureWarm(tenantId: string): Promise<void> {
     if (!this.asyncDb) return;
+    // Topic rows too: the sync topic getters are cache-only on the
+    // async path, so warm them here or they serve empty/stale.
+    const topics = this.loadTopicRowsAsync(tenantId);
     const cached = this.chunkCache.get(tenantId);
     if (cached && cached.chunks.length > 0
       && Date.now() - cached.ts < this.CACHE_TTL) {
       this.warmDumpCache(tenantId, cached.chunks);
+      await topics;
       return;
     }
-    await this.loadTenantChunksAsync(tenantId);
+    await Promise.all([this.loadTenantChunksAsync(tenantId), topics]);
   }
 
   private loadTenantChunksAsync(tenantId: string): Promise<TenantChunk[]> {
