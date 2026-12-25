@@ -178,6 +178,116 @@ export function detectVisitorLanguage(message: string, history: string[] = []): 
 }
 
 /**
+ * Brain178 (VM visual 2026-12-25 11:44 PKT): a Spanish reply
+ * carried an English suggested chip ("How It Works") under it.
+ * Chip labels are server-side, so they can follow the visitor's
+ * language; payloads stay English routing keys. VisitorLanguage
+ * has no ES/FR/DE/RU (the EU replies live in brain164-intercept),
+ * so chip language is detected separately here and shared by the
+ * brain's chip emission and the saas-api pipeline fallback chips
+ * (the EU intercept returns no chips, so the pipeline fallback is
+ * what a Spanish visitor actually saw). Unknown labels (product
+ * names) pass through unchanged.
+ */
+export type ChipLanguage = 'en' | 'es' | 'fr' | 'de' | 'ru' | 'arabic' | 'urdu' | 'roman-urdu' | 'hindi';
+
+const CHIP_LANG_PATTERNS: Array<[ChipLanguage, RegExp]> = [
+  ['es', /\b(cuanto|cuesta|cuestan|vale|valen|precio|precios|tarifas|envio|entrega|demostracion|funciones|hola|gracias|quiero|quisiera|reservar|chaleco|hamaca|alfombrilla|fuente|perros?|gatos?)\b/],
+  ['fr', /\b(combien|coute|coutent|vaut|valent|prix|tarifs|livraison|demonstration|fonctionnalites|bonjour|merci|gilet|hamac|fontaine|chien|chat|forfait)\b/],
+  ['de', /\b(wie viel|kostet|kosten|preis|preise|tarife|versand|lieferung|funktionen|hallo|danke|kuhlweste|hangematte|trinkbrunnen|hund|katze)\b/],
+];
+
+export function chipLanguageFor(message: string, history: string[] = []): ChipLanguage {
+  const text = (message || '').trim();
+  if (/[\u0400-\u04FF]/.test(text)) return 'ru';
+  const base = detectVisitorLanguage(text, history);
+  if (base !== 'en') return base;
+  const folded = text.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  for (const [lang, re] of CHIP_LANG_PATTERNS) {
+    if (re.test(folded)) return lang;
+  }
+  // Short follow-up after an EU/RU turn keeps that chip language.
+  if (folded.split(/\s+/).filter(Boolean).length <= 6) {
+    for (let i = history.length - 1; i >= 0; i--) {
+      const prior = chipLanguageFor(history[i]);
+      if (prior !== 'en') return prior;
+      if ((history[i] || '').trim().split(/\s+/).filter(Boolean).length >= 5) break;
+    }
+  }
+  return 'en';
+}
+
+type ChipLabelMap = Partial<Record<Exclude<ChipLanguage, 'en'>, string>>;
+// Common chip labels only (pipeline fallback, vertical starters,
+// dynamic-chip English labels, goal quick replies). Keys are the
+// exact English labels those surfaces emit.
+const CHIP_LABELS: Record<string, ChipLabelMap> = {
+  'How It Works': { es: 'Cómo funciona', fr: 'Comment ça marche', de: 'So funktioniert es', ru: 'Как это работает', arabic: 'كيف يعمل؟', urdu: 'یہ کیسے کام کرتا ہے؟', 'roman-urdu': 'Yeh kaise kaam karta hai?' },
+  'How does it work?': { es: '¿Cómo funciona?', fr: 'Comment ça marche ?', de: 'Wie funktioniert es?', ru: 'Как это работает?', arabic: 'كيف يعمل؟', urdu: 'یہ کیسے کام کرتا ہے؟', 'roman-urdu': 'Yeh kaise kaam karta hai?' },
+  'See Pricing': { es: 'Ver precios', fr: 'Voir les tarifs', de: 'Preise ansehen', ru: 'Посмотреть цены', arabic: 'خطط الأسعار', urdu: 'قیمت کے پلان', 'roman-urdu': 'Pricing plans batao' },
+  'View Pricing': { es: 'Ver precios', fr: 'Voir les tarifs', de: 'Preise ansehen', ru: 'Посмотреть цены', arabic: 'خطط الأسعار', urdu: 'قیمت کے پلان', 'roman-urdu': 'Pricing plans batao' },
+  'View Pricing Plans': { es: 'Ver planes y precios', fr: 'Voir les formules', de: 'Tarife ansehen', ru: 'Тарифные планы', arabic: 'خطط الأسعار', urdu: 'قیمت کے پلان', 'roman-urdu': 'Pricing plans batao' },
+  'See Pricing Details': { es: 'Ver detalles de precios', fr: 'Détails des tarifs', de: 'Preisdetails ansehen', ru: 'Подробнее о ценах', arabic: 'تفاصيل الأسعار', urdu: 'قیمت کی تفصیل', 'roman-urdu': 'Pricing detail batao' },
+  'See pricing plans': { es: 'Ver planes y precios', fr: 'Voir les formules', de: 'Tarife ansehen', ru: 'Тарифные планы', arabic: 'خطط الأسعار', urdu: 'قیمت کے پلان', 'roman-urdu': 'Pricing plans batao' },
+  'Check Pricing': { es: 'Ver precios', fr: 'Voir les tarifs', de: 'Preise ansehen', ru: 'Посмотреть цены', arabic: 'الأسعار', urdu: 'قیمتیں', 'roman-urdu': 'Pricing batao' },
+  'Check pricing': { es: 'Ver precios', fr: 'Voir les tarifs', de: 'Preise ansehen', ru: 'Посмотреть цены', arabic: 'الأسعار', urdu: 'قیمتیں', 'roman-urdu': 'Pricing batao' },
+  'Compare Plans': { es: 'Comparar planes', fr: 'Comparer les formules', de: 'Tarife vergleichen', ru: 'Сравнить тарифы', arabic: 'مقارنة الخطط', urdu: 'پلانز کا موازنہ', 'roman-urdu': 'Plans compare karo' },
+  'Compare Plan Options': { es: 'Comparar planes', fr: 'Comparer les formules', de: 'Tarife vergleichen', ru: 'Сравнить тарифы', arabic: 'مقارنة الخطط', urdu: 'پلانز کا موازنہ', 'roman-urdu': 'Plans compare karo' },
+  'Book a Demo': { es: 'Reservar una demo', fr: 'Réserver une démo', de: 'Demo buchen', ru: 'Забронировать демо', arabic: 'احجز عرضًا', urdu: 'ڈیمو بک کریں', 'roman-urdu': 'Demo book karo' },
+  'Book a demo': { es: 'Reservar una demo', fr: 'Réserver une démo', de: 'Demo buchen', ru: 'Забронировать демо', arabic: 'احجز عرضًا', urdu: 'ڈیمو بک کریں', 'roman-urdu': 'Demo book karo' },
+  'Start Free': { es: 'Empezar gratis', fr: 'Commencer gratuitement', de: 'Kostenlos starten', ru: 'Начать бесплатно', arabic: 'ابدأ مجانًا', urdu: 'مفت شروع کریں', 'roman-urdu': 'Free start karo' },
+  'Start free': { es: 'Empezar gratis', fr: 'Commencer gratuitement', de: 'Kostenlos starten', ru: 'Начать бесплатно', arabic: 'ابدأ مجانًا', urdu: 'مفت شروع کریں', 'roman-urdu': 'Free start karo' },
+  'See Features': { es: 'Ver funciones', fr: 'Voir les fonctionnalités', de: 'Funktionen ansehen', ru: 'Возможности', arabic: 'المزايا', urdu: 'فیچرز دیکھیں', 'roman-urdu': 'Features batao' },
+  'View Features': { es: 'Ver funciones', fr: 'Voir les fonctionnalités', de: 'Funktionen ansehen', ru: 'Возможности', arabic: 'المزايا', urdu: 'فیچرز دیکھیں', 'roman-urdu': 'Features batao' },
+  'Explore Features': { es: 'Explorar funciones', fr: 'Découvrir les fonctionnalités', de: 'Funktionen entdecken', ru: 'Изучить возможности', arabic: 'استكشف المزايا', urdu: 'فیچرز دیکھیں', 'roman-urdu': 'Features batao' },
+  'What does it do?': { es: '¿Qué hace?', fr: 'Que fait-il ?', de: 'Was kann es?', ru: 'Что он умеет?', arabic: 'ماذا يفعل؟', urdu: 'یہ کیا کرتا ہے؟', 'roman-urdu': 'Yeh kya karta hai?' },
+  'Help me choose': { es: 'Ayúdame a elegir', fr: 'Aidez-moi à choisir', de: 'Hilf mir bei der Auswahl', ru: 'Помогите выбрать', arabic: 'ساعدني في الاختيار', urdu: 'انتخاب میں مدد کریں', 'roman-urdu': 'Choose karne mein madad' },
+  'Help Me Choose': { es: 'Ayúdame a elegir', fr: 'Aidez-moi à choisir', de: 'Hilf mir bei der Auswahl', ru: 'Помогите выбрать', arabic: 'ساعدني في الاختيار', urdu: 'انتخاب میں مدد کریں', 'roman-urdu': 'Choose karne mein madad' },
+  'Tell Me More': { es: 'Cuéntame más', fr: 'Dites-m’en plus', de: 'Mehr erfahren', ru: 'Расскажите подробнее', arabic: 'أخبرني المزيد', urdu: 'مزید بتائیں', 'roman-urdu': 'Aur batao' },
+  'Check a price': { es: 'Ver un precio', fr: 'Voir un prix', de: 'Preis prüfen', ru: 'Узнать цену', arabic: 'ما السعر؟', urdu: 'قیمت بتائیں', 'roman-urdu': 'Price batao' },
+  'See the price': { es: 'Ver el precio', fr: 'Voir le prix', de: 'Preis ansehen', ru: 'Посмотреть цену', arabic: 'ما السعر؟', urdu: 'قیمت بتائیں', 'roman-urdu': 'Price batao' },
+  'Shipping cost?': { es: '¿Costo de envío?', fr: 'Frais de livraison ?', de: 'Versandkosten?', ru: 'Стоимость доставки?', arabic: 'كم تكلفة الشحن؟', urdu: 'شپنگ کتنی ہے؟', 'roman-urdu': 'Shipping kitni hai?' },
+  'Shipping & delivery': { es: 'Envío y entrega', fr: 'Livraison', de: 'Versand & Lieferung', ru: 'Доставка', arabic: 'الشحن والتوصيل', urdu: 'شپنگ اور ڈیلیوری', 'roman-urdu': 'Shipping kitni hai?' },
+  'Delivery time?': { es: '¿Tiempo de entrega?', fr: 'Délai de livraison ?', de: 'Lieferzeit?', ru: 'Срок доставки?', arabic: 'كم تستغرق التوصيل؟', urdu: 'ڈیلیوری کتنے دن؟', 'roman-urdu': 'Delivery kitne din?' },
+  'How do I order?': { es: '¿Cómo pido?', fr: 'Comment commander ?', de: 'Wie bestelle ich?', ru: 'Как заказать?', arabic: 'كيف أطلب؟', urdu: 'آرڈر کیسے کروں؟', 'roman-urdu': 'Order kaise karoon?' },
+  'Returns policy?': { es: '¿Política de devoluciones?', fr: 'Politique de retour ?', de: 'Rückgaberecht?', ru: 'Политика возврата?', arabic: 'سياسة الإرجاع؟', urdu: 'واپسی کی پالیسی؟', 'roman-urdu': 'Return policy kya hai?' },
+  'Returns & exchange': { es: 'Devoluciones y cambios', fr: 'Retours et échanges', de: 'Rückgabe & Umtausch', ru: 'Возврат и обмен', arabic: 'الإرجاع والاستبدال', urdu: 'واپسی اور تبدیلی', 'roman-urdu': 'Return aur exchange' },
+  'Size help': { es: 'Ayuda con la talla', fr: 'Aide pour la taille', de: 'Größenhilfe', ru: 'Помощь с размером', arabic: 'مساعدة المقاس', urdu: 'سائز کی مدد', 'roman-urdu': 'Size konsa theek rahega?' },
+  'Which size fits?': { es: '¿Qué talla me conviene?', fr: 'Quelle taille choisir ?', de: 'Welche Größe passt?', ru: 'Какой размер подойдёт?', arabic: 'ما المقاس المناسب؟', urdu: 'سائز کون سا ٹھیک رہے گا؟', 'roman-urdu': 'Size konsa theek rahega?' },
+  'Best sellers?': { es: '¿Los más vendidos?', fr: 'Meilleures ventes ?', de: 'Bestseller?', ru: 'Хиты продаж?', arabic: 'الأكثر مبيعاً؟', urdu: 'سب سے بہترین کیا ہے؟', 'roman-urdu': 'Sab se best kya hai?' },
+  'Book an appointment': { es: 'Reservar una cita', fr: 'Prendre rendez-vous', de: 'Termin buchen', ru: 'Записаться', arabic: 'احجز موعدًا', urdu: 'اپائنٹمنٹ بک کریں', 'roman-urdu': 'Appointment book karo' },
+  'View services': { es: 'Ver servicios', fr: 'Voir les services', de: 'Leistungen ansehen', ru: 'Услуги', arabic: 'الخدمات', urdu: 'سروسز دیکھیں', 'roman-urdu': 'Services batao' },
+  'Opening hours': { es: 'Horario de apertura', fr: 'Horaires d’ouverture', de: 'Öffnungszeiten', ru: 'Часы работы', arabic: 'ساعات العمل', urdu: 'کھلنے کے اوقات', 'roman-urdu': 'Opening hours kya hain?' },
+  'Opening Hours': { es: 'Horario de apertura', fr: 'Horaires d’ouverture', de: 'Öffnungszeiten', ru: 'Часы работы', arabic: 'ساعات العمل', urdu: 'کھلنے کے اوقات', 'roman-urdu': 'Opening hours kya hain?' },
+  'What do you offer?': { es: '¿Qué ofrecen?', fr: 'Que proposez-vous ?', de: 'Was bieten Sie an?', ru: 'Что вы предлагаете?', arabic: 'ماذا تقدمون؟', urdu: 'آپ کیا پیش کرتے ہیں؟', 'roman-urdu': 'Aap kya offer karte hain?' },
+};
+
+export function localizeChipLabel(label: string, lang: ChipLanguage): string {
+  if (lang === 'en' || lang === 'hindi') return label;
+  const clean = String(label || '').replace(/^[^\p{L}\p{N}]+/u, '').trim();
+  return CHIP_LABELS[clean]?.[lang] || label;
+}
+
+/** Relabel chip objects in place-copy; payloads untouched. */
+export function localizeChips<T extends { label?: string }>(chips: T[], lang: ChipLanguage): T[] {
+  if (lang === 'en' || lang === 'hindi') return chips;
+  const seen = new Set<string>();
+  const out: T[] = [];
+  for (const chip of chips) {
+    const localized = chip && typeof chip.label === 'string'
+      ? { ...chip, label: localizeChipLabel(chip.label, lang) }
+      : chip;
+    // Two English labels can localize to one ("Check a price" and
+    // the Arabic price chip both ما السعر؟) — never show it twice.
+    const key = String(localized?.label || '').toLowerCase();
+    if (key && seen.has(key)) continue;
+    if (key) seen.add(key);
+    out.push(localized);
+  }
+  return out;
+}
+
+/**
  * Urdu-script routing normalization (brain10): every intent,
  * retrieval and geography layer below language detection is
  * Latin-only, so "کیا آپ آسٹریلیا میں ڈیلیوری کرتے ہیں؟" matched
@@ -3688,14 +3798,25 @@ export function bookingHowToReply(
     || /\b(?:guided tour|walkthrough)\b[^?]{0,20}\b(?:please|mil sakta|de sakte|chahiye)\b/.test(m)
     || /\bdemo\b[^?]{0,25}\b(?:de sakte|de sakta|de sakti|mil sakta|mil sakti|mil sakte|available|de dein|de dijiye|de do)\b/.test(m)
     || /\b(?:kya|kia)\b[^?]{0,25}\bdemo\b/.test(m)
-    || /\bmujhe\b[^?]{0,20}\bdemo\b/.test(m);
+    || /\bmujhe\b[^?]{0,20}\bdemo\b/.test(m)
+    // Brain177: explicit book-a-demo ("nice one, book a demo")
+    // was neither howTo nor demoAsk, so a store canned-declined
+    // instead of its honest no-demo reply (the SaaS capture came
+    // from the vertical flow). Filler + bare demo ("haha demo?",
+    // "acha, demo please") is the same capture class. Cancel /
+    // negation / pricing / time guards above and below keep
+    // their existing paths.
+    || /\b(?:book|schedule|reserve|arrange|set up)\b[^?]{0,20}\b(?:demo|walkthrough|guided tour)\b/.test(m)
+    || /\bdemo\b[^?]{0,20}\bbook\w*\b/.test(m)
+    || /^\s*(?:haha+|hehe+|lol+|lmao|acha|accha|okay|ok|nice one|well)[\s,!.]+(?:a\s+)?demo\s*(?:please\s*)?\??\s*$/.test(m)
+    || /\bdemo please\b/.test(m);
   if (!howTo && !demoAsk) return null;
   if (demoAsk && !howTo) {
     if (/\b(tomorrow|today|tonight|kal|aaj|baje|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b|\bat \d/.test(m)) return null;
     if (!demoDefinition && /\b(price|pricing|cost|plans?|features?|shipping|refund|exchange|order|buy)\b/.test(m)) return null;
   }
   const ru = language === 'roman-urdu'
-    || /\b(kya|sakta|sakte|sakti|mil|chahiye|mujhe|aap|de dein|hai kya)\b/.test(m);
+    || /\b(kya|sakta|sakte|sakti|mil|chahiye|mujhe|aap|de dein|hai kya|acha|accha)\b/.test(m);
   if (capability.ordering && !capability.trialDemo) {
     return ru
       ? 'Ye ek store hai — yahan demo ya appointment booking nahi hoti. Main products, prices, sizes, shipping aur returns mein madad kar sakta hoon; bata dein kya chahiye?'
@@ -14978,18 +15099,26 @@ export function verticalTypedReply(
       ? `Ji${slots.name ? ` ${slots.name}` : ''}, aap ki ${label} request note kar li hai${summary} — ye abhi confirmed nahi hai, team confirm karegi.${priceBit(svc)} ${slots.contact ? 'Contact bhi note kar liya hai, team usi par confirmation bhejegi.' : slots.name ? 'Apna phone number ya email bhej dein taake team confirmation bhej sake.' : 'Apna naam aur phone number ya email bhej dein taake team confirmation bhej sake.'}`
       : `Thanks${slots.name ? ` ${slots.name}` : ''} — I have noted your ${label} request${summary}. It is not confirmed yet; the team will confirm.${priceBit(svc)} ${slots.contact ? 'I have noted your contact too, the team will send the confirmation there.' : slots.name ? 'Please send your phone number or email so the team can send the confirmation.' : 'Please send your name and phone number or email so the team can send the confirmation.'}`;
   };
-  const askMissing = (slots: { name: string | null; time: string | null; party: string | null },
+  const askMissing = (slots: { name: string | null; time: string | null; party: string | null; contact?: boolean },
     svc: { card: ProductCard; price: string } | null, label: string) => {
     const have: string[] = [];
     if (svc) have.push(cleanDisplayTitle(svc.card.title));
     if (slots.party) have.push(ru ? `${slots.party} logo ke liye` : `for ${slots.party} people`);
     if (slots.time) have.push(slots.time);
     if (slots.name) have.push(ru ? `naam ${slots.name}` : `name ${slots.name}`);
-    const missing = !slots.name
-      ? (ru ? 'apna naam' : 'your name')
-      : !slots.time
-        ? (ru ? 'din aur time (maslan kal subah 10 baje)' : 'the day and time (for example tomorrow at 10am)')
-        : (ru ? 'kitne log honge' : 'how many people');
+    // Brain177: a demo capture asks name + phone/email together
+    // (the team confirms on that contact) — name-only left the
+    // "nice one, book a demo" capture with no way to confirm.
+    // Other verticals keep their sequential slot asks.
+    const missing = label === 'demo' && !slots.contact
+      ? (!slots.name
+        ? (ru ? 'apna naam aur phone number ya email' : 'your name and phone number or email')
+        : (ru ? 'apna phone number ya email' : 'your phone number or email'))
+      : !slots.name
+        ? (ru ? 'apna naam' : 'your name')
+        : !slots.time
+          ? (ru ? 'din aur time (maslan kal subah 10 baje)' : 'the day and time (for example tomorrow at 10am)')
+          : (ru ? 'kitne log honge' : 'how many people');
     return ru
       ? `Ji, ${label} ki request main yahin note kar deta hoon${have.length ? ` — abhi tak: ${have.join(', ')}` : ''}. Ye abhi confirmed nahi hogi, team confirm karegi. Bas ${missing} bata dein, main request mukammal note kar dunga.${priceBit(svc)}`
       : `I can note your ${label} request right here${have.length ? ` — so far: ${have.join(', ')}` : ''}. It will not be confirmed yet; the team will confirm. Just tell me ${missing} and I will note the complete request.${priceBit(svc)}`;

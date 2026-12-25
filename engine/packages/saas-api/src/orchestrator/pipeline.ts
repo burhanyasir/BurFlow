@@ -5,7 +5,7 @@ import { processPolicyEngine, PolicyDecision } from './policy-engine';
 import { composeResponse, CompositionResult } from './response-composer';
 import { TenantPolicy } from './types';
 import { TAKEOVER_ACKNOWLEDGEMENT } from '@conversation-engine/saas-core';
-import { KnowledgeBaseProvider, PayloadValidationError, UpstreamLLMError, resolveCapabilityProfile, optionAllowedForCapability, detectCrisis } from '@conversation-engine/conversation-orchestrator';
+import { KnowledgeBaseProvider, PayloadValidationError, UpstreamLLMError, resolveCapabilityProfile, optionAllowedForCapability, detectCrisis, chipLanguageFor, localizeChips } from '@conversation-engine/conversation-orchestrator';
 import type { CrisisDetection } from '@conversation-engine/conversation-orchestrator';
 import { randomUUID } from 'crypto';
 
@@ -419,7 +419,7 @@ export async function executePipeline(input: PipelineInput): Promise<PipelineRes
     isFallback: !!(brainOutput?.ciResult?.isFallback || brainOutput?.orchestratorResult?.isFallback),
     traceId,
     latencyMs,
-    quickReplies: sanitizeQuickReplies(brainOutput?.quickReplies?.length ? brainOutput.quickReplies : generateStageFallbackQuickReplies(policyDecision.strategy, state))
+    quickReplies: sanitizeQuickReplies(brainOutput?.quickReplies?.length ? brainOutput.quickReplies : generateStageFallbackQuickReplies(policyDecision.strategy, state, message))
       .filter((qr: any) => {
         if (isStoreBusinessProfile(input.businessProfile)
           && /trial|demo|pricing plan/i.test(`${qr?.label || ''} ${qr?.payload || ''}`)) return false;
@@ -543,7 +543,7 @@ function isStoreBusinessProfile(profile?: Record<string, unknown>): boolean {
   return /myshopify\.com|shopify|\.store\b|shop\./.test(domain);
 }
 
-function generateStageFallbackQuickReplies(strategy: string, state: any): any[] {
+function generateStageFallbackQuickReplies(strategy: string, state: any, message = ''): any[] {
   const stageChips: Record<string, Array<{id: string; label: string; action: string; payload: string; variant: string; category: string; score: number}>> = {
     greeting: [
       { id: 'fb_features', label: 'See Features', action: 'send_text', payload: 'What features do you offer?', variant: 'secondary', category: 'info', score: 50 },
@@ -588,5 +588,13 @@ function generateStageFallbackQuickReplies(strategy: string, state: any): any[] 
       { id: 'fb_how', label: 'How It Works', action: 'send_text', payload: 'How does this work?', variant: 'secondary', category: 'info', score: 42 },
     ],
   };
-  return sanitizeQuickReplies(stageChips[strategy] || stageChips.general);
+  // Brain178: fallback chips are what an EU-language visitor saw
+  // under a Spanish reply ("How It Works") — the brain's EU
+  // intercept returns no chips. Labels follow the visitor's
+  // language; payloads stay English routing keys.
+  const history = (state?.recentTurns || []).map((t: any) => t?.message).filter(Boolean);
+  return localizeChips(
+    sanitizeQuickReplies(stageChips[strategy] || stageChips.general),
+    chipLanguageFor(message, history),
+  );
 }

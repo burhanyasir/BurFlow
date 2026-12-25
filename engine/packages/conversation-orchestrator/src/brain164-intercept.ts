@@ -832,6 +832,144 @@ const CURRENCY_FORMS: Array<[RegExp, string, string]> = [
   [/\b(swiss\s+)?francs?\b|\bchf\b/, 'francs', 'CHF'],
 ];
 
+/**
+ * Brain176 (live retest 11:38 PKT 2026-12-25) — currency/typo
+ * product binding used head = LAST title token, so live-shape
+ * titles never bound: "Dog Car Hammock Seat Cover" (head
+ * "cover") was excluded and "hammock price in AUD" single-bound
+ * the Cat Window Hammock; "Dog Cooling Vest — Wet, Wring &
+ * Wear" (head "wear") was excluded and "vestt prcie in US
+ * dollars" got only the generic conversion note, no listed
+ * price; "Cat Water Fountain with Filter" (head "filter") hid
+ * the 94.95 option behind the base fountain. Same class as the
+ * main composer's bare-head tie (brain30/47): the head noun is
+ * the last term of the name segment (before descriptor suffix
+ * / "with …" qualifier, species/geo/colour suffixes popped),
+ * and a named token that is SOME listed product's head binds
+ * every product carrying it in its title — tied scores list
+ * every option, never a silent single bind. A token unique to
+ * one listed product also binds it ("filter"); qualifier-only
+ * overlap ("dog bycicle") still binds nothing. Duplicate
+ * records: same title at different prices both surface;
+ * subset-title duplicates at the same price are one offer.
+ * Core-generic, this tenant's KB only.
+ */
+type PricedProduct = { title: string; price: string };
+
+function parsePricedProducts(kb: string): PricedProduct[] {
+  const products: PricedProduct[] = [];
+  for (const block of kb.split(/\n\s*\n/)) {
+    // Real KB shape splits Product:/Price: across blocks, both
+    // prefixed "[Title]" — accept either title source.
+    const titleM = block.match(/Product:\s*([^\n]+)/i)
+      || block.match(/^\[([^\]]{3,120})\]\s*(?:Price:|Variant:)/i);
+    const priceM = block.match(/Price:\s*(AUD|A\$|USD|US\$|NZD|NZ\$|\$|€|£)?\s*([\d][\d.,]*)/i);
+    if (!titleM || !priceM) continue;
+    const title = titleM[1].trim();
+    const cur = !priceM[1] || priceM[1] === '$' ? '$'
+      : /^aud$/i.test(priceM[1]) ? 'A$'
+      : /^usd$/i.test(priceM[1]) ? 'US$'
+      : /^nzd$/i.test(priceM[1]) ? 'NZ$' : priceM[1];
+    const price = `${cur}${priceM[2]}`;
+    if (products.some((p) => p.title.toLowerCase() === title.toLowerCase()
+      && p.price === price)) continue;
+    products.push({ title, price });
+  }
+  return products;
+}
+
+const TITLE_TOKEN_STOP = new Set(['australia', 'australian', 'pet', 'the', 'for', 'with', 'pack']);
+function titleTokensOf(title: string): string[] {
+  return [...new Set(euNormalize(title).split(/[^a-z0-9]+/)
+    .filter((t) => t.length >= 3 && !TITLE_TOKEN_STOP.has(t)))];
+}
+
+const HEAD_SUFFIX_STOP = new Set([
+  'dog', 'dogs', 'cat', 'cats', 'pet', 'pets', 'puppy', 'puppies',
+  'kitten', 'kittens', 'australia', 'australian', 'au', 'uk', 'usa', 'us',
+  'blue', 'yellow', 'grey', 'gray', 'black', 'white', 'red', 'pink',
+  'green', 'mint', 'sky', 'orange', 'purple', 'brown', 'beige',
+]);
+function headTokenOf(title: string): string | null {
+  const segment = (title || '')
+    .split(/\s+[—–-]\s+|\s*\|\s*|:\s+|\s+\(/)[0]
+    .split(/\s+with\s+/i)[0];
+  const terms = titleTokensOf(segment);
+  while (terms.length > 1
+    && HEAD_SUFFIX_STOP.has(terms[terms.length - 1])) terms.pop();
+  return terms[terms.length - 1] || null;
+}
+
+const QUALIFIER_TOKENS = new Set([
+  'dog', 'dogs', 'cat', 'cats', 'pet', 'pets', 'puppy', 'puppies',
+  'kitten', 'kittens', 'men', 'women', 'man', 'woman', 'kids', 'kid',
+  'baby', 'adult',
+]);
+
+function scorePricedProducts(
+  m: string,
+  products: PricedProduct[],
+  typoTokenFor: (word: string) => string | undefined,
+  negatedAt: (idx: number) => boolean,
+): Array<{ p: PricedProduct; score: number; typo: boolean }> {
+  const heads = new Set(products.map((p) => headTokenOf(p.title)).filter(Boolean));
+  const tokenCounts = new Map<string, number>();
+  for (const p of products) {
+    for (const t of titleTokensOf(p.title)) {
+      tokenCounts.set(t, (tokenCounts.get(t) || 0) + 1);
+    }
+  }
+  const scored: Array<{ p: PricedProduct; score: number; typo: boolean }> = [];
+  for (const p of products) {
+    const tokens = titleTokensOf(p.title);
+    const head = headTokenOf(p.title);
+    let score = 0;
+    let typo = false;
+    let eligible = false;
+    for (const t of tokens) {
+      const exactIdx = m.search(new RegExp(`\\b${t}\\b`));
+      const typoTok = exactIdx < 0 ? typoTokenFor(t) : undefined;
+      const idx = exactIdx >= 0 ? exactIdx
+        : typoTok ? m.search(new RegExp(`\\b${typoTok}\\b`)) : -1;
+      if (idx < 0 || negatedAt(idx)) continue;
+      score += 1;
+      if (exactIdx < 0) typo = true;
+      if (t === head || heads.has(t)
+        || (tokenCounts.get(t) === 1 && !QUALIFIER_TOKENS.has(t))) {
+        eligible = true;
+      }
+    }
+    if (!eligible) continue;
+    // Bundle/pack titles share the single's tokens ("Cooling Vest
+    // + Bandana Bundle" vs "vest") — bind them only when asked.
+    if (/\b(bundle|pack|kit|combo)\b/i.test(p.title)
+      && !/\b(bundle|pack|kit|combo)\b/.test(m)) score -= 2;
+    if (score > 0) scored.push({ p, score, typo });
+  }
+  return scored;
+}
+
+function tiedPricedProducts(
+  scored: Array<{ p: PricedProduct; score: number; typo: boolean }>,
+): PricedProduct[] {
+  const top = Math.max(...scored.map((s) => s.score));
+  const tied = [...new Map(scored.filter((s) => s.score === top)
+    .map((s) => [`${s.p.title.toLowerCase()}|${s.p.price}`, s.p])).values()];
+  // Subset-title duplicates at the same price are one offer
+  // ("Dog Cooling Vest Australia" beside "Dog Cooling Vest —
+  // Wet, Wring & Wear", both A$59.95), not an ambiguity.
+  const byTokens = [...tied].sort(
+    (a, b) => titleTokensOf(a.title).length - titleTokensOf(b.title).length);
+  const kept: PricedProduct[] = [];
+  for (const p of byTokens) {
+    const pTokens = new Set(titleTokensOf(p.title));
+    const duplicate = kept.some((q) => q.price === p.price
+      && titleTokensOf(q.title).every((t) => pTokens.has(t)));
+    if (!duplicate) kept.push(p);
+  }
+  return tied.filter((p) => kept.includes(p));
+}
+
 export function currencyConversionReply(
   message: string,
   getKb: () => string,
@@ -873,22 +1011,7 @@ export function currencyConversionReply(
     if (!plans.has(name)) plans.set(name, `$${pm[2]}`);
   }
   // Priced product blocks in this tenant's KB.
-  const products: Array<{ title: string; price: string }> = [];
-  for (const block of kb.split(/\n\s*\n/)) {
-    // Real KB shape splits Product:/Price: across blocks, both
-    // prefixed "[Title]" — accept either title source.
-    const titleM = block.match(/Product:\s*([^\n]+)/i)
-      || block.match(/^\[([^\]]{3,120})\]\s*(?:Price:|Variant:)/i);
-    const priceM = block.match(/Price:\s*(AUD|A\$|USD|US\$|NZD|NZ\$|\$|€|£)?\s*([\d][\d.,]*)/i);
-    if (!titleM || !priceM) continue;
-    const title = titleM[1].trim();
-    if (products.some((p) => p.title.toLowerCase() === title.toLowerCase())) continue;
-    const cur = !priceM[1] || priceM[1] === '$' ? '$'
-      : /^aud$/i.test(priceM[1]) ? 'A$'
-      : /^usd$/i.test(priceM[1]) ? 'US$'
-      : /^nzd$/i.test(priceM[1]) ? 'NZ$' : priceM[1];
-    products.push({ title, price: `${cur}${priceM[2]}` });
-  }
+  const products = parsePricedProducts(kb);
 
   const listedCurrency = products[0]?.price.match(/^(A\$|US\$|NZ\$|CA\$|\$|€|£)/)?.[1]
     || (plans.size > 0 ? '$' : '');
@@ -957,48 +1080,26 @@ export function currencyConversionReply(
   // hammock in US dollars" bound the Dog Car Hammock because cat
   // was stopped and the head-only tie went to first-in-KB. A
   // bare shared head ("hammock in euros") now names every tied
-  // listed option instead of silently binding one.
-  const STOP = new Set(['australia', 'australian', 'pet', 'the', 'for', 'with', 'pack']);
-  const scored: Array<{ p: { title: string; price: string }; score: number; typo: boolean }> = [];
-  for (const p of products) {
-    const tokens = [...new Set(euNormalize(p.title).split(/[^a-z0-9]+/)
-      .filter((t) => t.length >= 3 && !STOP.has(t)))];
-    let score = 0;
-    let typo = false;
-    // Brain175: head noun must match exact-or-one-edit, same
-    // bound as Brain174 — qualifier-only overlap ("dog bycicle
-    // in euros") must never bind a price, and a typo'd head
-    // ("vestt/hamock/matt/fountian in euros") must bind.
-    const head = tokens[tokens.length - 1];
-    let headMatched = false;
-    for (const t of tokens) {
-      const exactIdx = m.search(new RegExp(`\\b${t}\\b`));
-      const typoTok = exactIdx < 0 ? typoTokenFor(t) : undefined;
-      const idx = exactIdx >= 0 ? exactIdx
-        : typoTok ? m.search(new RegExp(`\\b${typoTok}\\b`)) : -1;
-      if (idx < 0 || negatedAt(idx)) continue;
-      score += 1;
-      if (t === head) headMatched = true;
-      if (exactIdx < 0) typo = true;
-    }
-    if (!headMatched) continue;
-    // Bundle/pack titles share the single's tokens ("Cooling Vest
-    // + Bandana Bundle" vs "vest") — bind them only when asked.
-    if (/\b(bundle|pack|kit|combo)\b/i.test(p.title)
-      && !/\b(bundle|pack|kit|combo)\b/.test(m)) score -= 2;
-    if (score > 0) scored.push({ p, score, typo });
-  }
+  // listed option instead of silently binding one. Brain175:
+  // exact-or-one-edit binding, qualifier-only overlap ("dog
+  // bycicle in euros") never binds. Brain176: head is the name
+  // segment's last term, not the title's last token (see
+  // scorePricedProducts), and an ambiguous same-currency ask
+  // ("hammock price in AUD") lists its options here instead of
+  // yielding downstream, where it single-bound live.
+  const scored = scorePricedProducts(m, products, typoTokenFor, negatedAt);
   if (scored.length > 0) {
-    const top = Math.max(...scored.map((s) => s.score));
-    const tied = [...new Map(scored.filter((s) => s.score === top)
-      .map((s) => [`${s.p.title.toLowerCase()}|${s.p.price}`, s.p])).values()];
-    if (sameCurrency && !typoIntent
+    const tied = tiedPricedProducts(scored);
+    if (sameCurrency && !typoIntent && tied.length <= 1
       && !scored.some((x) => x.typo)) return null;
     if (tied.length > 1) {
       const list = tied.slice(0, 6).map((p) => `${p.title} — ${p.price}`).join('; ');
+      const prefix = sameCurrency
+        ? (ru ? `Yahan prices ${label} mein listed hain. ` : `Prices are listed in ${label}. `)
+        : '';
       return ru
-        ? `Is naam par yahan ${tied.length} products listed hain: ${list}. Konsa wala keh rahe hain?${suffix}`
-        : `${tied.length} products are listed under that name here: ${list}. Which one did you mean?${suffix}`;
+        ? `${prefix}Is naam par yahan ${tied.length} products listed hain: ${list}. Konsa wala keh rahe hain?${suffix}`
+        : `${prefix}${tied.length} products are listed under that name here: ${list}. Which one did you mean?${suffix}`;
     }
     const best = tied[0];
     return ru
@@ -1052,7 +1153,11 @@ export function currencyConversionReply(
  *     yield to their existing flows.
  */
 const CLOSING_VOCAB = new Set((
-  'ok okay alright thanks thank you thnks thnx thanx thx ty thats that is it all for now '
+  // Brain177: laughter/nice prefixes ("haha thanks thats all")
+  // are closing vocabulary too — the signal requirement below
+  // still keeps pure laughter ("haha nice") out of the close.
+  'haha hehe lol lmao nice '
+  + 'ok okay alright thanks thank you thnks thnx thanx thx ty thats that is it all for now '
   + 'bye goodbye shukriya shukria bas buss aur kuch nahi nahin itna hi needed need i '
   + 'great perfect got theek hai ji bhai so much a lot very helpful madad ho gayi gaya '
   + 'samajh chalo phir milte hain take care see later good night no but welcome glad'
@@ -1141,58 +1246,28 @@ export function typoPricingReply(
     }
   }
 
-  // Priced product blocks in this tenant's KB.
-  const products: Array<{ title: string; price: string }> = [];
-  for (const block of kb.split(/\n\s*\n/)) {
-    const titleM = block.match(/Product:\s*([^\n]+)/i)
-      || block.match(/^\[([^\]]{3,120})\]\s*(?:Price:|Variant:)/i);
-    const priceM = block.match(/Price:\s*(AUD|A\$|USD|US\$|NZD|NZ\$|\$|€|£)?\s*([\d][\d.,]*)/i);
-    if (!titleM || !priceM) continue;
-    const title = titleM[1].trim();
-    if (products.some((p) => p.title.toLowerCase() === title.toLowerCase())) continue;
-    const cur = !priceM[1] || priceM[1] === '$' ? '$'
-      : /^aud$/i.test(priceM[1]) ? 'A$'
-      : /^usd$/i.test(priceM[1]) ? 'US$'
-      : /^nzd$/i.test(priceM[1]) ? 'NZ$' : priceM[1];
-    products.push({ title, price: `${cur}${priceM[2]}` });
-  }
+  // Priced product blocks in this tenant's KB. Brain176: same
+  // head/binding rules as the currency composer — descriptor
+  // suffixes and mid-title heads ("Dog Cooling Vest — Wet,
+  // Wring & Wear", "Dog Car Hammock Seat Cover") must bind,
+  // qualifier-only overlap ("dog bycicle") must not.
+  const products = parsePricedProducts(kb);
   if (products.length === 0) return null;
 
-  const STOP = new Set(['australia', 'australian', 'pet', 'the', 'for', 'with', 'pack']);
-  let anyTypoBind = false;
-  const scored: Array<{ p: { title: string; price: string }; score: number }> = [];
-  for (const p of products) {
-    const titleTokens = [...new Set(euNormalize(p.title).split(/[^a-z0-9]+/)
-      .filter((t) => t.length >= 3 && !STOP.has(t)))];
-    let score = 0;
-    // Head noun (last title token) must match exact-or-typo:
-    // qualifier-only overlap ("dog bycicle" -> dog vest/hammock)
-    // must never bind a price.
-    const head = titleTokens[titleTokens.length - 1];
-    let headMatched = false;
-    for (const t of titleTokens) {
-      const exactIdx = m.search(new RegExp(`\\b${t}\\b`));
-      const typoTok = t.length >= 3
-        ? tokens.find((tok) => tok.length >= 4 && oneEdit(tok, t)) : undefined;
-      const idx = exactIdx >= 0 ? exactIdx
-        : typoTok ? m.search(new RegExp(`\\b${typoTok}\\b`)) : -1;
-      if (idx < 0) continue;
-      if (/\b(not|no|never|nahi|nahin)\b[^?]{0,25}$/.test(m.slice(0, idx))) continue;
-      score += 1;
-      if (t === head) headMatched = true;
-      if (exactIdx < 0 && typoTok) anyTypoBind = true;
-    }
-    if (!headMatched) continue;
-    if (/\b(bundle|pack|kit|combo)\b/i.test(p.title)
-      && !/\b(bundle|pack|kit|combo)\b/.test(m)) score -= 2;
-    if (score > 0) scored.push({ p, score });
-  }
+  const negatedAt = (idx: number) => {
+    const clause = m.slice(0, idx).split(/[,;\u2014\u2013]|\bbut\b/).pop() || '';
+    return /\b(not|no|never|nahi|nahin)\b[^?]{0,25}$/.test(clause);
+  };
+  const scored = scorePricedProducts(
+    m, products,
+    (t) => (t.length >= 3
+      ? tokens.find((tok) => tok.length >= 4 && oneEdit(tok, t)) : undefined),
+    negatedAt,
+  );
   if (scored.length === 0) return null;
   // Fire only on a typo somewhere; exact asks already work.
-  if (!typoIntent && !anyTypoBind) return null;
-  const top = Math.max(...scored.map((s) => s.score));
-  const tied = [...new Map(scored.filter((s) => s.score === top)
-    .map((s) => [`${s.p.title.toLowerCase()}|${s.p.price}`, s.p])).values()];
+  if (!typoIntent && !scored.some((x) => x.typo)) return null;
+  const tied = tiedPricedProducts(scored);
   if (tied.length > 1) {
     const list = tied.slice(0, 6).map((p) => `${p.title} — ${p.price}`).join('; ');
     return ru

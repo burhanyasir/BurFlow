@@ -79,7 +79,18 @@ function hasBusinessIntent(message: string): boolean {
 // your prices with theirs." -> "That's great to hear!" live on both
 // tenants) is not small talk. Comparison/identity/shipping/feature
 // content always reaches the brain, however the message opens.
-const SUBSTANTIVE_QUESTION = /\b(competitors?|competition|compare|comparison|better than|different from|why choose|prices?|pricing|costs?|ship|shipping|deliver\w*|features?|plans?|human or|ai or|robot|refund|returns?|warranty|discount|size|sizes)\b|\bhow are you\s+(better|different)\b/i;
+const SUBSTANTIVE_QUESTION = /\b(competitors?|competition|compare|comparison|better than|different from|why choose|prices?|pricing|costs?|ship|shipping|deliver\w*|features?|plans?|human or|ai or|robot|refund|returns?|warranty|discount|size|sizes|demo|walkthrough|book|booking|appointment|trial)\b|\bhow are you\s+(better|different)\b/i;
+
+// Brain177 (live retest 11:38 PKT 2026-12-25): "haha nice, demo
+// for my bakery?" got only the laughter ack. HUMOR_PATTERNS
+// prefix-matches "haha" and hasBusinessIntent needs >=2 business
+// words, so a single-intent compound ("demo" alone, "vest
+// price") was swallowed here and the brain's demo capture never
+// saw it. Laughter/filler carrying any substantive intent — or a
+// closing signal, which the brain's closing ack owns — passes to
+// the brain; pure laughter ("haha nice", "just kidding") stays
+// an ack in this layer.
+const HUMOR_SUBSTANTIVE = /\b(demo|walkthrough|guided tour|book|booking|appointment|reservation|trial|price|pricing|cost|plans?|shipping|delivery|order|buy|refund|returns?|exchange|features?|sign ?up|register|contact|need|want|chahiye|kitna|kitne|qeemat|batao|mil sakta|de sakte|available|stock|sizes?|discount|install|setup|account|billing|cancel|support)\b|\b(how much|how do|how can|what is|what does|what about|tell me)\b|\bthats (?:all|it)\b|\bthat'?s (?:all|it)\b|\baur kuch nahi\b|\bbas itna hi\b/i;
 
 function matchesAny(message: string, patterns: RegExp[]): boolean {
   const lower = message.trim().toLowerCase();
@@ -291,7 +302,8 @@ export function processRapportRepair(message: string, state: OrchestratorState):
     }
   }
 
-  if (matchesAny(message, HUMOR_PATTERNS) && !hasBusinessIntent(message)) {
+  if (matchesAny(message, HUMOR_PATTERNS) && !hasBusinessIntent(message)
+    && !HUMOR_SUBSTANTIVE.test(message)) {
     return {
       handled: true,
       strategy: 'greeting',
