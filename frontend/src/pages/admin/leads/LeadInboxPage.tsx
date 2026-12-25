@@ -12,7 +12,7 @@ import { apiClient } from '../../../lib/api-client';
 import { useAuth } from '../../../lib/auth-context';
 import { canExportDashboardData } from '../../../lib/owner-powers-core';
 import { downloadDashboardExport } from '../../../lib/owner-export';
-import { useBusinessKind, shouldShowBookingRow, customersLabel, readyToActLabel, bookingRequestsLabel, intentLabel, shouldShowPartyColumn, type BusinessKind } from '../../../lib/business-kind';
+import { useBusinessKind, shouldShowBookingRow, customersLabel, readyToActLabel, bookingRequestsLabel, intentLabel, shouldShowPartyColumn, customerStageShortLabel, recordedDealNoun, recordDealActionLabel, type BusinessKind } from '../../../lib/business-kind';
 import {
   canReschedule, bookingActionsFor, validateReschedule, reschedulePayload,
   rescheduleOutcomeMessage, todayLocalIso,
@@ -77,7 +77,7 @@ function plainStage(stage: string | null | undefined, kind: BusinessKind): strin
   const map: Record<string, string> = {
     greeting: 'Just started', discovery: 'Asking questions', interest: 'Interested',
     evaluation: 'Comparing options', objection: 'Has concerns',
-    purchase_intent: readyToActLabel(kind), customer: 'Customer', support: 'Needs help',
+    purchase_intent: readyToActLabel(kind), customer: customerStageShortLabel(kind), support: 'Needs help',
   };
   return (stage && map[stage]) || plainWords(stage);
 }
@@ -376,7 +376,7 @@ export default function LeadInboxPage() {
       await apiClient.patch(`/leads/${encodeURIComponent(revenueLeadId)}`, {
         revenue: { amount, currency: revenueCurrency.trim().toUpperCase() },
       });
-      setRevenueMessage('Recorded. It now counts under Results as a recorded sale.');
+      setRevenueMessage(`Recorded. It now counts under Results as a recorded ${recordedDealNoun(kind, 1)}.`);
       setRevenueAmount('');
     } catch (err: any) {
       setRevenueMessage(err?.message || 'Failed to record revenue');
@@ -416,6 +416,9 @@ export default function LeadInboxPage() {
   };
 
   const totalPages = Math.ceil(total / pageSize);
+  // A filter that matches nothing is not "no leads yet": the owner may
+  // have plenty of leads outside this stage/overdue view.
+  const leadsFiltered = stageFilter !== '' || overdueOnly;
 
   return (
     <DashboardLayout>
@@ -626,10 +629,10 @@ export default function LeadInboxPage() {
         )}
 
         <Panel>
-          <h2 className="text-lg font-bold tracking-tight">Record a sale</h2>
+          <h2 className="text-lg font-bold tracking-tight">{recordDealActionLabel(kind)}</h2>
           <div className="mt-3">
             <p className="text-sm text-muted-foreground mb-3">
-              When a lead turns into a sale, record the value here. Only recorded values count under Results. You can also set an expected value for open leads — it is labelled as an estimate and never counts as a sale.
+              When a lead turns into a {recordedDealNoun(kind, 1)}, record the value here. Only recorded values count under Results. You can also set an expected value for open leads — it is labelled as an estimate and never counts as a {recordedDealNoun(kind, 1)}.
             </p>
             <div className="flex flex-wrap items-end gap-2">
               <label className="text-xs text-foreground/80">
@@ -720,14 +723,25 @@ export default function LeadInboxPage() {
             ) : leads.length === 0 ? (
               <EmptyState
                 icon={<Users className="size-6" />}
-                title="No leads yet"
-                body="People who share their details in chat will appear here, with how interested they seem and when to follow up. If you expected someone, try clearing the stage filter — or check chat is live on your website."
-                actions={
+                title={leadsFiltered
+                  ? `No ${isStore ? 'customers' : 'leads'} match these filters`
+                  : 'No leads yet'}
+                body={leadsFiltered
+                  ? 'Nobody is in this stage or overdue view right now. Clear the filters to see everyone who has left their details.'
+                  : 'People who share their details in chat will appear here, with how interested they seem and when to follow up. If you expected someone, check chat is live on your website.'}
+                actions={leadsFiltered ? (
+                  <>
+                    <DashButton onClick={() => { setStageFilter(''); setOverdueOnly(false); setPage(0); }}>
+                      Clear filters
+                    </DashButton>
+                    <DashButton variant="ghost" onClick={() => navigate('/dashboard/widget')}>Check website chat</DashButton>
+                  </>
+                ) : (
                   <>
                     <DashButton onClick={() => navigate('/dashboard/widget')}>Check website chat</DashButton>
                     <DashButton variant="ghost" onClick={() => navigate('/dashboard/onboarding')}>Continue setup</DashButton>
                   </>
-                }
+                )}
               />
             ) : (
               <>

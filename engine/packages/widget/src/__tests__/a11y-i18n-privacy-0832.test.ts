@@ -37,15 +37,15 @@ describe('a11y/i18n 0832', () => {
   });
 
   it('product-card chrome strings are localized, not hardcoded English', () => {
-    expect(t('product.view', 'en')).toBe('View product →');
-    expect(t('product.ask_order', 'en')).toBe('Ask to order →');
+    expect(t('product.view', 'en')).toBe('View product'); // fe1032: arrow is SVG now, not a glyph
+    expect(t('product.ask_order', 'en')).toBe('Ask to order');
     expect(t('product.source', 'en')).toBe('Source:');
     for (const loc of ['es', 'fr', 'de', 'nl', 'it', 'pt']) {
-      expect(t('product.view', loc), loc).not.toBe('View product →');
+      expect(t('product.view', loc), loc).not.toBe('View product');
       expect(t('product.view', loc), loc).toBeTruthy();
     }
     // Team4 2032: bg (and every other locale) now has product.* translated.
-    expect(t('product.view', 'bg')).toBe('Виж продукта →');
+    expect(t('product.view', 'bg')).toBe('Виж продукта');
     // Team4 0432: placeholder rotations are translated too — bg no
     // longer falls back to English for saas placeholders.
     expect(t('placeholder.saas_0', 'bg')).not.toBe(t('placeholder.saas_0', 'en'));

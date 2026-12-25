@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { DashboardLayout } from '../../../components/dashboard';
 import { PageHead, Panel, DashButton } from '../../../components/dash/ui';
@@ -106,19 +106,26 @@ export default function SignupDashboard() {
     }
   }, [addToast]);
 
+  // Search fires per keystroke: only the newest request may land, or a
+  // slow earlier response overwrites the current search with stale rows
+  // (and a false "no match" for the term now in the box).
+  const signupsRequestSeq = useRef(0);
   const loadSignups = useCallback(async () => {
+    const seq = ++signupsRequestSeq.current;
     setLoading(true);
     try {
       const params = new URLSearchParams({ page: String(page), limit: '20' });
       if (search) params.set('search', search);
       const data = await ownerFetch<SignupPage>(`/signups?${params}`);
+      if (seq !== signupsRequestSeq.current) return;
       setPageData(data);
       setListError(null);
     } catch (err: any) {
+      if (seq !== signupsRequestSeq.current) return;
       setListError(err?.message || 'The signup list could not be loaded');
       addToast('The signup list could not be loaded', 'error');
     } finally {
-      setLoading(false);
+      if (seq === signupsRequestSeq.current) setLoading(false);
     }
   }, [page, search, addToast]);
 
@@ -227,7 +234,7 @@ export default function SignupDashboard() {
           </BigNumber>
         </div>
 
-        {!listError && items.length > 0 && (
+        {!loading && !listError && (
           <section className="rounded-3xl border border-hairline bg-surface p-5 shadow-soft sm:p-6" aria-label="Signups per day">
             <h2 className="text-base font-bold tracking-tight">Signups per day</h2>
             <p className="mb-4 mt-0.5 text-xs text-muted-foreground">Last 14 days, from the {items.length} signups on this page{search ? ' matching your search' : ''}.</p>
@@ -273,9 +280,11 @@ export default function SignupDashboard() {
               </div>
             ) : items.length === 0 ? (
               <div className="rounded-2xl border border-dashed border-hairline p-4 text-center">
-                <p className="text-sm font-medium text-foreground">{search ? 'No signups match your search.' : 'No signups yet.'}</p>
-                <p className="mt-1 text-xs leading-relaxed text-muted-foreground">{search ? 'Try a different name, email or business, or clear the search.' : 'When someone creates a BurFlow account, they appear here, newest first.'}</p>
-                {search
+                <p className="text-sm font-medium text-foreground">{total > 0 ? 'No signups on this page.' : search ? 'No signups match your search.' : 'No signups yet.'}</p>
+                <p className="mt-1 text-xs leading-relaxed text-muted-foreground">{total > 0 ? `This page is past the ${total} signup${total === 1 ? '' : 's'} found — they are on earlier pages.` : search ? 'Try a different name, email or business, or clear the search.' : 'When someone creates a BurFlow account, they appear here, newest first.'}</p>
+                {total > 0
+                  ? <DashButton variant="ghost" className="mt-3" onClick={() => setPage(1)}>Go to the first page</DashButton>
+                  : search
                   ? <DashButton variant="ghost" className="mt-3" onClick={() => handleSearchChange('')}>Clear search</DashButton>
                   : <a href="/owner" className="mt-3 inline-flex min-h-11 items-center rounded-full border border-primary/30 bg-primary/10 px-4 text-sm font-semibold text-primary">Go to owner panel</a>}
               </div>
@@ -352,9 +361,11 @@ export default function SignupDashboard() {
                 ) : items.length === 0 ? (
                   <tr>
                     <td colSpan={6} className="py-8 text-center text-sm text-muted-foreground">
-                      <p className="font-medium text-foreground">{search ? 'No signups match your search.' : 'No signups yet.'}</p>
-                      <p className="mt-1 text-xs">{search ? 'Try a different name, email or business, or clear the search.' : 'When someone creates a BurFlow account, they appear here, newest first.'}</p>
-                      {search
+                      <p className="font-medium text-foreground">{total > 0 ? 'No signups on this page.' : search ? 'No signups match your search.' : 'No signups yet.'}</p>
+                      <p className="mt-1 text-xs">{total > 0 ? `This page is past the ${total} signup${total === 1 ? '' : 's'} found — they are on earlier pages.` : search ? 'Try a different name, email or business, or clear the search.' : 'When someone creates a BurFlow account, they appear here, newest first.'}</p>
+                      {total > 0
+                        ? <span className="mt-3 block"><DashButton variant="ghost" onClick={() => setPage(1)}>Go to the first page</DashButton></span>
+                        : search
                         ? <span className="mt-3 block"><DashButton variant="ghost" onClick={() => handleSearchChange('')}>Clear search</DashButton></span>
                         : <a href="/owner" className="mt-3 inline-flex min-h-11 items-center rounded-full border border-primary/30 bg-primary/10 px-4 text-sm font-semibold text-primary">Go to owner panel</a>}
                     </td>

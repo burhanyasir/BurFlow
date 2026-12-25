@@ -154,6 +154,7 @@ export default function ConversationDashboard() {
     setActiveFilter(filter);
     setPage(1);
   }, []);
+  const clearSearchAndFilters = () => { clearSearch(); handleFilterChange('all'); };
 
   const todayCount = conversations.filter(c => {
     const d = new Date(c.startedAt);
@@ -267,10 +268,12 @@ export default function ConversationDashboard() {
         ) : conversations.length === 0 ? (
           <EmptyState
             icon={<MessageSquare className="size-6" />}
-            title={query ? `No conversations match “${query}”` : 'No conversations found'}
-            body={query ? 'Search looks through message text. Try a shorter word or clear the search.' : 'Visitor chats will appear here once chat is live on your website and someone writes in.'}
+            title={query ? `No conversations match “${query}”` : activeFilter !== 'all' ? 'No conversations in this view' : 'No conversations found'}
+            body={query ? 'Search looks through message text. Try a shorter word or clear the search.' : activeFilter !== 'all' ? 'No chats have this status right now. Clear the filter to see every conversation.' : 'Visitor chats will appear here once chat is live on your website and someone writes in.'}
             actions={
-              query ? (
+              query && activeFilter !== 'all' ? (
+                <DashButton variant="ghost" onClick={clearSearchAndFilters}>Clear search and filters</DashButton>
+              ) : query ? (
                 <DashButton variant="ghost" onClick={clearSearch}>Clear search</DashButton>
               ) : activeFilter !== 'all' ? (
                 <DashButton variant="ghost" onClick={() => handleFilterChange('all')}>

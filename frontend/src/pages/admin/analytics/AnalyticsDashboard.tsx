@@ -5,7 +5,7 @@ import { DashboardLayout } from '../../../components/dashboard';
 import { useAnalytics, useSessions, useVisitorFunnel } from '../../../hooks/useConversationIntelligence';
 import { PageHead, DashButton, Panel, EmptyState } from '../../../components/dash/ui';
 import { BigNumber, DayBars, HBar, Donut, UsageBar, TrendChip } from '../../../components/dash/charts';
-import { useBusinessKind, shouldShowBookingRow, readyToActLabel, bookingRequestsLabel, type BusinessKind } from '../../../lib/business-kind';
+import { useBusinessKind, shouldShowBookingRow, readyToActLabel, bookingRequestsLabel, customerStageShortLabel, recordedRevenueLabel, recordedDealNoun, recordDealActionLabel, type BusinessKind } from '../../../lib/business-kind';
 import { rateOrNull } from '../dashboard/dashboardMetrics';
 import { apiClient } from '../../../lib/api-client';
 import { BarChart3, AlertTriangle, RefreshCw } from 'lucide-react';
@@ -23,7 +23,7 @@ function plainStage(stage: string, kind: BusinessKind): string {
   const map: Record<string, string> = {
     greeting: 'Just started', discovery: 'Asking questions', interest: 'Interested',
     evaluation: 'Comparing options', objection: 'Has concerns',
-    purchase_intent: readyToActLabel(kind), customer: 'Customer', support: 'Needs help',
+    purchase_intent: readyToActLabel(kind), customer: customerStageShortLabel(kind), support: 'Needs help',
   };
   if (map[stage]) return map[stage];
   const words = stage.replace(/[_-]+/g, ' ').trim().toLowerCase();
@@ -250,15 +250,15 @@ export default function AnalyticsDashboard() {
               </Sub>
             </BigNumber>
             <BigNumber
-              label="Sales recorded"
+              label={recordedRevenueLabel(kind)}
               value={topCurrency ? money(topCurrency.assistedRevenue, topCurrency.currency) : '—'}
             >
               <Sub>
                 {revenueError
                   ? 'Could not be loaded'
                   : revenue && revenue.funnel.recordedDeals > 0
-                    ? `${revenue.funnel.recordedDeals} ${revenue.funnel.recordedDeals === 1 ? 'sale' : 'sales'}${revenue.funnel.revenueCoveragePct != null ? ` · ${revenue.funnel.revenueCoveragePct}% of ${store ? 'customers' : 'leads'}` : ''}${revenue.currencies.length > 1 ? ` · plus ${revenue.currencies.slice(1).map((c) => money(c.assistedRevenue, c.currency)).join(', ')}` : ''}`
-                    : 'None recorded yet — add one in Leads → Record a sale'}
+                    ? `${revenue.funnel.recordedDeals} ${recordedDealNoun(kind, revenue.funnel.recordedDeals)}${revenue.funnel.revenueCoveragePct != null ? ` · ${revenue.funnel.revenueCoveragePct}% of ${store ? 'customers' : 'leads'}` : ''}${revenue.currencies.length > 1 ? ` · plus ${revenue.currencies.slice(1).map((c) => money(c.assistedRevenue, c.currency)).join(', ')}` : ''}`
+                    : `None recorded yet — add one in Leads → ${recordDealActionLabel(kind)}`}
               </Sub>
               {revenueError && (
                 <button type="button" onClick={loadRevenue} className="mt-1 inline-flex min-h-6 items-center text-[13px] font-semibold underline underline-offset-2">
@@ -356,9 +356,9 @@ export default function AnalyticsDashboard() {
             </Section>
           </div>
 
-          {/* Where recorded sales came from — only when there are sales */}
+          {/* Where recorded revenue came from — only when there is some */}
           {salesBySource.length > 0 && (
-            <Section title="Where recorded sales came from" sub="Recorded values only — nothing estimated">
+            <Section title={`Where recorded ${recordedDealNoun(kind, 2)} came from`} sub="Recorded values only — nothing estimated">
               <div className="space-y-3.5">
                 {salesBySource.map((row, i) => (
                   <HBar

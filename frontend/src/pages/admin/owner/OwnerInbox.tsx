@@ -97,6 +97,10 @@ export default function OwnerInbox() {
 
   const [selectedPayment, setSelectedPayment] = useState<PaymentConfirmation | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // Which lists failed, so their empty state can say "not loaded"
+  // instead of falsely claiming nobody is waiting.
+  const [failedLists, setFailedLists] = useState<InboxTab[]>([]);
+  const [messagesLoading, setMessagesLoading] = useState(false);
   const [actionBusy, setActionBusy] = useState<'approve' | 'reject' | 'close' | null>(null);
 
   const loadInbox = useCallback(async () => {
@@ -110,9 +114,14 @@ export default function OwnerInbox() {
     if (chatRes.status === 'fulfilled') setChatConvs(chatRes.value.conversations || []);
     if (paymentsRes.status === 'fulfilled') setPayments(paymentsRes.value.payments || []);
     // Surface partial failures instead of silently showing empty lists.
+    setFailedLists([
+      ticketsRes.status === 'rejected' ? 'tickets' as InboxTab : null,
+      chatRes.status === 'rejected' ? 'conversations' as InboxTab : null,
+      paymentsRes.status === 'rejected' ? 'payments' as InboxTab : null,
+    ].filter(Boolean) as InboxTab[]);
     const failed = [
       ticketsRes.status === 'rejected' ? 'support messages' : null,
-      chatRes.status === 'rejected' ? 'customer chats' : null,
+      chatRes.status === 'rejected' ? 'visitor chats' : null,
       paymentsRes.status === 'rejected' ? 'payment proofs' : null,
     ].filter(Boolean);
     setError(failed.length ? `Could not load ${failed.join(', ')}. Lists shown may be incomplete — retry before acting.` : null);
@@ -126,12 +135,13 @@ export default function OwnerInbox() {
     setSelectedConv(null);
     setSelectedPayment(null);
     setTicketMessages([]);
+    setMessagesLoading(true);
     try {
       const res = await ownerFetch<{ messages: SupportMessage[] }>(`/tickets/${ticket.id}`);
       setTicketMessages(res.messages || []);
     } catch (err: any) {
       setError(err?.message || 'Could not load this support conversation. Retry before replying.');
-    }
+    } finally { setMessagesLoading(false); }
   };
 
   const sendMessage = async () => {
@@ -165,12 +175,13 @@ export default function OwnerInbox() {
     setSelectedTicket(null);
     setSelectedPayment(null);
     setConvMessages([]);
+    setMessagesLoading(true);
     try {
       const res = await ownerFetch<{ messages: ChatMessage[] }>(`/agent-conversations/${conv.id}/messages`);
       setConvMessages(res.messages || []);
     } catch (err: any) {
-      setError(err?.message || 'Could not load this customer chat. Retry before replying.');
-    }
+      setError(err?.message || 'Could not load this visitor chat. Retry before replying.');
+    } finally { setMessagesLoading(false); }
   };
 
   const sendConvReply = async () => {
@@ -261,7 +272,7 @@ export default function OwnerInbox() {
           <div className="space-y-1">
             {([
               { key: 'tickets' as InboxTab, label: 'Support messages', icon: <MessageSquare className="size-3.5" />, badge: openTickets },
-              { key: 'conversations' as InboxTab, label: 'Customer chats', icon: <Mail className="size-3.5" />, badge: null },
+              { key: 'conversations' as InboxTab, label: 'Visitor chats', icon: <Mail className="size-3.5" />, badge: null },
               { key: 'payments' as InboxTab, label: 'Payment proofs to check', icon: <CreditCard className="size-3.5" />, badge: pendingPayments },
             ]).map(item => (
               <button
@@ -290,8 +301,8 @@ export default function OwnerInbox() {
           ) : tab === 'tickets' ? (
             sortedTickets.length === 0 ? (
               <div className="p-4 text-center">
-                <p className="text-sm font-medium text-foreground">No support messages.</p>
-                <p className="mt-1 text-xs leading-relaxed text-muted-foreground">When a customer asks BurFlow for help, their message appears here, waiting ones first.</p>
+                <p className="text-sm font-medium text-foreground">{failedLists.includes('tickets') ? 'Support messages could not be loaded — this is not an empty list.' : 'No support messages.'}</p>
+                <p className="mt-1 text-xs leading-relaxed text-muted-foreground">{failedLists.includes('tickets') ? 'Retry above before assuming nobody is waiting.' : 'When a customer asks BurFlow for help, their message appears here, waiting ones first.'}</p>
                 {pendingPayments > 0
                   ? <button type="button" onClick={() => setTab('payments')} className="mt-3 inline-flex min-h-11 items-center rounded-full border border-primary/30 bg-primary/10 px-4 text-sm font-semibold text-primary">Check {pendingPayments} waiting payment {pendingPayments === 1 ? 'proof' : 'proofs'}</button>
                   : <button type="button" onClick={loadInbox} className="mt-3 inline-flex min-h-11 items-center gap-1.5 rounded-full border border-hairline bg-surface px-4 text-sm font-semibold"><RefreshCw className="size-4" /> Refresh</button>}
@@ -310,25 +321,30 @@ export default function OwnerInbox() {
           ) : tab === 'conversations' ? (
             sortedConvs.length === 0 ? (
               <div className="p-4 text-center">
-                <p className="text-sm font-medium text-foreground">No customer chats yet.</p>
+                <p className="text-sm font-medium text-foreground">{failedLists.includes('conversations') ? 'Visitor chats could not be loaded — this is not an empty list.' : 'No visitor chats yet.'}</p>
                 <p className="mt-1 text-xs leading-relaxed text-muted-foreground">When a visitor talks to a business agent on its website, the chat appears here so you can read it or reply yourself.</p>
                 <button type="button" onClick={loadInbox} className="mt-3 inline-flex min-h-11 items-center gap-1.5 rounded-full border border-hairline bg-surface px-4 text-sm font-semibold"><RefreshCw className="size-4" /> Refresh</button>
               </div>
             ) :
-            sortedConvs.map(c => (
+            <>
+            {sortedConvs.length >= 50 && (
+              <p className="border-b border-hairline px-4 py-2 text-xs text-muted-foreground">Showing the 50 most recent visitor chats — older chats, if any, are not listed here.</p>
+            )}
+            {sortedConvs.map(c => (
               <button key={c.id} aria-current={selectedConv?.id === c.id || undefined} onClick={() => openConversation(c)} className={cn('w-full border-b border-hairline px-4 py-3 text-left transition hover:bg-surface-2', selectedConv?.id === c.id && 'bg-surface-2')}>
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-sm font-medium min-w-0 flex-1 truncate">{c.tenant_name || 'Customer chat'}</span>
+                  <span className="text-sm font-medium min-w-0 flex-1 truncate">{c.tenant_name || 'Visitor chat'}</span>
                   <span className="shrink-0 text-xs text-muted-foreground">{c.message_count} {c.message_count === 1 ? 'message' : 'messages'}</span>
                 </div>
                 <p className="text-xs text-muted-foreground mt-0.5 truncate">{c.last_message || 'No messages yet'}</p>
                 <p className="text-xs text-muted-foreground/60 mt-0.5">{c.status ? `${humanise(c.status)} · ` : ''}Last message {fmtDate(c.last_message_at)}</p>
               </button>
-            ))
+            ))}
+            </>
           ) : (
             sortedPayments.length === 0 ? (
               <div className="p-4 text-center">
-                <p className="text-sm font-medium text-foreground">No payment proofs.</p>
+                <p className="text-sm font-medium text-foreground">{failedLists.includes('payments') ? 'Payment proofs could not be loaded — this is not an empty list.' : 'No payment proofs.'}</p>
                 <p className="mt-1 text-xs leading-relaxed text-muted-foreground">When someone pays outside the normal checkout and sends proof, it appears here for you to approve or reject.</p>
                 {openTickets > 0
                   ? <button type="button" onClick={() => setTab('tickets')} className="mt-3 inline-flex min-h-11 items-center rounded-full border border-primary/30 bg-primary/10 px-4 text-sm font-semibold text-primary">Read {openTickets} waiting support {openTickets === 1 ? 'message' : 'messages'}</button>
@@ -439,6 +455,12 @@ export default function OwnerInbox() {
               </div>
             </div>
             <div className="flex-1 overflow-y-auto px-4 py-4 space-y-3 sm:px-6">
+              {messagesLoading && ticketMessages.length === 0 && (
+                <p className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="size-4 animate-spin" /> Loading messages…</p>
+              )}
+              {!messagesLoading && ticketMessages.length === 0 && (
+                <p className="text-sm text-muted-foreground">No messages in this conversation yet.</p>
+              )}
               {ticketMessages.map(m => (
                 <div key={m.id} className={cn('max-w-[92%] sm:max-w-[80%] rounded-2xl px-4 py-3', m.sender_type === 'owner' ? 'ml-auto bg-primary/10 border border-primary/20' : 'bg-surface-2 border border-hairline')}>
                   <p className="text-xs font-medium mb-1">{m.sender_type === 'owner' ? 'You' : m.sender_email}</p>
@@ -469,20 +491,26 @@ export default function OwnerInbox() {
           <div className="flex h-full flex-col">
             <div className="border-b border-hairline px-4 py-4 sm:px-6">
               {backButton}
-              <h3 className="break-words text-base font-bold">{selectedConv.tenant_name || 'Customer chat'}</h3>
+              <h3 className="break-words text-base font-bold">{selectedConv.tenant_name || 'Visitor chat'}</h3>
               <p className="text-xs text-muted-foreground">{selectedConv.message_count} {selectedConv.message_count === 1 ? 'message' : 'messages'} &middot; started {fmtDate(selectedConv.started_at)}{selectedConv.status ? ` &middot; ${humanise(selectedConv.status)}` : ''}</p>
             </div>
             <div className="flex-1 overflow-y-auto px-4 py-4 space-y-3 sm:px-6">
+              {messagesLoading && convMessages.length === 0 && (
+                <p className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="size-4 animate-spin" /> Loading messages…</p>
+              )}
+              {!messagesLoading && convMessages.length === 0 && (
+                <p className="text-sm text-muted-foreground">No messages in this conversation yet.</p>
+              )}
               {convMessages.map(m => (
                 <div key={m.id} className={cn('max-w-[92%] sm:max-w-[80%] rounded-2xl px-4 py-3', m.role === 'user' ? 'bg-surface-2 border border-hairline' : m.sender === 'agent' ? 'ml-auto bg-warning-300/10 border border-warning-300/20' : 'ml-auto bg-primary/10 border border-primary/20')}>
-                  <p className="text-xs font-medium mb-1">{m.role === 'user' ? 'Customer' : m.sender === 'agent' ? 'You (human reply)' : 'BurFlow agent'}</p>
+                  <p className="text-xs font-medium mb-1">{m.role === 'user' ? 'Visitor' : m.sender === 'agent' ? 'You (human reply)' : 'BurFlow agent'}</p>
                   <p dir="auto" className="text-sm whitespace-pre-wrap">{m.content}</p>
                   <p className="text-xs text-muted-foreground/60 mt-1">{fmtDate(m.created_at)}</p>
                 </div>
               ))}
             </div>
             <div className="border-t border-hairline px-4 py-3 sm:px-6">
-              <label htmlFor="owner-conv-reply" className="mb-1.5 block text-sm font-medium text-foreground">Reply yourself — the customer sees a human reply</label>
+              <label htmlFor="owner-conv-reply" className="mb-1.5 block text-sm font-medium text-foreground">Reply yourself — the visitor sees a human reply</label>
               <div className="flex items-end gap-2">
                 <textarea
                   id="owner-conv-reply"

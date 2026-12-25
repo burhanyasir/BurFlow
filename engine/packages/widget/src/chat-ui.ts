@@ -7,6 +7,47 @@ import { isSafeCustomCss } from './custom-css';
 import { localFallbackAnswer } from './local-fallback';
 
 /**
+ * Host-font independence (Team4 2026-12-25): widget chrome icons must
+ * never be emoji/font glyphs — an embed host or VM browser without an
+ * emoji font renders them as tofu boxes (header Restart U+21BB and
+ * teaser chevron were the first two; message/action/takeover icons
+ * were the same class). Inline SVG, currentColor, decorative.
+ */
+const CHROME_ICON_PATHS: Record<string, string> = {
+  user: '<path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>',
+  sparkles: '<path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3L12 3Z"/>',
+  demo: '<circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/>',
+  plans: '<path d="M12.586 2.586A2 2 0 0 0 11.172 2H4a2 2 0 0 0-2 2v7.172a2 2 0 0 0 .586 1.414l8.704 8.704a2.426 2.426 0 0 0 3.42 0l6.58-6.58a2.426 2.426 0 0 0 0-3.42z"/><circle cx="7.5" cy="7.5" r=".5" fill="currentColor"/>',
+  guidance: '<circle cx="12" cy="12" r="10"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/>',
+  sales: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
+  faq: '<circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/>',
+  check: '<path d="M20 6 9 17l-5-5"/>',
+  arrow: '<path d="M5 12h14"/><path d="m12 5 7 7-7 7"/>',
+  products: '<path d="m7.5 4.27 9 5.15"/><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/>',
+};
+
+export function chromeIconSvg(name: string, size = 14): string {
+  const paths = CHROME_ICON_PATHS[name] || CHROME_ICON_PATHS.sparkles;
+  return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${paths}</svg>`;
+}
+
+/**
+ * Label + decorative inline-SVG icon (check/arrow) for chrome whose
+ * i18n strings used to carry ✓/→ glyphs (Team4 2026-12-25 10:32) —
+ * same host-font tofu class. Text stays the accessible name; the
+ * arrow mirrors in RTL so it still points inline-end.
+ */
+export function chromeLabelWithIcon(el: HTMLElement, text: string, icon: string, locale?: string): void {
+  el.textContent = text;
+  const span = document.createElement('span');
+  span.setAttribute('aria-hidden', 'true');
+  span.style.cssText = 'display:inline-flex;vertical-align:-2px;margin-inline-start:5px;' +
+    (icon === 'arrow' && dirForLocale(locale) === 'rtl' ? 'transform:scaleX(-1);' : '');
+  span.innerHTML = chromeIconSvg(icon, 13);
+  el.appendChild(span);
+}
+
+/**
  * URL sanitization for every server/tenant-supplied URL the widget renders
  * or opens (product cards, citations, chips, CTAs, logos). Scraped tenant
  * content is attacker-influencable, so a card/citation URL must never be
@@ -173,7 +214,7 @@ export function buildSourceAttribution(topic: string, profile: BusinessContextLi
 
   if (!kind) return null;
   const url = profile.sourceUrls?.[kind];
-  return { label: `📄 ${kind.charAt(0).toUpperCase() + kind.slice(1)}`, url, kind };
+  return { label: `${kind.charAt(0).toUpperCase() + kind.slice(1)}`, url, kind };
 }
 
 export function buildTrustNote(topic: string, confidence?: number, locale?: string): string {
@@ -248,7 +289,7 @@ export function buildRecommendationCardFromMessage(message: string, profile: Bus
         profile.trustSignals?.[0] || 'Grounded in the website profile',
       ],
       badge: profile.industry ? `${profile.industry}` : t('card.popular_badge', locale),
-      icon: '📦',
+      icon: 'products',
       groundingNote: t('card.grounding_pricing', locale),
       source: buildSourceAttribution('pricing', profile) ?? undefined,
       trustNote: buildTrustNote('pricing', 0.8, locale),
@@ -269,7 +310,7 @@ export function buildRecommendationCardFromMessage(message: string, profile: Bus
         profile.trustSignals?.[0] || 'Backed by the website context',
       ],
       badge: t('card.products_badge', locale),
-      icon: '📦',
+      icon: 'products',
       groundingNote: t('card.grounding_products', locale),
       source: buildSourceAttribution('services', profile) ?? undefined,
       trustNote: buildTrustNote('services', 0.7, locale),
@@ -289,7 +330,7 @@ export function buildRecommendationCardFromMessage(message: string, profile: Bus
         profile.trustSignals?.[0] || 'Backed by the website context',
       ],
       badge: t('card.faq_badge', locale),
-      icon: '❓',
+      icon: 'faq',
       groundingNote: t('card.grounding_faq', locale),
       source: buildSourceAttribution('faq', profile) ?? undefined,
       trustNote: buildTrustNote('faq', 0.72, locale),
@@ -309,7 +350,7 @@ export function buildRecommendationCardFromMessage(message: string, profile: Bus
         profile.trustSignals?.[0] || 'Backed by the website context',
       ],
       badge: t('card.contact_badge', locale),
-      icon: '🤝',
+      icon: 'sales',
       groundingNote: t('card.grounding_about', locale),
       source: buildSourceAttribution('about', profile) ?? undefined,
       trustNote: buildTrustNote('about', 0.68, locale),
@@ -330,7 +371,7 @@ export function buildRecommendationCardFromMessage(message: string, profile: Bus
         profile.trustSignals?.[0] || 'Backed by the website context',
       ],
       badge: t('card.recommended_badge', locale),
-      icon: '🧭',
+      icon: 'guidance',
       groundingNote: t('card.grounding_service', locale),
       source: buildSourceAttribution('services', profile) ?? undefined,
       trustNote: buildTrustNote('services', 0.7, locale),
@@ -693,6 +734,18 @@ export class ChatWidget {
     const style = document.createElement('style');
     style.id = 'cw-widget-styles';
     style.textContent = `
+      /* Embed widget must not depend on host-page CSS resets: without
+         border-box, width:100% + padding rows (teaser options, escape
+         link, welcome cards) overflow their panel and overflow:hidden
+         clips the last flex item — the teaser chevron on both live
+         sites (VM visual 2026-12-25 05:53, Team4 0632). */
+      .cw-bubble, .cw-bubble *, .cw-container, .cw-container *, .cw-preopen-panel, .cw-preopen-panel * { box-sizing:border-box !important; }
+      /* Card row is a horizontal scroller with a deliberate right-edge
+         peek; without a visible scrollbar the cut card reads as broken. */
+      .cw-product-cards { scrollbar-width:thin; scrollbar-color:#D1D5DB transparent; }
+      .cw-product-cards::-webkit-scrollbar { height:6px; }
+      .cw-product-cards::-webkit-scrollbar-thumb { background:#D1D5DB; border-radius:999px; }
+      .cw-product-cards::-webkit-scrollbar-track { background:transparent; }
       @keyframes cw-blink { 0%,100%{opacity:1} 50%{opacity:0} }
       @keyframes cw-pulse { 0%,100%{opacity:0.4} 50%{opacity:1} }
       @keyframes cw-slide-up { from{opacity:0;transform:translateY(20px)} to{opacity:1;transform:translateY(0)} }
@@ -749,6 +802,11 @@ export class ChatWidget {
       .cw-welcome-card-badge { display:inline-block; padding:2px 6px; border-radius:999px; background:color-mix(in srgb, var(--cw-primary-color,#006248) 10%, white); color:var(--cw-primary-color,#006248); font-size:9px; font-weight:700; letter-spacing:0.06em; text-transform:uppercase; margin-bottom:2px; width:fit-content; }
       .cw-welcome-card-arrow { width:16px; height:16px; flex-shrink:0; color:#6B7280; fill:none; stroke:currentColor; stroke-width:2; stroke-linecap:round; stroke-linejoin:round; transition:transform 0.15s ease, color 0.15s ease; }
       .cw-welcome-card:hover .cw-welcome-card-arrow { transform:translateX(2px); color:#006248; }
+      /* Directional chrome mirrors in RTL: dir=rtl flips flex alignment but
+         not glyphs — send plane, preopen chevron and welcome arrow point
+         toward inline-end, which is left under dir=rtl (Team4 2026-12-25). */
+      .cw-container[dir=rtl] .cw-send svg, .cw-preopen-panel[dir=rtl] .cw-preopen-chevron, .cw-container[dir=rtl] .cw-welcome-card-arrow { transform:scaleX(-1); }
+      .cw-container[dir=rtl] .cw-welcome-card:hover .cw-welcome-card-arrow { transform:scaleX(-1) translateX(2px); }
       .cw-welcome-section { margin-top:12px; }
       .cw-welcome-section-header { display:flex; justify-content:space-between; align-items:center; margin-bottom:6px; }
       .cw-welcome-section-title { font-size:10px; font-weight:700; letter-spacing:0.12em; text-transform:uppercase; color:#374151; }
@@ -1525,7 +1583,7 @@ export class ChatWidget {
     escapeLink.className = 'cw-preopen-escape';
     const ec = this.config.primaryColor || '#006248';
     escapeLink.style.cssText = `display:block;width:100%;min-height:44px;padding:10px 14px;text-align:center;font-size:11.5px;color:${ec};font-weight:600;cursor:pointer;transition:background 0.15s ease;border-radius:0 0 14px 14px;border:0;background:transparent;font-family:inherit;`;
-    escapeLink.textContent = t('preopen.escape', this.config.locale);
+    chromeLabelWithIcon(escapeLink, t('preopen.escape', this.config.locale), 'arrow', this.config.locale);
     escapeLink.addEventListener('click', (e) => {
       e.stopPropagation();
       this.dismissPreOpenPanel(true);
@@ -1577,12 +1635,16 @@ export class ChatWidget {
       row.appendChild(pill);
 
       const chevron = document.createElement('span');
-      chevron.style.cssText = 'color:#6B7280;font-size:11px;flex-shrink:0;transition:transform 0.15s ease;';
+      chevron.className = 'cw-preopen-chevron';
+      // Inline SVG, not the '›' font glyph: same font-environment
+      // fragmentation class as the Restart U+21BB box (VM visual
+      // 2026-12-25 05:53 clipped/fragmented on both sites).
+      chevron.style.cssText = 'color:#6B7280;flex-shrink:0;transition:transform 0.15s ease;display:inline-flex;align-items:center;';
       chevron.setAttribute('aria-hidden', 'true');
-      chevron.textContent = '›';
+      chevron.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m9 6 6 6-6 6"/></svg>';
       row.appendChild(chevron);
 
-      row.addEventListener('mouseenter', () => { row.style.background = '#F0FAF4'; pill.style.transform = 'translateX(3px)'; });
+      row.addEventListener('mouseenter', () => { row.style.background = '#F0FAF4'; pill.style.transform = dirForLocale(this.config.locale) === 'rtl' ? 'translateX(-3px)' : 'translateX(3px)'; });
       row.addEventListener('mouseleave', () => { row.style.background = 'transparent'; pill.style.transform = 'translateX(0)'; });
       row.addEventListener('click', (e) => {
         e.stopPropagation();
@@ -1692,7 +1754,7 @@ export class ChatWidget {
     header.style.cssText = `background:linear-gradient(135deg,${cDark} 0%,${c} 100%);color:#fff;padding:14px 16px;display:flex;align-items:center;justify-content:space-between;border-radius:18px 18px 0 0;`;
 
     const info = document.createElement('div');
-    info.style.cssText = 'display:flex;align-items:center;gap:9px;';
+    info.style.cssText = 'display:flex;align-items:center;gap:9px;min-width:0;';
     const logoUrl = sanitizeWidgetImageUrl(this.config.logoUrl || this.config.avatarUrl);
     if (logoUrl) {
       const logo = document.createElement('img');
@@ -1708,13 +1770,17 @@ export class ChatWidget {
     dot.style.cssText = 'width:7px;height:7px;border-radius:50%;background:#34D399;flex-shrink:0;box-shadow:0 0 8px rgba(52,211,153,0.5);';
     info.appendChild(dot);
     const textWrap = document.createElement('div');
+    // Long localized/company strings must shrink+wrap: without
+    // min-width:0 the flex chain's min-width:auto pushes the
+    // shrink-0 header buttons past the panel edge (Team4 02:32).
+    textWrap.style.cssText = 'min-width:0;';
     const title = document.createElement('div');
-    title.style.cssText = 'font-weight:600;font-size:14px;';
+    title.style.cssText = 'font-weight:600;font-size:14px;overflow-wrap:anywhere;';
     title.textContent = this.headerTitleText();
     this.headerTitleEl = title;
     textWrap.appendChild(title);
     const subtitle = document.createElement('div');
-    subtitle.style.cssText = 'font-size:10.5px;opacity:0.92;margin-top:1px;';
+    subtitle.style.cssText = 'font-size:10.5px;opacity:0.92;margin-top:1px;overflow-wrap:anywhere;';
     subtitle.textContent = this.config.subtitle || t('header.subtitle', this.config.locale);
     this.headerSubtitleEl = subtitle;
     textWrap.appendChild(subtitle);
@@ -1730,7 +1796,11 @@ export class ChatWidget {
     humanBtn.setAttribute('aria-label', t('human.button', this.config.locale));
     humanBtn.title = t('human.button', this.config.locale);
     humanBtn.style.cssText = 'background:none;border:none;color:#fff;cursor:pointer;padding:0;width:40px;height:40px;display:grid;place-items:center;border-radius:8px;font-size:16px;line-height:1;';
-    humanBtn.textContent = '\u{1F464}';
+    // Inline SVG, never a font/emoji glyph: U+1F464 (and the restart
+    // U+21BB below) render as box-glyph tofu on systems without an
+    // emoji/symbol font (VM visual 2026-12-25, both widgets). The
+    // localized aria-label carries the name; the icon is decorative.
+    humanBtn.innerHTML = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>';
     humanBtn.addEventListener('click', () => { void this.requestHumanAgent(); });
     btnGroup.appendChild(humanBtn);
 
@@ -1739,7 +1809,7 @@ export class ChatWidget {
     restartBtn.className = 'cw-restart';
     restartBtn.setAttribute('aria-label', t('header.restart', this.config.locale));
     restartBtn.style.cssText = 'background:none;border:none;color:#fff;cursor:pointer;padding:0;width:40px;height:40px;display:grid;place-items:center;border-radius:8px;font-size:16px;line-height:1;';
-    restartBtn.innerHTML = '&#x21BB;';
+    restartBtn.innerHTML = '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>';
     restartBtn.addEventListener('click', () => this.resetConversation());
     btnGroup.appendChild(restartBtn);
 
@@ -1870,7 +1940,7 @@ export class ChatWidget {
     const footer = document.createElement('div');
     footer.className = 'cw-footer';
     footer.style.cssText = 'padding:5px 0 8px;text-align:center;';
-    footer.innerHTML = `<span style="font-size:10px;color:#6B7280;letter-spacing:0.02em;">${t('input.footer', this.config.locale).replace(/<b>/g, `<b style="color:${this.sanitizeColor(this.config.primaryColor)};">`)}</span>`;
+    footer.innerHTML = `<span style="font-size:10px;color:#6B7280;letter-spacing:0.02em;">${t('input.footer', this.config.locale).replace(/<b>/g, `<b style="color:${this.sanitizeColor(this.config.primaryColor)};margin-inline-start:0.3em;">`)}</span>`;
     this.footerEl = footer;
     this.applyBrandingFooter();
     wrapper.appendChild(footer);
@@ -1891,7 +1961,7 @@ export class ChatWidget {
     this.takeoverEl.style.display = 'block';
     this.takeoverEl.innerHTML = `
       <div role="status" style="display:flex;align-items:flex-start;gap:8px;padding:10px 12px;border-radius:12px;background:#fff;border:1px solid #E0E7FF;">
-        <span aria-hidden="true" style="font-size:14px;flex-shrink:0;">👤</span>
+        <span aria-hidden="true" style="flex-shrink:0;display:inline-flex;margin-top:1px;">${chromeIconSvg('user', 16)}</span>
         <div>
           <p style="margin:0;font-size:12px;font-weight:600;color:${this.sanitizeColor(this.config.primaryColor)};">${t('takeover.banner_title', this.config.locale)}</p>
           <p style="margin:2px 0 0;font-size:12px;color:#6B7280;line-height:1.5;">${t('takeover.banner_desc', this.config.locale)}</p>
@@ -2114,7 +2184,7 @@ export class ChatWidget {
           window.sessionStorage.setItem(this.handoffSubmittedKey(), '1');
           window.sessionStorage.removeItem(this.handoffDraftKey());
         } catch { /* private mode */ }
-        this.handoffEl.innerHTML = `<div style="display:flex;align-items:center;gap:8px;padding:8px 0;"><p role="status" tabindex="-1" style="flex:1;font-size:12px;color:#047857;margin:0;">${t('handoff.success', this.config.locale)}</p><button type="button" class="cw-handoff-close" aria-label="${t('handoff.close', this.config.locale)}">&times;</button></div>`;
+        this.handoffEl.innerHTML = `<div style="display:flex;align-items:center;gap:8px;padding:8px 0;"><p role="status" tabindex="-1" style="flex:1;font-size:12px;color:#047857;margin:0;"><span aria-hidden="true" style="display:inline-flex;vertical-align:-2px;margin-inline-end:5px;">${chromeIconSvg('check', 13)}</span>${t('handoff.success', this.config.locale)}</p><button type="button" class="cw-handoff-close" aria-label="${t('handoff.close', this.config.locale)}">&times;</button></div>`;
         this.handoffEl.querySelector('.cw-handoff-close')?.addEventListener('click', () => this.dismissHandoffForm());
         // Replacing the form would otherwise drop focus to <body>.
         (this.handoffEl.querySelector('p[tabindex]') as HTMLElement | null)?.focus();
@@ -2225,6 +2295,12 @@ export class ChatWidget {
       // starter chips were never re-rendered, so the widget opened
       // with no suggested questions at all.
       this.renderInitialActions();
+    } else if (!this.messagesEl?.querySelector('.cw-message-chips')) {
+      // Brain164: reopening a restored conversation (reload /
+      // close+open) showed no chips at all — quick replies are
+      // not persisted with messages. Re-offer starter chips
+      // under the latest assistant message instead of a dead end.
+      this.renderInitialActions(true);
     }
     this.renderUiState();
     this.scrollToBottom();
@@ -2655,18 +2731,21 @@ export class ChatWidget {
     const isUser = msg.role === 'user';
     const isAgent = msg.sender === 'agent';
     const uc = this.config.primaryColor || '#006248';
+    // Logical tail corners: user bubble sits at inline-end, assistant at
+    // inline-start; physical bottom-right/left put the tail on the wrong
+    // side under dir=rtl (Team4 2026-12-25).
     const bubbleStyle = isUser
-      ? `background:linear-gradient(135deg,${uc} 0%,${this.darkenHex(uc, 0.2)} 100%);color:#fff;border-bottom-right-radius:6px;box-shadow:none;`
+      ? `background:linear-gradient(135deg,${uc} 0%,${this.darkenHex(uc, 0.2)} 100%);color:#fff;border-end-end-radius:6px;box-shadow:none;`
       : isAgent
-        ? 'background:#E8F5E9;color:#1F2937;border:1px solid #C8E6C9;border-bottom-left-radius:6px;box-shadow:0 1px 4px rgba(0,0,0,0.04);'
-        : 'background:#F3F4F6;color:#1F2937;border-bottom-left-radius:6px;box-shadow:0 1px 4px rgba(0,0,0,0.04);';
+        ? 'background:#E8F5E9;color:#1F2937;border:1px solid #C8E6C9;border-end-start-radius:6px;box-shadow:0 1px 4px rgba(0,0,0,0.04);'
+        : 'background:#F3F4F6;color:#1F2937;border-end-start-radius:6px;box-shadow:0 1px 4px rgba(0,0,0,0.04);';
     bubble.style.cssText = `max-width:82%;padding:10px 14px;border-radius:16px;font-size:13.5px;line-height:1.55;word-wrap:break-word;${bubbleStyle}`;
 
     if (!isUser) {
       const icon = document.createElement('span');
-      icon.style.cssText = 'margin-inline-end:6px;opacity:0.6;font-size:12px;';
+      icon.style.cssText = 'margin-inline-end:6px;opacity:0.6;display:inline-flex;vertical-align:-2px;';
       icon.setAttribute('aria-hidden', 'true');
-      icon.textContent = isAgent ? '👤' : '✨';
+      icon.innerHTML = chromeIconSvg(isAgent ? 'user' : 'sparkles', 13);
       bubble.appendChild(icon);
     }
 
@@ -2726,7 +2805,11 @@ export class ChatWidget {
       wrap.setAttribute('role', 'group');
       wrap.setAttribute('aria-label', t('chat.products', this.config.locale));
       wrap.tabIndex = 0;
-      wrap.style.cssText = 'display:flex;gap:8px;margin-top:8px;overflow-x:auto;width:100%;padding-bottom:2px;';
+      // Brain164: as a flex-column child the row's min-width:auto
+      // let 3x148px cards overflow the panel and clip instead of
+      // scrolling. Stretch + min-width:0 + max-width keeps the
+      // scroll region inside the message column.
+      wrap.style.cssText = 'display:flex;gap:8px;margin-top:8px;overflow-x:auto;overflow-y:hidden;width:100%;max-width:100%;min-width:0;align-self:stretch;box-sizing:border-box;padding-bottom:6px;scroll-snap-type:x proximity;-webkit-overflow-scrolling:touch;';
       for (const card of cards.slice(0, 3)) {
         const safeUrl = sanitizeWidgetUrl(card.url);
         const safeImage = sanitizeWidgetImageUrl(card.imageUrl);
@@ -2736,20 +2819,37 @@ export class ChatWidget {
           (el as HTMLAnchorElement).target = '_blank';
           (el as HTMLAnchorElement).rel = 'noopener noreferrer';
         }
-        el.style.cssText = 'flex:0 0 148px;border:1px solid #E5E7EB;border-radius:12px;overflow:hidden;background:#fff;text-decoration:none;color:#111827;display:flex;flex-direction:column;';
+        el.style.cssText = 'flex:0 0 auto;width:148px;max-width:72%;min-width:0;scroll-snap-align:start;border:1px solid #E5E7EB;border-radius:12px;overflow:hidden;background:#fff;text-decoration:none;color:#111827;display:flex;flex-direction:column;box-sizing:border-box;';
         if (safeImage) {
           const img = document.createElement('img');
           img.src = safeImage; img.alt = ''; // title text next to it names the card/link
-          img.loading = 'lazy';
-          img.style.cssText = 'width:100%;height:92px;object-fit:cover;display:block;';
+          // Eager, not lazy: at most 3 cards inside an already-open
+          // chat, and lazy defers the horizontally offscreen 2nd/3rd
+          // card images so they render blank (VM visual 2026-12-25
+          // 05:53). A broken image collapses instead of leaving a
+          // blank 92px block.
+          img.loading = 'eager';
+          img.decoding = 'async';
+          img.style.cssText = 'width:100%;height:92px;object-fit:cover;display:block;background:#F3F4F6;';
+          img.addEventListener('error', () => img.remove());
           el.appendChild(img);
+        } else {
+          // No image in the tenant's own record: uniform media area
+          // with the product initial (brand-mark style) instead of a
+          // blank/uneven card top next to imaged cards.
+          const placeholder = document.createElement('div');
+          placeholder.className = 'cw-card-media-placeholder';
+          placeholder.setAttribute('aria-hidden', 'true');
+          placeholder.textContent = (String(card.title || '').trim()[0] || '•').toUpperCase();
+          placeholder.style.cssText = 'width:100%;height:92px;display:grid;place-items:center;background:color-mix(in srgb, var(--cw-primary-color,#006248) 10%, white);color:var(--cw-primary-color,#006248);font-size:28px;font-weight:800;';
+          el.appendChild(placeholder);
         }
         const body = document.createElement('div');
         body.style.cssText = 'padding:8px;display:flex;flex-direction:column;gap:2px;';
         const title = document.createElement('div');
         title.setAttribute('dir', 'auto');
         title.textContent = card.title || '';
-        title.style.cssText = 'font-size:12px;font-weight:600;line-height:1.3;';
+        title.style.cssText = 'font-size:12px;font-weight:600;line-height:1.3;overflow-wrap:anywhere;';
         body.appendChild(title);
         if (card.price) {
           const price = document.createElement('div');
@@ -2765,7 +2865,7 @@ export class ChatWidget {
         }
         if (safeUrl) {
           const view = document.createElement('div');
-          view.textContent = t('product.view', this.config.locale);
+          chromeLabelWithIcon(view, t('product.view', this.config.locale), 'arrow', this.config.locale);
           view.style.cssText = 'font-size:11.5px;font-weight:600;color:#0f766e;margin-top:2px;';
           body.appendChild(view);
         } else if (card.title) {
@@ -2776,7 +2876,7 @@ export class ChatWidget {
           const ask = document.createElement('button');
           ask.type = 'button';
           ask.className = 'cw-card-order';
-          ask.textContent = t('product.ask_order', this.config.locale);
+          chromeLabelWithIcon(ask, t('product.ask_order', this.config.locale), 'arrow', this.config.locale);
           ask.style.cssText = 'font-size:11.5px;font-weight:600;color:#0f766e;margin-top:2px;padding:4px 0;min-height:44px;background:none;border:none;cursor:pointer;text-align:start;font-family:inherit;';
           ask.addEventListener('click', () => {
             if (this.isStreaming) return;
@@ -3001,7 +3101,7 @@ export class ChatWidget {
     }
   }
 
-  private renderInitialActions(): void {
+  private renderInitialActions(underLatest = false): void {
     this.suggestionHistory = [];
     if (!this.messagesEl) return;
     this.messagesEl.querySelectorAll('.cw-starter-chips,.cw-welcome-cards,.cw-welcome-section,.cw-welcome-escape,.cw-welcome-icon').forEach((el) => el.remove());
@@ -3010,8 +3110,12 @@ export class ChatWidget {
       ? this.config.starterOptions
       : this.defaultStarterOptions();
 
-    // Find the first assistant message element (the welcome bubble)
-    const firstAssistantEl = this.messagesEl.querySelector('.cw-message-assistant') as HTMLDivElement;
+    // Welcome bubble normally; latest assistant bubble when
+    // re-offering chips on a restored conversation (Brain164).
+    const assistantEls = this.messagesEl.querySelectorAll('.cw-message-assistant');
+    const firstAssistantEl = (underLatest
+      ? assistantEls[assistantEls.length - 1]
+      : assistantEls[0]) as HTMLDivElement;
     if (!firstAssistantEl) return;
 
     // Build starter chips as SmartButtons. On the SaaS tenant the funnel
@@ -3081,11 +3185,13 @@ export class ChatWidget {
     el.setAttribute('aria-label', cardTitle);
 
     const title = document.createElement('div');
-    title.style.cssText = 'font-size:12.5px;font-weight:700;color:#111827;display:flex;justify-content:space-between;align-items:center;';
+    title.style.cssText = 'font-size:12.5px;font-weight:700;color:#111827;display:flex;justify-content:space-between;align-items:center;gap:8px;';
     const titleText = document.createElement('span');
+    titleText.style.cssText = 'min-width:0;overflow-wrap:anywhere;';
     titleText.textContent = cardTitle;
     title.appendChild(titleText);
     const badge = document.createElement('span');
+    badge.style.cssText = 'flex-shrink:0;';
     badge.textContent = t('welcome.recommended', this.config.locale);
     title.appendChild(badge);
     el.appendChild(title);
@@ -3167,10 +3273,20 @@ export class ChatWidget {
     btn.type = 'button';
     btn.className = 'cw-action-button';
     btn.textContent = button.label;
-    btn.style.cssText = `padding:8px 12px;min-height:40px;border-radius:999px;border:none;cursor:pointer;font-size:12.5px;transition:transform 0.15s ease, box-shadow 0.15s ease;${button.variant === 'primary' ? `background:${this.config.primaryColor || '#006248'};color:#fff;box-shadow:0 10px 20px rgba(0,98,72,0.16);` : 'background:#fff;color:#1F2937;border:1px solid #D1D5DB;'}`;
+    btn.style.cssText = `padding:8px 12px;min-height:40px;max-width:100%;white-space:normal;overflow-wrap:anywhere;text-align:start;border-radius:999px;border:none;cursor:pointer;font-size:12.5px;transition:transform 0.15s ease, box-shadow 0.15s ease;${button.variant === 'primary' ? `background:${this.config.primaryColor || '#006248'};color:#fff;box-shadow:0 10px 20px rgba(0,98,72,0.16);` : 'background:#fff;color:#1F2937;border:1px solid #D1D5DB;'}`;
     if (button.category) {
-      const iconMap: Record<string, string> = { demo: '🎯', plans: '💰', guidance: '🧠', sales: '🤝', faq: '❓', products: '📦' };
-      btn.textContent = `${iconMap[button.category] || '•'} ${button.label}`;
+      // Inline SVG, not category emoji: emoji font na ho to suggested
+      // actions tofu box se shuru hotay thay (host-font class, 0832).
+      btn.style.display = 'inline-flex';
+      btn.style.alignItems = 'center';
+      btn.style.gap = '6px';
+      const icon = document.createElement('span');
+      icon.setAttribute('aria-hidden', 'true');
+      icon.style.cssText = 'display:inline-flex;flex-shrink:0;';
+      icon.innerHTML = chromeIconSvg(button.category, 14);
+      btn.textContent = '';
+      btn.appendChild(icon);
+      btn.appendChild(document.createTextNode(button.label));
     }
     // navigate/open_modal buttons that really open a new tab warn AT
     // first (aria-label also drops the decorative category emoji from
@@ -3273,7 +3389,7 @@ export class ChatWidget {
         this.appendNewTabWarning(btn);
       }
     } catch { /* sanitized href stays same-tab */ }
-    btn.style.cssText = `display:flex;align-items:center;justify-content:center;box-sizing:border-box;width:100%;padding:10px 14px;min-height:44px;border:none;border-radius:10px;background:${this.config.primaryColor || '#006248'};color:#fff;font-weight:700;cursor:pointer;font-size:13px;text-decoration:none;text-align:center;`;
+    btn.style.cssText = `display:flex;align-items:center;justify-content:center;box-sizing:border-box;width:100%;max-width:100%;overflow-wrap:anywhere;padding:10px 14px;min-height:44px;border:none;border-radius:10px;background:${this.config.primaryColor || '#006248'};color:#fff;font-weight:700;cursor:pointer;font-size:13px;text-decoration:none;text-align:center;`;
     btn.addEventListener('click', () => { if (isHighIntentLeadMessage(label)) this.maybeShowHandoffForm({ explicit: true }); });
     wrapper.appendChild(btn);
     return wrapper;

@@ -275,6 +275,54 @@ export function customersLabel(kind: BusinessKind, bookingVisible = false): stri
   return bookingVisible ? 'Leads & bookings' : 'Customers';
 }
 
+/** Autopilot ROI money labels, per kind. A clinic/SaaS owner was
+ *  asked for "Average sale value" / "Expected sales" — store wording
+ *  leaking across types, same class as the bought row. Unknown gets
+ *  neutral deal/revenue wording, never a guessed sale. */
+export function roiValueLabel(kind: BusinessKind): string {
+  if (kind === 'booking') return 'Average booking value';
+  if (kind === 'saas') return 'Average subscription value';
+  if (kind === 'store') return 'Average sale value';
+  return 'Average deal value';
+}
+export function roiExpectedLabel(kind: BusinessKind): string {
+  if (kind === 'booking') return 'Expected bookings (estimate)';
+  if (kind === 'saas') return 'Expected subscriptions (estimate)';
+  if (kind === 'store') return 'Expected sales (estimate)';
+  return 'Expected revenue (estimate)';
+}
+export function roiCloseRateLabel(kind: BusinessKind): string {
+  if (kind === 'booking') return 'Share that become bookings %';
+  if (kind === 'saas') return 'Share that become subscriptions %';
+  if (kind === 'store') return 'Share that become sales %';
+  return 'Share that become deals %';
+}
+
+/** Recorded-revenue labels (Analytics headline + Leads record
+ *  panel), per kind. "Sales recorded" / "Record a sale" hardcoded
+ *  for every kind told a clinic/SaaS owner their booked/subscribed
+ *  revenue was store sales — same leak class as the ROI labels.
+ *  Unknown gets neutral revenue/deal wording. */
+export function recordedRevenueLabel(kind: BusinessKind): string {
+  if (kind === 'booking') return 'Booking revenue recorded';
+  if (kind === 'saas') return 'Subscription revenue recorded';
+  if (kind === 'store') return 'Sales recorded';
+  return 'Revenue recorded';
+}
+export function recordedDealNoun(kind: BusinessKind, count: number): string {
+  const one = count === 1;
+  if (kind === 'booking') return one ? 'booking' : 'bookings';
+  if (kind === 'saas') return one ? 'subscription' : 'subscriptions';
+  if (kind === 'store') return one ? 'sale' : 'sales';
+  return one ? 'deal' : 'deals';
+}
+export function recordDealActionLabel(kind: BusinessKind): string {
+  if (kind === 'booking') return 'Record booking revenue';
+  if (kind === 'saas') return 'Record subscription revenue';
+  if (kind === 'store') return 'Record a sale';
+  return 'Record revenue';
+}
+
 /** Owner words for the booking/demo request queue, per kind. A SaaS
  *  owner asked for demos, not bookings — "Booking requests" on the
  *  inbox/bell/analytics was the clinic wording leaking to SaaS. */

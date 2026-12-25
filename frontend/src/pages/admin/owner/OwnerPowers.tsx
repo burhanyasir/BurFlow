@@ -72,6 +72,7 @@ export default function OwnerPowers({ tenants, notify }: {
   const [visitorTenant, setVisitorTenant] = useState('');
   const [visitors, setVisitors] = useState<any>(null);
   const [visitorsError, setVisitorsError] = useState<string | null>(null);
+  const [visitorsLoading, setVisitorsLoading] = useState(false);
 
   const load = useCallback(async () => {
     const [h, u, us] = await Promise.allSettled([
@@ -125,12 +126,13 @@ export default function OwnerPowers({ tenants, notify }: {
     setVisitorTenant(tenantId);
     setVisitors(null);
     setVisitorsError(null);
-    if (!tenantId) return;
+    if (!tenantId) { setVisitorsLoading(false); return; }
+    setVisitorsLoading(true);
     try {
       setVisitors(await ownerFetch(`/tenants/${tenantId}/visitors?days=30`));
     } catch (err: any) {
       setVisitorsError(err.message || 'Visitor activity could not be loaded');
-    }
+    } finally { setVisitorsLoading(false); }
   };
 
   // Rows follow the server-gated summary: Bought (order feed +
@@ -193,13 +195,16 @@ export default function OwnerPowers({ tenants, notify }: {
           {tenants.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
         </select>
         {visitorsError && <p className="mt-3 text-sm text-destructive">{visitorsError}</p>}
+        {visitorsLoading && (
+          <div className="mt-5 h-24 animate-pulse rounded-2xl bg-surface-2" aria-label="Loading visitor activity" />
+        )}
         {visitors && (
           <div className="mt-5 space-y-6">
             <p className="text-sm text-muted-foreground">
               {(visitors.totalSessions ?? 0).toLocaleString()} visits in 30 days
               {visitors.comparison ? ` · ${visitors.comparison.previous.totalSessions.toLocaleString()} before` : ''}
             </p>
-            {daily.some((d: any) => d.sessions > 0) && (
+            {daily.length > 0 && (
               <DayBars data={daily.map((d: any) => d.sessions)}
                 labels={daily.map((d: any, i: number) => (i === daily.length - 1 ? 'Today' : d.date.slice(8)))}
                 height={120} emptyText="No visits in the last 14 days." />
