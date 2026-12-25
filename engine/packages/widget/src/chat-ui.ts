@@ -204,6 +204,62 @@ export function canonicalWidgetTypeText(profile: BusinessContextLike = {}): stri
   return bt || ind;
 }
 
+export type CardCtaKind = 'order' | 'book' | 'reserve' | 'consult' | 'viewing' | 'demo' | 'about';
+
+/**
+ * Card CTA per business type (fix1753, VM visual 2026-12-25): a
+ * dentist card said "Ask to order" and its click sent "I want to
+ * order the Dental Checkup" — commerce wording leaked into a clinic.
+ * The label AND the click payload follow the canonical type, the
+ * same taxonomy placeholders/starters use. Only a known commerce
+ * type orders; an unknown/general type gets a neutral ask, never a
+ * commerce default. Engine card payloads carry no CTA, so this
+ * resolver (fed by the tenant profile the widget already holds) is
+ * the source of truth.
+ */
+export function cardCtaForProfile(
+  profile: BusinessContextLike = {},
+  locale?: string,
+  title = '',
+): { kind: CardCtaKind; label: string; payload: string; viewLabel: string; groupLabel: string } {
+  const type = canonicalWidgetTypeText(profile);
+  const name = String(title || '').trim();
+  const kind: CardCtaKind =
+    /restaurant|cafe|bistro|diner|bakery|food/.test(type) ? 'reserve'
+    : /realestate|property|realtor|letting|rentals/.test(type) ? 'viewing'
+    : /consulting|consultant|agency|legal|lawfirm|accounting/.test(type) ? 'consult'
+    : /clinic|dental|healthcare|hospital|medical|salon|spa|fitness|gym|services|repair|cleaning/.test(type) ? 'book'
+    : /saas|software|platform|tech/.test(type) ? 'demo'
+    : /ecommerce|retail|store|shop|pharma|petsupplies|^pet$|^beauty$|^home$|fashion|electronics|furniture|clothing/.test(type) ? 'order'
+    : 'about';
+  const labelKey = {
+    order: 'product.ask_order',
+    book: 'product.ask_book',
+    reserve: 'product.ask_reserve',
+    consult: 'product.ask_consult',
+    viewing: 'product.ask_viewing',
+    demo: 'cta.book_demo',
+    about: 'product.ask_about',
+  }[kind];
+  const payload = {
+    order: `I want to order the ${name}`,
+    book: `I want to book an appointment for ${name}`,
+    reserve: name ? `I want to reserve a table (${name})` : 'I want to reserve a table',
+    consult: `I want to book a consultation about ${name}`,
+    viewing: `I want to book a viewing for ${name}`,
+    demo: name ? `I want to book a demo for ${name}` : 'I want to book a demo',
+    about: `Tell me more about ${name}`,
+  }[kind];
+  return {
+    kind,
+    label: t(labelKey, locale),
+    payload,
+    // "View product" is commerce wording too; other verticals view details.
+    viewLabel: t(kind === 'order' ? 'product.view' : 'cta.view_details', locale),
+    groupLabel: t(kind === 'order' ? 'chat.products' : 'chat.services', locale),
+  };
+}
+
 export function buildSourceAttribution(topic: string, profile: BusinessContextLike = {}): { label: string; url?: string; kind: string } | null {
   const normalized = (topic || '').toLowerCase();
   const kind = normalized.includes('pricing') ? 'pricing'
@@ -2823,7 +2879,7 @@ export class ChatWidget {
       const wrap = document.createElement('div');
       wrap.className = 'cw-product-cards';
       wrap.setAttribute('role', 'group');
-      wrap.setAttribute('aria-label', t('chat.products', this.config.locale));
+      wrap.setAttribute('aria-label', this.cardCta('').groupLabel);
       wrap.tabIndex = 0;
       // Brain164: as a flex-column child the row's min-width:auto
       // let 3x148px cards overflow the panel and clip instead of
@@ -2885,22 +2941,25 @@ export class ChatWidget {
         }
         if (safeUrl) {
           const view = document.createElement('div');
-          chromeLabelWithIcon(view, t('product.view', this.config.locale), 'arrow', this.config.locale);
+          chromeLabelWithIcon(view, this.cardCta(card.title).viewLabel, 'arrow', this.config.locale);
           view.style.cssText = 'font-size:11.5px;font-weight:600;color:#0f766e;margin-top:2px;';
           body.appendChild(view);
         } else if (card.title) {
-          // A card without a product URL was a dead end. Give it a
-          // real next step: ask in chat, where the deterministic
-          // order path replies with the store link or lead capture
-          // for exactly this product.
+          // A card without a URL was a dead end. Give it a real next
+          // step: ask in chat with this vertical's own wording
+          // (order / book / reserve / consult …), where the matching
+          // deterministic path replies for exactly this item.
+          const cta = this.cardCta(card.title);
           const ask = document.createElement('button');
           ask.type = 'button';
-          ask.className = 'cw-card-order';
-          chromeLabelWithIcon(ask, t('product.ask_order', this.config.locale), 'arrow', this.config.locale);
+          // cw-card-order kept as a legacy alias for existing probes.
+          ask.className = 'cw-card-cta cw-card-order';
+          ask.dataset.ctaKind = cta.kind;
+          chromeLabelWithIcon(ask, cta.label, 'arrow', this.config.locale);
           ask.style.cssText = 'font-size:11.5px;font-weight:600;color:#0f766e;margin-top:2px;padding:4px 0;min-height:44px;background:none;border:none;cursor:pointer;text-align:start;font-family:inherit;';
           ask.addEventListener('click', () => {
             if (this.isStreaming) return;
-            if (this.inputEl) this.inputEl.value = `I want to order the ${card.title}`;
+            if (this.inputEl) this.inputEl.value = cta.payload;
             this.send();
           });
           body.appendChild(ask);
@@ -3781,6 +3840,17 @@ export class ChatWidget {
     const type = canonicalWidgetTypeText(this.businessProfile);
     const storeHost = typeof location !== 'undefined' && /myshopify/.test(location.hostname);
     return /ecommerce|retail|store|shop|petsupplies|^pet$|^beauty$|^home$/.test(type) || storeHost;
+  }
+
+  /** Card CTA for this tenant; a store host (myshopify) with a
+   *  missing/unknown profile type is still commerce, so it keeps
+   *  order wording instead of dropping to the neutral ask. */
+  private cardCta(title: string): ReturnType<typeof cardCtaForProfile> {
+    const cta = cardCtaForProfile(this.businessProfile, this.config.locale, title);
+    if (cta.kind === 'about' && this.isStoreWidget()) {
+      return cardCtaForProfile({ businessType: 'ecommerce' }, this.config.locale, title);
+    }
+    return cta;
   }
 
   private isSaasWidget(): boolean {

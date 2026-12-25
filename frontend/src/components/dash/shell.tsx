@@ -250,7 +250,7 @@ function ActionInboxBell({
         aria-controls={hasMenu ? menuId : undefined}
         title="Needs your attention"
         onClick={() => setOpen((o) => !o)}
-        className="relative grid size-11 place-items-center rounded-full border border-hairline bg-surface text-muted-foreground transition hover:text-foreground sm:size-10"
+        className="relative grid size-11 place-items-center rounded-full border border-hairline bg-surface text-muted-foreground transition hover:text-foreground"
       >
         <Bell className="size-4" />
         {total > 0 && (
@@ -282,7 +282,7 @@ function ActionInboxBell({
             <div className="px-4 py-6 text-center">
               <p className="text-sm text-muted-foreground">Could not load what needs your attention.</p>
               <div id={menuId} role="menu" aria-label="Needs your attention">
-                <button role="menuitem" tabIndex={-1} onClick={load} className="mt-2 inline-flex min-h-6 items-center text-xs font-semibold text-primary hover:underline focus:underline">
+                <button role="menuitem" tabIndex={-1} onClick={load} className="mt-2 inline-flex min-h-11 min-w-11 items-center justify-center text-xs font-semibold text-primary hover:underline focus:underline">
                   Retry
                 </button>
               </div>
@@ -300,7 +300,7 @@ function ActionInboxBell({
                 : 'All caught up — nothing needs you right now. Customers waiting for you and questions to answer will appear here.'}
             </p>
           ) : (
-            <ul id={menuId} role="menu" aria-label="Needs your attention" className="max-h-[min(24rem,70vh)] overflow-y-auto py-1">
+            <ul id={menuId} role="menu" aria-label="Needs your attention" className="max-h-[min(24rem,70vh)] overflow-y-auto px-1.5 py-1.5">
               {visibleItems.map((item) => (
                 <li key={item.id} role="none">
                   <button
@@ -308,7 +308,7 @@ function ActionInboxBell({
                     tabIndex={-1}
                     data-menu-focus-id={item.id}
                     onClick={() => { setOpen(false); navigate(item.href); }}
-                    className="flex w-full items-start gap-3 px-4 py-2.5 text-left transition hover:bg-surface-2 focus:bg-surface-2"
+                    className="flex w-full items-start gap-3 rounded-lg px-2.5 py-2.5 text-left transition hover:bg-surface-2 focus:bg-surface-2"
                   >
                     <span className={`mt-0.5 shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
                       item.priority === 'high' ? 'bg-primary text-primary-foreground' : 'bg-ember-soft text-foreground'
@@ -607,7 +607,7 @@ export function DashShell({
         title={badgeLabel ? `${item.label} — ${badgeLabel}` : item.label}
         aria-label={compact || badgeLabel ? (badgeLabel ? `${item.label}, ${badgeLabel}` : item.label) : undefined}
         aria-current={active ? 'page' : undefined}
-        className={`relative flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+        className={`relative flex min-h-11 items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
           compact ? 'justify-center px-0' : ''
         } ${
           active
@@ -650,13 +650,13 @@ export function DashShell({
       >
         <div className="relative flex h-16 items-center px-4">
           {collapsed ? (
-            <Link to="/dashboard" className="mx-auto" aria-label="BurFlow home — your dashboard">
+            <Link to="/dashboard" className="mx-auto grid size-11 place-items-center" aria-label="BurFlow home — your dashboard">
               <span className="grid size-9 place-items-center rounded-xl bg-primary text-sm font-bold text-primary-foreground">
                 B
               </span>
             </Link>
           ) : (
-            <Link to="/dashboard" aria-label="BurFlow home — your dashboard">
+            <Link to="/dashboard" className="inline-flex min-h-11 items-center" aria-label="BurFlow home — your dashboard">
               <Logo />
             </Link>
           )}
@@ -665,8 +665,8 @@ export function DashShell({
             aria-expanded={!collapsed}
             aria-controls={sidebarId}
             onClick={() => setCollapsed((c) => !c)}
-            className={`grid size-9 shrink-0 place-items-center rounded-lg border border-hairline bg-surface text-muted-foreground transition hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
-              collapsed ? 'absolute -right-[18px] top-4 z-10 shadow-soft' : 'ml-auto'
+            className={`grid size-11 shrink-0 place-items-center rounded-lg border border-hairline bg-surface text-muted-foreground transition hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+              collapsed ? 'absolute -right-[22px] top-4 z-10 shadow-soft' : 'ml-auto'
             }`}
           >
             <ChevronLeft className={`size-4 transition ${collapsed ? 'rotate-180' : ''}`} />
@@ -692,7 +692,7 @@ export function DashShell({
                 : 'More sections'}
               title="More sections"
               onClick={() => setMoreExpanded((o) => !o)}
-              className={`relative flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+              className={`relative flex min-h-11 w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
                 collapsed ? 'justify-center px-0' : ''
               } ${
                 moreActive && !moreExpanded
@@ -732,16 +732,16 @@ export function DashShell({
               to="/docs"
               aria-label="Help and guides"
               title="Help and guides"
-              className="mb-2 grid size-9 place-items-center rounded-lg text-muted-foreground transition hover:bg-surface-2 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="mb-2 grid size-11 place-items-center rounded-lg text-muted-foreground transition hover:bg-surface-2 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               <LifeBuoy className="size-4" />
             </Link>
           ) : (
-            <div className="mb-3 flex items-center gap-4 px-1 text-xs font-semibold">
-              <Link to="/docs" className="inline-flex items-center gap-1.5 text-muted-foreground transition hover:text-foreground">
+            <div className="mb-1 flex items-center gap-4 px-1 text-xs font-semibold">
+              <Link to="/docs" className="inline-flex min-h-11 items-center gap-1.5 text-muted-foreground transition hover:text-foreground">
                 <LifeBuoy className="size-3.5" /> Help &amp; guides
               </Link>
-              <Link to="/contact" className="text-muted-foreground transition hover:text-foreground">
+              <Link to="/contact" className="inline-flex min-h-11 items-center text-muted-foreground transition hover:text-foreground">
                 Contact us
               </Link>
             </div>
@@ -772,7 +772,7 @@ export function DashShell({
               ) : null}
               <Link
                 to="/dashboard/billing"
-                className="mt-2 inline-flex text-xs font-semibold text-primary hover:underline"
+                className="mt-1 inline-flex min-h-11 items-center text-xs font-semibold text-primary hover:underline"
               >
                 {isTopPlan ? 'Manage billing →' : billing ? 'Upgrade plan →' : 'View billing →'}
               </Link>
@@ -792,7 +792,7 @@ export function DashShell({
               aria-label="Log out"
               title="Log out"
               onClick={logout}
-              className="grid size-9 shrink-0 place-items-center rounded-lg text-muted-foreground transition hover:bg-surface-2 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="grid size-11 shrink-0 place-items-center rounded-lg text-muted-foreground transition hover:bg-surface-2 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               <LogOut className="size-4" />
             </button>
@@ -804,7 +804,7 @@ export function DashShell({
       <div className="flex min-w-0 flex-1 flex-col">
         <header className="sticky top-0 z-30 flex h-14 items-center gap-2 border-b border-hairline bg-background/85 px-4 backdrop-blur-md sm:h-16 sm:gap-3 md:px-8">
           <div className="md:hidden">
-            <Link to="/dashboard" aria-label="BurFlow home — your dashboard">
+            <Link to="/dashboard" className="inline-flex min-h-11 items-center" aria-label="BurFlow home — your dashboard">
               <Logo />
             </Link>
           </div>
@@ -819,14 +819,14 @@ export function DashShell({
               onChange={(e) => setSearch(e.target.value)}
               onKeyDown={(e) => { if (e.key === 'Enter' && search.trim()) navigate(`/dashboard/conversations?q=${encodeURIComponent(search.trim())}`); if (e.key === 'Escape') setSearch(''); }}
               placeholder="Search chats…"
-              className="h-10 w-full rounded-full border border-hairline bg-surface pl-9 pr-9 text-sm outline-none transition placeholder:text-muted-foreground focus:border-primary/40 focus:shadow-glow"
+              className="h-11 w-full rounded-full border border-hairline bg-surface pl-9 pr-11 text-sm outline-none transition placeholder:text-muted-foreground focus:border-primary/40 focus:shadow-glow"
             />
             {search && (
               <button
                 type="button"
                 aria-label="Clear search"
                 onClick={() => setSearch('')}
-                className="absolute right-1.5 top-1/2 grid size-7 -translate-y-1/2 place-items-center rounded-full text-muted-foreground transition hover:bg-surface-2 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                className="absolute right-0.5 top-1/2 grid size-9 -translate-y-1/2 place-items-center rounded-full text-muted-foreground transition hover:bg-surface-2 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
                 <X className="size-3.5" />
               </button>
@@ -846,7 +846,7 @@ export function DashShell({
           <button
             aria-label="Log out"
             onClick={logout}
-            className="grid size-9 shrink-0 place-items-center rounded-full border border-hairline bg-surface text-muted-foreground transition hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring md:hidden"
+            className="grid size-11 shrink-0 place-items-center rounded-full border border-hairline bg-surface text-muted-foreground transition hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring md:hidden"
           >
             <LogOut className="size-4" />
           </button>
@@ -869,7 +869,7 @@ export function DashShell({
                   type="button"
                   aria-label="Clear search"
                   onClick={() => setSearch('')}
-                  className="absolute right-1.5 top-1/2 grid size-8 -translate-y-1/2 place-items-center rounded-full text-muted-foreground transition hover:bg-surface-2 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  className="absolute right-0.5 top-1/2 grid size-10 -translate-y-1/2 place-items-center rounded-full text-muted-foreground transition hover:bg-surface-2 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
                   <X className="size-4" />
                 </button>
@@ -878,97 +878,13 @@ export function DashShell({
           </div>
         )}
 
-        <main
-          id="main-content"
-          tabIndex={-1}
-          className={`dash-main min-w-0 flex-1 px-4 py-5 sm:px-6 sm:py-8 md:px-8 md:py-10 ${
-            className ? className.replace('p-0', 'p-0') : ''
-          }`}
-        >
-          <div className="mx-auto w-full max-w-6xl">{children}</div>
-        </main>
-
-        {/* ─── Mobile bottom nav: 4 primary + More sheet ────────── */}
-        {moreOpen && (
-          <>
-            {/* Mouse-only backdrop: keyboard close is the labelled X /
-                Escape. A focusable full-screen button was the first
-                (invisible) tab stop. */}
-            <div
-              aria-hidden="true"
-              onClick={() => setMoreOpen(false)}
-              className="fixed inset-0 z-40 bg-black/40 md:hidden"
-            />
-            <div
-              ref={moreSheetRef}
-              id={moreSheetId}
-              role="dialog"
-              aria-modal="true"
-              aria-label="All dashboard sections"
-              tabIndex={-1}
-              className="fixed inset-x-0 bottom-0 z-50 rounded-t-3xl border-t border-hairline bg-surface px-4 pb-[max(1rem,env(safe-area-inset-bottom))] pt-3 shadow-lift md:hidden"
-            >
-              <div className="mb-2 flex items-center justify-between">
-                <p className="text-sm font-semibold">All sections</p>
-                <button
-                  aria-label="Close menu"
-                  onClick={() => setMoreOpen(false)}
-                  className="grid size-11 place-items-center rounded-full text-muted-foreground transition hover:bg-surface-2 hover:text-foreground"
-                >
-                  <X className="size-5" />
-                </button>
-              </div>
-              <div className="max-h-[65dvh] overflow-y-auto pb-2">
-                {overflowGroups.map((group) => (
-                  <div key={group.heading || 'main'} role="group" aria-label={group.heading || 'Main sections'} className="mt-3 first:mt-0">
-                    {group.heading && (
-                      <p aria-hidden="true" className="px-1 pb-1 text-[11px] font-semibold uppercase tracking-[0.14em] text-muted-foreground/70">
-                        {group.heading}
-                      </p>
-                    )}
-                    <div className="space-y-1">
-                      {group.items.map((item) => {
-                        const active = isActive(item, pathname);
-                        const badge = badgeCount(item);
-                        const badgeLabel = badge > 0 && item.badgeText ? item.badgeText(badge) : null;
-                        return (
-                          <Link
-                            key={item.to}
-                            to={item.to}
-                            aria-label={badgeLabel ? `${item.label}, ${badgeLabel}` : undefined}
-                            aria-current={active ? 'page' : undefined}
-                            className={`flex min-h-[48px] items-center gap-3 rounded-2xl px-3 py-2.5 text-sm font-medium ${
-                              active ? 'bg-accent text-accent-foreground' : 'bg-surface-2/60 text-foreground'
-                            }`}
-                          >
-                            <item.icon className={`size-5 shrink-0 ${active ? 'text-primary' : 'text-muted-foreground'}`} />
-                            <span className="min-w-0 flex-1 truncate">{item.label}</span>
-                            {badge > 0 && (
-                              <span aria-hidden="true" className="grid min-w-5 shrink-0 place-items-center rounded-full bg-primary px-1 text-[10px] font-bold leading-5 text-primary-foreground">
-                                {badge > 99 ? '99+' : badge}
-                              </span>
-                            )}
-                          </Link>
-                        );
-                      })}
-                    </div>
-                  </div>
-                ))}
-                <div className="mt-4 flex items-center gap-5 border-t border-hairline px-1 pt-3 text-sm font-semibold">
-                  <Link to="/docs" className="inline-flex min-h-[44px] items-center gap-1.5 text-muted-foreground">
-                    <LifeBuoy className="size-4" /> Help &amp; guides
-                  </Link>
-                  <Link to="/contact" className="inline-flex min-h-[44px] items-center text-muted-foreground">
-                    Contact us
-                  </Link>
-                </div>
-              </div>
-            </div>
-          </>
-        )}
+        {/* Mobile bottom nav is DOM-before-main (fe1832): keyboard/
+            switch users reach primary navigation without tabbing
+            through all page content; order-last + sticky keeps the
+            visual bottom bar. Desktop: md:hidden, sidebar is first. */}
         <nav
           aria-label="Dashboard"
-          className="sticky bottom-0 z-30 grid grid-cols-5 border-t border-hairline bg-background/95 px-1 pb-[env(safe-area-inset-bottom)] backdrop-blur md:hidden"
+          className="order-last sticky bottom-0 z-30 grid grid-cols-5 border-t border-hairline bg-background/95 px-1.5 pb-[env(safe-area-inset-bottom)] backdrop-blur md:hidden"
         >
           {primaryNav.map((item) => {
             const active = isActive(item, pathname);
@@ -1017,6 +933,95 @@ export function DashShell({
             <span className="max-w-full truncate">More</span>
           </button>
         </nav>
+
+        <main
+          id="main-content"
+          tabIndex={-1}
+          className={`dash-main min-w-0 flex-1 px-4 py-5 sm:px-6 sm:py-8 md:px-8 md:py-10 ${
+            className ? className.replace('p-0', 'p-0') : ''
+          }`}
+        >
+          <div className="mx-auto w-full max-w-6xl">{children}</div>
+        </main>
+
+        {/* ─── Mobile More sheet (bottom nav itself is DOM-before-main) ── */}
+        {moreOpen && (
+          <>
+            {/* Mouse-only backdrop: keyboard close is the labelled X /
+                Escape. A focusable full-screen button was the first
+                (invisible) tab stop. */}
+            <div
+              aria-hidden="true"
+              onClick={() => setMoreOpen(false)}
+              className="fixed inset-0 z-40 bg-black/40 md:hidden"
+            />
+            <div
+              ref={moreSheetRef}
+              id={moreSheetId}
+              role="dialog"
+              aria-modal="true"
+              aria-label="All dashboard sections"
+              tabIndex={-1}
+              className="fixed inset-x-0 bottom-0 z-50 rounded-t-3xl border-t border-hairline bg-surface px-4 pb-[max(1rem,env(safe-area-inset-bottom))] pt-3 shadow-lift md:hidden"
+            >
+              <div className="mb-2 flex items-center justify-between">
+                <p className="text-sm font-semibold">All sections</p>
+                <button
+                  aria-label="Close menu"
+                  onClick={() => setMoreOpen(false)}
+                  className="grid size-11 place-items-center rounded-full text-muted-foreground transition hover:bg-surface-2 hover:text-foreground"
+                >
+                  <X className="size-5" />
+                </button>
+              </div>
+              <div className="max-h-[65dvh] overflow-y-auto pt-1.5 pb-2">
+                {overflowGroups.map((group) => (
+                  <div key={group.heading || 'main'} role="group" aria-label={group.heading || 'Main sections'} className="mt-3 first:mt-0">
+                    {group.heading && (
+                      <p aria-hidden="true" className="px-1 pb-1 text-[11px] font-semibold uppercase tracking-[0.14em] text-muted-foreground/70">
+                        {group.heading}
+                      </p>
+                    )}
+                    <div className="space-y-1">
+                      {group.items.map((item) => {
+                        const active = isActive(item, pathname);
+                        const badge = badgeCount(item);
+                        const badgeLabel = badge > 0 && item.badgeText ? item.badgeText(badge) : null;
+                        return (
+                          <Link
+                            key={item.to}
+                            to={item.to}
+                            aria-label={badgeLabel ? `${item.label}, ${badgeLabel}` : undefined}
+                            aria-current={active ? 'page' : undefined}
+                            className={`flex min-h-[48px] items-center gap-3 rounded-2xl px-3 py-2.5 text-sm font-medium ${
+                              active ? 'bg-accent text-accent-foreground' : 'bg-surface-2/60 text-foreground'
+                            }`}
+                          >
+                            <item.icon className={`size-5 shrink-0 ${active ? 'text-primary' : 'text-muted-foreground'}`} />
+                            <span className="min-w-0 flex-1 truncate">{item.label}</span>
+                            {badge > 0 && (
+                              <span aria-hidden="true" className="grid min-w-5 shrink-0 place-items-center rounded-full bg-primary px-1 text-[10px] font-bold leading-5 text-primary-foreground">
+                                {badge > 99 ? '99+' : badge}
+                              </span>
+                            )}
+                          </Link>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))}
+                <div className="mt-4 flex items-center gap-5 border-t border-hairline px-1 pt-3 text-sm font-semibold">
+                  <Link to="/docs" className="inline-flex min-h-[44px] items-center gap-1.5 text-muted-foreground">
+                    <LifeBuoy className="size-4" /> Help &amp; guides
+                  </Link>
+                  <Link to="/contact" className="inline-flex min-h-[44px] items-center text-muted-foreground">
+                    Contact us
+                  </Link>
+                </div>
+              </div>
+            </div>
+          </>
+        )}
       </div>
     </div>
   );
