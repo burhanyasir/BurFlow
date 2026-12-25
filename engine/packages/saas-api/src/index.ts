@@ -95,7 +95,7 @@ import { createAgentChatRoutes } from './routes/agent-chat';
 import { createWebsiteScannerRoutes } from './routes/website-scanner';
 import { createAgencyRoutes } from './routes/agency';
 import { createLeadCapturedNotifier } from './services/lead-notifier';
-import { assertStrongProductionSecret, parseTrustProxy, parseCorsOrigin, assertNoDangerousProductionFlags, requiresProductionHardening } from './utils/env-config';
+import { assertStrongProductionSecret, parseTrustProxy, parseCorsOrigin, assertNoDangerousProductionFlags, requiresProductionHardening, parseStrictEnvInt, resolveMaxBodySize } from './utils/env-config';
 import { countTenantKnowledgeChunks, enqueueReindexIfKnowledgeEmpty } from './utils/knowledge-chunks';
 import { scheduleBootKnowledgeHealthCheck } from './utils/boot-health-check';
 import { embeddingProviderFromEnv, configuredEmbeddingApiKey, chosenEmbeddingKeyEnv, isPlaceholderEmbeddingKey, isMalformedEmbeddingKey } from './utils/knowledge-indexing';
@@ -296,18 +296,30 @@ if (!CORS_ORIGIN && PRODUCTION_HARDENING) {
   logger.warn('CORS_ORIGIN not set — API will reject all cross-origin requests. Set CORS_ORIGIN to a comma-separated list of allowed origins.');
 }
 const DB_PATH = process.env.DATABASE_PATH || process.env.DB_PATH || join(__dirname, '..', '..', '..', 'data', 'saas.db');
-const RATE_LIMIT_WINDOW_MS = parseInt(process.env.RATE_LIMIT_WINDOW_MS || '60000', 10);
-const RATE_LIMIT_MAX = parseInt(process.env.RATE_LIMIT_MAX || '100', 10);
-const MAX_BODY_SIZE = process.env.MAX_BODY_SIZE || '10mb';
+// Digits-only strict parse (ops 1232): parseInt truncated junk
+// ('60000abc' -> 60000, '3457abc' -> 3457) and turned '60s'/'1e9'
+// into boot throws preflight never predicted. validate-env mirrors
+// these throws as preflight errors; MAX_BODY_SIZE junk/tiny/huge
+// falls back to 10mb with a warning instead of throwing inside
+// express.json setup ('banana') or 413-ing every body ('10' bytes).
+const strictEnvIntOrDefault = (raw: string | undefined, fallback: number): number | undefined =>
+  (raw || '').trim() === '' ? fallback : parseStrictEnvInt(raw);
+const RATE_LIMIT_WINDOW_MS = strictEnvIntOrDefault(process.env.RATE_LIMIT_WINDOW_MS, 60000);
+const RATE_LIMIT_MAX = strictEnvIntOrDefault(process.env.RATE_LIMIT_MAX, 100);
+const maxBodySize = resolveMaxBodySize(process.env.MAX_BODY_SIZE);
+const MAX_BODY_SIZE = maxBodySize.value;
+if (!maxBodySize.honoured) {
+  logger.warn('MAX_BODY_SIZE is set but invalid (expected a size like 512kb/10mb, 1kb-50mb) — it is ignored and the 10mb default body cap is used.');
+}
 
-if (isNaN(RATE_LIMIT_WINDOW_MS) || RATE_LIMIT_WINDOW_MS < 1000) {
+if (RATE_LIMIT_WINDOW_MS === undefined || RATE_LIMIT_WINDOW_MS < 1000) {
   throw new Error('RATE_LIMIT_WINDOW_MS must be a positive integer >= 1000');
 }
-if (isNaN(RATE_LIMIT_MAX) || RATE_LIMIT_MAX < 1) {
+if (RATE_LIMIT_MAX === undefined || RATE_LIMIT_MAX < 1) {
   throw new Error('RATE_LIMIT_MAX must be a positive integer >= 1');
 }
-const PORT = parseInt(process.env.PORT || '3457', 10);
-if (isNaN(PORT) || PORT < 1 || PORT > 65535) {
+const PORT = strictEnvIntOrDefault(process.env.PORT, 3457);
+if (PORT === undefined || PORT < 1 || PORT > 65535) {
   throw new Error('PORT must be a valid port number (1-65535)');
 }
 

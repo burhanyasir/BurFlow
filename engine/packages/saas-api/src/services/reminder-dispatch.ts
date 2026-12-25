@@ -449,7 +449,7 @@ export function startReminderScheduler(
   deps: ReminderDispatchDeps & { listTenantIds: () => string[] },
   intervalMs = 5 * 60 * 1000,
 ): NodeJS.Timeout | null {
-  if (process.env.REMINDER_SCHEDULER === 'off') {
+  if ((process.env.REMINDER_SCHEDULER || '').trim().toLowerCase() === 'off') {
     logger.info('Reminder scheduler disabled via REMINDER_SCHEDULER=off');
     return null;
   }

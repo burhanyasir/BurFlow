@@ -542,6 +542,79 @@ function isDocSchedulePerformNow(q: string): boolean {
   if (HOWTO_ASK.test(q) || !OWN_DOC_BENEFICIARY.test(q)) return false;
   return DOC_SCHEDULE_CREATE.test(q) && !TENANT_DOC_SCHEDULE_ASK.test(q);
 }
+/** Pitch deck, spreadsheet/budget and social post/caption
+ *  forms join the same absolute class (1232) at the same strict
+ *  bar as report/schedule/contract: these nouns are the
+ *  tenant's own service/asset itself (agency pitch deck,
+ *  tenant pricing spreadsheet, content agency's post/caption
+ *  service; presentation/slides already sit in the creative
+ *  class), so "mere liye pitch deck bana do, fee?", "demo deck
+ *  bhej do", "pricing spreadsheet bhej do", "mere liye budget
+ *  bana do, charges?" and "caption likh do mere liye, service
+ *  price?" are tenant service/asset asks, owner-fixable gaps —
+ *  bana do / mere liye alone is NOT perform-now here, and a
+ *  bare budget statement ("mera budget kam hai, price?") is a
+ *  pricing ask, never a task. Absolute needs the visitor's own
+ *  client/customer, own staff/team, or own business/shop/store/
+ *  company as beneficiary ("pitch deck bana do mere client ke
+ *  liye", "budget spreadsheet bana do mere business ke liye",
+ *  "caption likh do mere shop ke liye") — content generation
+ *  for the visitor's own work, which no tenant KB can fix. A
+ *  how-to/kaise ask is product help; a demo/product deck and a
+ *  pricing spreadsheet are the tenant's own assets, and an
+ *  order/payment sheet its own document workflow. Offering
+ *  asks (deck service/template, spreadsheet/budget/caption
+ *  tool/app, post service, noun alone) carry no
+ *  create+beneficiary pair. Recipe generation and legal-advice
+ *  policy stay pending/separate decisions, not in this class. */
+const DECK_SHEET_POST_NOUN = String.raw`(?:pitch deck|deck|pitch|spreadsheet|excel sheet|budget sheet|budget|social (?:media )?post|instagram post|facebook post|blog post|caption)`;
+const DECK_SHEET_POST_CREATE = new RegExp(
+  String.raw`\b(?:generate|make|create|prepare|design|draft|write|bana do|bana dein|likh do|likh dein)\b[^.]{0,30}\b${DECK_SHEET_POST_NOUN}\b` +
+    String.raw`|\b${DECK_SHEET_POST_NOUN}\b[^.]{0,30}\b(?:bana do|bana dein|likh do|likh dein|generate karo|create karo|make karo|design karo|draft karo|prepare karo)\b`,
+  'i',
+);
+const TENANT_DECK_SHEET_ASK =
+  /\b(?:demo|product|pricing)\b[^.?]{0,20}?\b(?:deck|pitch|spreadsheet|budget sheet)\b|\b(?:deck|pitch|spreadsheet|budget sheet)\b[^.?]{0,20}?\b(?:demo|product|pricing)\b|\b(?:order|payment|purchase)\b[^.?]{0,20}?\b(?:deck|spreadsheet|budget)\b|\b(?:deck|spreadsheet|budget)\b[^.?]{0,20}?\b(?:order|payment|purchase)\b/i;
+function isDeckSheetPostPerformNow(q: string): boolean {
+  if (HOWTO_ASK.test(q) || !OWN_DOC_BENEFICIARY.test(q)) return false;
+  return DECK_SHEET_POST_CREATE.test(q) && !TENANT_DECK_SHEET_ASK.test(q);
+}
+/** Ad copy/script, survey/form and press release forms join
+ *  the same absolute class (1432) at the same strict bar as
+ *  deck/sheet/post: these nouns are the tenant's own service/
+ *  asset/workflow itself (agency ad copy/script service,
+ *  tenant feedback/admission form, tenant product-launch
+ *  press release), so "mere liye ad copy likh do, fee?",
+ *  "feedback form bhej do", "admission form ki deadline?" and
+ *  "press release likh do mere liye, service price?" are
+ *  tenant service/asset asks, owner-fixable gaps — likh do /
+ *  mere liye alone is NOT perform-now here. Absolute needs
+ *  the visitor's own client/customer, own team, or own
+ *  business/shop/store/company as beneficiary ("ad copy likh
+ *  do mere shop ke liye", "survey form bana do mere business
+ *  ke liye", "press release likh do mere company ke liye") —
+ *  content generation for the visitor's own work, which no
+ *  tenant KB can fix. A how-to/kaise ask is product help; a
+ *  feedback/admission/application/order/booking/registration
+ *  form is the tenant's own workflow and a product-launch /
+ *  new-product press release its own announcement asset.
+ *  Offering asks (ad copy/script/press release service,
+ *  survey/script tool, form builder feature, noun alone)
+ *  carry no create+beneficiary pair. Recipe generation and
+ *  legal-advice policy stay pending/separate decisions, not
+ *  in this class. */
+const ADCOPY_SURVEY_PRESS_NOUN = String.raw`(?:ad copy|advertisement copy|ad script|video script|sales script|press release|survey form|survey|questionnaire|form)`;
+const ADCOPY_SURVEY_PRESS_CREATE = new RegExp(
+  String.raw`\b(?:generate|make|create|prepare|design|draft|write|bana do|bana dein|likh do|likh dein)\b[^.]{0,30}\b${ADCOPY_SURVEY_PRESS_NOUN}\b` +
+    String.raw`|\b${ADCOPY_SURVEY_PRESS_NOUN}\b[^.]{0,30}\b(?:bana do|bana dein|likh do|likh dein|generate karo|create karo|make karo|design karo|draft karo|prepare karo)\b`,
+  'i',
+);
+const TENANT_FORM_PRESS_ASK =
+  /\b(?:feedback|admission|application|order|booking|registration)\b[^.?]{0,20}?\bform\b|\bform\b[^.?]{0,20}?\b(?:feedback|admission|application|order|booking|registration)\b|\b(?:product launch|new product|announcement)\b[^.?]{0,20}?\bpress release\b|\bpress release\b[^.?]{0,20}?\b(?:product launch|new product|announcement)\b/i;
+function isAdcopySurveyPressPerformNow(q: string): boolean {
+  if (HOWTO_ASK.test(q) || !OWN_DOC_BENEFICIARY.test(q)) return false;
+  return ADCOPY_SURVEY_PRESS_CREATE.test(q) && !TENANT_FORM_PRESS_ASK.test(q);
+}
 const OTHER_STORE = /\b(doosri|dusri) (shop|store|company)|other (store|shop|brand)s?\b/i;
 const COMPARE_WORD = /\b(sasta|sasti|cheap|cheaper|compare|comparison|versus|vs|better|behtar|farq)\b/i;
 
@@ -720,6 +793,8 @@ function isOutOfScope(question: string, topic: string): boolean {
   if (isAgentInvoicePerformNow(q)) return true;
   if (isPlanQuotePerformNow(q)) return true;
   if (isDocSchedulePerformNow(q)) return true;
+  if (isDeckSheetPostPerformNow(q)) return true;
+  if (isAdcopySurveyPressPerformNow(q)) return true;
   // Contextual OOS word + a real per-vertical topic = the tenant's
   // own question ("homework classes ki fee"), not an OOS ask.
   if (topic !== 'general') return false;

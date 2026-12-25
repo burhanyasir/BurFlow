@@ -611,6 +611,10 @@ export class ChatWidget {
    *  at completion instead — never token-by-token. */
   private srAnnouncerEl: HTMLDivElement | null = null;
   private srAnnounceTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Clears the announcer text after the SR has picked it up, so the
+   *  last reply/status does not persist in the DOM/a11y tree as a
+   *  stale duplicate of the bubble (visual-0953 Notifications region). */
+  private srAnnounceClearTimer: ReturnType<typeof setTimeout> | null = null;
   /** Message ids already announced, so a repeat update of a finished
    *  reply does not speak it twice. */
   private announcedMessageIds = new Set<string>();
@@ -1067,6 +1071,7 @@ export class ChatWidget {
     this.teardownVisualViewport();
     this.restoreKeyboardBox();
     if (this.srAnnounceTimer) { clearTimeout(this.srAnnounceTimer); this.srAnnounceTimer = null; }
+    if (this.srAnnounceClearTimer) { clearTimeout(this.srAnnounceClearTimer); this.srAnnounceClearTimer = null; }
     this.srAnnouncerEl?.remove();
     this.srAnnouncerEl = null;
     this.container?.remove();
@@ -1138,17 +1143,32 @@ export class ChatWidget {
 
   /** Speak a status change (e.g. human takeover) through the same
    *  body-level announcer. Clear-then-set so a repeat of the same text
-   *  is still a real change the screen reader picks up. */
+   *  is still a real change the screen reader picks up. The text is
+   *  cleared again after a length-scaled delay: left in place it
+   *  persisted indefinitely as a second, stale copy of the reply in
+   *  the DOM/accessibility tree next to the real bubble (duplicate
+   *  Notifications-region text, visual-0953). The delay gives speech
+   *  and braille pickup time; removing live-region text afterwards
+   *  does not cancel an already-queued announcement. A newer
+   *  announcement cancels the pending clear, and the clear only
+   *  removes the exact text it was scheduled for. */
   private announceStatus(text: string): void {
     if (!text) return;
     this.setupSrAnnouncer();
     const el = this.srAnnouncerEl;
     if (!el) return;
     if (this.srAnnounceTimer) clearTimeout(this.srAnnounceTimer);
+    if (this.srAnnounceClearTimer) { clearTimeout(this.srAnnounceClearTimer); this.srAnnounceClearTimer = null; }
     el.textContent = '';
     this.srAnnounceTimer = setTimeout(() => {
       this.srAnnounceTimer = null;
-      if (this.srAnnouncerEl === el) el.textContent = text;
+      if (this.srAnnouncerEl !== el) return;
+      el.textContent = text;
+      const clearAfterMs = Math.min(20_000, Math.max(5_000, text.length * 40));
+      this.srAnnounceClearTimer = setTimeout(() => {
+        this.srAnnounceClearTimer = null;
+        if (this.srAnnouncerEl === el && el.textContent === text) el.textContent = '';
+      }, clearAfterMs);
     }, 50);
   }
 

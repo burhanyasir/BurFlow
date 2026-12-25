@@ -148,6 +148,16 @@ export const MAX_LINKS_PER_PAGE = 500;
 /** Queue/seen cap as a multiple of the page limit (scanner P1-2). */
 export const QUEUE_CAP_MULTIPLE = 5;
 export const MAX_TOTAL_TEXT_CHARS = 16_000_000;
+/**
+ * Max length of any URL the crawler will queue, fetch or store
+ * (hunt 1353). Link/queue counts and body bytes were capped, but one
+ * href or sitemap <loc> could be megabytes and then live in
+ * seen/queue, the failures map, scanned_pages.url and
+ * kb_documents.source_url. 2048 is the house cap on every other URL
+ * surface (signup website, webhooks, widget) and the sitemap spec's
+ * own <loc> limit.
+ */
+export const MAX_CRAWL_URL_CHARS = 2048;
 export const MAX_TOTAL_CHUNKS = 8_000;
 export const MAX_CHUNKS_PER_PAGE = 500;
 export const DEFAULT_MAX_CONCURRENT_SCANS = 3;
@@ -165,6 +175,7 @@ export function extractLinks(html: string, base: string, limit = MAX_LINKS_PER_P
       const resolved = new URL(raw, base);
       resolved.hash = '';
       const href = resolved.toString();
+      if (href.length > MAX_CRAWL_URL_CHARS) continue;
       if (seenLinks.has(href)) continue;
       seenLinks.add(href);
       links.push(href);
@@ -190,6 +201,9 @@ export function isPrivateHost(hostname: string): boolean {
 }
 
 export function validateRootUrl(rawUrl: string): URL {
+  if (rawUrl.length > MAX_CRAWL_URL_CHARS) {
+    throw new Error(`Website URL must be at most ${MAX_CRAWL_URL_CHARS} characters`);
+  }
   let url: URL;
   try {
     url = new URL(rawUrl);
@@ -609,7 +623,8 @@ export class WebsiteScannerService {
       // on unclosed-tag sitemaps up to the body cap).
       linearTagBlockInners(xml, 'loc', 1000)
         .filter((inner) => inner.length > 0 && !inner.includes('<'))
-        .map((inner) => inner.trim().replace(/&amp;/gi, '&'));
+        .map((inner) => inner.trim().replace(/&amp;/gi, '&'))
+        .filter((loc) => loc.length <= MAX_CRAWL_URL_CHARS);
 
     for (const path of ['/sitemap.xml', '/sitemap_index.xml', '/wp-sitemap.xml']) {
       if (collected.length > 0 || isCancelled?.()) break;
@@ -680,6 +695,7 @@ export class WebsiteScannerService {
     const seen = new Set<string>();
     const queue = new CrawlQueue();
     const enqueue = (url: string, depth: number) => {
+      if (url.length > MAX_CRAWL_URL_CHARS) return;
       if (seen.has(url) || seen.size >= seenCap) return;
       seen.add(url);
       queue.push(url, depth, this.urlPriority(url));
@@ -926,6 +942,8 @@ export class WebsiteScannerService {
             console.warn(`[Scanner] BLOCKED cross-origin/downgrade redirect ${currentUrl} -> ${target}`);
             return { text: null };
           }
+          // Over-long redirect target: never fetch/log/store it.
+          if (target.toString().length > MAX_CRAWL_URL_CHARS) return { text: null };
           currentUrl = target.toString();
           continue;
         }
@@ -1036,6 +1054,15 @@ export class WebsiteScannerService {
         contentHash: hashContent(page.text),
         status,
       });
+    }
+    // Storage bound: superseded/deleted full-content copies are dead
+    // weight (baseline reads only the latest row, status is
+    // metadata-only). Prune failure must not fail the scan.
+    try {
+      this.deps.pageRepo.pruneSupersededContent(scan.tenantId);
+    } catch (err) {
+      console.warn(`[Scanner] scanned_pages content prune failed for tenant ${scan.tenantId}: ${
+        err instanceof Error ? err.message : String(err)}`);
     }
   }
 
