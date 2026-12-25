@@ -4617,9 +4617,9 @@ export function deliveryEstimateReply(
     // International / outside-scope shipping (brain48:
     // "international shipping hai" canned, "bahar ke mulk
     // delivery hoti hai" generic shipping answer).
-    || /\b(international|overseas)\s+(shipping|delivery|ship|deliver)\b/.test(m)
+    || /\b(international(?:ly)?|overseas)\s+(shipping|delivery|ship|deliver)\b/.test(m)
     || /\b(bahar ke mulk|doosre mulk|dusre mulk|other countr\w*|outside)\b[^?]{0,25}\b(delivery|shipping|bhej|ship|deliver)\b/.test(m)
-    || /\b(delivery|shipping|bhej|ship|deliver)\w*\b[^?]{0,25}\b(bahar|outside|international|overseas)\b/.test(m);
+    || /\b(delivery|shipping|bhej|ship|deliver)\w*\b[^?]{0,25}\b(bahar|outside|international(?:ly)?|overseas)\b/.test(m);
   if (!datedAsk && !daysAsk) return null;
   // Combined product-price + shipping ask ("How much is the
   // cooling vest and is shipping free?"): the price half owns
@@ -4739,7 +4739,7 @@ export function deliveryEstimateReply(
       ? `${countryName} tak delivery yahan listed nahi hai — shipping sirf ${scope} ke delivery addresses ke liye listed hai, is liye main ${countryName} ke dinon ya charges ka wada nahi kar sakta.`
       : `I don't have delivery to ${countryName} listed here — delivery there is not listed, shipping is listed only for ${scope} delivery addresses, so I cannot promise ${countryName} timing or charges.`;
   }
-  const outsideAsk = /\b(se bahar|ke bahar|bahar ke mulk|doosre mulk|dusre mulk|international|overseas|outside)\b/.test(m);
+  const outsideAsk = /\b(se bahar|ke bahar|bahar ke mulk|doosre mulk|dusre mulk|international(?:ly)?|overseas|outside)\b/.test(m);
   if (outsideAsk && scope) {
     return ru
       ? `Bahar/international delivery yahan listed nahi hai — shipping sirf ${scope} ke delivery addresses ke liye listed hai, is liye main ${scope} se bahar ke dinon ya charges ka wada nahi kar sakta.${windows ? ` Listed andaza ye hai: ${windows}.` : ''}`
@@ -8656,20 +8656,50 @@ export interface FreeShippingFact {
  */
 export function parseShippingScope(line: string): string | undefined {
   const s = line || '';
-  const wide = s.match(/\b([A-Z][A-Za-z]+(?:\s+[A-Z][A-Za-z]+)?)-wide\b/);
-  if (wide) return wide[1];
+  // Brain185 (live chip regression 12:46 PKT 2026-12-25):
+  // "Estimated delivery is 5-7 business days" parsed scope
+  // "Estimated", so "Do you ship to Australia?" declined with
+  // "shipping is listed only for Estimated delivery addresses"
+  // halanke asal scope Australia + free shipping tha. Timing /
+  // service-tier qualifiers are never a place: skip them and
+  // keep scanning the line for a real place scope ("Estimated
+  // delivery. Europe shipping EUR 4.95" -> Europe).
+  const NON_PLACE = new Set(('estimated estimate estimates expected dispatch dispatched dispatching '
+    + 'delivery shipping postage transit processing handling arrival approximate approximately '
+    + 'average typical usually standard express regular normal fast faster quick rapid priority '
+    + 'overnight same next free international cash orders order checkout stock business day days '
+    + 'time times working calendar total overall combined return returns exchange tracking tracked '
+    + 'insured secure safe reliable affordable cheap flat fixed calculated additional extra local '
+    + 'domestic regional global country city nationwide worldwide '
+    + 'monday tuesday wednesday thursday friday saturday sunday weekend today tomorrow morning '
+    + 'evening christmas holiday holidays january february march april may june july august '
+    + 'september october november december').split(' '));
+  const validPlace = (raw: string): string | undefined => {
+    const place = raw.replace(/\s+(?:of|the)$/i, '').trim();
+    const first = place.split(/\s+/)[0]?.toLowerCase();
+    return first && !NON_PLACE.has(first) ? place : undefined;
+  };
+  for (const wide of s.matchAll(/\b([A-Z][A-Za-z]+(?:\s+[A-Z][A-Za-z]+)?)-wide\b/g)) {
+    const place = validPlace(wide[1]);
+    if (place) return place;
+  }
   if (/\b(worldwide|international(?:ly)?)\b/i.test(s)
     && /\b(ship|shipping|deliver|delivery|postage)\b/i.test(s)) return 'worldwide';
-  if (/\bnationwide\b/i.test(s)) return 'nationwide';
-  const m = s.match(/\b(?:[Ss]hip\w*|[Dd]eliver\w*|[Ss]hipping|[Dd]elivery|[Pp]ostage)\b[^.]{0,40}?\b(?:in|across|throughout|within|to)\s+(?:the\s+)?([A-Z][A-Za-z]+(?:\s+(?:[A-Z][A-Za-z]+|of|the)){0,3})/)
-    || s.match(/\b(?:in|across|throughout|within)\s+(?:the\s+)?([A-Z][A-Za-z]+(?:\s+(?:[A-Z][A-Za-z]+|of|the)){0,3})\b[^.]{0,30}?\b(?:[Ff]ree\s+)?(?:[Ss]hipping|[Dd]elivery)\b/)
+  if (/\b(nationwide|countrywide|country-wide)\b/i.test(s)) return 'nationwide';
+  const patterns = [
+    /\b(?:[Ss]hip\w*|[Dd]eliver\w*|[Ss]hipping|[Dd]elivery|[Pp]ostage)\b[^.]{0,40}?\b(?:in|across|throughout|within|to)\s+(?:the\s+)?([A-Z][A-Za-z]+(?:\s+(?:[A-Z][A-Za-z]+|of|the)){0,3})/g,
+    /\b(?:in|across|throughout|within)\s+(?:the\s+)?([A-Z][A-Za-z]+(?:\s+(?:[A-Z][A-Za-z]+|of|the)){0,3})\b[^.]{0,30}?\b(?:[Ff]ree\s+)?(?:[Ss]hipping|[Dd]elivery)\b/g,
     // Place-first policy shape: "UK delivery is GBP 29",
     // "Europe shipping EUR 4.95, free over EUR 75".
-    || s.match(/(?:^|[.;:]\s*|\]\s*)([A-Z][A-Za-z]+(?:\s+[A-Z][A-Za-z]+)?)\s+(?:shipping|delivery)\b/);
-  if (!m) return undefined;
-  const place = m[1].replace(/\s+(?:of|the)$/i, '').trim();
-  if (/^(Free|Standard|Express|International|Same|Next|Cash|Shipping|Delivery|Orders?|Checkout|Stock|Business|Days?)$/i.test(place)) return undefined;
-  return place;
+    /(?:^|[.;:]\s*|\]\s*)([A-Z][A-Za-z]+(?:\s+[A-Z][A-Za-z]+)?)\s+(?:shipping|delivery)\b/g,
+  ];
+  for (const re of patterns) {
+    for (const m of s.matchAll(re)) {
+      const place = validPlace(m[1]);
+      if (place) return place;
+    }
+  }
+  return undefined;
 }
 
 /** Money as listed: symbol or ISO code, prefix or suffix
@@ -40952,8 +40982,8 @@ export function brain159ResidualCompletion(
     || /\b(charge|free)\b[^?]{0,20}\b(delivery|shipping)\b/i.test(msg);
   const postageAsk = /\breturn postage\b/i.test(msg)
     || /\b(wapsi|return)\b[^?]{0,25}\b(postage|kharcha|charge)\b[^?]{0,25}\b(kon|kaun|who|mera|aap)\b/i.test(msg);
-  const shipScopeAsk = /\b(bahar|outside|international|overseas)\b[^?]{0,30}\b(bhejte|bhej|ship|delivery|deliver)\b/i.test(msg)
-    || /\b(ship|deliver|bhejte)\b[^?]{0,30}\b(bahar|outside|international|overseas)\b/i.test(msg);
+  const shipScopeAsk = /\b(bahar|outside|international(?:ly)?|overseas)\b[^?]{0,30}\b(bhejte|bhej|ship|delivery|deliver)\b/i.test(msg)
+    || /\b(ship|deliver|bhejte)\b[^?]{0,30}\b(bahar|outside|international(?:ly)?|overseas)\b/i.test(msg);
   const widgetEmbedAsk = /\bwidget\b[^?]{0,40}\b(lag|embed|install|website|site|add)\b/i.test(msg)
     || /\b(embed|install|lagana|lag sakta|lag jayega)\b[^?]{0,30}\bwidget\b/i.test(msg);
   // Plan nearest a price word ("Free conv, what does Starter
