@@ -930,7 +930,16 @@ export function getVisitorFunnelSummary(
       const bookings = Array.isArray(metadata?.bookingRequests)
         ? metadata.bookingRequests
         : metadata?.booking ? [metadata.booking] : [];
-      if (bookings.some((b: any) => b && String(b.requestedAt || row.created_at || '') >= since)) {
+      // Only a booking that actually stood counts: declined /
+      // cancelled requests, the abandoned-draft 'cancelled'
+      // tombstone and an unfinished 'collecting' draft are not a
+      // booking outcome — the booking-side twin of a refunded
+      // order not counting as Bought. Completed / no_show stood,
+      // so they count; unknown or missing status matches the
+      // booking list, which shows valid lifecycle statuses only.
+      if (bookings.some((b: any) => b
+        && ['requested', 'confirmed', 'completed', 'no_show'].includes(String(b.status || ''))
+        && String(b.requestedAt || row.created_at || '') >= since)) {
         recordedBookingCount += 1;
       }
       const revenue = metadata?.revenue;
@@ -989,8 +998,8 @@ export function getVisitorFunnelSummary(
     note: businessKind === 'store'
       ? 'Page view, widget open and first message are in-order steps on the same anonymous visitor session. Lead and purchase are recorded counts in the same window — they cannot be joined to an anonymous session, so no sequential conversion is shown for them. Purchase counts orders reported to the store order feed plus leads with recorded revenue that no feed order already references.'
       : mayRecordOrders
-        ? 'Page view, widget open and first message are in-order steps on the same anonymous visitor session. Lead, booking and purchase are recorded counts in the same window — they cannot be joined to an anonymous session, so no sequential conversion is shown for them. Booking counts leads with a booking request; purchase counts orders reported to the store order feed plus leads with recorded revenue that no feed order already references.'
-        : 'Page view, widget open and first message are in-order steps on the same anonymous visitor session. Lead and booking are recorded counts in the same window — they cannot be joined to an anonymous session, so no sequential conversion is shown for them. Booking counts leads with a booking request.',
+        ? 'Page view, widget open and first message are in-order steps on the same anonymous visitor session. Lead, booking and purchase are recorded counts in the same window — they cannot be joined to an anonymous session, so no sequential conversion is shown for them. Booking counts leads whose booking request stood (requested, confirmed, completed or no-show; declined or cancelled requests do not count); purchase counts orders reported to the store order feed plus leads with recorded revenue that no feed order already references.'
+        : 'Page view, widget open and first message are in-order steps on the same anonymous visitor session. Lead and booking are recorded counts in the same window — they cannot be joined to an anonymous session, so no sequential conversion is shown for them. Booking counts leads whose booking request stood (requested, confirmed, completed or no-show; declined or cancelled requests do not count).',
   };
   const orderFeed = orderFeedSummary
     ? {

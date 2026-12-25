@@ -1,6 +1,7 @@
 import { ModelAdapter } from '../provider';
 import { GeneratorInput, ProviderConfig, GeneratorOutput, StreamChunk } from '../types';
 import { buildPromptMessages } from '../prompt-builder';
+import { resolveLlmBaseUrl } from '@conversation-engine/core-types';
 
 const MAX_RETRIES = 3;
 const BASE_DELAY_MS = 200;
@@ -37,12 +38,15 @@ function parseOutput(content: string, fallbackResponse: string): GeneratorOutput
 }
 
 export class OpenAIAdapter implements ModelAdapter {
-  constructor(private baseUrl = process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1') {}
+  private baseUrl: string;
+  constructor(baseUrl?: string) {
+    this.baseUrl = resolveLlmBaseUrl(baseUrl ?? process.env.OPENAI_BASE_URL, 'https://api.openai.com/v1')!;
+  }
 
   async generate(input: GeneratorInput, config: ProviderConfig, signal?: AbortSignal): Promise<GeneratorOutput> {
     const messages = buildPromptMessages(input);
     const apiKey = config.apiKey || process.env.LLM_API_KEY || '';
-    const baseUrl = config.baseUrl || this.baseUrl;
+    const baseUrl = resolveLlmBaseUrl(config.baseUrl, this.baseUrl)!;
     let lastError: Error | null = null;
     let retries = 0;
 

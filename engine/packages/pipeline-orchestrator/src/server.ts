@@ -19,6 +19,7 @@ import { enrichWithConversationIntelligence } from './conversation-intelligence'
 import { createChatStreamHandler } from './chat-stream';
 import { createInternalAuth } from './internal-auth';
 import { ResponseGenerator } from '@conversation-engine/response-generator';
+import { resolveLlmBaseUrl } from '@conversation-engine/core-types';
 import { createAdminRouter } from './admin-api';
 import { AdminStore } from './admin-store';
 import {
@@ -82,7 +83,8 @@ if (!existsSync(DATA_DIR)) mkdirSync(DATA_DIR, { recursive: true });
 const tenantRegistry = new SqliteTenantRegistry(join(DATA_DIR, 'tenant-registry.db'));
 const sessionStore = new SqliteSessionStore(join(DATA_DIR, 'sessions.db'));
 const adminStore = new AdminStore(join(DATA_DIR, 'admin.db'));
-const llmBaseUrl = process.env.LLM_BASE_URL || process.env.OPENAI_BASE_URL;
+const llmBaseUrl = resolveLlmBaseUrl(process.env.LLM_BASE_URL, undefined)
+  || resolveLlmBaseUrl(process.env.OPENAI_BASE_URL, undefined);
 if (llmBaseUrl) logger.info({ llmBaseUrl }, 'Using custom LLM base URL');
 const responseGenerator = new ResponseGenerator({ llmBaseUrl, fallbackResponse: 'I appreciate your patience. Let me connect you with a specialist who can help further.' });
 const configStore = new FileConfigStore(join(DATA_DIR, 'configs'));

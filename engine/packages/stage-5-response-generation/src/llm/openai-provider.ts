@@ -1,4 +1,5 @@
 import { LLMProvider, LLMConfig, LLMResponse, ChatMessage } from './provider';
+import { resolveLlmBaseUrl } from '@conversation-engine/core-types';
 
 interface OpenAIRequestBody {
   model: string;
@@ -24,11 +25,14 @@ const MAX_RETRIES = 3;
 const BASE_DELAY_MS = 200;
 
 export class OpenAIChatProvider implements LLMProvider {
+  private baseUrl: string;
   constructor(
     private apiKey: string,
-    private baseUrl = 'https://api.openai.com/v1',
+    baseUrl?: string,
     private maxRetries = MAX_RETRIES,
-  ) {}
+  ) {
+    this.baseUrl = resolveLlmBaseUrl(baseUrl, 'https://api.openai.com/v1')!;
+  }
 
   async generate(messages: ChatMessage[], config: LLMConfig, signal?: AbortSignal): Promise<LLMResponse> {
     let lastError: Error | null = null;

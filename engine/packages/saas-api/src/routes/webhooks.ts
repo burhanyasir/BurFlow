@@ -6,6 +6,7 @@ import {
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { requireJsonObject, validateRequiredString, validateUUID, validationError } from '../middleware/validate';
 import { adminOrOwner } from '../middleware/roles';
+import { createRateLimit } from '../middleware/rate-limit';
 import crypto from 'crypto';
 
 const VALID_WEBHOOK_EVENTS: WebhookEvent[] = ['conversation.created', 'conversation.completed', 'escalation.created', 'unanswered.created', 'feedback.received', 'lead.captured', 'lead.qualified'];
@@ -58,6 +59,22 @@ export function createWebhookRoutes(webhookRepo: WebhookRepository, deliveryRepo
   // Mounted behind the tenant guard, which refreshes req.user.role
   // from the database, so the claim checked here is the DB role.
   const adminOnly = adminOrOwner();
+
+  // security59: every replay inserts a delivery row (full payload
+  // copy), queues an outbound send to the admin-chosen URL (up to
+  // maxAttempts worker tries) and writes an audit row. It had no
+  // per-tenant bound — only the global 100/min per-IP limiter, which
+  // IP rotation bypasses — so one free admin could loop replay to
+  // flood a victim URL from the delivery worker and grow
+  // webhook_deliveries + audit_logs without limit. Replay is a
+  // manual debugging action; 30/hour per tenant is generous.
+  // Mounted after adminOnly so only admins consume the budget.
+  const replayTenantLimit = createRateLimit({
+    windowMs: 3600000,
+    max: 30,
+    keyFn: (req: Request) => `webhook-replay-tenant:${req.tenantId || req.user?.tenantId || req.ip || 'unknown'}`,
+    message: 'Too many webhook delivery replays from this workspace. Please try again later.',
+  });
 
   router.get('/', adminOnly, (req: Request, res: Response) => {
     try {
@@ -198,7 +215,7 @@ export function createWebhookRoutes(webhookRepo: WebhookRepository, deliveryRepo
     }
   });
 
-  router.post('/:id/deliveries/:deliveryId/replay', adminOnly, (req: Request, res: Response) => {
+  router.post('/:id/deliveries/:deliveryId/replay', adminOnly, replayTenantLimit, (req: Request, res: Response) => {
     try {
       const errId = validateUUID(req.params.id, 'id');
       if (errId) return res.status(400).json({ error: errId.message, field: errId.field });

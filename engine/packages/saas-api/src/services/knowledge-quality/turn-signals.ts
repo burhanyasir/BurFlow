@@ -730,6 +730,40 @@ function isResumeCoverSloganPerformNow(q: string): boolean {
 function isResumeCoverHowtoAsk(q: string): boolean {
   return HOWTO_ASK.test(q) && RESUME_COVER_NOUN.test(q);
 }
+/** Bio/profile, testimonial/review and price-list forms join
+ *  the same absolute class (2232) at the same strict bar as
+ *  resume/cover/slogan: these nouns are the tenant's own
+ *  service/asset itself (personal-branding bio/profile
+ *  service, reputation testimonial/review service, the
+ *  tenant's own product reviews/rating and price list), so
+ *  "mere liye bio likh do, branding fee?", "product ke
+ *  reviews dikha do, rating kya hai?" and "price list bhej
+ *  do" are tenant service/asset asks, owner-fixable gaps —
+ *  likh do / mere liye alone is NOT perform-now here.
+ *  Absolute needs the visitor's own client/customer, own
+ *  team, or own business/shop/store/company as beneficiary
+ *  ("bio likh do mere client ke liye", "write a review for
+ *  my store", "price list bana do mere shop ke liye") —
+ *  content generation for the visitor's own work, which no
+ *  tenant KB can fix. A how-to/kaise ask is product help.
+ *  Menu already sits in the plan-quote class above, so its
+ *  overlap is deliberately untouched: "menu bana do mere
+ *  restaurant ke liye" stays plan-quote absolute, shaadi
+ *  catering menu and "menu bhej do" stay gaps. Offering
+ *  asks (writing/reputation service, noun alone) carry no
+ *  create+beneficiary pair. Recipe generation and
+ *  legal-advice policy stay pending/separate decisions, not
+ *  in this class. */
+const BIO_TESTIMONIAL_PRICELIST_NOUN = String.raw`(?:bio|profile|testimonials?|reviews?|price[-\s]?list)`;
+const BIO_TESTIMONIAL_PRICELIST_CREATE = new RegExp(
+  String.raw`\b(?:generate|make|create|prepare|design|draft|write|bana do|bana dein|likh do|likh dein)\b[^.]{0,30}\b${BIO_TESTIMONIAL_PRICELIST_NOUN}\b` +
+    String.raw`|\b${BIO_TESTIMONIAL_PRICELIST_NOUN}\b[^.]{0,30}\b(?:bana do|bana dein|likh do|likh dein|generate karo|create karo|make karo|design karo|design kar do|draft karo|prepare karo)\b`,
+  'i',
+);
+function isBioTestimonialPricelistPerformNow(q: string): boolean {
+  if (HOWTO_ASK.test(q) || !OWN_DOC_BENEFICIARY.test(q)) return false;
+  return BIO_TESTIMONIAL_PRICELIST_CREATE.test(q);
+}
 const OTHER_STORE = /\b(doosri|dusri) (shop|store|company)|other (store|shop|brand)s?\b/i;
 const COMPARE_WORD = /\b(sasta|sasti|cheap|cheaper|compare|comparison|versus|vs|better|behtar|farq)\b/i;
 
@@ -913,6 +947,7 @@ function isOutOfScope(question: string, topic: string): boolean {
   if (isNewsletterJobProdPerformNow(q)) return true;
   if (isBrochureFlyerBizplanPerformNow(q)) return true;
   if (isResumeCoverSloganPerformNow(q)) return true;
+  if (isBioTestimonialPricelistPerformNow(q)) return true;
   // Contextual OOS word + a real per-vertical topic = the tenant's
   // own question ("homework classes ki fee"), not an OOS ask.
   if (topic !== 'general') return false;
