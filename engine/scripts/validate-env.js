@@ -697,6 +697,25 @@ function validateEnv(env = process.env) {
       }
     }
   }
+  // Scheduler off-switches + LOG_LEVEL (ops1432): runtime honours
+  // trimmed case-folded "off" (reminder-dispatch, copilot-autopilot)
+  // and normalizes LOG_LEVEL with an "info" fallback (logger
+  // resolveLogLevel — raw junk/padded values used to throw inside
+  // pino at import time). Mirror exactly: junk scheduler values
+  // leave the scheduler ON, junk LOG_LEVEL is ignored, and
+  // silent/fatal hide error logs. Names/rules only.
+  for (const key of ['REMINDER_SCHEDULER', 'AUTOPILOT_SCHEDULER']) {
+    const v = get(key).toLowerCase();
+    if (v && v !== 'off' && v !== 'on') {
+      warnings.push(`${key}: set but not the exact value "off" — the scheduler stays ON and this value is ignored; set it to exactly "off" to disable, or unset it`);
+    }
+  }
+  const logLevel = get('LOG_LEVEL').toLowerCase();
+  if (logLevel && !['trace', 'debug', 'info', 'warn', 'error', 'fatal', 'silent'].includes(logLevel)) {
+    warnings.push('LOG_LEVEL: set but not a valid level (trace|debug|info|warn|error|fatal|silent) — it is ignored and "info" is used; set a valid level or unset it');
+  } else if (logLevel === 'silent' || logLevel === 'fatal') {
+    warnings.push('LOG_LEVEL: set to a level that hides error logs in production — boot/deploy failures will be invisible; set "info" (or "warn") unless silencing is intended');
+  }
   if (get('DATA_SOURCE_ENCRYPTION_KEY') && !isValidEncryptionKey(get('DATA_SOURCE_ENCRYPTION_KEY'))) {
     errors.push('DATA_SOURCE_ENCRYPTION_KEY: set but invalid — expected base64-encoded 32 bytes or a 64-character hex string');
   } else if (production && isLowEntropyEncryptionKey(get('DATA_SOURCE_ENCRYPTION_KEY'))) {
@@ -849,6 +868,66 @@ function validateEnv(env = process.env) {
           warnings.push('GOOGLE_REDIRECT_URI: not set while APP_URL is an .onrender.com API host — the derived Google callback points at the API host, which is almost never the URI registered with Google; set GOOGLE_REDIRECT_URI to the frontend callback URL');
         }
       } catch { /* unparseable APP_URL: the required-check already errors */ }
+    }
+  }
+
+  // Numeric tuning vars (ops 1232): preflight never mentioned these
+  // names while the runtime parseInt/Number-parsed them — junk
+  // either threw at boot after green preflight ('60s' window,
+  // PORT=99999, MAX_BODY_SIZE=banana inside express.json), silently
+  // truncated ('60000abc'), silently fell back/clamped
+  // (CHAT_MAX_IN_FLIGHT, KB_WORKER_*), or silently removed a bound
+  // (huge RATE_LIMIT_MAX, MAX_BODY_SIZE=1gb, CHAT_MAX_IN_FLIGHT=1e3).
+  // Mirror parseStrictEnvInt / resolveMaxBodySize /
+  // resolveChatMaxInFlight / parseWorkerEnvInt exactly: error where
+  // boot throws, warning where a value is ignored/clamped or
+  // effectively disables the bound. Blank = unset. Names/rules only.
+  const strictInt = (key) => {
+    const v = get(key);
+    if (!v) return undefined;
+    return /^\d+$/.test(v) && Number.isSafeInteger(Number(v)) ? Number(v) : null;
+  };
+  const rateWindow = strictInt('RATE_LIMIT_WINDOW_MS');
+  if (rateWindow === null || (rateWindow !== undefined && rateWindow < 1000)) {
+    errors.push('RATE_LIMIT_WINDOW_MS: set but invalid — expected digits only, an integer >= 1000 (ms); the API refuses to boot on this value');
+  } else if (rateWindow !== undefined && rateWindow > 86400000) {
+    warnings.push('RATE_LIMIT_WINDOW_MS: over 24h — visitors who hit RATE_LIMIT_MAX stay locked out for the whole window; set a window in ms (default 60000) unless a day-long lockout is intended');
+  }
+  const rateMax = strictInt('RATE_LIMIT_MAX');
+  if (rateMax === null || rateMax === 0) {
+    errors.push('RATE_LIMIT_MAX: set but invalid — expected digits only, an integer >= 1; the API refuses to boot on this value');
+  } else if (rateMax !== undefined && rateMax > 100000) {
+    warnings.push('RATE_LIMIT_MAX: so large the general rate limit is effectively disabled — set a realistic per-window maximum (default 100) or unset it');
+  }
+  const port = strictInt('PORT');
+  if (port === null || (port !== undefined && (port < 1 || port > 65535))) {
+    errors.push('PORT: set but invalid — expected digits only, an integer 1-65535; the API refuses to boot on this value');
+  }
+  const maxBody = get('MAX_BODY_SIZE');
+  if (maxBody) {
+    const m = maxBody.match(/^(\d+(?:\.\d+)?)\s*(b|kb|mb|gb)?$/i);
+    const mult = m ? { b: 1, kb: 1024, mb: 1024 ** 2, gb: 1024 ** 3 }[(m[2] || 'b').toLowerCase()] : 0;
+    const bytes = m ? Number(m[1]) * mult : NaN;
+    if (!(bytes >= 1024 && bytes <= 50 * 1024 * 1024)) {
+      warnings.push('MAX_BODY_SIZE: set but invalid (expected a size like 512kb/10mb, 1kb-50mb; a bare number means bytes) — it is ignored and the 10mb default body cap is used; fix the dashboard value or unset it');
+    }
+  }
+  const chatCap = strictInt('CHAT_MAX_IN_FLIGHT');
+  if (chatCap === null || (chatCap !== undefined && (chatCap < 1 || chatCap > 200))) {
+    warnings.push('CHAT_MAX_IN_FLIGHT: set but invalid — expected digits only, an integer 1-200; it is ignored and the default cap of 20 simultaneous chat turns is used');
+  }
+  for (const [key, fallback, min, max] of [
+    ['KB_WORKER_POLL_INTERVAL_MS', 15000, 1000, 300000],
+    ['KB_WORKER_MAX_CONCURRENCY', 2, 1, 16],
+    ['KB_WORKER_JOB_TIMEOUT_MS', 180000, 10000, 1800000],
+  ]) {
+    const v = get(key);
+    if (!v) continue;
+    if (!/^-?\d+$/.test(v) || !Number.isSafeInteger(Number(v))) {
+      warnings.push(`${key}: set but invalid — expected an integer ${min}-${max}; it is ignored and the default ${fallback} is used`);
+    } else if (Number(v) < min || Number(v) > max) {
+      const clamped = Math.min(Math.max(Number(v), min), max);
+      warnings.push(`${key}: outside ${min}-${max} — it is clamped to ${clamped} at runtime; set a value inside the range or unset it for the default ${fallback}`);
     }
   }
 

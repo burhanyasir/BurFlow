@@ -117,6 +117,6 @@ test('down / flat / no-baseline headlines stay honest', () => {
 test('VisitorInsights wires the trend on compact and full, incl. zero-visits', () => {
   const src = readFileSync(
     new URL('../src/components/dash/VisitorInsights.tsx', import.meta.url), 'utf8');
-  assert.match(src, /visitorTrendSummary\(v\.comparison, kind, storeEventTotal\(v\), compact\)/);
+  assert.match(src, /visitorTrendSummary\(v\.comparison, kind, visitorStoreEventTotal\(v\), compact\)/);
   assert.match(src, /\{trend &&/);
 });

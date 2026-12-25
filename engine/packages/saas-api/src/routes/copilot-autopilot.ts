@@ -261,7 +261,7 @@ export function startAutopilotScheduler(
   deps: AutopilotDeps & { listTenantIds: () => string[] },
   intervalMs = 60 * 60 * 1000,
 ): NodeJS.Timeout | null {
-  if (process.env.AUTOPILOT_SCHEDULER === 'off') return null;
+  if ((process.env.AUTOPILOT_SCHEDULER || '').trim().toLowerCase() === 'off') return null;
   let ticking = false;
   const tick = async () => {
     if (ticking) return; // a slow tick must not overlap the next hour

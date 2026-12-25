@@ -25,10 +25,16 @@ const baseLogger = createLogger('saas-api:kb-index-worker');
 // ─── Configuration ────────────────────────────────────────────────
 
 /** Env number with fallback + clamp: a typo'd value (NaN/0/negative)
- *  must not silently break polling, concurrency, or the job timeout. */
+ *  must not silently break polling, concurrency, or the job timeout.
+ *  Signed-integer only (ops 1232): parseInt truncated '180s' to 180
+ *  (then clamped to the 10s floor) instead of the 180s default, and
+ *  preflight never mentioned these names. Junk now falls back;
+ *  clean out-of-range integers still clamp. validate-env mirrors. */
 export function parseWorkerEnvInt(raw: string | undefined, fallback: number, min: number, max: number): number {
-  const parsed = parseInt(raw || '', 10);
-  if (!Number.isFinite(parsed)) return fallback;
+  const v = (raw || '').trim();
+  if (!/^-?\d+$/.test(v)) return fallback;
+  const parsed = Number(v);
+  if (!Number.isSafeInteger(parsed)) return fallback;
   return Math.min(Math.max(parsed, min), max);
 }
 

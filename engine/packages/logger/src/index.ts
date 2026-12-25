@@ -76,10 +76,21 @@ export const REDACT_PATHS = [
 // ─── Logger Factory ───────────────────────────────────────────
 export type Logger = pino.Logger;
 
+const LOG_LEVELS = ['trace', 'debug', 'info', 'warn', 'error', 'fatal', 'silent'];
+
+/** Raw LOG_LEVEL went straight to pino: junk ('banana') or padded
+ * (' info ') threw here at import time (crash-loop) while the env
+ * preflight stayed green. Normalize trim/case; junk falls back to
+ * 'info' (validate-env warns it is ignored). */
+export function resolveLogLevel(raw = process.env.LOG_LEVEL): string {
+  const v = (raw || '').trim().toLowerCase();
+  return LOG_LEVELS.includes(v) ? v : 'info';
+}
+
 export function createLogger(name: string): Logger {
   return pino({
     name,
-    level: process.env.LOG_LEVEL || 'info',
+    level: resolveLogLevel(),
     redact: {
       paths: REDACT_PATHS,
       censor: '[REDACTED]',

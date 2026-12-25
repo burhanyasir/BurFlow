@@ -101,39 +101,152 @@ function detectSymptom(m: string): SymptomHit | null {
 }
 
 /**
- * Extract this tenant's listed emergency guidance sentences from
- * the KB. Only sentences that actually carry emergency guidance
- * (A&E / emergency services / same-day slot / urgent care...)
- * are quoted, verbatim, in KB order. Prices and questions are
- * never quoted as guidance.
+ * Brain187 (2026-12-25 14:32 supervisor) — typed EmergencyPolicy
+ * record, different-method usool: pehle record, phir jawab.
+ * Brain183 extraction score-threshold par thi; aam guidance
+ * phrasings ("fit you in the same day", "urgent appointments
+ * held every morning", "see you today") score < 4 par reh jati
+ * theen aur jawab "no specific emergency guidance listed"
+ * kehta tha halanke KB mein guidance thi. Pet subject ko
+ * human A&E guidance aur human ko vet line quote ho jati thi.
+ * Ab KB ek dafa typed record mein parse hoti hai — guidance
+ * sentences verbatim, har ek ka audience (human/pet),
+ * same-day aur emergency-services flags — composer record se
+ * quote karta hai, aur emergencyClaimViolation verifier
+ * invented same-day / confirmed / diagnosis / medication
+ * claim ko record ke khilaf rokta hai.
  */
-export function kbEmergencyGuidance(kb: string, symptomWords: string[]): string | null {
-  if (!kb) return null;
+export interface EmergencyGuidanceSentence {
+  /** Verbatim KB sentence. */
+  text: string;
+  /** Kis ke liye hai: pet/vet guidance human ko quote nahi hoti,
+   *  human A&E guidance pet ko nahi. */
+  audience: 'human' | 'pet';
+  sameDay: boolean;
+  emergencyServices: boolean;
+  /** Ordering weight: strong structural signals zyada. */
+  strength: number;
+}
+
+export interface EmergencyPolicy {
+  guidance: EmergencyGuidanceSentence[];
+  hasSameDay: boolean;
+  hasEmergencyServices: boolean;
+}
+
+const PET_MARKERS = /\b(pets?|dogs?|cats?|puppy|puppies|kitten|vet|veterinary|veterinarian)\b/;
+const SAME_DAY = /\bsame[\s-]?day\b|\bsee you today\b|\bfit you in\b[^.]{0,20}\btoday\b/;
+const EMERGENCY_SERVICES = /\ba&e\b|\bemergency (services|department|room)\b|\burgent care\b|\bcall (999|911|112|000)\b/;
+const MARKETING = /\b(special offer|offer\s*:|discount|promo|makeover|glow[\s-]?up)\b|\d+%\s*off\b/;
+const ACTION = /\b(call|contact|go to|seek|alert|bring|phone|ring)\b/;
+const SYMPTOM_WORDS = /\b(pain|swelling|swollen|bleeding|blood|fever|allergic|breathing|breathe|knocked[\s-]?out|unconscious|collapsed)\b/;
+
+function guidanceStrength(low: string): number {
+  if (MARKETING.test(low)) return 0;
+  let score = 0;
+  if (EMERGENCY_SERVICES.test(low)) score += 3;
+  if (/\bemergency (care|slot|guidance|help|line|vet|appointments?)\b/.test(low)) score += 3;
+  if (/\burgent (care|appointments?|same[\s-]?day)\b/.test(low)) score += 3;
+  if (SAME_DAY.test(low) && /\b(emergency|urgent|appointments?|slots?|fit you|see you|call|contact)\b/.test(low)) score += 3;
+  if (/\b(emergency|emergencies|urgent)\b/.test(low) && ACTION.test(low)) score += 2;
+  if (ACTION.test(low) && /\b(immediately|right away|straight away|as soon as possible|as early as possible|urgently|now)\b/.test(low)) score += 2;
+  if (SYMPTOM_WORDS.test(low) && ACTION.test(low)) score += 2;
+  if (/\bsee you today\b|\bfit you in\b/.test(low)) score += 2;
+  return score;
+}
+
+export function parseEmergencyPolicy(kb: string): EmergencyPolicy {
+  const empty: EmergencyPolicy = { guidance: [], hasSameDay: false, hasEmergencyServices: false };
+  if (!kb) return empty;
   const sentences = kb
     .replace(/\[[^\]]{1,80}\]/g, ' ')
     .split(/\n+|(?<=[.!?])\s+/)
-    .map((s) => s.replace(/\s+/g, ' ').trim())
-    .filter((s) => s.length >= 25 && s.length <= 340 && !s.endsWith('?'))
-    .filter((s) => !/\b(price|prcie)\s*[:\-]?\s*(gbp|usd|eur|aud|\$|£|€)?\s*\d/i.test(s))
-    .filter((s) => !/^(product|service|details|price)\s*:/i.test(s));
-  const scored = sentences.map((s, i) => {
-    const low = s.toLowerCase();
-    let score = 0;
-    if (/\ba&e\b|emergency (services|department|room|care|slot|guidance|help)|urgent care|call (999|911|112|000|emergency)/.test(low)) score += 3;
-    if (/\bsame[\s-]?day\b/.test(low)) score += 2;
-    if (/\b(go to|seek|contact|call|alert)\b[^.]{0,60}\b(immediately|right away|as soon as possible|as early as possible|urgently)\b/.test(low)) score += 2;
-    if (/\b(immediately|right away)\b/.test(low) && /\b(emergency|hospital|a&e|urgent)\b/.test(low)) score += 2;
-    for (const w of symptomWords) if (low.includes(w)) score += 1;
-    return { s, i, score };
-  }).filter((x) => x.score >= 4);
+    .map((x) => x.replace(/\s+/g, ' ').trim())
+    .filter((x) => x.length >= 25 && x.length <= 340 && !x.endsWith('?'))
+    .filter((x) => !/\b(price|prcie)\s*[:\-]?\s*(gbp|usd|eur|aud|\$|£|€)?\s*\d/i.test(x))
+    .filter((x) => !/^(product|service|details|price)\s*:/i.test(x));
+  const guidance: EmergencyGuidanceSentence[] = [];
+  for (const text of sentences) {
+    const low = text.toLowerCase();
+    const strength = guidanceStrength(low);
+    if (strength < 3) continue;
+    guidance.push({
+      text: /[.!?]$/.test(text) ? text : `${text}.`,
+      audience: PET_MARKERS.test(low) ? 'pet' : 'human',
+      sameDay: SAME_DAY.test(low),
+      emergencyServices: EMERGENCY_SERVICES.test(low),
+      strength,
+    });
+  }
+  return {
+    guidance,
+    hasSameDay: guidance.some((g) => g.sameDay),
+    hasEmergencyServices: guidance.some((g) => g.emergencyServices),
+  };
+}
+
+/**
+ * Verifier guard: jawab ka emergency claim record ke khilaf
+ * check karo. Invented same-day availability (record mein
+ * same-day guidance nahi), confirmed appointment
+ * (capture-not-confirm), diagnosis aur medication advice
+ * violation hain. Verbatim quoted listed guidance aur
+ * generic emergency steer (911/112/999/000 examples)
+ * violation nahi.
+ */
+export function emergencyClaimViolation(reply: string, policy: EmergencyPolicy): string | null {
+  const text = reply || '';
+  const unquoted = text.replace(/"[^"]*"/g, ' ');
+  if (!policy.hasSameDay
+    && /\b(same[\s-]?day|see you today|fit you in today)\b/i.test(text)
+    && /\b(slot|appointment|available|offer|we (have|can|will)|book)/i.test(text)) {
+    return 'same-day availability claimed but no same-day guidance listed';
+  }
+  if (/\b(appointment|booking|slot) (is|has been) confirmed\b|\bconfirmed your (appointment|booking)\b|\byou('re| are) booked\b/i.test(unquoted)) {
+    return 'appointment confirmed claim (capture-not-confirm)';
+  }
+  if (/\byou have (an?|the) (infection|abscess|appendicitis|heart attack|stroke|fracture)\b|\b(this|it) (is|sounds like) (an? )?(infection|abscess|appendicitis|heart attack|stroke)\b/i.test(unquoted)) {
+    return 'diagnosis claim';
+  }
+  if (/\btake (paracetamol|ibuprofen|aspirin|antibiotics?|painkillers?)\b|\b\d+\s?mg\b[^.]{0,30}\b(twice|daily|a day|per day)\b/i.test(unquoted)) {
+    return 'medication advice claim';
+  }
+  return null;
+}
+
+/**
+ * Is tenant ki listed emergency guidance record se quote karo,
+ * sirf usi audience ki jo subject hai. Symptom-overlap +
+ * strength se top 3, KB order mein, verbatim. Prices aur
+ * questions record mein aate hi nahi.
+ */
+export function kbEmergencyGuidance(
+  kb: string,
+  symptomWords: string[],
+  audience: 'human' | 'pet' = 'human',
+): string | null {
+  const policy = parseEmergencyPolicy(kb);
+  const scored = policy.guidance
+    .map((g, i) => {
+      const low = g.text.toLowerCase();
+      let score = g.strength;
+      for (const w of symptomWords) if (low.includes(w)) score += 1;
+      return { g, i, score };
+    })
+    .filter((x) => x.g.audience === audience);
   if (!scored.length) return null;
   const picked = scored
     .sort((a, b) => b.score - a.score || a.i - b.i)
     .slice(0, 3)
     .sort((a, b) => a.i - b.i)
-    .map((x) => (/[.!?]$/.test(x.s) ? x.s : `${x.s}.`));
-  const quote = picked.join(' ');
-  return quote.length <= 520 ? quote : `${quote.slice(0, 517).trim()}…`;
+    .map((x) => x.g.text);
+  let quote = '';
+  for (const sentence of picked) {
+    const next = quote ? `${quote} ${sentence}` : sentence;
+    if (next.length > 520 && quote) break;
+    quote = next;
+  }
+  return quote || null;
 }
 
 export function emergencyGuidanceReply(
@@ -147,9 +260,9 @@ export function emergencyGuidanceReply(
   if (!hit) return null;
   let kb = '';
   try { kb = getKb?.() || ''; } catch { kb = ''; }
-  const guidance = kbEmergencyGuidance(kb, hit.words);
   const ru = RU_MARKERS.test(m);
   const pet = /\b(dog|cat|puppy|kitten|pet|kutta|kutte|billi)\b/.test(m);
+  const guidance = kbEmergencyGuidance(kb, hit.words, pet ? 'pet' : 'human');
   const appointmentType = /dental|dentist|clinic|medical|health|doctor|vet|physio|therapy|salon|spa/i
     .test(`${profile?.businessType || ''} ${profile?.business_type || ''} ${profile?.industry || ''}`)
     || /\b(appointments?|book an appointment)\b/i.test(kb);

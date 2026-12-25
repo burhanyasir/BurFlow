@@ -780,6 +780,10 @@ export function extractJsonLdText(html: string): string {
   return out.join('\n\n');
 }
 
+/** Max length of any URL the crawler will queue, fetch or store
+ *  (hunt 1353; mirrors MAX_CRAWL_URL_CHARS in saas-core scanner). */
+export const CRAWLER_MAX_URL_CHARS = 2048;
+
 export interface ShopifyProductRecord {
   title: string;
   url: string;
@@ -803,6 +807,7 @@ export function formatShopifyProducts(payload: unknown, origin: string, currency
     const handle = textOf(product.handle);
     if (!title || !handle) continue;
     const url = `${origin.replace(/\/$/, '')}/products/${handle}`;
+    if (url.length > CRAWLER_MAX_URL_CHARS) continue;
     const lines = [`Product: ${title}`, `URL: ${url}`];
     const type = textOf(product.product_type);
     if (type) lines.push(`Type: ${type}`);
@@ -907,6 +912,7 @@ async function fetchSitemapText(
       let initial: URL;
       try { initial = new URL(sitemapUrl); } catch { return null; }
       if (!isAllowedRedirectTarget(initial, target)) return null;
+      if (target.toString().length > CRAWLER_MAX_URL_CHARS) return null;
       currentUrl = target.toString();
       continue;
     }
@@ -969,6 +975,7 @@ export async function parseSitemapUrl(
       if (!loc || loc.inner.includes('<')) continue;
       sawSitemapIndex = true;
       const child = loc.inner.trim().replace(/&amp;/gi, '&');
+      if (child.length > CRAWLER_MAX_URL_CHARS) continue;
       try {
         const parsed = new URL(child);
         if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:')
@@ -991,6 +998,7 @@ export async function parseSitemapUrl(
       if (budget.remaining <= 0) break;
       if (loc.inner.includes('<')) continue;
       const href = loc.inner.trim().replace(/&amp;/gi, '&');
+      if (href.length > CRAWLER_MAX_URL_CHARS) continue;
       if (href.startsWith('http')) {
         urls.push(href);
         budget.remaining--;
@@ -1382,6 +1390,7 @@ export class WebsiteCrawler implements WebCrawler {
           let initial: URL;
           try { initial = new URL(urlStr); } catch { break; }
           if (!isAllowedRedirectTarget(initial, target)) return null;
+          if (target.href.length > CRAWLER_MAX_URL_CHARS) return null;
           currentUrl = target.href;
           // Next loop iteration re-validates the redirect target.
           redirected = true;
@@ -1617,6 +1626,7 @@ export class WebsiteCrawler implements WebCrawler {
       const queue = PriorityQueue<{ url: string; depth: number; score: number }>((a, b) => b.score - a.score);
       const parser = new HtmlParser();
       const enqueue = (itemUrl: string, depth: number, score: number) => {
+        if (itemUrl.length > CRAWLER_MAX_URL_CHARS) return;
         const key = normalizeUrl(itemUrl);
         if (visited.has(key) || visited.size >= visitedCap) return;
         visited.add(key);
@@ -1798,6 +1808,7 @@ export class WebsiteCrawler implements WebCrawler {
       if (/\.(pdf|zip|png|jpg|jpeg|gif|svg|ico|css|js|woff|woff2|ttf|eot)$/i.test(href)) continue;
       try {
         const absolute = new URL(href, baseUrl).href;
+        if (absolute.length > CRAWLER_MAX_URL_CHARS) continue;
         if (absolute.startsWith('http') && !seenLinks.has(absolute)) {
           seenLinks.add(absolute);
           links.push(absolute);
@@ -1816,6 +1827,7 @@ export class WebsiteCrawler implements WebCrawler {
         if (!hrefMatch) continue;
         try {
           const path = new URL(hrefMatch[1], 'http://x').pathname;
+          if (path.length > CRAWLER_MAX_URL_CHARS) continue;
           navLinks.add(path);
         } catch {}
       }

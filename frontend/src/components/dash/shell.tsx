@@ -465,6 +465,15 @@ export function DashShell({
   const [moreOpen, setMoreOpen] = useState(false);
   const moreSheetRef = useRef<HTMLDivElement>(null);
   const mobileSearchToggleRef = useRef<HTMLButtonElement>(null);
+  // Disclosure wiring for the chrome triggers (collapse, desktop More,
+  // mobile search, mobile More): aria-expanded alone gives AT state
+  // with no relationship to the region shown/hidden. Conditional
+  // aria-controls where the region unmounts when closed, same pattern
+  // as the bell menu, so the reference never dangles.
+  const sidebarId = useId().replace(/:/g, '');
+  const moreSectionId = useId().replace(/:/g, '');
+  const mobileSearchId = useId().replace(/:/g, '');
+  const moreSheetId = useId().replace(/:/g, '');
   // Mobile More sheet is modal (backdrop blocks the page): trap Tab
   // inside, move focus in on open, restore to the More button on close.
   useFocusTrap(moreSheetRef, moreOpen);
@@ -633,6 +642,8 @@ export function DashShell({
       <a href="#main-content" className="skip-link">Skip to main content</a>
       {/* ─── Sidebar (desktop) ─────────────────────────────────── */}
       <aside
+        id={sidebarId}
+        aria-label="Dashboard sidebar"
         className={`sticky top-0 hidden h-screen shrink-0 flex-col border-r border-hairline bg-surface md:flex ${
           collapsed ? 'w-[74px]' : 'w-64'
         } transition-[width] duration-300`}
@@ -652,6 +663,7 @@ export function DashShell({
           <button
             aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
             aria-expanded={!collapsed}
+            aria-controls={sidebarId}
             onClick={() => setCollapsed((c) => !c)}
             className={`grid size-9 shrink-0 place-items-center rounded-lg border border-hairline bg-surface text-muted-foreground transition hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
               collapsed ? 'absolute -right-[18px] top-4 z-10 shadow-soft' : 'ml-auto'
@@ -674,6 +686,7 @@ export function DashShell({
             <button
               type="button"
               aria-expanded={moreExpanded}
+              aria-controls={moreExpanded ? moreSectionId : undefined}
               aria-label={moreBadgeTotal > 0
                 ? `More sections, ${moreBadgeTotal} item${moreBadgeTotal === 1 ? '' : 's'} need your attention`
                 : 'More sections'}
@@ -703,9 +716,13 @@ export function DashShell({
                 <ChevronDown className={`size-4 shrink-0 transition ${moreExpanded ? 'rotate-180' : ''}`} />
               )}
             </button>
-            {moreExpanded && moreItems.map((item) => (
-              <NavLink key={item.to} item={item} compact={collapsed} />
-            ))}
+            {moreExpanded && (
+              <div id={moreSectionId} className="space-y-1">
+                {moreItems.map((item) => (
+                  <NavLink key={item.to} item={item} compact={collapsed} />
+                ))}
+              </div>
+            )}
           </div>
         </nav>
 
@@ -791,7 +808,7 @@ export function DashShell({
               <Logo />
             </Link>
           </div>
-          <p className="hidden min-w-0 truncate text-sm font-semibold tracking-tight text-foreground sm:block" aria-current="page">
+          <p className="hidden min-w-0 truncate text-sm font-semibold tracking-tight text-foreground sm:block">
             {routeTitle(pathname, visibleNav)}
           </p>
           <div className="relative ml-auto hidden w-full max-w-sm sm:block">
@@ -819,6 +836,7 @@ export function DashShell({
             ref={mobileSearchToggleRef}
             aria-label="Search chats"
             aria-expanded={mobileSearchOpen}
+            aria-controls={mobileSearchOpen ? mobileSearchId : undefined}
             onClick={() => setMobileSearchOpen((o) => !o)}
             className="ml-auto grid size-11 shrink-0 place-items-center rounded-full border border-hairline bg-surface text-muted-foreground transition hover:text-foreground sm:hidden"
           >
@@ -834,7 +852,7 @@ export function DashShell({
           </button>
         </header>
         {mobileSearchOpen && (
-          <div className="border-b border-hairline bg-background/95 px-4 py-2.5 backdrop-blur-md sm:hidden">
+          <div id={mobileSearchId} className="border-b border-hairline bg-background/95 px-4 py-2.5 backdrop-blur-md sm:hidden">
             <div className="relative">
               <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
               <input
@@ -883,6 +901,7 @@ export function DashShell({
             />
             <div
               ref={moreSheetRef}
+              id={moreSheetId}
               role="dialog"
               aria-modal="true"
               aria-label="All dashboard sections"
@@ -981,6 +1000,7 @@ export function DashShell({
             aria-label={overflowBadgeTotal > 0 ? `More dashboard sections, ${overflowBadgeTotal} item${overflowBadgeTotal === 1 ? '' : 's'} need your attention` : 'More dashboard sections'}
             aria-haspopup="dialog"
             aria-expanded={moreOpen}
+            aria-controls={moreOpen ? moreSheetId : undefined}
             onClick={() => setMoreOpen((o) => !o)}
             className={`relative flex min-h-[56px] min-w-0 flex-col items-center justify-center gap-1 rounded-lg px-1 py-1.5 text-[11px] font-medium ${
               overflowActive || moreOpen ? 'text-primary' : 'text-muted-foreground'

@@ -620,6 +620,48 @@ export class ApiKeyRepository {
   }
 }
 
+/** Storage bound (security54): conversation tags/notes are JSON
+ * arrays on the conversation row, parsed on every dashboard
+ * list/read. security52 capped them only in the admin routes
+ * (tags 20 x 50 chars, notes 200 x 4000 chars); this repository
+ * choke point stored whatever array it was handed, so any other
+ * or future caller — or a legacy bloated row re-saved — could
+ * grow one row without limit. Enforce the exact route limits
+ * here so no caller can bypass them (security53 pattern). Tags
+ * keep the caller's first 20 (lead-crm cleanTags order); notes
+ * are append-only, so the newest 200 win. Small arrays and the
+ * caller's own arrays are never mutated. */
+export const MAX_CONVERSATION_TAGS = 20;
+export const MAX_CONVERSATION_TAG_LENGTH = 50;
+export const MAX_CONVERSATION_NOTES = 200;
+export const MAX_CONVERSATION_NOTE_LENGTH = 4000;
+
+export function capConversationTags(tags: string[]): string[] {
+  if (!Array.isArray(tags)) return [];
+  const clean = tags.filter((t) => typeof t === 'string');
+  if (clean.length <= MAX_CONVERSATION_TAGS
+    && clean.every((t) => t.length <= MAX_CONVERSATION_TAG_LENGTH)) {
+    return tags;
+  }
+  return clean.slice(0, MAX_CONVERSATION_TAGS)
+    .map((t) => t.slice(0, MAX_CONVERSATION_TAG_LENGTH));
+}
+
+export function capConversationNotes(notes: SessionNote[]): SessionNote[] {
+  if (!Array.isArray(notes)) return [];
+  const clean = notes.filter((n) => n && typeof n === 'object');
+  if (clean.length <= MAX_CONVERSATION_NOTES
+    && clean.every((n) => typeof n.content !== 'string'
+      || n.content.length <= MAX_CONVERSATION_NOTE_LENGTH)) {
+    return notes;
+  }
+  return clean.slice(-MAX_CONVERSATION_NOTES).map((n) => (
+    typeof n.content === 'string' && n.content.length > MAX_CONVERSATION_NOTE_LENGTH
+      ? { ...n, content: n.content.slice(0, MAX_CONVERSATION_NOTE_LENGTH) }
+      : n
+  ));
+}
+
 export class ConversationRepository {
   constructor(private db: SqlDatabase) {}
 
@@ -804,8 +846,8 @@ export class ConversationRepository {
     if (data.assignedAgentId !== undefined) { sets.push('assigned_agent_id = ?'); vals.push(data.assignedAgentId); }
     if (data.flagged !== undefined) { sets.push('flagged = ?'); vals.push(data.flagged ? 1 : 0); }
     if (data.archived !== undefined) { sets.push('archived = ?'); vals.push(data.archived ? 1 : 0); }
-    if (data.tags !== undefined) { sets.push('tags = ?'); vals.push(JSON.stringify(data.tags)); }
-    if (data.notes !== undefined) { sets.push('notes = ?'); vals.push(JSON.stringify(data.notes)); }
+    if (data.tags !== undefined) { sets.push('tags = ?'); vals.push(JSON.stringify(capConversationTags(data.tags))); }
+    if (data.notes !== undefined) { sets.push('notes = ?'); vals.push(JSON.stringify(capConversationNotes(data.notes))); }
     if (sets.length === 1) return this.findById(id);
     vals.push(id);
     this.db.prepare(`UPDATE conversations SET ${sets.join(', ')} WHERE id = ?`).run(...vals);
@@ -3505,6 +3547,86 @@ export class HandoffRequestRepository {
   }
 }
 
+/** Storage bound (security53): bookingRequests is append-only history
+ * on the lead metadata row — chat and WhatsApp append one entry per
+ * completed booking in a session and upsertBySession union-merges
+ * prior+next, so without a cap one session grows the row forever and
+ * every dashboard/reminder read parses the whole blob. 50 matches
+ * lead-crm MAX_ACTIVITY. Newest entries win; staff-confirmed bookings
+ * (with their queued reminders) are retained ahead of visitor-
+ * requested entries so spam cannot evict a real confirmed booking.
+ * Original order is preserved. */
+export const MAX_BOOKING_REQUESTS_PER_LEAD = 50;
+
+export function capBookingRequests(requests: any[]): any[] {
+  if (!Array.isArray(requests) || requests.length <= MAX_BOOKING_REQUESTS_PER_LEAD) {
+    return requests;
+  }
+  const keep = new Set<number>();
+  for (let i = requests.length - 1; i >= 0 && keep.size < MAX_BOOKING_REQUESTS_PER_LEAD; i--) {
+    if (requests[i]?.status === 'confirmed') keep.add(i);
+  }
+  for (let i = requests.length - 1; i >= 0 && keep.size < MAX_BOOKING_REQUESTS_PER_LEAD; i--) {
+    keep.add(i);
+  }
+  return requests.filter((_, i) => keep.has(i));
+}
+
+/** Storage bound (security55): metadata.crm tags/activity were
+ * capped only in the lead-crm service (20 tags of 40 chars, newest
+ * 50 activity entries, activity notes 2000 chars). The repository
+ * stored whatever it was handed, so another/future caller — or a
+ * legacy bloated row carried through a widget upsert merge, a
+ * mergeLeadMetadata CAS write, or an update re-save — could grow
+ * one lead row without limit, parsed whole on every dashboard /
+ * CRM-filter / export read. Same limits as lead-crm, enforced at
+ * this choke point so no caller can bypass them. */
+export const MAX_CRM_TAGS_PER_LEAD = 20;
+export const MAX_CRM_TAG_LENGTH = 40;
+export const MAX_CRM_ACTIVITY_PER_LEAD = 50;
+export const MAX_CRM_ACTIVITY_DETAIL_LENGTH = 2000;
+
+function capCrmTags(tags: any[]): any[] {
+  const capped = tags.length > MAX_CRM_TAGS_PER_LEAD
+    ? tags.slice(0, MAX_CRM_TAGS_PER_LEAD) : tags;
+  if (!capped.some(t => typeof t === 'string' && t.length > MAX_CRM_TAG_LENGTH)) {
+    return capped;
+  }
+  return capped.map(t => (typeof t === 'string' && t.length > MAX_CRM_TAG_LENGTH
+    ? t.slice(0, MAX_CRM_TAG_LENGTH) : t));
+}
+
+function capCrmActivity(activity: any[]): any[] {
+  const capped = activity.length > MAX_CRM_ACTIVITY_PER_LEAD
+    ? activity.slice(-MAX_CRM_ACTIVITY_PER_LEAD) : activity;
+  const oversized = (a: any) => a && typeof a === 'object'
+    && typeof a.detail === 'string' && a.detail.length > MAX_CRM_ACTIVITY_DETAIL_LENGTH;
+  if (!capped.some(oversized)) return capped;
+  return capped.map(a => (oversized(a)
+    ? { ...a, detail: a.detail.slice(0, MAX_CRM_ACTIVITY_DETAIL_LENGTH) } : a));
+}
+
+/** Apply the bookingRequests (security53) and crm tags/activity
+ * (security55) bounds to a metadata blob about to be stored,
+ * without mutating the caller's object. Within-limit blobs are
+ * returned unchanged. */
+function boundLeadMetadata<T extends Record<string, unknown>>(metadata: T): T {
+  let next: Record<string, unknown> = metadata;
+  const requests = (metadata as any)?.bookingRequests;
+  if (Array.isArray(requests) && requests.length > MAX_BOOKING_REQUESTS_PER_LEAD) {
+    next = { ...next, bookingRequests: capBookingRequests(requests) };
+  }
+  const crm = (metadata as any)?.crm;
+  if (crm && typeof crm === 'object' && !Array.isArray(crm)) {
+    const tags = Array.isArray(crm.tags) ? capCrmTags(crm.tags) : crm.tags;
+    const activity = Array.isArray(crm.activity) ? capCrmActivity(crm.activity) : crm.activity;
+    if (tags !== crm.tags || activity !== crm.activity) {
+      next = { ...next, crm: { ...crm, tags, activity } };
+    }
+  }
+  return next as T;
+}
+
 export class LeadRepository {
   constructor(private db: SqlDatabase) {}
 
@@ -3539,7 +3661,7 @@ export class LeadRepository {
       id, data.tenantId, data.sessionId, data.conversationId || null,
       this.normalizeEmail(data.email), data.phone || null, data.name || null, data.company || null,
       data.qualificationStatus, data.leadScore, data.buyingIntent, data.source,
-      JSON.stringify(data.metadata || {}), now, now,
+      JSON.stringify(boundLeadMetadata(data.metadata || {})), now, now,
     );
     return this.findById(id)!;
   }
@@ -3621,7 +3743,7 @@ export class LeadRepository {
     if (data.qualificationStatus !== undefined) { sets.push('qualification_status = ?'); vals.push(data.qualificationStatus); }
     if (data.leadScore !== undefined) { sets.push('lead_score = ?'); vals.push(data.leadScore); }
     if (data.buyingIntent !== undefined) { sets.push('buying_intent = ?'); vals.push(data.buyingIntent); }
-    if (data.metadata !== undefined) { sets.push('metadata = ?'); vals.push(JSON.stringify(data.metadata)); }
+    if (data.metadata !== undefined) { sets.push('metadata = ?'); vals.push(JSON.stringify(boundLeadMetadata(data.metadata))); }
     if (data.notes !== undefined) { sets.push('notes = ?'); vals.push(data.notes); }
     vals.push(id);
     this.db.prepare(`UPDATE leads SET ${sets.join(', ')} WHERE id = ?`).run(...vals);
@@ -3655,7 +3777,7 @@ export class LeadRepository {
     }
     if (updates.metadata !== undefined) {
       sets.push('metadata = ?');
-      vals.push(JSON.stringify(updates.metadata));
+      vals.push(JSON.stringify(boundLeadMetadata(updates.metadata as Record<string, unknown>)));
     }
     if (sets.length === 1) return existing;
     vals.push(id, tenantId);
@@ -3711,7 +3833,7 @@ export class LeadRepository {
         `UPDATE leads SET metadata = ?, updated_at = ?
          WHERE id = ? AND tenant_id = ?
            AND (metadata = ? OR (metadata IS NULL AND ? IS NULL))`,
-      ).run(JSON.stringify(next), new Date().toISOString(), id, tenantId, raw, raw);
+      ).run(JSON.stringify(boundLeadMetadata(next)), new Date().toISOString(), id, tenantId, raw, raw);
       if (result.changes > 0) return { lead: this.findById(id), applied: true };
       // Lost the race: another writer landed between read and write.
       // Loop re-reads and re-runs mutate on the fresh state.
@@ -3811,6 +3933,12 @@ export class LeadRepository {
         for (const r of nextRequests) if (r?.id) byId.set(r.id, r);
         mergedMetadata.bookingRequests = [...byId.values()];
       }
+      // Storage bound (security53): cap whichever copy survived the
+      // merge — union result, next-only array, or a legacy bloated
+      // prior row carried through a turn with no bookingRequests.
+      if (Array.isArray(mergedMetadata.bookingRequests)) {
+        mergedMetadata.bookingRequests = capBookingRequests(mergedMetadata.bookingRequests);
+      }
       // Provenance flags are server-set (see create path below): an
       // incoming metadata blob must not forge or clear them.
       delete mergedMetadata.unverifiedEmailMatch;
@@ -3842,6 +3970,9 @@ export class LeadRepository {
     // in this tenant, record that provenance on the NEW lead so staff
     // can review/merge manually — the matched lead is left untouched.
     const metadata: Record<string, unknown> = { ...(data.metadata || {}) };
+    if (Array.isArray(metadata.bookingRequests)) {
+      metadata.bookingRequests = capBookingRequests(metadata.bookingRequests);
+    }
     delete metadata.unverifiedEmailMatch;
     delete metadata.possibleDuplicateOfLeadId;
     const emailMatch = data.email ? this.findByEmail(data.tenantId, data.email) : null;
@@ -4085,6 +4216,9 @@ export class WebsiteScanRepository {
   }
 }
 
+/** Stored scanned-page title cap: a hostile page's <title> can be MBs. */
+export const MAX_SCANNED_PAGE_TITLE_CHARS = 1000;
+
 export class ScannedPageRepository {
   constructor(private db: SqlDatabase) {}
 
@@ -4093,13 +4227,48 @@ export class ScannedPageRepository {
     title?: string; content?: string; contentHash?: string; status: ScannedPageStatus;
   }): ScannedPage {
     const id = generateId();
-    const now = new Date().toISOString();
+    // Strictly monotonic created_at per tenant+URL: fast rescans can
+    // insert two versions in the same millisecond, and "latest"
+    // ordering (listLatestByTenant / prune) must never tie. Portable
+    // across SQLite and PostgreSQL (no rowid on PG).
+    const prev = this.db.prepare(
+      'SELECT MAX(created_at) AS m FROM scanned_pages WHERE tenant_id = ? AND url = ?'
+    ).get(data.tenantId, data.url) as any;
+    const prevMs = prev?.m ? Date.parse(prev.m) : 0;
+    const now = new Date(Math.max(Date.now(), prevMs + 1)).toISOString();
     this.db.prepare(
       `INSERT INTO scanned_pages (id, scan_id, tenant_id, url, title, content, content_hash, status, crawled_at, created_at, updated_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    ).run(id, data.scanId, data.tenantId, data.url, data.title || null,
+    ).run(id, data.scanId, data.tenantId, data.url,
+      data.title ? data.title.slice(0, MAX_SCANNED_PAGE_TITLE_CHARS) : null,
       data.content || null, data.contentHash || null, data.status, now, now, now);
     return this.findById(id)!;
+  }
+
+  /**
+   * Per-tenant storage bound (hunt 1253): drop the full page content
+   * of superseded rows (a newer row exists for the same tenant+URL)
+   * and of deleted pages. History metadata (url/title/hash/status)
+   * stays for scan history; the baseline diff only reads the latest
+   * row, and status polling is metadata-only, so dead copies were
+   * pure unbounded growth — up to the 16M-char scan text budget of
+   * retained content per rescan, forever, on daily schedules.
+   * Returns rows whose content was dropped.
+   */
+  pruneSupersededContent(tenantId: string): number {
+    const result = this.db.prepare(
+      `UPDATE scanned_pages SET content = NULL
+       WHERE tenant_id = ? AND content IS NOT NULL
+         AND (status = 'deleted' OR EXISTS (
+           SELECT 1 FROM scanned_pages newer
+           WHERE newer.tenant_id = scanned_pages.tenant_id
+             AND newer.url = scanned_pages.url
+             AND (newer.created_at > scanned_pages.created_at
+               OR (newer.created_at = scanned_pages.created_at
+                 AND newer.id > scanned_pages.id))
+         ))`
+    ).run(tenantId) as any;
+    return result.changes || 0;
   }
 
   findById(id: string): ScannedPage | null {
@@ -4125,14 +4294,22 @@ export class ScannedPageRepository {
   }
 
   listLatestByTenant(tenantId: string): ScannedPage[] {
+    // Exactly one row per URL: the old MAX(created_at) join returned
+    // BOTH rows when fast rescans inserted two versions in the same
+    // millisecond (baseline map then picked one arbitrarily).
+    // create() keeps created_at strictly monotonic per tenant+URL;
+    // the id tiebreak also covers legacy tied rows. Portable across
+    // SQLite and PostgreSQL (no rowid on PG).
     const rows = this.db.prepare(
       `SELECT sp.* FROM scanned_pages sp
-       JOIN (
-         SELECT url, MAX(created_at) AS max_created FROM scanned_pages
-         WHERE tenant_id = ? GROUP BY url
-       ) m ON sp.url = m.url AND sp.created_at = m.max_created
-       WHERE sp.tenant_id = ?`
-    ).all(tenantId, tenantId) as any[];
+       WHERE sp.tenant_id = ? AND NOT EXISTS (
+         SELECT 1 FROM scanned_pages newer
+         WHERE newer.tenant_id = sp.tenant_id
+           AND newer.url = sp.url
+           AND (newer.created_at > sp.created_at
+             OR (newer.created_at = sp.created_at AND newer.id > sp.id))
+       )`
+    ).all(tenantId) as any[];
     return rows.map(r => this.mapRow(r));
   }
 

@@ -205,3 +205,44 @@ export function isProductionLikeNodeEnv(nodeEnv: string | undefined): boolean {
   const value = (nodeEnv || '').trim().toLowerCase();
   return value !== 'development' && value !== 'test';
 }
+
+/**
+ * Strict digits-only env integer (ops 1232). parseInt/Number turned
+ * junk into a silently different bound ('60000abc' -> 60000,
+ * '1e9' -> 1, '1e3' -> 1000 uncapping chat concurrency) or a boot
+ * throw preflight never predicted ('60s' -> 60 < 1000). Returns
+ * undefined for unset/blank/junk; callers keep their existing
+ * throw-or-fallback behaviour. validate-env.js mirrors this.
+ */
+export function parseStrictEnvInt(raw: string | undefined): number | undefined {
+  const v = (raw || '').trim();
+  if (!/^\d+$/.test(v)) return undefined;
+  const n = Number(v);
+  return Number.isSafeInteger(n) ? n : undefined;
+}
+
+export const MAX_CHAT_IN_FLIGHT_CAP = 200;
+export const DEFAULT_MAX_BODY_SIZE = '10mb';
+const MAX_BODY_MIN_BYTES = 1024;
+const MAX_BODY_MAX_BYTES = 50 * 1024 * 1024;
+
+/**
+ * MAX_BODY_SIZE for express.json (ops 1232): body-parser throws on
+ * junk ('banana' crash-looped boot after green preflight), a bare
+ * number means BYTES ('10' 413'd every JSON body), and '1gb'
+ * silently removed the memory bound. Honour only a bytes-shaped
+ * value inside 1kb..50mb; anything else falls back to 10mb and the
+ * caller logs it. validate-env.js mirrors this exactly.
+ */
+export function resolveMaxBodySize(raw: string | undefined): { value: string; honoured: boolean } {
+  const v = (raw || '').trim();
+  if (!v) return { value: DEFAULT_MAX_BODY_SIZE, honoured: true };
+  const m = v.match(/^(\d+(?:\.\d+)?)\s*(b|kb|mb|gb)?$/i);
+  if (!m) return { value: DEFAULT_MAX_BODY_SIZE, honoured: false };
+  const mult = { b: 1, kb: 1024, mb: 1024 ** 2, gb: 1024 ** 3 }[(m[2] || 'b').toLowerCase()]!;
+  const bytes = Number(m[1]) * mult;
+  if (!(bytes >= MAX_BODY_MIN_BYTES && bytes <= MAX_BODY_MAX_BYTES)) {
+    return { value: DEFAULT_MAX_BODY_SIZE, honoured: false };
+  }
+  return { value: v, honoured: true };
+}

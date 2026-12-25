@@ -2680,6 +2680,125 @@ async function processConversationBrainInner(input: BrainInput): Promise<BrainOu
     };
   }
 
+  // Lat1232 chip=typed one intent pipeline (different-method class
+  // 2): starter chips took median 8.80s live vs typed 1.17s not
+  // because deterministic composers miss chip wording, but because
+  // canonical English asks reach them only after the full chain —
+  // 85-106 getBusinessKnowledge calls and a dump re-scan per
+  // composer in one turn (local profile, live base 08c7db76),
+  // while typed ES/typo asks exit at the brain164 intercept with
+  // one dump fetch. A pure single-intent canonical ask on the
+  // first turn (starter-chip shape; typed identical wording is
+  // the same turn) now goes through the SAME composers the chain
+  // would eventually use, dump fetched once. Anything compound,
+  // quantity, currency-conversion, negated, ambiguous-shaped or
+  // mid-conversation keeps the full chain untouched: the anchored
+  // shapes below cannot match it, and a composer returning null
+  // falls through to the chain exactly as before.
+  if (!(legacyMemory.turns || []).length && kbProvider?.getBusinessKnowledge) {
+    const canon = message.trim();
+    const isPlansAsk = /^(what are your pricing plans|view pricing|see pricing|pricing plans|pricing|plans)[?.!]*$/i.test(canon);
+    const isFeaturesAsk = /^(see|view|show( me)?) (the |your |key )?features[?.!]*$/i.test(canon)
+      || /^what features do you offer[?.!]*$/i.test(canon);
+    const priceAsk = canon.match(/^(?:how much is|what(?:'s| is) the price of)\s+(?:the\s+)?(.+?)[?.!]*$/i);
+    const shipAsk = canon.match(/^do you ship to\s+(.+?)[?.!]*$/i)
+      || (/^shipping (?:&|and) delivery[?.!]*$/i.test(canon) ? [canon, ''] as unknown as RegExpMatchArray : null);
+    const isSizeAsk = /^what size for my (dog|cat|pet)[?.!]*$/i.test(canon);
+    // Price shape guards: quantity/bundle/currency/compound/
+    // negation words mean another flow owns the turn.
+    const priceShapeOk = !!priceAsk
+      && !/\b(two|three|four|five|six|seven|eight|nine|ten|\d+|2-pack|bundle|combo|pack|dollars?|aud|usd|eur|gbp|rupees?|currency|total|each|per|and|or|not|never|discount|sale|cheapest|best|size|shipping|delivery|exchange|return)\b/i.test(priceAsk[1]);
+    if (isPlansAsk || isFeaturesAsk || priceShapeOk || shipAsk || isSizeAsk) {
+      let dump = '';
+      try { dump = kbProvider.getBusinessKnowledge(tenantId || 'default') || ''; } catch {}
+      if (dump) {
+        const capability = resolveCapabilityProfile(businessProfile, dump);
+        const lang = detectVisitorLanguage(message, []);
+        let canonReply: string | null = null;
+        let canonCards: ProductCard[] = [];
+        if (isPlansAsk && capability.trialDemo) {
+          canonReply = composePlanPricingReply(
+            `${dump}\n${burflowProductKnowledge(dump, `${(businessProfile as any)?.companyName || ''} ${(businessProfile as any)?.domain || ''} ${(businessProfile as any)?.websiteUrl || ''}`)}`);
+        } else if (isFeaturesAsk) {
+          canonReply = featuresReply(canon, capability,
+            capability.trialDemo
+              ? `${dump}\n${burflowProductKnowledge(dump, `${(businessProfile as any)?.companyName || ''} ${(businessProfile as any)?.domain || ''} ${(businessProfile as any)?.websiteUrl || ''}`)}`
+              : dump, lang);
+        } else if (priceShapeOk) {
+          // Ambiguous binding first, exactly like the chain: a
+          // partial name matching 2+ priced products lists options.
+          canonReply = ambiguousBindingReply(canon, dump, lang);
+          if (!canonReply) {
+            canonCards = extractProductCards(dump, 96);
+            canonReply = namedSinglePriceReply(canon, canonCards, lang, dump);
+          }
+        } else if (shipAsk) {
+          const place = (shipAsk[1] || '').trim();
+          // A named place the dump never mentions as a shipping
+          // scope keeps the full chain (honest scope decline
+          // there); only evidenced scope answers early.
+          if (!place || new RegExp(`\\b${place.replace(/[.*+?^${'{}'}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(dump)) {
+            canonReply = shippingHalfReply(canon, dump, lang);
+            // The chain's shipping answer also carried the listed
+            // dispatch/delivery timing; keep that evidenced half
+            // so the fast path is not a thinner answer.
+            if (canonReply && !/\b(dispatch|delivery)\b/i.test(canonReply)) {
+              const timing = dump.match(/[^.\n]*\bdispatched within[^.\n]*\./i)?.[0]?.trim()
+                || dump.match(/[^.\n]*\bestimated delivery[^.\n]*\./i)?.[0]?.trim();
+              if (timing) canonReply = `${canonReply} ${timing}`;
+            }
+          }
+        } else if (isSizeAsk) {
+          canonReply = buildSizeAnswer(canon, dump, lang, []);
+        }
+        if (canonReply) {
+          const memoryCanon = fromLegacyMemory(legacyMemory);
+          const ciCanon = buildMinimalCIResult(memoryCanon, message);
+          memoryCanon.turnCount++;
+          const canonChips = dynamicChips({
+            message: canon, history: [], cards: canonCards,
+            language: lang, capability,
+          }) as any[];
+          const starters = fallbackSuggestedOptions(businessProfile, dump);
+          return {
+            responseText: canonReply,
+            cta: { primaryCTA: 'none' as CTAType, label: '', link: '', secondaryCTA: undefined, secondaryLabel: undefined, secondaryLink: undefined },
+            quickReplies: canonChips,
+            uiState: { buttons: [], suggestedActions: canonChips.map((qr: any) => ({ id: qr.id, label: qr.label, action: qr.action, payload: qr.payload, variant: qr.variant })) } as any,
+            suggestedOptions: starters,
+            productCards: [],
+            citations: [],
+            memory: memoryCanon,
+            legacyMemory: {
+              ...legacyMemory,
+              turns: [...legacyMemory.turns, { message, response: canonReply, polarity: 0, frustration: 0.1, urgency: 0.1, timestamp: Date.now() }],
+              topics: memoryCanon.topicsExplained.map(t => t.topic),
+              qualificationState: { ...memoryCanon.qualificationCollected },
+              objections: memoryCanon.objectionsHandled,
+              persona: ciCanon.persona?.persona ?? 'unknown',
+              lastGoal: memoryCanon.lastGoal,
+              lastGoalStreak: memoryCanon.lastGoalStreak,
+              buyingIntentDetected: memoryCanon.buyingIntentDetected,
+            },
+            plan: {
+              customerIntent: 'learning' as CustomerIntent,
+              funnelStage: memoryCanon.funnelStage,
+              conversationStage: memoryCanon.currentStage || 'greeting',
+              buyerRole: memoryCanon.buyerRole || 'unknown',
+              goal: 'answer_question' as ConversationGoal,
+              topicsToDiscuss: [],
+              missingQualification: [],
+            },
+            validation: { valid: true, issues: [] },
+            ciResult: ciCanon,
+            orchestratorResult: ciCanon as any,
+            extractedLead: extractLeadDetails(message),
+          };
+        }
+      }
+    }
+  }
+
   const memory = fromLegacyMemory(legacyMemory);
 
   // Responses from earlier turns, used to suppress repetitive heuristic

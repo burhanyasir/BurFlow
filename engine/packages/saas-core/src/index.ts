@@ -67,7 +67,7 @@ export { AnalyticsService } from './services/analytics';
 export {
   WebsiteScannerService, computeNextScanAt, hashContent, cleanHtml, extractJsonLdText,
   chunkText, extractLinks, isSameOrigin, validateRootUrl, extractTitle,
-  sanitizeCrawledContent, mergeDuplicatePages, scanHostKey,
+  sanitizeCrawledContent, mergeDuplicatePages, scanHostKey, MAX_CRAWL_URL_CHARS,
 } from './services/website-scanner';
 export type {
   CrawlPage, ScannerOptions, ScanStartOptions, ScannerDeps, CrawlDetailedResult,
