@@ -3,13 +3,13 @@ import { ArrowRight, RefreshCw } from 'lucide-react';
 import { Panel, PanelHead, DashButton } from './ui';
 import { DayBars, HBar } from './charts';
 import { useVisitorFunnel, type VisitorFunnel } from '../../hooks/useConversationIntelligence';
-import { shouldShowBookingRow, shouldShowStoreRows, shouldShowBoughtRow, shouldShowBoughtNote, funnelPercent, type BusinessKind } from '../../lib/business-kind';
+import { shouldShowStoreRows, shouldShowBoughtNote, funnelPercent, type BusinessKind } from '../../lib/business-kind';
 import { API_BASE } from '../../lib/api-client';
 import { orderFeedConnectMode, orderFeedEndpoint, orderFeedCurlExample } from '../../lib/order-feed-connect-core';
 import { useAuth } from '../../lib/auth-context';
 import { isAdmin } from '../../lib/rbac';
 import { visitorSourceLabel, visitorPageLabel, visitorDwellLabel } from '../../lib/visitor-labels-core';
-import { visitorExitJourneyRows, orderFeedRevenueLabel, proactiveHelpSummary, recordedOutcomeRows, visitorTrendSummary } from '../../lib/visitor-insights-core';
+import { visitorExitJourneyRows, orderFeedRevenueLabel, proactiveHelpSummary, recordedOutcomeRows, visitorTrendSummary, visitorFunnelRows, visitorStoreEventTotal } from '../../lib/visitor-insights-core';
 
 /**
  * Visitor behaviour — the core product, first-class on Home + Results.
@@ -20,7 +20,7 @@ import { visitorExitJourneyRows, orderFeedRevenueLabel, proactiveHelpSummary, re
  * page/button detection, "bought" counts orders the store reported
  * to the BurFlow order feed plus sales recorded on leads. The API
  * omits the purchase stage entirely for booking/SaaS workspaces, and
- * shouldShowBoughtRow gates the row again here by kind.
+ * visitorFunnelRows gates the row again here by kind.
  */
 
 function Bars({ rows, empty }: {
@@ -39,62 +39,6 @@ function Bars({ rows, empty }: {
       ))}
     </div>
   );
-}
-
-/** Recorded product/cart/checkout sessions in the window. */
-function storeEventTotal(v: VisitorFunnel): number {
-  const stage = (type: string) => v.stages.find((s) => s.type === type)?.sessions ?? 0;
-  return stage('product_view') + stage('add_to_cart')
-    + stage('cart_view') + stage('checkout_view');
-}
-
-function funnelRows(v: VisitorFunnel, kind: BusinessKind) {
-  // Unknown kind still shows the cart rows when store events were
-  // actually recorded — symmetric with the booking-row rescue
-  // below. Known booking/saas kinds never show them.
-  const store = shouldShowStoreRows(kind, storeEventTotal(v));
-  const stage = (type: string) => v.stages.find((s) => s.type === type)?.sessions ?? 0;
-  const recorded = (type: string) =>
-    v.engagementFunnel?.stages.find((s) => s.type === type)?.count ?? 0;
-  const rows: { label: string; value: number; note?: string }[] = [
-    { label: 'Visited your website', value: stage('page_view') || v.totalSessions || 0 },
-  ];
-  if (store) {
-    const seq = (type: string) => v.sequentialFunnel?.find((s) => s.type === type)?.sessions;
-    rows.push(
-      { label: 'Looked at a product', value: seq('product_view') ?? stage('product_view') },
-      { label: 'Added to cart', value: seq('add_to_cart') ?? stage('add_to_cart') },
-      // cart_view is collected but is not a sequential-funnel stage
-      // (requiring a cart-page view before checkout would drop
-      // direct-to-checkout sessions), so this row counts sessions
-      // that viewed their cart, from the stage totals.
-      { label: 'Looked at their cart', value: stage('cart_view') },
-      { label: 'Reached checkout', value: seq('checkout_view') ?? stage('checkout_view') },
-    );
-  }
-  rows.push(
-    { label: 'Opened the chat', value: stage('widget_open') },
-    { label: 'Sent a message', value: stage('message_sent') },
-    { label: store ? 'Left their details / signed up' : 'Shared their details', value: recorded('lead'), note: 'recorded' },
-  );
-  // Unknown kind still shows the booking row when bookings were
-  // actually recorded — real data is not hidden because onboarding
-  // never saved a business type. Stores never show it.
-  if (shouldShowBookingRow(kind, recorded('booking'))) {
-    rows.push({ label: kind === 'saas' ? 'Asked for a demo' : 'Asked to book', value: recorded('booking'), note: 'recorded' });
-  }
-  // "Bought" is a store signal: a clinic/SaaS/services owner never
-  // sees it; unknown kind only when a sale/order was actually
-  // recorded. Feed orders are named as orders, not generic sales.
-  if (shouldShowBoughtRow(kind, recorded('purchase'))) {
-    const feedOrders = v.orderFeed?.orders ?? 0;
-    rows.push({
-      label: feedOrders > 0 ? 'Bought (orders reported)' : 'Bought (sale recorded)',
-      value: recorded('purchase'),
-      note: 'recorded',
-    });
-  }
-  return rows;
 }
 
 function OrderFeedConnect({ navigate, canManageApiKeys }: {
@@ -187,16 +131,16 @@ export default function VisitorInsights({ kind, compact = false }: {
     );
   }
 
-  // Same gate as funnelRows, so heading/note match the rows shown
+  // Same gate as visitorFunnelRows, so heading/note match the rows shown
   // (including the unknown-kind recorded-data rescue).
-  const store = shouldShowStoreRows(kind, storeEventTotal(v));
+  const store = shouldShowStoreRows(kind, visitorStoreEventTotal(v));
   const recorded = (type: string) =>
     v.engagementFunnel?.stages.find((s) => s.type === type)?.count ?? 0;
   const boughtNote = shouldShowBoughtNote(kind, recorded('purchase'));
   const total = v.totalSessions ?? 0;
   const prev = v.comparison?.previous.totalSessions;
   const daily = (v.dailySessions || []).slice(-14);
-  const funnel = funnelRows(v, kind);
+  const funnel = visitorFunnelRows(v, kind);
   const funnelMax = Math.max(...funnel.map((r) => r.value), 1);
   const sources = (v.sources || []).filter((s) => s.sessions > 0).slice(0, 6)
     .map((s) => ({
@@ -215,7 +159,7 @@ export default function VisitorInsights({ kind, compact = false }: {
   const revenueLabel = orderFeedRevenueLabel(v.orderFeed, kind, recorded('purchase'));
   const recordedOutcomes = recordedOutcomeRows(v, kind);
   const proactive = proactiveHelpSummary(v.proactive, compact);
-  const trend = visitorTrendSummary(v.comparison, kind, storeEventTotal(v), compact);
+  const trend = visitorTrendSummary(v.comparison, kind, visitorStoreEventTotal(v), compact);
   const dwell = (v.dwellBuckets || []).filter((d) => d.exits > 0)
     .map((d) => ({
       label: visitorDwellLabel(d.bucket),

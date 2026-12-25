@@ -279,6 +279,10 @@ export function formatShopifyProducts(payload: unknown, origin: string, currency
     const handle = textOf(product.handle);
     if (!title || !handle) continue;
     const url = `${origin.replace(/\/$/, '')}/products/${handle}`;
+    // Hunt 1353: a hostile handle must not mint a megabyte product
+    // URL that then lives in scanned_pages/kb_documents. 2048 is the
+    // house URL cap (see MAX_CRAWL_URL_CHARS in website-scanner).
+    if (url.length > 2048) continue;
     const lines = [`Product: ${title}`, `URL: ${url}`];
     const type = textOf(product.product_type);
     if (type) lines.push(`Type: ${type}`);

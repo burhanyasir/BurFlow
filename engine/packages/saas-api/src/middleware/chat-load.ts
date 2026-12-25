@@ -1,5 +1,6 @@
 import { Request, Response, NextFunction, RequestHandler } from 'express';
 import { createRateLimit } from './rate-limit';
+import { parseStrictEnvInt, MAX_CHAT_IN_FLIGHT_CAP } from '../utils/env-config';
 
 /**
  * Load guards for the public chat mount (sell-gate hunt 2026-12-20
@@ -58,11 +59,17 @@ export interface ChatConcurrencyCapOptions {
  * Resolve the in-flight cap. An explicit option wins, then the
  * CHAT_MAX_IN_FLIGHT env var. Anything non-numeric or < 1 falls back
  * to the default: a typo must never silently uncap chat turns on the
- * single-instance sync-DB bridge.
+ * single-instance sync-DB bridge. Env parse is digits-only with a
+ * hard cap (ops 1232): Number('1e3')=1000 / '999999' previously
+ * uncapped concurrency silently while preflight stayed green.
  */
 export function resolveChatMaxInFlight(explicit?: number): number {
-  const raw = explicit !== undefined ? explicit : Number(process.env.CHAT_MAX_IN_FLIGHT);
-  if (Number.isFinite(raw) && raw >= 1) return Math.floor(raw);
+  if (explicit !== undefined) {
+    return Number.isFinite(explicit) && explicit >= 1
+      ? Math.floor(explicit) : DEFAULT_CHAT_MAX_IN_FLIGHT;
+  }
+  const parsed = parseStrictEnvInt(process.env.CHAT_MAX_IN_FLIGHT);
+  if (parsed !== undefined && parsed >= 1 && parsed <= MAX_CHAT_IN_FLIGHT_CAP) return parsed;
   return DEFAULT_CHAT_MAX_IN_FLIGHT;
 }
 

@@ -191,6 +191,22 @@ services:
       # blueprint, so a fresh deploy silently had no fallback.
       - key: EMAIL_REPLY_TO
         sync: false
+      # Optional lead-alert SMTP (auth mail always uses Resend).
+      # Listed so a blueprint deploy shows the names: SMTP is used
+      # only with HOST plus a valid PORT (digits only 1-65535); a
+      # partial set is ignored and lead alerts fall back to
+      # Resend/console (validate-env warns). Leave unset unless
+      # SMTP is intended.
+      - key: MAILER_SMTP_HOST
+        sync: false
+      - key: MAILER_SMTP_PORT
+        sync: false
+      - key: MAILER_SMTP_USER
+        sync: false
+      - key: MAILER_SMTP_PASS
+        sync: false
+      - key: MAILER_SMTP_SECURE
+        sync: false
 
       # --- Billing (Whop — the only billing provider) ---
       - key: WHOP_WEBHOOK_SECRET

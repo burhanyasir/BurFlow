@@ -349,3 +349,72 @@ export function visitorTrendSummary(
     .map(({ label, display }) => ({ label, display }));
   return { headline, rows };
 }
+
+export interface VisitorFunnelRowsSummary {
+  totalSessions?: number | null;
+  stages: { type: string; sessions: number }[];
+  sequentialFunnel?: { type: string; sessions: number }[] | null;
+  engagementFunnel?: { stages: { type: string; count: number }[] } | null;
+  orderFeed?: { orders: number } | null;
+}
+
+/** Recorded product/cart/checkout sessions in the window. */
+export function visitorStoreEventTotal(v: VisitorFunnelRowsSummary): number {
+  const stage = (type: string) => v.stages.find((s) => s.type === type)?.sessions ?? 0;
+  return stage('product_view') + stage('add_to_cart')
+    + stage('cart_view') + stage('checkout_view');
+}
+
+/**
+ * The VisitorInsights "how far visitors got" rows, pure so the
+ * per-kind gating is unit-testable (it previously lived untested
+ * inside the component). Unknown kind still shows the cart rows
+ * when store events were actually recorded — symmetric with the
+ * booking-row rescue. Known booking/saas kinds never show cart or
+ * bought rows, even if a stray payload carried commerce/purchase
+ * counts (defence in depth behind the server-side gate); a store
+ * never shows the booking row. Sequential counts win for
+ * product/cart/checkout; cart_view is not a sequential stage
+ * (requiring a cart-page view before checkout would drop
+ * direct-to-checkout sessions), so that row counts sessions that
+ * viewed their cart, from the stage totals. Feed orders are named
+ * as orders, not generic sales.
+ */
+export function visitorFunnelRows(
+  v: VisitorFunnelRowsSummary,
+  kind: BusinessKind,
+): { label: string; value: number; note?: string }[] {
+  const store = shouldShowStoreRows(kind, visitorStoreEventTotal(v));
+  const stage = (type: string) => v.stages.find((s) => s.type === type)?.sessions ?? 0;
+  const recorded = (type: string) =>
+    v.engagementFunnel?.stages.find((s) => s.type === type)?.count ?? 0;
+  const rows: { label: string; value: number; note?: string }[] = [
+    { label: 'Visited your website', value: stage('page_view') || v.totalSessions || 0 },
+  ];
+  if (store) {
+    const seq = (type: string) => v.sequentialFunnel?.find((s) => s.type === type)?.sessions;
+    rows.push(
+      { label: 'Looked at a product', value: seq('product_view') ?? stage('product_view') },
+      { label: 'Added to cart', value: seq('add_to_cart') ?? stage('add_to_cart') },
+      { label: 'Looked at their cart', value: stage('cart_view') },
+      { label: 'Reached checkout', value: seq('checkout_view') ?? stage('checkout_view') },
+    );
+  }
+  rows.push(
+    { label: 'Opened the chat', value: stage('widget_open') },
+    { label: 'Sent a message', value: stage('message_sent') },
+    { label: store ? 'Left their details / signed up' : 'Shared their details', value: recorded('lead'), note: 'recorded' },
+  );
+  if (shouldShowBookingRow(kind, recorded('booking'))) {
+    rows.push({ label: kind === 'saas' ? 'Asked for a demo' : 'Asked to book', value: recorded('booking'), note: 'recorded' });
+  }
+  if (shouldShowBoughtRow(kind, recorded('purchase'))) {
+    const feedOrders = v.orderFeed?.orders ?? 0;
+    rows.push({
+      label: feedOrders > 0 ? 'Bought (orders reported)' : 'Bought (sale recorded)',
+      value: recorded('purchase'),
+      note: 'recorded',
+    });
+  }
+  return rows;
+}
