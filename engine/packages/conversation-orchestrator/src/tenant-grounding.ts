@@ -522,7 +522,7 @@ function priceRoleAt(text: string, index: number, end: number): PriceRole {
  * context ("orders flagged at 500.00 are reviewed") is NOT a price
  * mention — it used to ground an invented A$500.00 claim.
  */
-export function priceMentions(text: string): PriceMention[] {
+function parsePriceMentions(text: string): PriceMention[] {
   // Spelled prices are prices: "sixty dollars" must ground (or
   // decline) exactly like "$60". Indices refer to the normalised
   // text; callers slicing clauses normalise the same way.
@@ -587,6 +587,37 @@ export function priceMentions(text: string): PriceMention[] {
     });
   }
   return mentions.sort((a, b) => a.index - b.index);
+}
+
+/**
+ * Lat1432 (2026-12-25): priceMentions is a pure function of the
+ * exact text, but the deterministic chain + verifier called it
+ * 19,740 times over 15 big-KB turns against only 211 distinct
+ * texts (the same units, sentences and normalised corpus re-parsed
+ * by every composer). Memoised on exact content in a bounded
+ * cache — a hit requires byte-identical text, so no tenant's
+ * prices can leak into another's parse. Copy-on-return (array and
+ * mention objects) so caller mutation/sort cannot poison the
+ * cache. Short texts parse directly; the scan is already cheap.
+ */
+const priceMentionCache = new Map<string, PriceMention[]>();
+const PRICE_MENTION_CACHE_MAX = 4096;
+const PRICE_MENTION_CACHE_MIN_CHARS = 24;
+
+export function priceMentions(text: string): PriceMention[] {
+  const key = text || '';
+  if (key.length < PRICE_MENTION_CACHE_MIN_CHARS) return parsePriceMentions(key);
+  let hit = priceMentionCache.get(key);
+  if (!hit) {
+    hit = parsePriceMentions(key);
+    priceMentionCache.set(key, hit);
+    while (priceMentionCache.size > PRICE_MENTION_CACHE_MAX) {
+      const oldest = priceMentionCache.keys().next().value;
+      if (oldest === undefined) break;
+      priceMentionCache.delete(oldest);
+    }
+  }
+  return hit.map((m) => ({ ...m }));
 }
 
 /** Mentions that are an actual current price (not was/saving/threshold). */
@@ -3411,7 +3442,7 @@ interface KnowledgeUnit { text: string; context: string; variant?: string }
  * is a unit, long lines split into sentences, and a "Product:" line is
  * remembered as context for the price/variant lines that follow it.
  */
-function knowledgeUnits(knowledge: string): KnowledgeUnit[] {
+function parseKnowledgeUnits(knowledge: string): KnowledgeUnit[] {
   const units: KnowledgeUnit[] = [];
   let context = '';
   // A "Variant: Large" line binds the price line that follows it;
@@ -3486,6 +3517,36 @@ function knowledgeUnits(knowledge: string): KnowledgeUnit[] {
   // corpus, so its asserted price/policy can never verify a claim.
   return units.filter((unit) =>
     !hasInstructionInjection(unit.text) && !hasInstructionInjection(unit.context || ''));
+}
+
+/**
+ * Lat1432 (2026-12-25): knowledgeUnits is a pure function of the
+ * exact corpus, but one turn re-parsed it repeatedly — measured
+ * 42 calls over 15 big-KB turns against 3 distinct corpora (1.6M
+ * chars re-scanned, incl. the injection quarantine per unit).
+ * Memoised on exact content (=== entry array, like
+ * memoisedKbDerived, so no concatenated-key copy of the corpus):
+ * a hit requires byte-identical knowledge, so units never cross
+ * tenants. Copy-on-return so caller mutation cannot poison it.
+ * Small corpora parse directly.
+ */
+const knowledgeUnitsCache: { knowledge: string; units: KnowledgeUnit[] }[] = [];
+const KNOWLEDGE_UNITS_CACHE_MAX = 16;
+const KNOWLEDGE_UNITS_CACHE_MIN_CHARS = 1000;
+
+function knowledgeUnits(knowledge: string): KnowledgeUnit[] {
+  const key = knowledge || '';
+  if (key.length < KNOWLEDGE_UNITS_CACHE_MIN_CHARS) return parseKnowledgeUnits(key);
+  const idx = knowledgeUnitsCache.findIndex((e) => e.knowledge === key);
+  if (idx >= 0) {
+    const [hit] = knowledgeUnitsCache.splice(idx, 1);
+    knowledgeUnitsCache.push(hit);
+    return hit.units.map((u) => ({ ...u }));
+  }
+  const units = parseKnowledgeUnits(key);
+  knowledgeUnitsCache.push({ knowledge: key, units });
+  while (knowledgeUnitsCache.length > KNOWLEDGE_UNITS_CACHE_MAX) knowledgeUnitsCache.shift();
+  return units.map((u) => ({ ...u }));
 }
 
 /** A unit carries a quotable price: a current-role amount (currency
