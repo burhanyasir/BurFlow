@@ -455,14 +455,42 @@ export function stemWord(word: string): string {
   return w;
 }
 
-/** Word-boundary term match with stemming — never substring. */
+/**
+ * Word-boundary term match with stemming — never substring.
+ *
+ * Lat1432 (2026-12-25): this was the deterministic chain's hottest
+ * pure function — measured 211,449 calls over 15 big-KB turns
+ * (14k/turn, 7.6M receiver chars) against only 1,790 distinct
+ * receivers, re-tokenising and re-stemming the same sentences and
+ * lines for every candidate term. The stem set is a pure function
+ * of the exact receiver text, so it is memoised on exact content
+ * in a bounded cache (same isolation argument as
+ * memoisedKbDerived: a hit requires byte-identical text, so one
+ * tenant's corpus can never answer for another's). FIFO eviction
+ * keeps the hot path a single Map lookup; the working set of one
+ * tenant's sentences/lines/titles fits well under the cap.
+ */
+const termStemCache = new Map<string, Set<string>>();
+const TERM_STEM_CACHE_MAX = 8192;
+
 export function termInText(term: string, text: string): boolean {
   const stem = stemWord(term.toLowerCase());
   if (!stem) return false;
-  for (const token of (text || '').toLowerCase().split(/[^a-z0-9]+/)) {
-    if (token && stemWord(token) === stem) return true;
+  const receiver = text || '';
+  let stems = termStemCache.get(receiver);
+  if (!stems) {
+    stems = new Set<string>();
+    for (const token of receiver.toLowerCase().split(/[^a-z0-9]+/)) {
+      if (token) stems.add(stemWord(token));
+    }
+    termStemCache.set(receiver, stems);
+    while (termStemCache.size > TERM_STEM_CACHE_MAX) {
+      const oldest = termStemCache.keys().next().value;
+      if (oldest === undefined) break;
+      termStemCache.delete(oldest);
+    }
   }
-  return false;
+  return stems.has(stem);
 }
 
 
@@ -4597,6 +4625,14 @@ export function deliveryEstimateReply(
       && !/\b(exchange|return|refund|gift)\b/.test(m))
     || (/\b(free (shipping|delivery)|shipping free|delivery free)\b/.test(m)
       && /\b(minimum|threshold|kam se kam|kitna order|order kitna)\b/.test(m))
+    // Free-shipping condition ask (brain186 live ELEC/FASH:
+    // "shipping free kab hoti hai?" canned-declined, then a
+    // hardcoded Australia line rode the decline). When/condition
+    // beside free shipping is the same listed charge+threshold
+    // ask in every language — never a delivery-days ask.
+    || (/\b(free (shipping|delivery)|shipping free|delivery free|shiping free)\b/.test(m)
+      && /\b(kab|when|kis|condition|shart|hoti hai|hota hai|milegi|milti hai)\b/.test(m)
+      && !/\b(exchange|return|refund)\b/.test(m))
     // Ship-to-place yes/no with no charges/days word (brain27:
     // "New Zealand bhej dete ho kya?" canned-declined while the
     // listed scope was Australia-only).
@@ -4792,6 +4828,15 @@ export function deliveryEstimateReply(
     ? (ru ? ' Tracking bhi listed hai — dispatch ke baad tracking milti hai.'
       : ' Tracking is provided once your order is dispatched.')
     : '';
+  // Brain186: a free-shipping condition ask ("shipping free kab
+  // hoti hai?") is answered by the charge+threshold sentence
+  // alone — no invented days-not-listed tail.
+  const freeConditionAsk186 = /\b(free (shipping|delivery)|shipping free|delivery free|shiping free)\b/.test(m)
+    && /\b(kab|when|kis|condition|shart|hoti hai|hota hai)\b/.test(m)
+    && !/\b(kitne din|how long|days|din lagegi|time lagega)\b/.test(m);
+  if (freeConditionAsk186 && shipSentence) {
+    return `${cityBit}${shipBit}`.trim();
+  }
   return `${cityBit}${shipBit}${daysBit}${trackingBit}`;
 }
 
@@ -7184,7 +7229,10 @@ export function dealsReply(
     ?.replace(/\s+(privacy|terms|policy|policies|shipping policy|returns?)\b.*$/i, '')
     .replace(/(\b(?:AEDT|AEST|ACDT|ACST|AWST|UTC|GMT|EST|EDT|PST|PDT)\b).*$/i, '$1')
     .trim();
-  const freeShipping = /\bfree shipping\b/i.test(kb);
+  // Brain186: sale bit states this tenant's own shipping fact
+  // (conditional charge+threshold), never plain "shipping is
+  // free" from any free-shipping mention.
+  const saleShipSentence186 = freeShippingSentence(analyzeFreeShipping(kb), 'en');
   // Sale prices: lines carrying a price beside was/compare-at/sale
   // wording, quoted verbatim-ish (name + current price only).
   const priced: string[] = [];
@@ -7207,7 +7255,7 @@ export function dealsReply(
   if (saleName) bits.push(`Yes — the ${saleName} is on${saleEnd ? ` (${saleEnd.replace(/\s+/g, ' ')})` : ''}.`);
   else bits.push('Yes — there are sale prices listed right now.');
   if (priced.length) bits.push(`For example: ${priced.join('; ')}.`);
-  if (freeShipping) bits.push('Shipping is free on orders here.');
+  if (saleShipSentence186) bits.push(saleShipSentence186);
   bits.push('I do not have a discount code listed, so the sale prices are the saving. Want me to point you at the best-value option?');
   return bits.join(' ');
 }
@@ -8745,29 +8793,55 @@ export function shippingChargeOf(knowledge: string): { charge: string; noun: 'sh
       && !/\?\s*$/.test(l)
       && !/\b(return|exchange|refund|assembly|installation|cash on delivery|cod)\b/i.test(l));
   for (const sentence of sentences) {
-    const shipWord = sentence.match(/\b(shipping|delivery|postage|ship|deliver)\b/i);
-    if (!shipWord || shipWord.index === undefined) continue;
-    for (const money of sentence.matchAll(SHIP_MONEY_RE)) {
-      if (money.index === undefined) continue;
-      const before = sentence.slice(Math.max(0, money.index - 32), money.index);
-      // Threshold / saving / was-price money is not the charge.
-      if (/\b(over|above|more than|at least|minimum|spend|orders?\s+(?:of|over|above)|save|saving|was|rrp|worth)\b[^.]*$/i.test(before)) continue;
-      const gapStart = shipWord.index + shipWord[0].length;
-      const between = money.index >= gapStart
-        ? sentence.slice(gapStart, money.index) : '';
-      const moneyBeforeShip = money.index < shipWord.index
-        && shipWord.index - (money.index + money[0].length) <= 16;
-      const chargeShape = moneyBeforeShip
-        || (between.length <= 48
-          && (/^\s*[:\-—]?\s*$/.test(between)
-            || /\b(is|costs?|fee|charge|flat|rate|of)\b/i.test(between)));
-      if (!chargeShape) continue;
-      // Express/overnight tier beside the amount is not standard.
-      if (/\b(express|overnight|same[- ]day|next[- ]day|priority)\b/i.test(
-        sentence.slice(Math.max(0, Math.min(shipWord.index, money.index) - 24),
-          Math.max(shipWord.index, money.index)))) continue;
-      const noun = /^deliver/i.test(shipWord[1]) ? 'delivery' : 'shipping';
-      return { charge: formatShipMoney(money[0]), noun };
+    // Every shipping word is a candidate anchor, but the money
+    // must be syntactically bound to it as a charge. Brain186
+    // (live 2026-12-25): a crawl line "Pairs well with Lick Mat
+    // Bundle A$34.95 Free shipping — no shipping charge" read
+    // the product price as the charge because ANY money within
+    // 16 chars before a shipping word counted, and "Free
+    // shipping on the vest, price is A$59.95" counted because
+    // "is" sat between. A price beside a free-shipping perk is
+    // never the charge, for any tenant.
+    for (const shipWord of sentence.matchAll(/\b(shipping|delivery|postage|ship|deliver)\b/gi)) {
+      if (shipWord.index === undefined) continue;
+      for (const money of sentence.matchAll(SHIP_MONEY_RE)) {
+        if (money.index === undefined) continue;
+        const before = sentence.slice(Math.max(0, money.index - 32), money.index);
+        // Threshold / saving / was-price money is not the charge.
+        if (/\b(over|above|more than|at least|minimum|spend|orders?\s+(?:of|over|above)|save|saving|was|rrp|worth)\b[^.]*$/i.test(before)) continue;
+        // A labelled product price is not the charge either
+        // ("Price: A$34.95 shipping free" crawl shape).
+        if (/\b(price|priced at|compare[- ]at)\s*[:\-]?\s*$/i.test(before)) continue;
+        const gapStart = shipWord.index + shipWord[0].length;
+        let chargeShape = false;
+        if (money.index >= gapStart) {
+          const between = sentence.slice(gapStart, money.index);
+          // "free" between the shipping word and the money
+          // ("free shipping on the vest, price is A$59.95")
+          // means the money is something else — a charge is
+          // stated before any free offer, never after it.
+          chargeShape = between.length <= 48
+            && (!/\bfree\b/i.test(between)
+              || /\b(otherwise|below|under|else)\b[^.]*$/i.test(between))
+            && !/\bprice\b/i.test(between)
+            && (/^\s*[:\-—]?\s*$/.test(between)
+              || /\b(is|costs?|fee|charge|flat|rate|of)\b/i.test(between));
+        } else {
+          // Money-first counts only as a charge adjective:
+          // "EUR 4.95 shipping", "USD 6.99 flat shipping",
+          // "$5 delivery fee". "A$34.95 Free shipping" and
+          // "A$59.95 — shipping is free" are product prices.
+          const gap = sentence.slice(money.index + money[0].length, shipWord.index);
+          chargeShape = /^\s*(?:flat\s+|standard\s+)?(?:rate\s+|fee\s+|charge\s+)?$/i.test(gap);
+        }
+        if (!chargeShape) continue;
+        // Express/overnight tier beside the amount is not standard.
+        if (/\b(express|overnight|same[- ]day|next[- ]day|priority)\b/i.test(
+          sentence.slice(Math.max(0, Math.min(shipWord.index, money.index) - 24),
+            Math.max(shipWord.index, money.index)))) continue;
+        const noun = /^deliver/i.test(shipWord[1]) ? 'delivery' : 'shipping';
+        return { charge: formatShipMoney(money[0]), noun };
+      }
     }
   }
   return undefined;
@@ -11407,13 +11481,20 @@ export function buildMultiItemTotalReply(
   // tenant KB lists free shipping, say so beside the total (live
   // the shipping half swallowed the whole answer, brain15). A
   // listed shipping charge is never guessed into the sum.
-  const shippingNote = /\b(shipping|delivery|postage)\b/i.test(m)
-    && knowledge !== undefined
-    && /(free shipping|shipping is free|shipping free|no shipping charge)/i.test(knowledge)
+  // Brain186: delivered-total claim only when shipping is
+  // truly unconditional for this tenant; a conditional fact is
+  // stated as listed, never folded into the total.
+  const totalShipFact186 = knowledge !== undefined
+    && /\b(shipping|delivery|postage)\b/i.test(m)
+    ? analyzeFreeShipping(knowledge) : null;
+  const totalShipSentence186 = totalShipFact186
+    ? freeShippingSentence(totalShipFact186, language === 'roman-urdu' ? 'roman-urdu' : 'en')
+    : null;
+  const shippingNote = totalShipFact186?.kind === 'unconditional'
     ? (language === 'roman-urdu'
       ? ' Shipping free listed hai, is liye total yehi rahega.'
       : ' Shipping is listed as free, so that is the delivered total.')
-    : '';
+    : totalShipSentence186 ? ` ${totalShipSentence186}` : '';
   let ambiguityNote = '';
   if (ambiguousList47.length && totalHigh <= total + 0.001) {
     const notes47: string[] = [];
@@ -16581,10 +16662,20 @@ export function everydayParaphraseReply(
       const line = kbLine(/\b(combine|combined shipping|single parcel|one parcel)\b/i);
       if (line) return ru ? `Orders combine karne ke baray mein yahan ye listed hai: ${line}.`
         : `On combining orders, here is what is listed: ${line}.`;
-      const freeShip69 = /free shipping|shipping is free/i.test(kb);
+      // Brain186: the shipping note is this tenant's own listed
+      // fact (scope/threshold/charge as listed) — a hardcoded
+      // Australia-free line leaked into conditional USD/EUR
+      // tenants whose KB merely mentions free shipping.
+      const shipFact69 = analyzeFreeShipping(kb);
+      const shipSentence69 = freeShippingSentence(shipFact69, ru ? 'roman-urdu' : 'en');
+      const shipNote69 = shipSentence69
+        ? (ru
+          ? ` Ek note: ${shipSentence69}${shipFact69.kind === 'unconditional' ? ' Is liye alag parcels par bhi shipping charge nahi lagta.' : ''}`
+          : ` One note: ${shipSentence69}${shipFact69.kind === 'unconditional' ? ' Separate parcels do not add a shipping charge.' : ''}`)
+        : '';
       return ru
-        ? `Do alag orders ko combine kar ke ek parcel mein bhejna yahan listed nahi hai, is liye main combine karne ka wada nahi kar sakta.${freeShip69 ? ' Ek note: Australia mein shipping free hai, is liye alag parcels par bhi shipping charge nahi lagta.' : ''} Dono order numbers bhej dein, team confirm kar degi ke combine mumkin hai ya nahi.`
-        : `Combining two separate orders into one parcel is not listed here, so I cannot promise they can be combined.${freeShip69 ? ' One note: shipping within Australia is free, so separate parcels do not add a shipping charge.' : ''} Send both order numbers and the team will confirm whether combining is possible.`;
+        ? `Do alag orders ko combine kar ke ek parcel mein bhejna yahan listed nahi hai, is liye main combine karne ka wada nahi kar sakta.${shipNote69} Dono order numbers bhej dein, team confirm kar degi ke combine mumkin hai ya nahi.`
+        : `Combining two separate orders into one parcel is not listed here, so I cannot promise they can be combined.${shipNote69} Send both order numbers and the team will confirm whether combining is possible.`;
     }
   }
 
@@ -16734,10 +16825,19 @@ export function everydayParaphraseReply(
       const line = kbLine(/\b(subscription|auto[- ]?ship|recurring)\b/i);
       if (line) return ru ? `Subscription/auto-ship ke baray mein yahan ye listed hai: ${line}.`
         : `On subscription/auto-ship, here is what is listed: ${line}.`;
-      const ship = /free within australia|shipping is free/i.test(kb);
+      // Brain186: own-KB shipping fact only; tracking claimed
+      // only when this tenant lists it (was hardcoded Australia
+      // + tracking for any "shipping is free ..." KB).
+      const shipSentence65 = freeShippingSentence(analyzeFreeShipping(kb), ru ? 'roman-urdu' : 'en');
+      const tracking65 = /\btracking\b/i.test(kb);
+      const shipBit65 = shipSentence65
+        ? (ru
+          ? ` Jo listed hai woh ye hai: ${shipSentence65}${tracking65 ? ' Order dispatch ke baad tracking bhi listed hai.' : ''}`
+          : ` What is listed is: ${shipSentence65}${tracking65 ? ' Tracking after dispatch is also listed.' : ''}`)
+        : '';
       return ru
-        ? `Subscription par har mahine auto-ship yahan listed nahi hai, is liye main auto-ship ka wada nahi kar sakta.${ship ? ' Jo listed hai woh ye hai ke Australia mein shipping free hai aur order dispatch ke baad tracking milti hai.' : ''} Team se confirm kar dein ke subscription option hai ya nahi.`
-        : `A monthly subscription/auto-ship option is not listed here, so I cannot promise auto-ship.${ship ? ' What is listed is free shipping within Australia with tracking after dispatch.' : ''} Please let the team confirm whether a subscription option exists.`;
+        ? `Subscription par har mahine auto-ship yahan listed nahi hai, is liye main auto-ship ka wada nahi kar sakta.${shipBit65} Team se confirm kar dein ke subscription option hai ya nahi.`
+        : `A monthly subscription/auto-ship option is not listed here, so I cannot promise auto-ship.${shipBit65} Please let the team confirm whether a subscription option exists.`;
     }
     if (/\b(chew[- ]?proof|chew\w*|kaat\w*|chaba\w*)\b/.test(m)
       && /\b(proof|guarantee|warranty|milegi|milega|replacement|refund)\b/.test(m)) {
@@ -16839,11 +16939,13 @@ export function everydayParaphraseReply(
     // grounded shipping facts alongside.
     if (/\bp\.?\s?o\.?\s?box\b/.test(m)) {
       const poLine = kbLine(/\bp\.?\s?o\.?\s?box\b/i);
-      const freeShip = /\b(shipping is free|free shipping|no shipping charge)\b/i.test(kb);
+      // Brain186: own-KB shipping fact (conditional stays
+      // conditional, scope as listed) — was hardcoded Australia.
+      const shipSentence63 = freeShippingSentence(analyzeFreeShipping(kb), ru ? 'roman-urdu' : 'en');
       const dispatch = kb.match(/dispatched within ([\d\-– ]+business days)/i)?.[1]?.trim();
       const facts = ru
-        ? `${freeShip ? ' Australia mein shipping free hai, checkout par shipping charge nahi lagta.' : ''}${dispatch ? ` Order aam tor par ${dispatch.replace('business days', 'business din')} mein dispatch ho jata hai.` : ''}`
-        : `${freeShip ? ' Shipping is free, with no shipping charge at checkout.' : ''}${dispatch ? ` Orders are usually dispatched within ${dispatch}.` : ''}`;
+        ? `${shipSentence63 ? ` ${shipSentence63}` : ''}${dispatch ? ` Order aam tor par ${dispatch.replace('business days', 'business din')} mein dispatch ho jata hai.` : ''}`
+        : `${shipSentence63 ? ` ${shipSentence63}` : ''}${dispatch ? ` Orders are usually dispatched within ${dispatch}.` : ''}`;
       if (poLine) {
         return ru
           ? `PO Box delivery ke baray mein yahan ye listed hai: ${poLine}.${facts}`
@@ -18661,9 +18763,13 @@ export function everydayParaphraseReply(
           ? `Gift packing ke baray mein yahan ye listed hai: ${wrapLine52}.`
           : `On gift packing, here is what is listed: ${wrapLine52}.`;
       }
+      // Brain186: delivery scope from this tenant's own KB
+      // only — was hardcoded Australia even with no shipping
+      // scope listed at all.
+      const giftScope186 = analyzeFreeShipping(kb).scope;
       return ru
-        ? `${card52 ? `${cleanDisplayTitle(card52.title)} ki ` : ''}special gift packing yahan listed nahi hai, is liye main us ka wada nahi kar sakta — gift wrap ya gift message bhi listed nahi hai. Jo listed route hai woh ye hai: checkout par gift lene wale ka delivery address likh dein, shipping Australia ke delivery addresses ke liye listed hai.${priceBit52(card52)}`
-        : `Special gift packing${card52 ? ` for the ${cleanDisplayTitle(card52.title)}` : ''} is not listed here, so I cannot promise it — gift wrap or a gift message is not listed either. The listed route is to enter the gift recipient's delivery address at checkout.${priceBit52(card52)}`;
+        ? `${card52 ? `${cleanDisplayTitle(card52.title)} ki ` : ''}special gift packing yahan listed nahi hai, is liye main us ka wada nahi kar sakta — gift wrap ya gift message bhi listed nahi hai. Jo listed route hai woh ye hai: checkout par gift lene wale ka delivery address likh dein${giftScope186 ? `, shipping ${giftScope186} ke delivery addresses ke liye listed hai` : ''}.${priceBit52(card52)}`
+        : `Special gift packing${card52 ? ` for the ${cleanDisplayTitle(card52.title)}` : ''} is not listed here, so I cannot promise it — gift wrap or a gift message is not listed either. The listed route is to enter the gift recipient's delivery address at checkout${giftScope186 ? `; shipping is listed for ${giftScope186} delivery addresses` : ''}.${priceBit52(card52)}`;
     }
 
     // Material / skin safety with no named product ("material
@@ -21948,9 +22054,10 @@ export function everydayParaphraseReply(
         ? `Urgent delivery ke baray mein yahan ye listed hai: ${line}.`
         : `On urgent delivery, here is what is listed: ${line}.`;
     }
+    const urgentShip186 = freeShippingSentence(analyzeFreeShipping(kb), ru ? 'roman-urdu' : 'en');
     return ru
-      ? `Kal tak ya urgent/express delivery yahan listed nahi hai, is liye main kal ka wada nahi kar sakta.${estimate ? ` Listed andaza ye hai: dispatch ke baad delivery ${estimate} hai, aur shipping free listed hai.` : ''} Order karna hai to bata dein, main link de deta hoon.`
-      : `Tomorrow or urgent/express delivery is not listed here, so I cannot promise it for tomorrow.${estimate ? ` The listed estimate is delivery ${estimate} after dispatch, with free shipping listed.` : ''} Tell me if you would like the order link.`;
+      ? `Kal tak ya urgent/express delivery yahan listed nahi hai, is liye main kal ka wada nahi kar sakta.${estimate ? ` Listed andaza ye hai: dispatch ke baad delivery ${estimate} hai.` : ''}${urgentShip186 ? ` ${urgentShip186}` : ''} Order karna hai to bata dein, main link de deta hoon.`
+      : `Tomorrow or urgent/express delivery is not listed here, so I cannot promise it for tomorrow.${estimate ? ` The listed estimate is delivery ${estimate} after dispatch.` : ''}${urgentShip186 ? ` ${urgentShip186}` : ''} Tell me if you would like the order link.`;
   }
   // Physical shop visit / try-before-buy (brain30 canned).
   // Brain47: "shop par aa kar product dekh sakta hun?" canned —
@@ -21980,10 +22087,11 @@ export function everydayParaphraseReply(
     const line = kbLine(/\bprice match\b/i);
     const bound = bindForQuantity(cards, message, 1)
       .find((c) => !isComboBundle(c.title) && singleVariantPrice(c));
+    const competitorShip186 = freeShippingSentence(analyzeFreeShipping(kb), ru ? 'roman-urdu' : 'en');
     const priceBit = bound
       ? (ru
-        ? ` ${cleanDisplayTitle(bound.title)} ki yahan listed price ${singleVariantPrice(bound)} hai, shipping free listed hai.`
-        : ` The ${cleanDisplayTitle(bound.title)} is listed here at ${singleVariantPrice(bound)}, with free shipping listed.`)
+        ? ` ${cleanDisplayTitle(bound.title)} ki yahan listed price ${singleVariantPrice(bound)} hai.${competitorShip186 ? ` ${competitorShip186}` : ''}`
+        : ` The ${cleanDisplayTitle(bound.title)} is listed here at ${singleVariantPrice(bound)}.${competitorShip186 ? ` ${competitorShip186}` : ''}`)
       : '';
     if (line) {
       return ru
@@ -22683,8 +22791,10 @@ export function everydayParaphraseReply(
         if (bound && price && value !== null && budget > value) {
           const cur = currencyOf(price);
           const rest = `${cur}${money2(budget - value)}`;
+          const budgetShipFact186 = analyzeFreeShipping(kb);
+          const budgetShip186 = freeShippingSentence(budgetShipFact186, ru ? 'roman-urdu' : 'en');
           return ru
-            ? `${cleanDisplayTitle(bound.title)} ki listed price ${price} hai — ${cur}${budget} mein se baaki ${rest} bachenge: ${cur}${budget} - ${price} = ${rest}. Shipping free listed hai to total yehi rahega.`
+            ? `${cleanDisplayTitle(bound.title)} ki listed price ${price} hai — ${cur}${budget} mein se baaki ${rest} bachenge: ${cur}${budget} - ${price} = ${rest}.${budgetShipFact186.kind === 'unconditional' ? ' Shipping free listed hai to total yehi rahega.' : budgetShip186 ? ` ${budgetShip186}` : ''}`
             : `The ${cleanDisplayTitle(bound.title)} is listed at ${price} — from ${cur}${budget} you would have ${rest} left: ${cur}${budget} - ${price} = ${rest}.`;
         }
       }
@@ -24152,11 +24262,11 @@ export function objectionTrustCompletion(
         && new RegExp(`\\b${t}\\b`).test(lower)));
   const main = mentioned || items.find((i) => !/ plan$/i.test(i.label)) || null;
   const plan = (name: string) => items.find((i) => i.label.toLowerCase() === `${name} plan`);
-  const freeShipping = /shipping is free|free shipping/i.test(kb);
+  const declineShip186 = freeShippingSentence(analyzeFreeShipping(kb), ru ? 'roman-urdu' : 'en');
   const priceContext = main
     ? (ru
-      ? `${main.label} ki listed price ${fmt(main)} hai${freeShipping ? ', shipping free listed hai' : ''}.`
-      : `The listed price for ${main.label} is ${fmt(main)}${freeShipping ? ', with free shipping listed' : ''}.`)
+      ? `${main.label} ki listed price ${fmt(main)} hai.${declineShip186 ? ` ${declineShip186}` : ''}`
+      : `The listed price for ${main.label} is ${fmt(main)}.${declineShip186 ? ` ${declineShip186}` : ''}`)
     : '';
   // Brain160: decline branches (discount code, price match)
   // quote only the product the visitor actually named.
@@ -24165,8 +24275,8 @@ export function objectionTrustCompletion(
   // unnamed decline live.
   const mentionedPriceContext = mentioned
     ? (ru
-      ? `${mentioned.label} ki listed price ${fmt(mentioned)} hai${freeShipping ? ', shipping free listed hai' : ''}.`
-      : `The listed price for ${mentioned.label} is ${fmt(mentioned)}${freeShipping ? ', with free shipping listed' : ''}.`)
+      ? `${mentioned.label} ki listed price ${fmt(mentioned)} hai.${declineShip186 ? ` ${declineShip186}` : ''}`
+      : `The listed price for ${mentioned.label} is ${fmt(mentioned)}.${declineShip186 ? ` ${declineShip186}` : ''}`)
     : '';
   const policyBits = [
     sentenceWith(/\bdispatch/i),
@@ -25800,10 +25910,12 @@ export function multiTurnCorrectionCompletion(
     && /\b(total|price|kitna|kitne)\b/i.test(msg)) {
     const it = earliestSingle;
     if (focused(it, it.price) && new RegExp(size[1], 'i').test(answer)) return null;
-    const freeShip = /shipping is free|free shipping/i.test(kb);
+    // Brain186: own-KB shipping fact only — was hardcoded
+    // Australia-free for any free-shipping mention.
+    const shipSentence81 = freeShippingSentence(analyzeFreeShipping(kb), ru ? 'roman-urdu' : 'en');
     return reply(ru
-      ? `Theek hai, size ${size[1].toLowerCase()} kar diya note — ${it.name} ki listed price ${it.price} hai${freeShip ? ', aur Australia mein shipping free listed hai' : ''}. Is size ki final availability checkout par confirm ho jayegi.`
-      : `Done, size changed to ${size[1].toLowerCase()} — ${it.name} is listed at ${it.price}${freeShip ? ', with free shipping listed' : ''}. Final availability for this size confirms at checkout.`);
+      ? `Theek hai, size ${size[1].toLowerCase()} kar diya note — ${it.name} ki listed price ${it.price} hai.${shipSentence81 ? ` ${shipSentence81}` : ''} Is size ki final availability checkout par confirm ho jayegi.`
+      : `Done, size changed to ${size[1].toLowerCase()} — ${it.name} is listed at ${it.price}.${shipSentence81 ? ` ${shipSentence81}` : ''} Final availability for this size confirms at checkout.`);
   }
   // Revert to the earlier entity ("pehle wala hi theek hai").
   if (/\b(pehle wala|pehle wali|wahi wala|same one|first one|earlier one)\b/i.test(msg)
@@ -41055,12 +41167,14 @@ export function brain159ResidualCompletion(
       : dot(line));
   }
   if (shipChargeAsk && !scopeDecline162 && !/shipping is free|free shipping|no shipping charge|delivery free|shipping free/i.test(answer)) {
-    const line = find(/\bshipping is free\b/i) || find(/\bfree shipping\b/i)
-      || find(/\bno shipping charge\b/i)
-      || find(/\bshipping\b[^.]*\b(?:A\$|\$|AUD)\s*\d/i);
-    if (line) parts.push(ru && /free/i.test(line)
-      ? 'Australia mein shipping free hai — checkout par koi shipping charge nahi lagta.'
-      : dot(line));
+    // Brain186 (live ELEC 2026-12-25): this append hardcoded
+    // "Australia mein shipping free hai" for ANY tenant whose
+    // KB mentions free shipping — conditional USD/EUR tenants
+    // got WagBreeze's line under a decline. The appended fact
+    // is always this tenant's own charge+threshold/scope.
+    const shipSentence159 = freeShippingSentence(
+      analyzeFreeShipping(kb), ru ? 'roman-urdu' : 'en');
+    if (shipSentence159) parts.push(shipSentence159);
   }
   if (postageAsk && !/return postage/i.test(answer)) {
     const line = find(/\breturn postage\b/i);
