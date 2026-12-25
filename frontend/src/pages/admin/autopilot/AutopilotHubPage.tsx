@@ -3,7 +3,7 @@ import { AlarmClock, AlertTriangle, Bot, Check, Copy, Mail, Radio, RefreshCw, Sp
 import { DashboardLayout } from '../../../components/dashboard';
 import { PageHead, DashButton, Panel, StatCard, EmptyState } from '../../../components/dash/ui';
 import { fetchWithAuth } from '../../../lib/api-client';
-import { useBusinessKind, shouldShowBookingRow, customersLabel } from '../../../lib/business-kind';
+import { useBusinessKind, shouldShowBookingRow, customersLabel, roiValueLabel, roiExpectedLabel, roiCloseRateLabel } from '../../../lib/business-kind';
 import { countOrNull } from '../dashboard/dashboardMetrics';
 
 /**
@@ -332,7 +332,7 @@ export default function AutopilotHubPage() {
           {shouldShowBookingRow(kind, roi.bookingRequests ?? 0) && (
             <div className="rounded-2xl border border-hairline p-3"><p className="text-xl font-bold">{countOrNull(roi.bookingRequests) ?? '—'}</p><p className="text-xs text-muted-foreground">{kind === 'saas' ? 'Demo requests' : 'Booking requests'}</p></div>
           )}
-          <div className="rounded-2xl border border-hairline p-3"><p className="text-xl font-bold">{roi.expectedRevenue == null ? '—' : `${roi.currency} ${roi.expectedRevenue.toLocaleString()}`}</p><p className="text-xs text-muted-foreground">Expected sales (estimate)</p></div>
+          <div className="rounded-2xl border border-hairline p-3"><p className="text-xl font-bold">{roi.expectedRevenue == null ? '—' : `${roi.currency} ${roi.expectedRevenue.toLocaleString()}`}</p><p className="text-xs text-muted-foreground">{roiExpectedLabel(kind)}</p></div>
           <div className="rounded-2xl border border-hairline p-3"><p className="text-xl font-bold">{roi.roiPct == null ? '—' : `${roi.roiPct}%`}</p><p className="text-xs text-muted-foreground">Estimated return</p></div>
         </div>
 
@@ -345,10 +345,10 @@ export default function AutopilotHubPage() {
               <option value="daily">Daily</option><option value="weekly">Weekly (Mon 08:00 UTC)</option><option value="monthly">Monthly (1st, 08:00 UTC)</option>
             </select>
           </label>
-          <label htmlFor="autopilot-roi-deal-value" className="text-sm font-medium">Average sale value
+          <label htmlFor="autopilot-roi-deal-value" className="text-sm font-medium">{roiValueLabel(kind)}
             <input id="autopilot-roi-deal-value" className="mt-1 min-h-11 w-full rounded-xl border border-hairline bg-surface px-3 py-2 text-foreground" inputMode="decimal" value={dealValue} onChange={(e) => setDealValue(e.target.value)} placeholder="e.g. 1200" />
           </label>
-          <label htmlFor="autopilot-roi-close-rate" className="text-sm font-medium">Share that become sales %
+          <label htmlFor="autopilot-roi-close-rate" className="text-sm font-medium">{roiCloseRateLabel(kind)}
             <input id="autopilot-roi-close-rate" className="mt-1 min-h-11 w-full rounded-xl border border-hairline bg-surface px-3 py-2 text-foreground" inputMode="decimal" value={closeRate} onChange={(e) => setCloseRate(e.target.value)} placeholder="e.g. 25" />
           </label>
           <label htmlFor="autopilot-roi-monthly-cost" className="text-sm font-medium">Monthly cost

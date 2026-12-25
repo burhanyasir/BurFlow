@@ -72,12 +72,17 @@ describe('brain11-1: languages question answered from actual capability', () => 
     expect(out.responseText).toMatch(/Urdu/);
     expect(out.responseText).toMatch(/Roman Urdu|Urdu script/i);
   });
-  it('specific unsupported language is not promised: Spanish', async () => {
+  // Brain164: Spanish is one of the widget's 26 locales now, so it
+  // is supported; Japanese (not a locale) stays unpromised.
+  it('locale language supported: Spanish; non-locale not promised: Japanese', async () => {
     const out = await ask('do you support Spanish?', SAAS_KB, SAAS);
     expect(out.responseText).not.toMatch(CANNED);
     expect(out.responseText).toMatch(/Spanish/);
-    expect(out.responseText).toMatch(/not|nahi|can't promise|won't promise/i);
+    expect(out.responseText).toMatch(/yes|supported/i);
     expect(out.responseText).toMatch(/English/);
+    const jp = await ask('do you support Japanese?', SAAS_KB, SAAS);
+    expect(jp.responseText).toMatch(/Japanese/);
+    expect(jp.responseText).toMatch(/can't promise|not among/i);
   });
   it('manual/product language ask is not hijacked by agent capability', () => {
     const cap = { vertical: 'pet', ordering: true };

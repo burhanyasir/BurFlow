@@ -13,7 +13,7 @@ export interface WhatsAppSendResult {
 const DEFAULT_API_VERSION = 'v18.0';
 
 function envOrDefault(value: string | undefined, key: string, fallback: string): string {
-  return value || process.env[key] || fallback;
+  return (value || process.env[key] || fallback).trim();
 }
 
 export class WhatsAppNotConfiguredError extends Error {

@@ -175,12 +175,21 @@ export default function FollowUpQueuePage() {
             </div>
           </Panel>
         ) : followups.length === 0 ? (
+          total > 0 ? (
+            <EmptyState
+              icon={<CheckCircle2 className="size-6" />}
+              title="Nothing on this page"
+              body="Follow-ups are still waiting on another page. Go back to the first page to see them, most urgent first."
+              actions={<DashButton onClick={() => setPage(0)}>First page</DashButton>}
+            />
+          ) : (
           <EmptyState
             icon={<CheckCircle2 className="size-6" />}
             title="All caught up"
             body="Nothing needs following up right now. New follow-ups will appear here, most urgent first."
             actions={<DashButton onClick={() => navigate('/dashboard/leads')}>View leads</DashButton>}
           />
+          )
         ) : (
           grouped.map(group => (
             <Panel key={group.id}>

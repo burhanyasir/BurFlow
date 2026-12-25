@@ -116,13 +116,13 @@ export function createWhatsAppRoutes(options: WhatsAppRouteOptions): Router {
   const client = whatsappClient || new WhatsAppClient();
 
   const verifyToken = (): string => {
-    const token = options.verifyToken || process.env.WHATSAPP_VERIFY_TOKEN || '';
+    const token = (options.verifyToken || process.env.WHATSAPP_VERIFY_TOKEN || '').trim();
     if (!token) throw new WhatsAppNotConfiguredError('VERIFY_TOKEN');
     return token;
   };
 
   const resolveTenantId = (): string | null => {
-    const tenantId = options.tenantId || process.env.WHATSAPP_TENANT_ID || '';
+    const tenantId = (options.tenantId || process.env.WHATSAPP_TENANT_ID || '').trim();
     return tenantId || null;
   };
 
@@ -553,7 +553,7 @@ export function createWhatsAppRoutes(options: WhatsAppRouteOptions): Router {
   // Fail closed: without an app secret there is no way to authenticate Meta's
   // delivery, so inbound events are refused rather than processed unauthenticated.
   const signatureGuard = (req: Request, res: Response, next: NextFunction): void => {
-    const appSecret = options.appSecret || process.env.WHATSAPP_APP_SECRET || '';
+    const appSecret = (options.appSecret || process.env.WHATSAPP_APP_SECRET || '').trim();
     if (!appSecret) {
       createContextLogger(logger).error('WHATSAPP_APP_SECRET not configured — refusing unauthenticated webhook');
       res.status(500).json({ error: 'WhatsApp webhook signature verification is not configured' });

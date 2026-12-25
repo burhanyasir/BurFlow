@@ -721,6 +721,35 @@ export function createWidgetRoutes(
     error: 'Verify your email address before setting lead notification targets. Check your inbox for the verification link.',
     code: 'EMAIL_NOT_VERIFIED',
   });
+  // Pre-hijack gate (security49): allowedDomains is the embed access
+  // control for token mint/chat. An unverified actor adding a NEW
+  // origin plants embed access that survives the mailbox owner's
+  // claim (the purge does not reset the allowlist) — the squatter's
+  // site keeps embedding the claimed workspace's widget. Only
+  // additions are gated: round-tripping the stored list and removing
+  // domains stay open, and website-seeded entries from tenant
+  // create/onboarding (core onboarding) are untouched.
+  const normalizeDomainEntry = (entry: unknown): string => {
+    if (typeof entry !== 'string') return '';
+    let clean = entry.trim().toLowerCase();
+    clean = clean.replace(/^[a-z][a-z0-9+.-]*:\/\//, '').split('/')[0];
+    if (!clean.startsWith('*.')) clean = clean.split(':')[0];
+    return clean.replace(/\.$/, '');
+  };
+  const unverifiedAllowedDomainPlant = (req: Request, tenantId: string, data: Record<string, unknown>): boolean => {
+    if (!Array.isArray(data.allowedDomains) || !userRepo || !req.user?.sub) return false;
+    const stored = new Set(
+      (widgetConfigRepo.get(tenantId)?.allowedDomains || []).map(normalizeDomainEntry),
+    );
+    const addsNew = (data.allowedDomains as unknown[])
+      .some((d) => { const n = normalizeDomainEntry(d); return n !== '' && !stored.has(n); });
+    if (!addsNew) return false;
+    try { return !userRepo.findById(req.user.sub)?.emailVerified; } catch { return true; }
+  };
+  const rejectUnverifiedDomain = (res: Response) => res.status(403).json({
+    error: 'Verify your email address before adding widget embed domains. Check your inbox for the verification link.',
+    code: 'EMAIL_NOT_VERIFIED',
+  });
   // Legacy callers passed a bare db handle; that was always the primary db.
   const primaryDb = dbs && typeof dbs === 'object' && 'prepare' in dbs ? dbs : dbs?.primaryDb;
   const knowledgeDb = dbs && typeof dbs === 'object' && 'prepare' in dbs ? undefined : dbs?.knowledgeDb;
@@ -1409,6 +1438,7 @@ export function createWidgetRoutes(
         return res.status(400).json({ error: result.error });
       }
       if (unverifiedNotificationTarget(req, result.data)) return rejectUnverifiedTarget(res);
+      if (unverifiedAllowedDomainPlant(req, req.tenantId, result.data)) return rejectUnverifiedDomain(res);
       // Merge, never replace, the stored business profile: a partial
       // owner payload must not wipe scan-derived type/prompt fields.
       if (result.data.businessProfile) {
@@ -1448,6 +1478,7 @@ export function createWidgetRoutes(
         return res.status(400).json({ error: result.error });
       }
       if (unverifiedNotificationTarget(req, result.data)) return rejectUnverifiedTarget(res);
+      if (unverifiedAllowedDomainPlant(req, req.tenantId, result.data)) return rejectUnverifiedDomain(res);
       // Merge, never replace, the stored business profile: a partial
       // owner payload must not wipe scan-derived type/prompt fields.
       if (result.data.businessProfile) {

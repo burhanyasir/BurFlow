@@ -2,11 +2,14 @@ import { Request, Response, NextFunction, RequestHandler } from 'express';
 import { getPlanConfig, isUnlimited, effectivePlanId, type EntitlementSubscription } from '@conversation-engine/saas-core';
 
 export interface QuotaGuardOptions {
-  getCurrentMonthConversations: (tenantId: string) => number;
+  /** May be async (async DB pool): freshness/fail-closed semantics
+   * are identical either way; async avoids freezing the event loop
+   * on the sync Atomics.wait bridge on every chat POST. */
+  getCurrentMonthConversations: (tenantId: string) => number | Promise<number>;
   getPlan?: (tenantId: string) => string | null;
   /** Preferred: full subscription so entitlement can check status +
-   * period end, not just the stored plan. */
-  getSubscription?: (tenantId: string) => EntitlementSubscription | null;
+   * period end, not just the stored plan. May be async (pool). */
+  getSubscription?: (tenantId: string) => EntitlementSubscription | null | Promise<EntitlementSubscription | null>;
   getConversationLimit?: (plan: string) => number;
   fallbackMessage?: string;
   /**
@@ -49,6 +52,9 @@ export function createQuotaGuard(opts: QuotaGuardOptions): QuotaGuardHandler {
   // out the TTL. Errors are never cached and still fail closed.
   const countCache = new Map<string, { used: number; ts: number }>();
 
+  const isPromise = (v: unknown): v is Promise<unknown> =>
+    !!v && typeof (v as any).then === 'function';
+
   const handler = ((req: Request, res: Response, next: NextFunction) => {
     const tenantId = req.tenantId;
     if (!tenantId) return next();
@@ -58,24 +64,17 @@ export function createQuotaGuard(opts: QuotaGuardOptions): QuotaGuardHandler {
     // dominant blocking load (load P1-1/P1-2, 2026-12-19 hunt).
     if (req.method === 'GET' || req.method === 'HEAD') return next();
 
-    try {
-      const plan = opts.getSubscription
-        ? effectivePlanId(opts.getSubscription(tenantId))
-        : (opts.getPlan?.(tenantId) || 'free');
-      const limit = getLimit(plan);
-      if (isUnlimited(limit)) return next();
+    const failClosed = (err: unknown) => {
+      // Fail closed — reject if we can't verify quota
+      console.error(`[QuotaGuard] DB error checking quota for tenant ${tenantId}:`, err);
+      return res.status(503).json({
+        error: 'Unable to verify conversation quota',
+        code: 'QUOTA_CHECK_FAILED',
+        message: 'The service is temporarily unable to verify your plan limits. Please try again shortly.',
+      });
+    };
 
-      let used: number;
-      const cached = countCacheTtlMs > 0 ? countCache.get(tenantId) : undefined;
-      if (cached && Date.now() - cached.ts < countCacheTtlMs && cached.used < limit) {
-        used = cached.used;
-      } else {
-        used = opts.getCurrentMonthConversations(tenantId);
-        if (countCacheTtlMs > 0) {
-          if (countCache.size >= QUOTA_COUNT_CACHE_MAX) countCache.clear();
-          countCache.set(tenantId, { used, ts: Date.now() });
-        }
-      }
+    const withCount = (plan: string, limit: number, used: number) => {
       if (used >= limit) {
         return res.status(429).json({
           error: 'Conversation limit reached for this billing period',
@@ -87,15 +86,42 @@ export function createQuotaGuard(opts: QuotaGuardOptions): QuotaGuardHandler {
           message: fallbackMessage,
         });
       }
-      next();
+      return next();
+    };
+
+    const withPlan = (plan: string) => {
+      const limit = getLimit(plan);
+      if (isUnlimited(limit)) return next();
+      const cached = countCacheTtlMs > 0 ? countCache.get(tenantId) : undefined;
+      if (cached && Date.now() - cached.ts < countCacheTtlMs && cached.used < limit) {
+        return withCount(plan, limit, cached.used);
+      }
+      const usedOrPromise = opts.getCurrentMonthConversations(tenantId);
+      const store = (used: number) => {
+        if (countCacheTtlMs > 0) {
+          if (countCache.size >= QUOTA_COUNT_CACHE_MAX) countCache.clear();
+          countCache.set(tenantId, { used, ts: Date.now() });
+        }
+        return withCount(plan, limit, used);
+      };
+      // Sync wiring keeps the exact synchronous behaviour; only pool
+      // wiring (Promise) defers, so the loop never freezes on it.
+      return isPromise(usedOrPromise)
+        ? usedOrPromise.then(store, failClosed)
+        : store(usedOrPromise);
+    };
+
+    try {
+      if (!opts.getSubscription) return withPlan(opts.getPlan?.(tenantId) || 'free');
+      const subOrPromise = opts.getSubscription(tenantId);
+      return isPromise(subOrPromise)
+        ? subOrPromise.then(
+            (sub) => { try { return withPlan(effectivePlanId(sub)); } catch (err) { return failClosed(err); } },
+            failClosed,
+          )
+        : withPlan(effectivePlanId(subOrPromise));
     } catch (err) {
-      // Fail closed — reject if we can't verify quota
-      console.error(`[QuotaGuard] DB error checking quota for tenant ${tenantId}:`, err);
-      return res.status(503).json({
-        error: 'Unable to verify conversation quota',
-        code: 'QUOTA_CHECK_FAILED',
-        message: 'The service is temporarily unable to verify your plan limits. Please try again shortly.',
-      });
+      return failClosed(err);
     }
   }) as QuotaGuardHandler;
 

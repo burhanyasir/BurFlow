@@ -487,7 +487,23 @@ export default function KnowledgeDashboard() {
               ) : docsError ? (
                 <SectionError message={docsError} onRetry={loadDocs} />
               ) : filteredDocs.length === 0 ? (
-                <p className="py-8 text-center text-sm text-muted-foreground">No documents match your search.</p>
+                <div className="flex flex-col items-center gap-3 py-8 text-center">
+                  <p className="text-sm text-muted-foreground">
+                    {searchQuery
+                      ? 'No documents match your search.'
+                      : activeFilter !== 'all'
+                        ? 'No documents in this view yet.'
+                        : 'No documents here yet.'}
+                  </p>
+                  {(searchQuery || activeFilter !== 'all') && (
+                    <DashButton
+                      variant="ghost"
+                      onClick={() => { setSearchInput(''); setSearchQuery(''); setActiveFilter('all'); setPage(0); }}
+                    >
+                      Clear search and filters
+                    </DashButton>
+                  )}
+                </div>
               ) : (
                 filteredDocs.map(doc => {
                   const s = docStatusStyle(doc.status);

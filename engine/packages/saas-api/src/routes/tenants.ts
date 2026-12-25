@@ -15,6 +15,7 @@ import { verifyDestructiveConfirmation, DESTRUCTIVE_CONFIRMATION_ERROR } from '.
 import { initialAllowedDomains, allowedDomainsForWebsite, appOriginDomain, invalidateWidgetAuthCache } from '../middleware/auth';
 import { invalidateTenantCache } from '../middleware/tenant';
 import { reauthRateLimit } from '../middleware/rate-limit';
+import { sanitizeAutopilotConfig, isNewAutopilotPlant } from '../services/copilot-autopilot';
 
 /**
  * settings is stored as a wholesale JSON object, but settings.branding
@@ -221,6 +222,44 @@ export function createTenantRoutes(tenantRepo: TenantRepository, userRepo: UserR
       if (dbRole !== 'owner' && dbRole !== 'admin') return res.status(403).json({ error: 'Access denied' });
 
       const { name, settings, website, industry } = req.body;
+      // Pre-hijack gate (security47): settings.slackWebhookUrl is the
+      // lead notifier's fallback target (Settings > Notifications), the
+      // twin of the widget-config Slack target that already requires a
+      // verified email. An unverified account (possibly a squatter on
+      // the mailbox owner's email) must not point it at a NEW target.
+      // Round-tripping the stored value, clearing it, and unrelated
+      // settings saves stay open so onboarding/wholesale settings saves
+      // are not blocked.
+      if (settings && typeof settings === 'object' && !Array.isArray(settings)) {
+        const incoming = (settings as Record<string, unknown>).slackWebhookUrl;
+        const currentSettings = (tenant.settings && typeof tenant.settings === 'object'
+          ? tenant.settings : {}) as Record<string, unknown>;
+        const stored = typeof currentSettings.slackWebhookUrl === 'string'
+          ? currentSettings.slackWebhookUrl.trim() : '';
+        // Same class, autopilot slice (security48): wholesale settings
+        // also carry settings.autopilot, so a squatter could plant ROI
+        // recipients / an armed followup schedule here bypassing the
+        // autopilot route gate. Stored config is read the way the
+        // scheduler reads it (sanitize over defaults); round-tripping
+        // it, disabling, and unrelated saves stay open.
+        const incomingAutopilot = (settings as Record<string, unknown>).autopilot;
+        const autopilotPlant = incomingAutopilot !== undefined
+          && isNewAutopilotPlant(
+            sanitizeAutopilotConfig(currentSettings.autopilot),
+            sanitizeAutopilotConfig(incomingAutopilot),
+          );
+        if ((typeof incoming === 'string' && incoming.trim() !== '' && incoming.trim() !== stored)
+          || autopilotPlant) {
+          let verified = false;
+          try { verified = Boolean(userRepo.findById(req.user.sub)?.emailVerified); } catch { verified = false; }
+          if (!verified) {
+            return res.status(403).json({
+              error: 'Verify your email address before setting lead notification targets or autopilot report/follow-up schedules. Check your inbox for the verification link.',
+              code: 'EMAIL_NOT_VERIFIED',
+            });
+          }
+        }
+      }
       const errors = [
         validateOptionalString(name, 'name', { maxLength: NAME_MAX }),
         // settings is persisted verbatim and parsed/echoed/spread-merged

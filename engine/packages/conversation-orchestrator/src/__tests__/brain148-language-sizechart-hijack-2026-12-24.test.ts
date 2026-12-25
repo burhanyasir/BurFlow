@@ -9,7 +9,7 @@ import { processConversationBrain } from '../conversation-brain';
  *     script understood) was replaced by a vague "whether the
  *     agent fully supports Urdu is not listed here" dodge.
  *     Capability is core-wide knowable, not a tenant KB fact;
- *     unsupported languages (Spanish/French) stay unpromised.
+ *     Brain164 update: Spanish/French are widget locales (26) and supported; non-locale languages stay unpromised.
  *  2. brain14: listed size chart + "15kg, vest ka konsa size
  *     order karun, price kia hogi?" — "konsa" was read as a
  *     product-comparison cue and the size-M + single-price
@@ -86,16 +86,21 @@ describe('brain148-1: Urdu capability answered, not dodged (brain11)', () => {
     expect(out.responseText).toMatch(/Roman Urdu|Urdu script/i);
     expect(out.responseText).not.toMatch(/\$29|\$49|fully supports Urdu/i);
   });
-  it('unsupported language still not promised: Spanish on store', async () => {
+  it('locale language supported: Spanish on store (Brain164)', async () => {
     const out = await ask('do you speak Spanish?', STORE_KB, STORE);
     expect(out.responseText).not.toMatch(CANNED);
     expect(out.responseText).toMatch(/Spanish/);
-    expect(out.responseText).toMatch(/can't promise|not among|not promised/i);
+    expect(out.responseText).toMatch(/yes|supported/i);
     expect(out.responseText).toMatch(/English/);
   });
-  it('unsupported language still not promised: French on homepage', async () => {
+  it('locale language supported: French on homepage (Brain164)', async () => {
     const out = await ask('do you support French?', SAAS_KB, SAAS);
     expect(out.responseText).toMatch(/French/);
+    expect(out.responseText).toMatch(/yes|supported/i);
+  });
+  it('non-locale language still not promised: Japanese', async () => {
+    const out = await ask('do you support Japanese?', SAAS_KB, SAAS);
+    expect(out.responseText).toMatch(/Japanese/);
     expect(out.responseText).toMatch(/can't promise|not among|not promised/i);
   });
   it('supported neighbour still answered: Arabic on store', async () => {

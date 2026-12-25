@@ -78,7 +78,10 @@ describe('security46: pre-hijack purge clears planted ROI report recipients', ()
     // the purge removes the exfil target, not the workspace setup.
     const settings: any = (tenantRepo.findById(tenant.id) as any).settings;
     expect(settings.markerKeepMe).toBe('owner-setting');
-    expect(settings.autopilot.followup.enabled).toBe(true);
+    // security48: an armed followup schedule is also disarmed on claim
+    // (scheduler kept queueing in the claimed workspace); rules survive.
+    expect(settings.autopilot.followup.enabled).toBe(false);
+    expect(settings.autopilot.followup.maxTouches).toBe(3);
     expect(settings.autopilot.sla.firstResponseMinutes).toBe(15);
   });
 

@@ -74,19 +74,27 @@ describe('brain160 decline without irrelevant product injection', () => {
   });
 });
 describe('brain160 Arabic language match + single grounded product', () => {
-  it('Arabic fountain price: Arabic answer, exact product only', async () => {
+  // Brain173 intentional change: the exact-name single bind
+  // quoted the stale A$79.95 fountain record live while the
+  // store product is the A$94.95 fountain with filters. An
+  // exact name with a priced family extension now lists both
+  // fountain options in the visitor's language and asks which
+  // — still never unrelated products (hammock/mat).
+  it('Arabic fountain price: Arabic answer, both fountain options only', async () => {
     const out = await ask('ما سعر نافورة الماء للقطط؟');
     console.log('A1 =>', out.responseText);
     expect(out.responseText).toMatch(/[؀-ۿ]/);
     expect(out.responseText).not.toMatch(/products are listed|Which one did you mean|Cat Window Hammock|Cat Litter/);
     expect(out.responseText).toMatch(/79\.95/);
-    expect(out.responseText).not.toMatch(/94\.95/);
+    expect(out.responseText).toMatch(/94\.95/);
   });
-  it('EN cat water fountain price: exact product, no ambiguity dump', async () => {
+  it('EN cat water fountain price: both fountain options, no unrelated dump', async () => {
     const out = await ask('What is the price of the cat water fountain?');
     console.log('A3 =>', out.responseText);
     expect(out.responseText).toMatch(/79\.95/);
-    expect(out.responseText).not.toMatch(/94\.95|44\.95|49\.95|Which one did you mean/);
+    expect(out.responseText).toMatch(/94\.95/);
+    expect(out.responseText).not.toMatch(/44\.95|49\.95/);
+    expect(out.responseText).toMatch(/Which one did you mean/);
   });
   it('Arabic vest price: Arabic answer', async () => {
     const out = await ask('ما سعر سترة تبريد الكلاب؟');

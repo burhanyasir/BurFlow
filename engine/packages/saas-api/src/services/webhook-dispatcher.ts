@@ -1,5 +1,6 @@
 import {
   WebhookRepository, WebhookDeliveryRepository, WebhookEvent, Webhook,
+  type AsyncSqlDatabase,
 } from '@conversation-engine/saas-core';
 import { createLogger } from '@conversation-engine/logger';
 import { createHmac, timingSafeEqual } from 'crypto';
@@ -132,4 +133,46 @@ export function dispatchLeadWebhook(
     timestamp: new Date().toISOString(),
     data: leadPayload,
   });
+}
+
+/**
+ * Async-pool twin of `dispatchLeadWebhook` (latency-1032): identical
+ * active/event filtering, consent/session stripping, enqueued-count
+ * and per-webhook failure isolation, but the list + delivery inserts
+ * run on the pool instead of the sync Atomics.wait bridge inside the
+ * visitor's lead/booking turn. Never throws: a list failure returns
+ * 0 exactly like `findMatchingWebhooks`, a failed insert only drops
+ * that webhook's delivery.
+ */
+export async function dispatchLeadWebhookAsync(
+  webhookRepo: WebhookRepository,
+  deliveryRepo: WebhookDeliveryRepository,
+  asyncDb: AsyncSqlDatabase,
+  tenantId: string,
+  eventType: WebhookEvent,
+  leadPayload: Record<string, unknown>,
+): Promise<number> {
+  let webhooks: Webhook[];
+  try {
+    webhooks = (await webhookRepo.listByTenantAsync(asyncDb, tenantId))
+      .filter(w => w.isActive && w.events.includes(eventType));
+  } catch (err: any) {
+    logger.error({ err, tenantId, eventType }, 'Failed to find matching webhooks');
+    return 0;
+  }
+  const body = JSON.stringify(stripConsentInternals({
+    event: eventType,
+    timestamp: new Date().toISOString(),
+    data: leadPayload,
+  }));
+  const results = await Promise.all(webhooks.map(async (webhook) => {
+    try {
+      await deliveryRepo.createAsync(asyncDb, webhook.id, tenantId, eventType, body);
+      return 1;
+    } catch (err: any) {
+      logger.error({ err, webhookId: webhook.id }, 'Failed to enqueue webhook delivery');
+      return 0;
+    }
+  }));
+  return results.reduce<number>((sum, n) => sum + n, 0);
 }

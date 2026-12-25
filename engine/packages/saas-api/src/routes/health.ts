@@ -29,13 +29,70 @@ eventLoopDelay.enable();
 // live stall. Reset this one every 60s; cumulative fields stay as-is.
 const eventLoopDelayRecent = monitorEventLoopDelay({ resolution: 20 });
 eventLoopDelayRecent.enable();
-const recentLagReset = setInterval(() => eventLoopDelayRecent.reset(), 60_000);
+// Window age + sample count ride beside the recent values: without
+// them the recent max is uninterpretable — a low reading 1s after a
+// reset false-clears a freeze 10s earlier, and a high reading (8.5s
+// live 2026-12-24 23:53 round) cannot be timed inside its window
+// (ops 0032). A blocked loop also delays the reset itself, so the
+// age can honestly exceed 60s during a stall.
+let recentLagWindowStartedAt = Date.now();
+
+/**
+ * Lag alerting (ops 0232): the lag fields alone never alerted anyone —
+ * status stayed 'ok' through 8.5s/11.3s freezes, the 60s window
+ * rotated silently, and basic uptime monitors cannot threshold a
+ * numeric field. 2s is a visitor-visible stall (well above sync-bridge
+ * jitter, well below the observed freezes). The detailed payload
+ * carries a keyword-checkable checks.eventLoop status, and each
+ * window rotation that froze logs one error line a log alert can
+ * fire on. Deliberately NOT part of readiness/allHealthy: restarting
+ * does not fix a blocking op, and a 503 here would restart-loop.
+ */
+export const EVENT_LOOP_LAG_ALERT_THRESHOLD_MS = 2_000;
+
+export function eventLoopCheck(recentMaxMs: number): {
+  status: 'healthy' | 'degraded'; recentMaxMs: number; thresholdMs: number;
+} {
+  return {
+    status: recentMaxMs >= EVENT_LOOP_LAG_ALERT_THRESHOLD_MS ? 'degraded' : 'healthy',
+    recentMaxMs,
+    thresholdMs: EVENT_LOOP_LAG_ALERT_THRESHOLD_MS,
+  };
+}
+
+/** Log one alert line if the closing window froze; returns alerted. */
+export function rotateRecentLagWindow(
+  snapshot: { recentMaxMs: number; recentP95Ms: number; windowMs: number; samples: number },
+  logFn: (fields: Record<string, unknown>, msg: string) => void,
+): boolean {
+  if (snapshot.recentMaxMs < EVENT_LOOP_LAG_ALERT_THRESHOLD_MS) return false;
+  logFn(
+    { ...snapshot, thresholdMs: EVENT_LOOP_LAG_ALERT_THRESHOLD_MS },
+    'event_loop_lag_recent_window_degraded',
+  );
+  return true;
+}
+
+const recentLagReset = setInterval(() => {
+  rotateRecentLagWindow(
+    {
+      recentMaxMs: Math.round(eventLoopDelayRecent.max / 1e6),
+      recentP95Ms: Math.round(eventLoopDelayRecent.percentile(95) / 1e6),
+      windowMs: Math.max(0, Date.now() - recentLagWindowStartedAt),
+      samples: eventLoopDelayRecent.count,
+    },
+    (fields, msg) => logger.error(fields, msg),
+  );
+  eventLoopDelayRecent.reset();
+  recentLagWindowStartedAt = Date.now();
+}, 60_000);
 recentLagReset.unref?.();
 
 function buildAndMemory(): {
   commit: string | null; rssMb: number; heapUsedMb: number; heapTotalMb: number;
   eventLoopLagP95Ms: number; eventLoopLagMaxMs: number;
   eventLoopLagRecentP95Ms: number; eventLoopLagRecentMaxMs: number;
+  eventLoopLagRecentWindowMs: number; eventLoopLagRecentSamples: number;
 } {
   const mem = process.memoryUsage();
   const mb = (bytes: number): number => Math.round(bytes / 1024 / 1024);
@@ -49,6 +106,8 @@ function buildAndMemory(): {
     eventLoopLagMaxMs: Math.round(eventLoopDelay.max / 1e6),
     eventLoopLagRecentP95Ms: Math.round(eventLoopDelayRecent.percentile(95) / 1e6),
     eventLoopLagRecentMaxMs: Math.round(eventLoopDelayRecent.max / 1e6),
+    eventLoopLagRecentWindowMs: Math.max(0, Date.now() - recentLagWindowStartedAt),
+    eventLoopLagRecentSamples: eventLoopDelayRecent.count,
   };
 }
 
@@ -131,6 +190,17 @@ export function createHealthRoutes(db: SqlDatabase, opts: HealthRouteOptions = {
   };
 
   const uptimeSeconds = (): number => Math.round(process.uptime());
+
+  // Health answers must never be cache-served (ops 0232): the load
+  // harness already invalidates a cache-served sample, yet the origin
+  // never forbade caching — a stale replayed 200 after a deploy,
+  // rollback or DB loss is a false-green monitor. Scoped to the probe
+  // paths only: this router is also mounted at '/', where an unscoped
+  // middleware would stamp no-store on every fall-through response.
+  router.use(['/health', '/ready', '/live'], (_req: Request, res: Response, next) => {
+    res.setHeader('Cache-Control', 'no-store');
+    next();
+  });
 
   // Migration landing check (version strings only — no schema/data):
   // boot runs db-migrate fail-fast, but until now nothing read-only
@@ -238,7 +308,16 @@ export function createHealthRoutes(db: SqlDatabase, opts: HealthRouteOptions = {
       .map((v) => (v || '').trim()).find(Boolean);
     const emailProviderConfigured = isEmailConfigured()
       && !!mailKey && !isPlaceholderMailKey(mailKey) && !isMalformedMailKey(mailKey);
+    // One snapshot for top-level lag fields + checks.eventLoop, so the
+    // keyword-checkable status can never disagree with the numbers
+    // beside it (ops 0232).
+    const build = buildAndMemory();
     const checks = {
+      // Keyword-alertable lag status; NOT part of allHealthy (see
+      // EVENT_LOOP_LAG_ALERT_THRESHOLD_MS) — a monitor keyword-checks
+      // '"eventLoop":{"status":"degraded"' instead of thresholding
+      // the numeric recent-max field it cannot evaluate.
+      eventLoop: eventLoopCheck(build.eventLoopLagRecentMaxMs),
       database: {
         status: dbResult.connected ? 'healthy' : 'unavailable',
         latencyMs: dbResult.latencyMs,
@@ -290,7 +369,7 @@ export function createHealthRoutes(db: SqlDatabase, opts: HealthRouteOptions = {
       status: allHealthy ? 'ok' : 'degraded',
       service: SERVICE_NAME,
       version: APP_VERSION,
-      ...buildAndMemory(),
+      ...build,
       uptime: uptimeSeconds(),
       checks,
       startedAt: new Date(startedAt).toISOString(),

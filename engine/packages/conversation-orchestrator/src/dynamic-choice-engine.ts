@@ -62,7 +62,7 @@ export function generateChoices(input: ChoiceInput): SmartButton[] {
   if (planGoal === 'close_trial' || /(trial|free trial|start trial)/i.test(msgLower) || /(trial|free trial)/i.test(lastResponseLower)) {
     add('start_trial_cta', 'Start trial', '/signup', 'primary', 'navigate');
     add('book_demo_trial', 'Book live demo', '/demo', 'secondary', 'navigate');
-    add('watch_demo', 'Watch demo', '/watch-demo', 'outline', 'navigate');
+    add('watch_demo', 'Book a demo', '/demo', 'outline', 'navigate');
     add('compare_plans_trial', 'Compare plans', '/pricing', 'secondary', 'navigate');
   }
 
@@ -95,7 +95,7 @@ export function generateChoices(input: ChoiceInput): SmartButton[] {
   if (funnelStage === 'greeting' || funnelStage === 'discovery') {
     if (!used.has('qr_features')) add('qr_features', '⚙️ Features', 'What features do you offer?', 'secondary', 'send_text');
     if (!used.has('qr_pricing')) add('qr_pricing', '💰 Pricing', 'What are your pricing tiers?', 'secondary', 'send_text');
-    add('qr_demo', '🎥 Watch Demo', '/demo', 'primary', 'navigate');
+    add('qr_demo', '📅 Book a Demo', '/demo', 'primary', 'navigate');
   }
 
   add('ask_another_question', '❓ Ask another question', 'What else can I help with?', 'outline', 'send_text');

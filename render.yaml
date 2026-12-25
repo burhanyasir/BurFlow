@@ -35,7 +35,11 @@ services:
     # instead — it returns 503 when the database is unreachable.
     # /api/health/detailed additionally reports ops-gate booleans
     # (email.customerDeliverableSender, dataSourceEncryption.status)
-    # for keyword checks after env changes. Note: plan "starter" does
+    # for keyword checks after env changes, and checks.eventLoop
+    # status flips to "degraded" when the 60s event-loop recent max
+    # crosses 2s (keyword-check that; the numeric lag field cannot be
+    # thresholded by basic monitors). Health answers are no-store, so
+    # a monitor/rollback verification cannot be cache-served stale. Note: plan "starter" does
     # not spin down when idle; cold wake then only follows deploys/
     # restarts. If the live service is on the free plan instead, it
     # sleeps when idle and the first request pays the wake + migration.

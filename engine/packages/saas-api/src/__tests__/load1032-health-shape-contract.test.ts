@@ -39,7 +39,8 @@ describe('health payload shape contract (load harness)', () => {
     expect(health.status).toBe(200);
     expect(Object.keys(health.body).sort()).toEqual([
       'commit', 'database', 'eventLoopLagMaxMs', 'eventLoopLagP95Ms',
-      'eventLoopLagRecentMaxMs', 'eventLoopLagRecentP95Ms', 'heapTotalMb',
+      'eventLoopLagRecentMaxMs', 'eventLoopLagRecentP95Ms',
+      'eventLoopLagRecentSamples', 'eventLoopLagRecentWindowMs', 'heapTotalMb',
       'heapUsedMb', 'rssMb', 'service', 'status', 'timestamp', 'uptime', 'version',
     ].sort());
 
@@ -47,24 +48,25 @@ describe('health payload shape contract (load harness)', () => {
     expect(detailed.status).toBe(200);
     expect(Object.keys(detailed.body).sort()).toEqual([
       'checks', 'commit', 'eventLoopLagMaxMs', 'eventLoopLagP95Ms',
-      'eventLoopLagRecentMaxMs', 'eventLoopLagRecentP95Ms', 'heapTotalMb',
+      'eventLoopLagRecentMaxMs', 'eventLoopLagRecentP95Ms',
+      'eventLoopLagRecentSamples', 'eventLoopLagRecentWindowMs', 'heapTotalMb',
       'heapUsedMb', 'rssMb', 'service', 'startedAt', 'status', 'timestamp',
       'uptime', 'version',
     ].sort());
     expect(Object.keys(detailed.body.checks).sort()).toEqual(
-      ['dataSourceEncryption', 'database', 'email', 'migrations', 'ops']);
+      ['dataSourceEncryption', 'database', 'email', 'eventLoop', 'migrations', 'ops']);
     expect(Object.keys(detailed.body.checks.migrations).sort()).toEqual(
       ['latestApplied', 'qualityTurns025Applied']);
     db.close();
   });
 
-  it('harness demands exactly those sets (14 / 15 / 5, migrations typed)', () => {
+  it('harness demands exactly those sets (16 / 17 / 6, migrations typed)', () => {
     const harness = readFileSync(
       new URL('../../../../scripts/load-test-staged.mjs', import.meta.url), 'utf8');
-    expect(harness).toContain('Object.keys(health.body).length === 14');
-    expect(harness).toContain('Object.keys(detailed.body).length === 15');
-    expect(harness).toContain('Object.keys(detailed.body.checks).length === 5');
+    expect(harness).toContain('Object.keys(health.body).length === 16');
+    expect(harness).toContain('Object.keys(detailed.body).length === 17');
+    expect(harness).toContain('Object.keys(detailed.body.checks).length === 6');
     expect(harness).toContain("'eventLoopLagRecentP95Ms', 'eventLoopLagRecentMaxMs'");
-    expect(harness).toContain("'database', 'email', 'dataSourceEncryption', 'migrations', 'ops'");
+    expect(harness).toContain("'database', 'email', 'dataSourceEncryption', 'migrations', 'ops', 'eventLoop'");
   });
 });

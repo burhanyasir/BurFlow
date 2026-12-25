@@ -1,7 +1,7 @@
 import { Router, Request, Response } from 'express';
 import {
   TenantRepository, ConversationRepository, MessageRepository, LeadRepository,
-  WidgetConfigRepository, Lead,
+  WidgetConfigRepository, Lead, UserRepository,
 } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { staffOrAbove, adminOrOwner } from '../middleware/roles';
@@ -13,7 +13,7 @@ import {
   AutopilotConfig, DEFAULT_AUTOPILOT_CONFIG, PresenceStore, SlaEntryInput,
   autopilotStateOf, buildChannelHub, buildCopilotDrafts, buildRoiReport,
   computeSla, consentOf, nextReportRun, planFollowups, renderRoiReportText,
-  sanitizeAutopilotConfig, DraftTone,
+  sanitizeAutopilotConfig, isNewAutopilotPlant, DraftTone,
 } from '../services/copilot-autopilot';
 
 const logger = createLogger('saas-api:copilot-autopilot');
@@ -31,6 +31,8 @@ export interface AutopilotDeps {
    *  booking count). Absent = unknown kind = recorded-data rescue,
    *  never a guessed gate. */
   db?: any;
+  /** Pre-hijack plant gate (security48); production wires it. */
+  userRepo?: UserRepository;
   sendEmail?: (payload: EmailPayload) => Promise<boolean | void>;
   whatsappConfiguredFor?: (tenantId: string) => boolean;
 }
@@ -287,7 +289,7 @@ export function createCopilotAutopilotRoutes(deps: AutopilotDeps): Router {
   const staff = staffOrAbove(deps.tenantRepo);
   const admin = adminOrOwner(deps.tenantRepo);
   const whatsappConfigured = (tenantId: string) =>
-    deps.whatsappConfiguredFor ? deps.whatsappConfiguredFor(tenantId) : process.env.WHATSAPP_TENANT_ID === tenantId;
+    deps.whatsappConfiguredFor ? deps.whatsappConfiguredFor(tenantId) : (process.env.WHATSAPP_TENANT_ID || '').trim() === tenantId;
 
   router.get('/overview', staff, (req: Request, res: Response) => {
     try {
@@ -358,6 +360,19 @@ export function createCopilotAutopilotRoutes(deps: AutopilotDeps): Router {
     next.roi.lastRunAt = current.roi.lastRunAt;
     next.roi.nextRunAt = current.roi.nextRunAt;
     next.roi.lastStatus = current.roi.lastStatus;
+    // Pre-hijack gate (security48): an unverified account (possibly a
+    // squatter) must not newly arm ROI recipients/schedule or followup
+    // auto-queue. Round-trip/disable/SLA-only saves stay open.
+    if (deps.userRepo && isNewAutopilotPlant(current, next)) {
+      let verified = false;
+      try { verified = Boolean(deps.userRepo.findById(req.user!.sub)?.emailVerified); } catch { verified = false; }
+      if (!verified) {
+        return res.status(403).json({
+          error: 'Verify your email address before setting autopilot report recipients or follow-up schedules. Check your inbox for the verification link.',
+          code: 'EMAIL_NOT_VERIFIED',
+        });
+      }
+    }
     if (next.roi.enabled && !next.roi.recipients.length) {
       return res.status(400).json({ error: 'Add at least one report recipient before enabling the schedule' });
     }

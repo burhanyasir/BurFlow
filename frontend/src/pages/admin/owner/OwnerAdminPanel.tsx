@@ -566,6 +566,8 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
   const [selectedTenantId, setSelectedTenantId] = useState<string | null>(null);
   const [tenantDetail, setTenantDetail] = useState<TenantDetail | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
+  const [detailError, setDetailError] = useState<string | null>(null);
+  const [tenantsTotal, setTenantsTotal] = useState<number | null>(null);
   const [actionLoading, setActionLoading] = useState<string | null>(null);
 
   const [extendDays, setExtendDays] = useState<Record<string, string>>({});
@@ -603,7 +605,10 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
       ]);
       setTenantsOk(tenantsRes.status === 'fulfilled');
       setStatsOk(statsRes.status === 'fulfilled');
-      if (tenantsRes.status === 'fulfilled') setTenants(tenantsRes.value.tenants || []);
+      if (tenantsRes.status === 'fulfilled') {
+        setTenants(tenantsRes.value.tenants || []);
+        setTenantsTotal(typeof tenantsRes.value.total === 'number' ? tenantsRes.value.total : null);
+      }
       if (statsRes.status === 'fulfilled') setPlatformStats(statsRes.value);
       // A failed load must never look like "no businesses" or zero numbers.
       const failed = [
@@ -644,12 +649,18 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
   useEffect(() => { loadRequests(); }, [loadRequests]);
 
   const loadDetail = useCallback(async (tenantId: string) => {
+    // Select first: setting the selection only after the fetch meant
+    // the loading skeleton could never render and a failed detail was
+    // a toast with no in-place error or retry.
+    setSelectedTenantId(tenantId);
+    setDetailError(null);
+    setTenantDetail((prev) => (prev?.tenant?.id === tenantId ? prev : null));
     setDetailLoading(true);
     try {
       const detail = await ownerFetch<TenantDetail>(`/tenants/${tenantId}`);
       setTenantDetail(detail);
-      setSelectedTenantId(tenantId);
     } catch (err: any) {
+      setDetailError(err.message || 'Could not load this business');
       addToast(err.message || 'Could not load this business', 'error');
     } finally {
       setDetailLoading(false);
@@ -659,6 +670,7 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
   const closeDetail = () => {
     setSelectedTenantId(null);
     setTenantDetail(null);
+    setDetailError(null);
   };
 
   const runAction = async (
@@ -1084,7 +1096,7 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
           <>
           <div className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
             <BigNumber label="Businesses signed up" value={statsOk && platformStats ? platformStats.totalTenants.toLocaleString() : '—'}>
-              <p className="mt-1.5 text-xs text-muted-foreground">{statsOk && platformStats ? `${platformStats.totalConversations.toLocaleString()} customer chats · ${(platformStats.totalLeads ?? 0).toLocaleString()} leads captured` : 'Could not load — retry above.'}</p>
+              <p className="mt-1.5 text-xs text-muted-foreground">{statsOk && platformStats ? `${platformStats.totalConversations.toLocaleString()} visitor chats · ${(platformStats.totalLeads ?? 0).toLocaleString()} leads captured` : 'Could not load — retry above.'}</p>
             </BigNumber>
             <BigNumber label="Active businesses" value={statsOk && platformStats ? platformStats.activeSubscriptions.toLocaleString() : '—'}>
               <p className="mt-1.5 text-xs text-muted-foreground">{statsOk && platformStats ? `${platformStats.trialSubscriptions} on trial` : 'Could not load — retry above.'}</p>
@@ -1156,7 +1168,7 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
           <div id="owner-businesses" className="scroll-mt-24 space-y-2">
           <div>
             <h2 className="font-display text-lg font-bold tracking-tight">Businesses</h2>
-            <p className="mt-1 text-sm text-muted-foreground">Every business using BurFlow. Open one to see its plan, payment state and how much it is using.</p>
+            <p className="mt-1 text-sm text-muted-foreground">Open a business to see its plan, payment state and how much it is using.{tenantsTotal !== null && tenantsTotal > tenants.length ? ` Showing ${tenants.length} of ${tenantsTotal.toLocaleString()} businesses loaded — search and filters only cover these.` : ''}</p>
           </div>
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
             <div className="relative flex-1">
@@ -1285,7 +1297,7 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
             ) : search || planFilter || statusFilter ? (
               <>
                 <p className="text-sm font-medium text-foreground">No businesses match what you picked.</p>
-                <p className="mt-1 max-w-md text-xs leading-relaxed text-muted-foreground">Try a different search, or clear the search and filters to see every business again.</p>
+                <p className="mt-1 max-w-md text-xs leading-relaxed text-muted-foreground">Try a different search, or clear the search and filters to see the loaded businesses again.{tenantsTotal !== null && tenantsTotal > tenants.length ? ` This only searches the ${tenants.length} businesses loaded, of ${tenantsTotal.toLocaleString()} in total.` : ''}</p>
                 <button type="button" onClick={() => { setSearch(''); setPlanFilter(''); setStatusFilter(''); }} className="mt-4 inline-flex min-h-11 items-center rounded-full border border-primary/30 bg-primary/10 px-4 text-sm font-semibold text-primary">Clear search and filters</button>
               </>
             ) : (
@@ -1332,7 +1344,7 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
                         </div>
                         <p className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
                           <span className="flex items-center gap-1"><Mail className="size-3" /> {t.ownerEmail}</span>
-                          <span>{t.conversationsCount.toLocaleString()} customer chats</span>
+                          <span>{t.conversationsCount.toLocaleString()} visitor chats</span>
                           <span>{t.leadsCount ?? 0} leads</span>
                           <span>{t.documentsCount ?? 0} information {t.documentsCount === 1 ? 'file' : 'files'}{(t.failedDocuments ?? 0) > 0 ? ` · ${t.failedDocuments} failed` : ''}</span>
                           {t.currentPeriodEnd && <span>Period ends {formatDate(t.currentPeriodEnd)}</span>}
@@ -1499,7 +1511,7 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
                   </div>
 
                   {isExpanded && (
-                    <TenantDetailPanel detail={tenantDetail} loading={detailLoading} />
+                    <TenantDetailPanel detail={tenantDetail} loading={detailLoading} error={detailError} onRetry={() => loadDetail(t.id)} />
                   )}
                 </div>
               );
@@ -1514,7 +1526,16 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
 }
 
 // ─── Tenant Detail Panel ──────────────────────────────────────────────
-function TenantDetailPanel({ detail, loading }: { detail: TenantDetail | null; loading: boolean }) {
+function TenantDetailPanel({ detail, loading, error, onRetry }: { detail: TenantDetail | null; loading: boolean; error?: string | null; onRetry?: () => void }) {
+  if (error && !detail) {
+    return (
+      <div role="alert" className="flex flex-wrap items-center gap-3 rounded-2xl border border-error-300/20 bg-error-300/10 px-5 py-4">
+        <AlertTriangle className="size-5 shrink-0 text-error-300" />
+        <p className="min-w-0 flex-1 text-sm">This business could not be loaded ({error}). Nothing here is a zero — retry before acting.</p>
+        {onRetry && <button type="button" onClick={onRetry} className="inline-flex min-h-11 items-center rounded-full border border-hairline bg-surface px-4 text-sm font-semibold text-foreground">Retry</button>}
+      </div>
+    );
+  }
   if (loading && !detail) {
     return (
       <div className="rounded-2xl border border-primary/30 bg-surface p-6 animate-pulse">
@@ -1619,7 +1640,7 @@ function TenantDetailPanel({ detail, loading }: { detail: TenantDetail | null; l
               </h4>
               <div className="space-y-3">
                 {[
-                  { label: "Customer chats this month", used: detail.usage.currentMonth, limit: limits.conversations },
+                  { label: "Visitor chats this month", used: detail.usage.currentMonth, limit: limits.conversations },
                   { label: "Information files", used: detail.stats.totalDocuments, limit: limits.documents },
                   { label: "Information collections", used: detail.stats.totalKnowledgeBases, limit: limits.knowledgeBases },
                   { label: "Team Members", used: detail.teamMembers.length, limit: limits.teamMembers },
@@ -1638,7 +1659,7 @@ function TenantDetailPanel({ detail, loading }: { detail: TenantDetail | null; l
             </h4>
               <div className="grid grid-cols-3 gap-3">
                 {[
-                  { label: "Customer chats", value: stats.totalConversations },
+                  { label: "Visitor chats", value: stats.totalConversations },
                   { label: "Leads captured", value: stats.totalLeads },
                   { label: "Information files", value: stats.totalDocuments },
                 ].map(({ label, value }) => (
@@ -1655,7 +1676,7 @@ function TenantDetailPanel({ detail, loading }: { detail: TenantDetail | null; l
                     data={[...detail.usage.history].slice(0, 12).reverse().map((h) => h.messagesUsed)}
                     labels={[...detail.usage.history].slice(0, 12).reverse().map((h) => h.period)}
                     height={120}
-                    emptyText="No customer chats in this period."
+                    emptyText="No visitor chats in this period."
                   />
                 </div>
               )}

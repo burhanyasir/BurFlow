@@ -405,3 +405,93 @@ export function dispatchLeadAlerts(
   }
   return dispatched;
 }
+
+/**
+ * Lead-captured notifier factory (latency-0832). This is the prod
+ * notifyLeadCaptured hook: chat/WhatsApp call it synchronously inside
+ * the visitor's lead/booking turn, so its four config reads
+ * (widget config, tenant, team members, owner) must not run on the
+ * sync PG bridge (Atomics.wait; one stalled op = watchdog + respawn
+ * init + retry in a single event-loop block, the ~9s lag class).
+ * With the async pool present the reads go through it and the hook
+ * returns immediately — dispatch is fire-and-forget exactly as
+ * dispatchLeadAlerts already is. Without a pool the old synchronous
+ * behaviour is preserved tick-for-tick (local SQLite / tests).
+ * Recipient and Settings>Notifications semantics are shared by both
+ * paths via dispatchResolved below, so they cannot drift.
+ */
+export interface LeadCapturedNotifierDeps {
+  mailer: MailerService;
+  asyncDb?: import('@conversation-engine/saas-core').AsyncSqlDatabase | null;
+  widgetConfigRepo: Pick<import('@conversation-engine/saas-core').WidgetConfigRepository, 'get' | 'getAsync'>;
+  tenantRepo: Pick<import('@conversation-engine/saas-core').TenantRepository, 'findById' | 'findByIdAsync'>;
+  teamMemberRepo: Pick<import('@conversation-engine/saas-core').TeamMemberRepository, 'findByTenant' | 'findByTenantAsync'>;
+  userRepo: Pick<import('@conversation-engine/saas-core').UserRepository, 'findById' | 'findByIdAsync'>;
+}
+
+export function createLeadCapturedNotifier(
+  deps: LeadCapturedNotifierDeps,
+): (lead: Lead, context: { message: string }) => void {
+  const dispatchResolved = (
+    lead: Lead,
+    context: { message: string },
+    widgetConfig: ReturnType<LeadCapturedNotifierDeps['widgetConfigRepo']['get']>,
+    tenant: ReturnType<LeadCapturedNotifierDeps['tenantRepo']['findById']>,
+    teamMembers: ReturnType<LeadCapturedNotifierDeps['teamMemberRepo']['findByTenant']>,
+    ownerEmail: string | undefined,
+  ) => {
+    // Settings > Notifications is stored on tenant.settings; the email
+    // toggle gates lead-alert email, and the Slack URL is a fallback
+    // when the widget config has none.
+    const tenantSettings: Record<string, unknown> =
+      (tenant?.settings && typeof tenant.settings === 'object') ? tenant.settings as any : {};
+    const config: LeadNotificationConfig = {
+      notificationEmail: widgetConfig?.notificationEmail,
+      slackWebhookUrl: widgetConfig?.slackWebhookUrl
+        || (typeof tenantSettings.slackWebhookUrl === 'string' && tenantSettings.slackWebhookUrl
+          ? tenantSettings.slackWebhookUrl : undefined),
+      customWebhookUrl: widgetConfig?.customWebhookUrl,
+      alertEmails: widgetConfig?.alertEmails,
+      notifyThreshold: widgetConfig?.notifyThreshold,
+      emailLeadAlerts: tenantSettings.emailLeadAlerts !== false,
+    };
+    dispatchLeadAlerts(deps.mailer, {
+      config,
+      tenantNotificationEmail: tenant?.notificationEmail,
+      teamMembers,
+      ownerEmail,
+      lead,
+      tenantName: tenant?.name,
+      conversationSummary: context.message.slice(0, 500),
+    });
+  };
+
+  return (lead, context) => {
+    const asyncDb = deps.asyncDb;
+    if (!asyncDb) {
+      try {
+        const widgetConfig = deps.widgetConfigRepo.get(lead.tenantId);
+        const tenant = deps.tenantRepo.findById(lead.tenantId);
+        const teamMembers = deps.teamMemberRepo.findByTenant(lead.tenantId);
+        const ownerEmail = tenant?.ownerId ? deps.userRepo.findById(tenant.ownerId)?.email : undefined;
+        dispatchResolved(lead, context, widgetConfig, tenant, teamMembers, ownerEmail);
+      } catch (err: any) {
+        createContextLogger(logger).error({ err }, 'Lead alert dispatch failed');
+      }
+      return;
+    }
+    void (async () => {
+      const [widgetConfig, tenant, teamMembers] = await Promise.all([
+        deps.widgetConfigRepo.getAsync(asyncDb, lead.tenantId),
+        deps.tenantRepo.findByIdAsync(asyncDb, lead.tenantId),
+        deps.teamMemberRepo.findByTenantAsync(asyncDb, lead.tenantId),
+      ]);
+      const ownerEmail = tenant?.ownerId
+        ? (await deps.userRepo.findByIdAsync(asyncDb, tenant.ownerId))?.email
+        : undefined;
+      dispatchResolved(lead, context, widgetConfig, tenant, teamMembers, ownerEmail);
+    })().catch((err: any) => {
+      createContextLogger(logger).error({ err }, 'Lead alert dispatch failed');
+    });
+  };
+}

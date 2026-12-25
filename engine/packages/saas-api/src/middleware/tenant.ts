@@ -1,6 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import { isConfiguredOwnerEmail } from '../utils/owner-email';
 import { TenantRepository } from '@conversation-engine/saas-core';
+import type { AsyncSqlDatabase } from '@conversation-engine/saas-core';
 import { createLogger } from '@conversation-engine/logger';
 
 const logger = createLogger('saas-api:tenant');
@@ -53,8 +54,8 @@ export function invalidateTenantCache(tenantId?: string): void {
   } else tenantRowCache.clear();
 }
 
-export function requireTenant(tenantRepo: TenantRepository, opts?: { allowDemoTenants?: boolean }) {
-  return (req: Request, res: Response, next: NextFunction): void => {
+export function requireTenant(tenantRepo: TenantRepository, opts?: { allowDemoTenants?: boolean; asyncDb?: AsyncSqlDatabase | null }) {
+  return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     const requestedTenantId = req.params.tenantId
       || (typeof req.query?.tenantId === 'string' ? req.query.tenantId : undefined)
       || req.headers['x-tenant-id'] as string | undefined;
@@ -97,7 +98,23 @@ export function requireTenant(tenantRepo: TenantRepository, opts?: { allowDemoTe
       if (cached && Date.now() - cached.ts < TENANT_ROW_CACHE_TTL_MS) tenant = cached.tenant;
     }
     if (!tenant) {
-      tenant = tenantRepo.findById(tenantId);
+      // Latency-0632: the public (cacheable) path reads through the
+      // async pool when present — a cold-cache sync findById froze the
+      // loop on the Atomics.wait bridge between publicChatAuth and
+      // requireAllowedOrigin. JWT requests keep the sync read so
+      // membership/role freshness below is unchanged.
+      try {
+        if (cacheable && opts?.asyncDb) {
+          tenant = await tenantRepo.findByIdOrSlugAsync(opts.asyncDb, tenantId);
+          // findById parity: a slug-only match is not this tenant id.
+          if (tenant && tenant.id !== tenantId) tenant = null;
+        } else {
+          tenant = tenantRepo.findById(tenantId);
+        }
+      } catch (err) {
+        next(err);
+        return;
+      }
       if (tenant && cacheable) {
         if (tenantRowCache.size >= TENANT_ROW_CACHE_MAX) tenantRowCache.clear();
         tenantRowCache.set(tenantId, { tenant, ts: Date.now() });

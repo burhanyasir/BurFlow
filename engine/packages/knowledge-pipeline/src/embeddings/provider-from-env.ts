@@ -44,6 +44,18 @@ export function isMalformedEmbeddingKey(
   return key.startsWith('sk-ant-') || key.startsWith('sk-or-');
 }
 
+/** EMBEDDING_MODEL override guard (ops 0032): a placeholder/quoted/
+ *  spaced model name can never embed — used verbatim every embed
+ *  failed provider 400 while retrieval read 'hybrid'. Falls back to
+ *  the endpoint default; preflight errors by name. Mirror of
+ *  usableModelName (conversation-brain.ts) — keep in sync. */
+export function usableEmbeddingModelName(raw: string | undefined, fallback: string): string {
+  const model = (raw || '').trim();
+  if (!model) return fallback;
+  if (isPlaceholderEmbeddingKey(model) || /\s/.test(model) || /^["']/.test(model)) return fallback;
+  return model;
+}
+
 interface ResolvedEmbeddingKey {
   /** Trimmed chosen key (first non-blank, OpenRouter first). */
   key: string;
@@ -89,7 +101,7 @@ function resolveEmbeddingKey(explicitKey?: string): ResolvedEmbeddingKey | null 
 export function createEmbeddingProviderFromEnv(explicitKey?: string): EmbeddingProvider {
   const resolved = resolveEmbeddingKey(explicitKey);
   if (!resolved || !resolved.usable) return new UnavailableEmbeddingProvider();
-  const model = (process.env.EMBEDDING_MODEL || '').trim();
+  const model = usableEmbeddingModelName(process.env.EMBEDDING_MODEL, '');
   if (resolved.openRouter) {
     return new OpenAIEmbeddingProvider(
       resolved.key,

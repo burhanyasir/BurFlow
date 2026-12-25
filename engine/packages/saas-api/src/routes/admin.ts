@@ -689,6 +689,12 @@ export function createAdminRoutes(
       if (!conversation) return;
       const error = validateRequiredString(req.body.content, 'content', { maxLength: 4000 });
       if (error) return validationError(res, [error]);
+      // Storage bound (security52): notes append forever at 4000 chars
+      // each with no count cap — one session row could grow without
+      // limit. 200 notes is far beyond real triage use.
+      if ((conversation.notes || []).length >= 200) {
+        return res.status(400).json({ error: 'This session already has the maximum of 200 notes' });
+      }
       const note: SessionNote = {
         id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
         authorId: req.user!.sub,
@@ -725,8 +731,10 @@ export function createAdminRoutes(
       const conversation = requireSession(req, res);
       if (!conversation) return;
       const { tags } = req.body;
-      if (!Array.isArray(tags) || tags.some(t => typeof t !== 'string' || t.length > 50)) {
-        return res.status(400).json({ error: 'tags must be an array of strings (max 50 chars each)' });
+      // Count cap matches lead-CRM tags (MAX_TAGS 20, security52):
+      // per-tag length alone let one request store ~20k tags.
+      if (!Array.isArray(tags) || tags.length > 20 || tags.some(t => typeof t !== 'string' || t.length > 50)) {
+        return res.status(400).json({ error: 'tags must be an array of at most 20 strings (max 50 chars each)' });
       }
       conversationRepo.updateSessionMeta(conversation.id, { tags });
       res.json({ message: 'Tags updated', sessionId: conversation.id, tags });

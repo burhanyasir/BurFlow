@@ -282,11 +282,13 @@ app.use(async (req, res, next) => {
 
 // ─── Liveness probe (no auth — for load balancers) ────────────
 app.get('/api/healthz', (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
   res.status(200).json({ status: 'ok', uptime: Math.round(process.uptime()), timestamp: new Date().toISOString() });
 });
 
 // ─── Readiness probe (no auth — checks store availability) ─────
 app.get('/api/ready', async (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
   try {
     const [registryHealth, sessionHealth, configHealth, dedupHealth] = await Promise.all([
       tenantRegistry.health(),

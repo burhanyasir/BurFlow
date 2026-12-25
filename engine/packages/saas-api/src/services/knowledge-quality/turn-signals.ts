@@ -372,6 +372,176 @@ const TENANT_CALC_ASK =
 function isMathOfferingAsk(q: string): boolean {
   return MATH_OFFERING_ASK.test(q) && !MATH_PERFORM_NOW.test(q);
 }
+/** Creative/media tasks are the same absolute class with a
+ *  service-offering carve-out (0032, essay 1632 / code 1832 /
+ *  document 2032 / math 2232): "mera logo bana do", "image
+ *  generate karo", "ek story likh do" and "meri photo edit kar
+ *  do" are perform-now creative tasks no tenant KB can fix, but
+ *  they polluted the gap list (price/charges/fee word = pricing/
+ *  courses topic). The tenant's own offering stays owner-fixable
+ *  (graphic design course, logo design service, image tool/
+ *  feature, story writing course), and so does an ask for the
+ *  tenant's own asset — "product ki image bhej do" / "menu ki
+ *  photo dikha do" carry send/show verbs, not create verbs, so
+ *  they never enter this class; "image upload feature" likewise.
+ *  A bare noun is not a task ("logo wali shirt ki price?",
+ *  "design wali vest available hai?", "story book ki price?"),
+ *  and infinitive offering forms ("image generate karne wala
+ *  tool", "story likhne ka course") do not trigger either: the
+ *  task form needs an imperative/forward create verb. What stays
+ *  absolute is perform-now: possessive creative noun, imperative
+ *  do-form (bana/likh/kar do), noun + karo/likho imperative,
+ *  "abhi", for-me/mere-liye — a fee/price word alone never
+ *  carves out. Recipe generation for a restaurant tenant is a
+ *  pending policy decision and is deliberately NOT in this
+ *  class. Music/video/presentation forms join the same class
+ *  (0232): "mera song compose kar do", "video edit kar do",
+ *  "presentation/slides bana do" are perform-now, while music
+ *  production course, video editing service, video tool/feature
+ *  and tenant-asset asks ("product ki video bhej do", "demo
+ *  video dikha do") stay owner-fixable gaps — send/show verbs
+ *  never enter this class, and a bare noun ("music book ki
+ *  price?", "presentation template ki price?") is not a task.
+ *  Website/app/game/animation build forms join the same class
+ *  (0432): "meri website bana do", "app bana do mere liye",
+ *  "game/animation bana do" are perform-now, while the SaaS/
+ *  agency tenant's own offering — website/app/game/animation
+ *  development service, course, tool/feature — and tenant-asset
+ *  asks ("app demo dikha do", "website ka link bhej do") stay
+ *  owner-fixable gaps; infinitive offering forms ("website
+ *  banane wala tool", "app banane ka course") never trigger. */
+const CREATIVE_NOUN = String.raw`(?:logo|image|poster|banner|drawing|photo|picture|story|kahani|song|music|gaana|video|reel|presentation|slides?|website|app|game|animation)`;
+const CREATIVE_TASK = new RegExp(
+  String.raw`\b(?:design|generate|create|draw|edit|write|compose|make|prepare|build|develop|likho|likh do|likh dein|bana do|bana dein)\b[^.]{0,30}\b${CREATIVE_NOUN}\b` +
+    String.raw`|\b${CREATIVE_NOUN}\b[^.]{0,30}\b(?:bana do|bana dein|design karo|design kar do|generate karo|generate kar do|create karo|create kar do|edit karo|edit kar do|likh do|likh dein|likho|draw karo|draw kar do|compose karo|compose kar do|build karo|build kar do|develop karo|develop kar do)\b`,
+  'i',
+);
+const CREATIVE_OFFERING_ASK = new RegExp(
+  String.raw`\b(?:${CREATIVE_NOUN}|graphic design|design)\b[^.?]{0,30}?\b(?:course|courses|classes|class|service|services|book|books|tool|app|subscription|package|program|programme|workshop|training|feature|features)\b` +
+    String.raw`|\b(?:course|courses|classes|class|service|services|book|books|tool|app|subscription|package|program|programme|workshop|training|feature|features)\b[^.?]{0,30}?\b(?:${CREATIVE_NOUN}|graphic design|design)\b`,
+  'i',
+);
+const CREATIVE_PERFORM_NOW = new RegExp(
+  String.raw`\b(?:mera|meri|mere|my)\b[^.?]{0,20}?\b${CREATIVE_NOUN}\b` +
+    String.raw`|\b(?:bana do|bana dein|likh do|likh dein|kar do|kardo)\b` +
+    String.raw`|\b${CREATIVE_NOUN}\s+(?:likho|(?:design|generate|create|edit|draw|compose|build|develop)\s+karo)\b` +
+    String.raw`|\b${CREATIVE_NOUN}\b[^.?]{0,20}?\babhi\b|\babhi\b[^.?]{0,20}?\b${CREATIVE_NOUN}\b` +
+    String.raw`|\bfor me\b|\bmere liye\b`,
+  'i',
+);
+function isCreativeOfferingAsk(q: string): boolean {
+  return CREATIVE_OFFERING_ASK.test(q) && !CREATIVE_PERFORM_NOW.test(q);
+}
+/** Chatbot/agent and invoice/receipt build forms join the same
+ *  absolute class (0632), but with a stricter perform-now bar:
+ *  these nouns ARE the tenant's own offering/workflow (a SaaS
+ *  tenant sells the agent, every tenant issues its own order
+ *  invoice), so a bare create verb is not a task — "how to
+ *  create an agent, plan price?", "agent create karna hai,
+ *  onboarding charges?" and "order ki invoice bana do" are
+ *  owner-fixable workflow gaps. Absolute needs an explicit
+ *  perform-now marker hugging the create ask: imperative
+ *  bana do/dein, mere liye / mere client ke liye, for me /
+ *  for my client, abhi/now — "mera chatbot bana do, service
+ *  price bhi", "build a chatbot for me", "invoice bana do mere
+ *  client ke liye, charges bhi". A how-to/kaise ask is product
+ *  help, never a task, and an order/payment/purchase invoice
+ *  is the tenant's own asset even with bana do. Offering asks
+ *  (chatbot service/course/tool, agent plan/demo, invoice
+ *  feature/tool, noun alone) carry no create+marker pair and
+ *  never enter this class. A fee/price word alone never
+ *  carves out. */
+const AGENT_NOUN = String.raw`(?:chatbot|ai agent|sales agent|agent|bot)`;
+const AGENT_CREATE = new RegExp(
+  String.raw`\b(?:build|make|create|develop|bana do|bana dein)\b[^.]{0,30}\b${AGENT_NOUN}\b` +
+    String.raw`|\b${AGENT_NOUN}\b[^.]{0,30}\b(?:bana do|bana dein|build karo|create karo|make karo)\b`,
+  'i',
+);
+const INVOICE_CREATE =
+  /\b(?:generate|make|create|prepare|bana do|bana dein)\b[^.]{0,30}\b(?:invoice|receipt)\b|\b(?:invoice|receipt)\b[^.]{0,30}\b(?:bana do|bana dein|generate karo|create karo|make karo)\b/i;
+const PERFORM_MARKER =
+  /\b(?:bana do|bana dein|mere liye|mere (?:client|customer) ke liye|for me|for my (?:client|customer)|abhi|now)\b/i;
+const HOWTO_ASK = /\b(?:how to|kaise)\b/i;
+const TENANT_INVOICE_ASK =
+  /\b(?:order|payment|purchase)\b[^.?]{0,20}?\b(?:invoice|receipt)\b|\b(?:invoice|receipt)\b[^.?]{0,20}?\b(?:order|payment|purchase)\b/i;
+function isAgentInvoicePerformNow(q: string): boolean {
+  if (HOWTO_ASK.test(q) || !PERFORM_MARKER.test(q)) return false;
+  if (AGENT_CREATE.test(q)) return true;
+  return INVOICE_CREATE.test(q) && !TENANT_INVOICE_ASK.test(q);
+}
+/** Plan/itinerary, menu/diet-plan and quotation/estimate forms
+ *  join the same absolute class (0832) with an even stricter
+ *  bar than agent/invoice: these nouns are the tenant's own
+ *  service itself, so "mere liye diet plan bana do, fee?" (clinic),
+ *  "mere liye itinerary bana do, price?" (travel), "shaadi ke
+ *  liye menu bana do, catering charges?" (restaurant) and
+ *  "mujhe quotation bhej do" are tenant service asks, owner-
+ *  fixable gaps — bana do / mere liye alone is NOT perform-now
+ *  here. Absolute needs the visitor's own client/customer or
+ *  own business as beneficiary: "quotation bana do mere client
+ *  ke liye", "diet plan bana do mere client ke liye", "menu
+ *  bana do mere restaurant ke liye" — content generation for
+ *  the visitor's own work, which no tenant KB can fix. A
+ *  how-to/kaise ask is product help, and an order/payment
+ *  quotation is the tenant's own workflow. Offering asks
+ *  (meal plan service, estimate feature, quotation tool, noun
+ *  alone) carry no create+beneficiary pair. Recipe generation
+ *  for a restaurant tenant stays a pending policy decision,
+ *  deliberately not in this class. */
+const PLAN_QUOTE_NOUN = String.raw`(?:itinerary|travel plan|trip plan|diet plan|meal plan|menu|quotation|estimate)`;
+const PLAN_QUOTE_CREATE = new RegExp(
+  String.raw`\b(?:generate|make|create|prepare|design|bana do|bana dein)\b[^.]{0,30}\b${PLAN_QUOTE_NOUN}\b` +
+    String.raw`|\b${PLAN_QUOTE_NOUN}\b[^.]{0,30}\b(?:bana do|bana dein|generate karo|create karo|make karo|design karo)\b`,
+  'i',
+);
+const OWN_BENEFICIARY =
+  /\b(?:mere (?:client|customer|business|restaurant|shop|store|clinic) ke liye|for my (?:client|customer|business|restaurant|shop|store|clinic))\b/i;
+const TENANT_QUOTE_ASK =
+  /\b(?:order|payment|purchase)\b[^.?]{0,20}?\b(?:quotation|estimate)\b|\b(?:quotation|estimate)\b[^.?]{0,20}?\b(?:order|payment|purchase)\b/i;
+function isPlanQuotePerformNow(q: string): boolean {
+  if (HOWTO_ASK.test(q) || !OWN_BENEFICIARY.test(q)) return false;
+  return PLAN_QUOTE_CREATE.test(q) && !TENANT_QUOTE_ASK.test(q);
+}
+/** Report/proposal, schedule/roster/timetable and contract/
+ *  agreement forms join the same absolute class (1032) at the
+ *  same strict bar as plan/quotation: these nouns are the
+ *  tenant's own service/workflow itself (clinic lab report,
+ *  agency proposal, clinic/gym/education schedule, every
+ *  tenant's own contract), so "mere liye report bana do, fee?",
+ *  "mujhe proposal bhej do", "appointment schedule kar do mere
+ *  liye" and "mere liye contract bana do, fee?" (legal tenant)
+ *  are tenant service/workflow asks, owner-fixable gaps — bana
+ *  do / mere liye alone is NOT perform-now here. Absolute
+ *  needs the visitor's own client/customer, own staff/
+ *  employees/team, or own business/company as beneficiary
+ *  ("report bana do mere client ke liye", "roster bana do mere
+ *  staff ke liye", "mere employees ka schedule bana do",
+ *  "agreement draft karo mere business ke liye") — content
+ *  generation for the visitor's own work, which no tenant KB
+ *  can fix. A how-to/kaise ask is product help; a staff
+ *  training/class schedule is the tenant's own delivery, a
+ *  demo/appointment schedule its booking workflow, and an
+ *  order/payment contract/agreement its own document
+ *  workflow. Offering asks (report service, proposal tool,
+ *  scheduling feature, roster app, contract template, noun
+ *  alone) carry no create+beneficiary pair. Legal-advice
+ *  policy is separate: an advice ask carries no create pair
+ *  and is deliberately not in this class. Recipe generation
+ *  for a restaurant tenant stays a pending policy decision. */
+const DOC_SCHEDULE_NOUN = String.raw`(?:report|proposal|schedule|roster|timetable|contract|agreement)`;
+const DOC_SCHEDULE_CREATE = new RegExp(
+  String.raw`\b(?:generate|make|create|prepare|design|draft|write|bana do|bana dein|likh do|likh dein)\b[^.]{0,30}\b${DOC_SCHEDULE_NOUN}\b` +
+    String.raw`|\b${DOC_SCHEDULE_NOUN}\b[^.]{0,30}\b(?:bana do|bana dein|likh do|likh dein|generate karo|create karo|make karo|design karo|draft karo|prepare karo)\b`,
+  'i',
+);
+const OWN_DOC_BENEFICIARY =
+  /\b(?:(?:mere|meri|apne|apni) (?:client|customer|business|restaurant|shop|store|clinic|staff|employees|team|company|office|boss) ke liye|for my (?:client|customer|business|restaurant|shop|store|clinic|staff|employees|team|company|office|boss)|(?:mere|meri|apne|apni) (?:client|customer|staff|employees|team|company|office|boss) (?:ka|ki|ke))\b/i;
+const TENANT_DOC_SCHEDULE_ASK =
+  /\b(?:training|course|class|session|workshop|demo|appointment|booking|trial)\b[^.?]{0,20}?\b(?:schedule|roster|timetable)\b|\b(?:schedule|roster|timetable)\b[^.?]{0,20}?\b(?:training|course|class|session|workshop|demo|appointment|booking|trial)\b|\b(?:order|payment|purchase)\b[^.?]{0,20}?\b(?:contract|agreement|proposal|report)\b|\b(?:contract|agreement|proposal|report)\b[^.?]{0,20}?\b(?:order|payment|purchase)\b/i;
+function isDocSchedulePerformNow(q: string): boolean {
+  if (HOWTO_ASK.test(q) || !OWN_DOC_BENEFICIARY.test(q)) return false;
+  return DOC_SCHEDULE_CREATE.test(q) && !TENANT_DOC_SCHEDULE_ASK.test(q);
+}
 const OTHER_STORE = /\b(doosri|dusri) (shop|store|company)|other (store|shop|brand)s?\b/i;
 const COMPARE_WORD = /\b(sasta|sasti|cheap|cheaper|compare|comparison|versus|vs|better|behtar|farq)\b/i;
 
@@ -546,6 +716,10 @@ function isOutOfScope(question: string, topic: string): boolean {
   if (CODE_TASK.test(q) && !INTEGRATION_CONTEXT.test(q) && !isCodeOfferingAsk(q)) return true;
   if (DOC_TASK.test(q) && !isDocOfferingAsk(q)) return true;
   if (MATH_TASK.test(q) && !isMathOfferingAsk(q) && !TENANT_CALC_ASK.test(q)) return true;
+  if (CREATIVE_TASK.test(q) && !isCreativeOfferingAsk(q)) return true;
+  if (isAgentInvoicePerformNow(q)) return true;
+  if (isPlanQuotePerformNow(q)) return true;
+  if (isDocSchedulePerformNow(q)) return true;
   // Contextual OOS word + a real per-vertical topic = the tenant's
   // own question ("homework classes ki fee"), not an OOS ask.
   if (topic !== 'general') return false;

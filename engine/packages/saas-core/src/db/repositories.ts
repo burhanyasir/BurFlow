@@ -60,6 +60,12 @@ export class UserRepository {
     return row ? this.mapRow(row) : null;
   }
 
+  /** Async-pool read: same row, same mapRow as `findById`, off the sync bridge. */
+  async findByIdAsync(asyncDb: AsyncSqlDatabase, id: string): Promise<User | null> {
+    const row = await asyncDb.get('SELECT * FROM users WHERE id = ?', [id]);
+    return row ? this.mapRow(row) : null;
+  }
+
   findByEmail(email: string): User | null {
     // Emails are case-insensitive identifiers: normalize on write (create)
     // and match case-insensitively here so legacy mixed-case rows and
@@ -321,6 +327,17 @@ export class TenantRepository {
 
   findById(id: string): Tenant | null {
     const row = this.db.prepare('SELECT * FROM tenants WHERE id = ?').get(id) as any;
+    return row ? this.mapRow(row) : null;
+  }
+
+  /**
+   * Async-pool read, exact id only. Callers holding a real tenant id
+   * (lead notify) must not use findByIdOrSlugAsync: if the tenant row
+   * were gone, a slug match on another tenant would alert the wrong
+   * workspace. Same row, same mapRow as `findById`.
+   */
+  async findByIdAsync(asyncDb: AsyncSqlDatabase, id: string): Promise<Tenant | null> {
+    const row = await asyncDb.get('SELECT * FROM tenants WHERE id = ?', [id]);
     return row ? this.mapRow(row) : null;
   }
 
@@ -1100,6 +1117,18 @@ export class UsageRepository {
     return this.countByMonth(tenantId, month);
   }
 
+  /** Async-pool mirror of `getCurrentMonthConversations`: same SQL.
+   * The quota guard revalidates this count on cache miss / at-limit;
+   * on the sync bridge that froze the event loop (Atomics.wait). */
+  async getCurrentMonthConversationsAsync(asyncDb: AsyncSqlDatabase, tenantId: string): Promise<number> {
+    const month = new Date().toISOString().slice(0, 7);
+    const row = await asyncDb.get(
+      "SELECT COUNT(*) as c FROM conversations WHERE tenant_id = ? AND substr(started_at, 1, 7) = ?",
+      [tenantId, month],
+    ) as any;
+    return Number(row?.c) || 0;
+  }
+
   /** Conversations started in a specific 'YYYY-MM' period. */
   countByMonth(tenantId: string, month: string): number {
     const row = this.db.prepare(
@@ -1723,6 +1752,18 @@ export class SubscriptionRepository {
 
   findByTenant(tenantId: string): Subscription | null {
     const row = this.db.prepare('SELECT * FROM subscriptions WHERE tenant_id = ?').get(tenantId) as any;
+    return row ? this.mapRow(row) : null;
+  }
+
+  /** Async-pool mirror of `findByTenant`: same SQL, same mapRow.
+   * The quota guard reads the subscription fresh on every chat POST
+   * (plan changes apply immediately); freshness stays, the sync
+   * bridge freeze (Atomics.wait) does not. */
+  async findByTenantAsync(asyncDb: AsyncSqlDatabase, tenantId: string): Promise<Subscription | null> {
+    const row = await asyncDb.get(
+      'SELECT * FROM subscriptions WHERE tenant_id = ?',
+      [tenantId],
+    );
     return row ? this.mapRow(row) : null;
   }
 
@@ -2555,6 +2596,14 @@ export class TeamMemberRepository {
     return rows.map(r => this.mapRow(r));
   }
 
+  /** Async-pool read: same rows/order/mapRow as `findByTenant`, off the sync bridge. */
+  async findByTenantAsync(asyncDb: AsyncSqlDatabase, tenantId: string): Promise<TeamMember[]> {
+    const rows = await asyncDb.query(
+      'SELECT * FROM team_members WHERE tenant_id = ? ORDER BY created_at ASC', [tenantId],
+    );
+    return rows.map(r => this.mapRow(r));
+  }
+
   findByUser(userId: string): TeamMember[] {
     const rows = this.db.prepare('SELECT * FROM team_members WHERE user_id = ?').all(userId) as any[];
     return rows.map(r => this.mapRow(r));
@@ -2921,6 +2970,18 @@ export class WebhookRepository {
     return rows.map(r => this.mapRow(r));
   }
 
+  /** Async-pool mirror of `listByTenant`: same SQL/order, same mapRow.
+   * Lead/booking webhook dispatch ran the sync variant inside the
+   * visitor turn (even for tenants with no webhooks), freezing the
+   * event loop on the Atomics.wait bridge. */
+  async listByTenantAsync(asyncDb: AsyncSqlDatabase, tenantId: string): Promise<Webhook[]> {
+    const rows = await asyncDb.query(
+      'SELECT * FROM webhooks WHERE tenant_id = ? ORDER BY created_at DESC',
+      [tenantId],
+    );
+    return rows.map(r => this.mapRow(r));
+  }
+
   update(id: string, tenantId: string, data: { url?: string; events?: WebhookEvent[]; isActive?: boolean; signingSecret?: string }): Webhook | null {
     const sets: string[] = ['updated_at = ?'];
     const vals: any[] = [new Date().toISOString()];
@@ -2983,6 +3044,20 @@ export class WebhookDeliveryRepository {
       'INSERT INTO webhook_deliveries (id, webhook_id, tenant_id, event_type, payload, max_attempts, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
     ).run(id, webhookId, tenantId, eventType, payload, maxAttempts, now);
     return this.findById(id)!;
+  }
+
+  /** Async-pool mirror of `create`: same INSERT, then the same
+   * findById requery on the pool (schema defaults for status/attempt
+   * stay whatever the DB stored — never guessed here). */
+  async createAsync(asyncDb: AsyncSqlDatabase, webhookId: string, tenantId: string, eventType: WebhookEvent, payload: string, maxAttempts = 3): Promise<WebhookDelivery> {
+    const id = generateId();
+    const now = new Date().toISOString();
+    await asyncDb.run(
+      'INSERT INTO webhook_deliveries (id, webhook_id, tenant_id, event_type, payload, max_attempts, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      [id, webhookId, tenantId, eventType, payload, maxAttempts, now],
+    );
+    const row = await asyncDb.get('SELECT * FROM webhook_deliveries WHERE id = ?', [id]);
+    return this.mapRow(row);
   }
 
   findById(id: string): WebhookDelivery | null {
@@ -3477,6 +3552,18 @@ export class LeadRepository {
   findBySession(tenantId: string, sessionId: string): Lead | null {
     const row = this.db.prepare('SELECT * FROM leads WHERE tenant_id = ? AND session_id = ? ORDER BY created_at DESC LIMIT 1')
       .get(tenantId, sessionId) as any;
+    return row ? this.mapRow(row) : null;
+  }
+
+  /** Async-pool mirror of `findBySession`: same SQL, same mapRow.
+   * Chat booking-draft restore ran the sync variant on nearly every
+   * turn (no in-memory draft), freezing the event loop on the
+   * Atomics.wait bridge before the brain even started. */
+  async findBySessionAsync(asyncDb: AsyncSqlDatabase, tenantId: string, sessionId: string): Promise<Lead | null> {
+    const row = await asyncDb.get(
+      'SELECT * FROM leads WHERE tenant_id = ? AND session_id = ? ORDER BY created_at DESC LIMIT 1',
+      [tenantId, sessionId],
+    );
     return row ? this.mapRow(row) : null;
   }
 

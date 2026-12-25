@@ -1070,6 +1070,18 @@ export function configuredEmbeddingApiKey(): string | undefined {
     || undefined;
 }
 
+/** EMBEDDING_MODEL override guard (ops 0032): a placeholder/quoted/
+ *  spaced model name can never embed — used verbatim every embed
+ *  failed provider 400 while retrieval read 'hybrid'. Falls back to
+ *  the endpoint default; preflight errors by name. Mirror of
+ *  usableModelName (conversation-brain.ts) — keep in sync. */
+export function usableEmbeddingModelName(raw: string | undefined, fallback: string): string {
+  const model = (raw || '').trim();
+  if (!model) return fallback;
+  if (isPlaceholderEmbeddingKey(model) || /\s/.test(model) || /^["']/.test(model)) return fallback;
+  return model;
+}
+
 /** Which env name the chosen embedding key came from (name only,
  *  for boot logs — never the value), or null when unset/blank. */
 export function chosenEmbeddingKeyEnv(): 'OPENROUTER_API_KEY' | 'OPENAI_API_KEY' | null {
@@ -1091,8 +1103,8 @@ export function embeddingProviderFromEnv(
   const apiUrl = resolved.openRouter
     ? 'https://openrouter.ai/api/v1/embeddings'
     : 'https://api.openai.com/v1/embeddings';
-  const model = (process.env.EMBEDDING_MODEL || '').trim()
-    || (resolved.openRouter ? 'openai/text-embedding-3-small' : 'text-embedding-3-small');
+  const model = usableEmbeddingModelName(process.env.EMBEDDING_MODEL,
+    resolved.openRouter ? 'openai/text-embedding-3-small' : 'text-embedding-3-small');
   return async (texts: string[]) => {
     const results: number[][] = [];
     const BATCH = 64;
@@ -1154,8 +1166,8 @@ export function purgeTenantKnowledgePipeline(
 export function embeddingModelLabel(explicitKey?: string): string | null {
   const resolved = resolveEmbeddingKey(explicitKey);
   if (!resolved || !resolved.usable) return null;
-  return (process.env.EMBEDDING_MODEL || '').trim()
-    || (resolved.openRouter ? 'openai/text-embedding-3-small' : 'text-embedding-3-small');
+  return usableEmbeddingModelName(process.env.EMBEDDING_MODEL,
+    resolved.openRouter ? 'openai/text-embedding-3-small' : 'text-embedding-3-small');
 }
 
 /** Honest retrieval mode for the current configuration. */

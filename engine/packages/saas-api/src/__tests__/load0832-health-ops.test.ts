@@ -43,7 +43,7 @@ describe('health detailed ops block (load gate proof)', () => {
     let res = await request(app, '/health/detailed');
     expect(res.status).toBe(200);
     expect(Object.keys(res.body.checks).sort()).toEqual(
-      ['dataSourceEncryption', 'database', 'email', 'migrations', 'ops']);
+      ['dataSourceEncryption', 'database', 'email', 'eventLoop', 'migrations', 'ops']);
     expect(Object.keys(res.body.checks.ops).sort()).toEqual(
       ['emailProviderConfigured', 'trustProxyTwoHops', 'validateEnvStrict']);
     expect(res.body.checks.ops.trustProxyTwoHops).toBe(true);

@@ -133,7 +133,7 @@ describe('deriveSuggestedActions', () => {
 
   it('adds source attribution for scanned-page content', () => {
     const source = buildSourceAttribution('pricing', { sourceUrls: { pricing: 'https://example.com/pricing' } });
-    expect(source?.label).toBe('📄 Pricing');
+    expect(source?.label).toBe('Pricing');
     expect(source?.url).toBe('https://example.com/pricing');
   });
 

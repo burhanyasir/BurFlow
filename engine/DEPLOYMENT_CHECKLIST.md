@@ -198,16 +198,43 @@ scrape_configs:
 
 ## Rollback Plan
 
+Live topology: backend on Render (`render.yaml`, supervisor runs
+migration fail-fast, then pipeline-orchestrator + saas-api), frontend
+on Vercel (rewrites `/api/*` to Render). There is no Docker/PM2
+production deployment to roll back.
+
 ### Safe Rollback Steps
-1. Keep previous deployment's `dist/` directories and `node_modules` intact
-2. To roll back a Docker deployment: `docker compose down && docker compose -f docker-compose.previous.yml up -d`
-3. To roll back a PM2 deployment: `pm2 stop all && git checkout <previous-tag> && npm run build && pm2 restart all`
-4. Verify rollback health: `curl http://localhost:3456/api/healthz`
+1. Backend: in Render, roll back to the previous deploy (Deploys →
+   previous successful deploy → Rollback). Do not push a revert commit
+   as the first move — the previous deploy is already built.
+2. Frontend: in Vercel, promote/roll back to the previous production
+   deployment. Frontend and backend deploy separately, so roll back
+   both when the bad release touched both; a version-skew window
+   (new widget against old API or vice versa) is real until both flip.
+3. Verify the flip actually landed — do not trust the dashboard
+   alone: `GET /api/health` must show the previous short `commit`
+   SHA, `GET /api/health/ready` must return 200 (it 503s on DB loss;
+   `/api/health` stays 200 while degraded and is liveness only), and
+   `GET /api/health/detailed` must show the expected
+   `checks.migrations.latestApplied`. Health answers are
+   `Cache-Control: no-store`, so a stale replay cannot fake this.
+4. Then re-run the customer path: homepage widget chip AND typed
+   free-text first attempt, plus a tenant widget, before calling the
+   rollback done.
 
 ### Data Migration Notes
-- SQLite schema is backward-compatible for the last 2 releases
-- Config store JSON format is versioned — old versions remain accessible
-- Session state is ephemeral — rollback may lose in-flight requests
+- Migrations (`engine/migrations/`, recorded in `schema_migrations`)
+  are forward-only: there are no down migrations, so a code rollback
+  does NOT roll the schema back. Every migration must therefore stay
+  backward-compatible with the previous release's code (additive
+  columns/tables, no drops/renames in the same release that stops
+  using them) or rollback is unsafe.
+- A migration that fails mid-deploy aborts startup before anything
+  listens (transactional per migration, advisory-locked), so the
+  previous deploy keeps serving — check Render logs for the
+  migration error instead of forcing a restart loop.
+- Session/in-flight state is ephemeral — rollback may lose in-flight
+  requests; visitors mid-chat may need to resend.
 
 ---
 
