@@ -1,6 +1,7 @@
 import { ModelAdapter } from '../provider';
 import { GeneratorInput, ProviderConfig, GeneratorOutput, StreamChunk } from '../types';
 import { buildPromptMessages } from '../prompt-builder';
+import { resolveLlmBaseUrl } from '@conversation-engine/core-types';
 
 function parseOutput(content: string): GeneratorOutput {
   const fallback: GeneratorOutput = {
@@ -34,7 +35,10 @@ function parseOutput(content: string): GeneratorOutput {
 }
 
 export class LocalModelAdapter implements ModelAdapter {
-  constructor(private baseUrl = process.env.LOCAL_LLM_URL || 'http://localhost:11434') {}
+  private baseUrl: string;
+  constructor(baseUrl?: string) {
+    this.baseUrl = resolveLlmBaseUrl(baseUrl ?? process.env.LOCAL_LLM_URL, 'http://localhost:11434')!;
+  }
 
   async generate(input: GeneratorInput, config: ProviderConfig, signal?: AbortSignal): Promise<GeneratorOutput> {
     const messages = buildPromptMessages(input);

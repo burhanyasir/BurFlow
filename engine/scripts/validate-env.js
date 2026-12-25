@@ -839,6 +839,57 @@ function validateEnv(env = process.env) {
   mirrorFlag('BURFLOW_KNOWLEDGE_QUALITY',
     'BURFLOW_KNOWLEDGE_QUALITY: set but not a recognised value (1/true/yes/on or 0/false/no/off) — the knowledge-quality flag stays OFF and no recording/routes mount; set a recognised value or unset it',
     null);
+  // LLM base-URL family + DB_BACKUP_RETENTION_DAYS (ops2232): the
+  // base URLs went raw into `${base}/chat/completions` fetches
+  // (trailing slash -> //chat/completions, no-scheme/padded throws,
+  // userinfo/query rode along, whitespace LLM_BASE_URL shadowed a
+  // valid OPENAI_BASE_URL) and retention was parseInt ("-5"/"0"
+  // deleted every backup including the fresh one, "banana" never
+  // cleaned). Runtime canonicalises (resolveLlmBaseUrl /
+  // resolveBackupRetentionDays in core-types env-values.ts); mirror
+  // exactly. Names/rules only, never values.
+  const mirrorLlmBaseUrl = (key) => {
+    const raw = env[key] || '';
+    const v = get(key);
+    if (!v) return;
+    let canon = null;
+    let proto = '';
+    let host = '';
+    if (!/\s/.test(v)) {
+      try {
+        const u = new URL(v);
+        if ((u.protocol === 'http:' || u.protocol === 'https:')
+          && !u.username && !u.password && !u.search && !u.hash) {
+          canon = u.origin + u.pathname.replace(/\/+$/, '');
+          proto = u.protocol;
+          host = u.hostname;
+        }
+      } catch { canon = null; }
+    }
+    if (canon === null) {
+      warnings.push(`${key}: set but not an http/https base URL (missing scheme, query/hash, userinfo or whitespace) — it is ignored and the provider default/fallback is used; set a plain base like https://api.openai.com/v1 or unset it`);
+    } else if (raw !== canon) {
+      warnings.push(`${key}: normalized at runtime (trimmed/trailing slash/host case) — fix the dashboard value to the exact canonical base URL`);
+    } else if (production && proto === 'http:'
+      && !['localhost', '127.0.0.1', '[::1]'].includes(host)) {
+      warnings.push(`${key}: plain http in production — the provider API key and prompts travel in clear text; set the https base URL`);
+    }
+  };
+  mirrorLlmBaseUrl('LLM_BASE_URL');
+  mirrorLlmBaseUrl('OPENAI_BASE_URL');
+  mirrorLlmBaseUrl('LOCAL_LLM_URL');
+  mirrorLlmBaseUrl('AZURE_OPENAI_ENDPOINT');
+  const retentionRaw = env.DB_BACKUP_RETENTION_DAYS || '';
+  const retentionVal = get('DB_BACKUP_RETENTION_DAYS');
+  if (retentionVal) {
+    if (!/^\d+$/.test(retentionVal) || Number(retentionVal) < 1) {
+      warnings.push('DB_BACKUP_RETENTION_DAYS: set but not a positive whole number of days — it is ignored and backups are kept 30 days; set a plain integer like 30 or unset it');
+    } else if (Number(retentionVal) > 3650) {
+      warnings.push('DB_BACKUP_RETENTION_DAYS: above the honoured maximum 3650 — it is clamped at runtime, so the effective retention is not the one set; set a value inside 1-3650 or unset it');
+    } else if (retentionRaw !== retentionVal) {
+      warnings.push('DB_BACKUP_RETENTION_DAYS: normalized at runtime (trimmed) — fix the dashboard value to the exact integer with no surrounding whitespace');
+    }
+  }
   if (get('DATA_SOURCE_ENCRYPTION_KEY') && !isValidEncryptionKey(get('DATA_SOURCE_ENCRYPTION_KEY'))) {
     errors.push('DATA_SOURCE_ENCRYPTION_KEY: set but invalid — expected base64-encoded 32 bytes or a 64-character hex string');
   } else if (production && isLowEntropyEncryptionKey(get('DATA_SOURCE_ENCRYPTION_KEY'))) {

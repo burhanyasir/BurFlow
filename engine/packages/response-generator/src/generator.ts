@@ -6,7 +6,7 @@ import { OpenRouterAdapter } from './providers/openrouter';
 import { LocalModelAdapter } from './providers/local';
 import { ResponseCache } from './cache';
 import { Telemetry, estimateCost } from './telemetry';
-import { guardModelOutput } from '@conversation-engine/core-types';
+import { guardModelOutput, resolveLlmBaseUrl } from '@conversation-engine/core-types';
 
 export interface GeneratorConfig {
   cache?: CacheConfig;
@@ -41,7 +41,9 @@ export class ResponseGenerator {
   }
 
   private get llmBaseUrl(): string | undefined {
-    return this.config?.llmBaseUrl || process.env.LLM_BASE_URL || process.env.OPENAI_BASE_URL;
+    return resolveLlmBaseUrl(this.config?.llmBaseUrl, undefined)
+      || resolveLlmBaseUrl(process.env.LLM_BASE_URL, undefined)
+      || resolveLlmBaseUrl(process.env.OPENAI_BASE_URL, undefined);
   }
 
   async generate(input: GeneratorInput, signal?: AbortSignal): Promise<GeneratorOutput> {
