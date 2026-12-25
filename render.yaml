@@ -60,6 +60,16 @@ services:
       # to opt out.
       - key: BURFLOW_ASYNC_DB_POOL
         value: "1"
+      # Optional tuning (strict integers; junk ignored for the code
+      # default, out-of-range clamped — validate-env warns). Pool max
+      # default 5 (1-10); HTTP keep-alive default 65000ms
+      # (10000-300000), request default 120000ms (30000-600000).
+      - key: BURFLOW_ASYNC_DB_POOL_MAX
+        sync: false
+      - key: BURFLOW_HTTP_KEEPALIVE_TIMEOUT_MS
+        sync: false
+      - key: BURFLOW_HTTP_REQUEST_TIMEOUT_MS
+        sync: false
 
       # --- Auth / security ---
       - key: JWT_SECRET

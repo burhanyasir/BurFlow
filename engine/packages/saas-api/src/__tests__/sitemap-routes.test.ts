@@ -38,7 +38,7 @@ describe('sitemap routes', () => {
     expect(res.contentType).toContain('application/xml');
     expect(res.body).toContain('<?xml version="1.0" encoding="UTF-8"?>');
     expect(res.body).toContain('<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">');
-    expect(res.body).toContain('<loc>https://burflow.vercel.app/</loc>');
+    expect(res.body).toContain('<loc>https://bur-flow.vercel.app/</loc>');
   });
 
   it('honors SITE_URL from the environment', async () => {
@@ -46,7 +46,7 @@ describe('sitemap routes', () => {
     const res = await request(startApp(), '/sitemap.xml');
     expect(res.body).toContain('<loc>https://example.com/</loc>');
     expect(res.body).toContain('<loc>https://example.com/pricing</loc>');
-    expect(res.body).not.toContain('burflow.vercel.app');
+    expect(res.body).not.toContain('bur-flow.vercel.app');
   });
 
   it('prefers an explicit siteUrl option over the environment', async () => {
@@ -65,10 +65,10 @@ describe('sitemap routes', () => {
   it('includes all core static routes with changefreq and priority', async () => {
     const res = await request(startApp(), '/sitemap.xml');
     const expected = [
-      { loc: 'https://burflow.vercel.app/', changefreq: 'daily', priority: '1.0' },
-      { loc: 'https://burflow.vercel.app/demo', changefreq: 'weekly', priority: '0.8' },
-      { loc: 'https://burflow.vercel.app/pricing', changefreq: 'weekly', priority: '0.8' },
-      { loc: 'https://burflow.vercel.app/signup', changefreq: 'monthly', priority: '0.6' },
+      { loc: 'https://bur-flow.vercel.app/', changefreq: 'daily', priority: '1.0' },
+      { loc: 'https://bur-flow.vercel.app/demo', changefreq: 'weekly', priority: '0.8' },
+      { loc: 'https://bur-flow.vercel.app/pricing', changefreq: 'weekly', priority: '0.8' },
+      { loc: 'https://bur-flow.vercel.app/signup', changefreq: 'monthly', priority: '0.6' },
     ];
     for (const entry of expected) {
       expect(res.body).toContain(`<loc>${entry.loc}</loc>`);

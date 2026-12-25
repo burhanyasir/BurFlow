@@ -246,3 +246,20 @@ export function resolveMaxBodySize(raw: string | undefined): { value: string; ho
   }
   return { value: v, honoured: true };
 }
+
+export const DEFAULT_EMBEDDING_DIMENSION = 1536;
+
+/**
+ * EMBEDDING_DIMENSION (ops 1632): parseInt turned '-5' into -5 and
+ * '1e9' into 1 (storage-quota estimate silently ~zero, plan limit
+ * bypassed), '99999999' into an estimate that 402s every upload,
+ * and junk into a silent NaN fallback — preflight green throughout.
+ * Vectors are stored at native length, so this value only drives
+ * the quota estimate; honour a strict integer 16-8192 (128 mock/dev
+ * through 3072 large-model), anything else falls back to 1536
+ * (text-embedding-3-small). validate-env.js mirrors this exactly.
+ */
+export function resolveEmbeddingDimension(raw: string | undefined): number {
+  const n = parseStrictEnvInt(raw);
+  return n !== undefined && n >= 16 && n <= 8192 ? n : DEFAULT_EMBEDDING_DIMENSION;
+}

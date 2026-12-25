@@ -34,13 +34,22 @@ export const DEFAULT_HTTP_KEEP_ALIVE_TIMEOUT_MS = 65_000;
 export const MIN_HTTP_KEEP_ALIVE_TIMEOUT_MS = 10_000;
 export const MAX_HTTP_KEEP_ALIVE_TIMEOUT_MS = 300_000;
 
+// Strict digits only for env overrides (ops 1832): Number() turned
+// '1e9' into the clamped max and '65000.9' into a floored value the
+// operator never set. Junk is ignored for the default; a strict
+// integer still clamps. validate-env mirrors this exactly.
+function strictEnvMs(value: string | undefined): number {
+  const raw = (value || '').trim();
+  return /^\d+$/.test(raw) ? Number(raw) : NaN;
+}
+
 export function resolveHttpKeepAliveTimeoutMs(
   explicit?: number,
   env: NodeJS.ProcessEnv = process.env,
 ): number {
   const raw = explicit !== undefined
     ? explicit
-    : Number(env.BURFLOW_HTTP_KEEPALIVE_TIMEOUT_MS);
+    : strictEnvMs(env.BURFLOW_HTTP_KEEPALIVE_TIMEOUT_MS);
   if (!Number.isFinite(raw) || raw <= 0) return DEFAULT_HTTP_KEEP_ALIVE_TIMEOUT_MS;
   return Math.min(
     MAX_HTTP_KEEP_ALIVE_TIMEOUT_MS,
@@ -67,7 +76,7 @@ export function resolveHttpRequestTimeoutMs(
 ): number {
   const raw = explicit !== undefined
     ? explicit
-    : Number(env.BURFLOW_HTTP_REQUEST_TIMEOUT_MS);
+    : strictEnvMs(env.BURFLOW_HTTP_REQUEST_TIMEOUT_MS);
   if (!Number.isFinite(raw) || raw <= 0) return DEFAULT_HTTP_REQUEST_TIMEOUT_MS;
   return Math.min(
     MAX_HTTP_REQUEST_TIMEOUT_MS,

@@ -197,9 +197,17 @@ export function parseEmergencyPolicy(kb: string): EmergencyPolicy {
 export function emergencyClaimViolation(reply: string, policy: EmergencyPolicy): string | null {
   const text = reply || '';
   const unquoted = text.replace(/"[^"]*"/g, ' ');
+  // Same-day claim sirf appointment/slot context mein hai —
+  // retail "same-day delivery is available" emergency claim
+  // nahi, woh sentence check se bahar hai (Brain190 wiring
+  // par ye false positive pakda gaya).
+  const nonDelivery = text
+    .split(/(?<=[.!?])\s+/)
+    .filter((s) => !/\b(delivery|shipping|dispatch|postage|courier)\b/i.test(s))
+    .join(' ');
   if (!policy.hasSameDay
-    && /\b(same[\s-]?day|see you today|fit you in today)\b/i.test(text)
-    && /\b(slot|appointment|available|offer|we (have|can|will)|book)/i.test(text)) {
+    && /\b(same[\s-]?day|see you today|fit you in today)\b/i.test(nonDelivery)
+    && /\b(slot|appointment|available|offer|we (have|can|will)|book)/i.test(nonDelivery)) {
     return 'same-day availability claimed but no same-day guidance listed';
   }
   if (/\b(appointment|booking|slot) (is|has been) confirmed\b|\bconfirmed your (appointment|booking)\b|\byou('re| are) booked\b/i.test(unquoted)) {
@@ -303,4 +311,67 @@ export function emergencyGuidanceReply(
     ? ' I cannot diagnose or advise treatment from here. If you would like, I can note an urgent appointment request for the team — please share your name and a phone number or email, and the team will confirm; it is not confirmed until they do.'
     : ' I cannot diagnose or advise treatment from here. If you would like, I can note an urgent follow-up request for the team — please share your name and a phone number or email, and the team will confirm; it is not confirmed until they do.';
   return `I'm sorry you're dealing with this. ${steer}${quote}${capture}`;
+}
+
+/**
+ * Brain190 (2026-12-25 16:32 supervisor, Team 1) — verifier
+ * ko LLM final-answer path mein wire karo. Brain187 ka
+ * emergencyClaimViolation exported + tested tha, lekin koi
+ * call site nahi tha: LLM invented same-day slot / confirmed
+ * appointment / diagnosis / medication likh de to woh seedha
+ * visitor tak jata tha. Ye guard final jawab ko typed
+ * EmergencyPolicy record ke khilaf check karta hai; violation
+ * par jawab record-grounded safe reply se replace hota hai
+ * (symptom turn par wahi deterministic emergency reply,
+ * warna listed guidance quote ya honest no-guidance +
+ * capture-not-confirm).
+ *
+ * Scope core-generic hai lekin false-positive guard ke saath:
+ * diagnosis/medication claim agent kabhi nahi karta, is liye
+ * har turn par check hai (quoted KB text verifier pehle hi
+ * exempt karta hai). Same-day/confirmed claim sirf emergency
+ * context mein rukta hai — retail same-day delivery aur aam
+ * booking confirmation is guard ka kaam nahi.
+ */
+export interface EmergencyFinalGuardResult {
+  text: string;
+  violation: string | null;
+}
+
+function emergencyContext(message: string, reply: string): boolean {
+  const m = (message || '').toLowerCase();
+  if (detectSymptom(m)) return true;
+  if (/\b(emergency|urgent)\b[^.]{0,50}\b(appointment|slot|care|guidance|help|see|visit|today)\b/.test(m)) return true;
+  if (/\b(appointment|slot|see me|fit me in|come in)\b[^.]{0,40}\b(today|same[\s-]?day|urgent|emergency)\b/.test(m)) return true;
+  if (/\b(can|could) you (see|fit) me\b/.test(m)) return true;
+  // Jawab khud emergency claim kar raha ho to bhi context hai.
+  return /\b(emergency|urgent)\b[^.]{0,40}\b(slot|appointment)\b/i.test(reply || '');
+}
+
+export function guardEmergencyFinalAnswer(
+  message: string,
+  reply: string,
+  kb: string,
+  profile?: { companyName?: string; businessType?: string; business_type?: string; industry?: string },
+): EmergencyFinalGuardResult {
+  const text = reply || '';
+  if (!text.trim()) return { text, violation: null };
+  const policy = parseEmergencyPolicy(kb || '');
+  const violation = emergencyClaimViolation(text, policy);
+  if (!violation) return { text, violation: null };
+  const alwaysChecked = violation.startsWith('diagnosis') || violation.startsWith('medication');
+  if (!alwaysChecked && !emergencyContext(message, text)) {
+    return { text, violation: null };
+  }
+  const symptomReply = emergencyGuidanceReply(message, profile, () => kb || '');
+  if (symptomReply) return { text: symptomReply, violation };
+  const pet = /\b(dog|cat|puppy|kitten|pet|kutta|kutte|billi)\b/i.test(message || '');
+  const guidance = kbEmergencyGuidance(kb || '', [], pet ? 'pet' : 'human');
+  const quote = guidance
+    ? ` The emergency guidance listed here says: "${guidance}"`
+    : ' There is no specific emergency guidance listed here for me to quote, so I will not invent a same-day slot or confirm an appointment from here.';
+  const safe = alwaysChecked
+    ? `I cannot diagnose or advise medication or treatment from here.${quote} If you would like, I can note an urgent request for the team — please share your name and a phone number or email, and the team will confirm; it is not confirmed until they do. If it is severe or getting worse, please contact urgent care, A&E or your local emergency number (for example 911, 112, 999 or 000) right away.`
+    : `I can note an urgent request for the team, but I cannot confirm an appointment from here.${quote} Please share your name and a phone number or email, and the team will confirm; it is not confirmed until they do. If it is severe or getting worse, please contact urgent care, A&E or your local emergency number (for example 911, 112, 999 or 000) right away.`;
+  return { text: safe, violation };
 }

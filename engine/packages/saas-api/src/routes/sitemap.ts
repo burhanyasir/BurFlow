@@ -1,6 +1,31 @@
 import { Router, Request, Response } from 'express';
 
-const DEFAULT_SITE_URL = 'https://burflow.vercel.app';
+// Must match render.yaml SITE_URL and the live host; the previous
+// default (burflow.vercel.app, no hyphen) pointed sitemap locs at a
+// different host whenever SITE_URL was unset.
+const DEFAULT_SITE_URL = 'https://bur-flow.vercel.app';
+
+/** Canonicalise a SITE_URL candidate for sitemap <loc> values.
+ *  Only an http/https origin with an optional path prefix is
+ *  honoured; anything else (no scheme, query/hash, userinfo,
+ *  internal whitespace, non-http scheme) is ignored for the
+ *  default instead of going raw into the XML. Padded values and
+ *  trailing slashes are trimmed, host case is normalised by URL.
+ *  validate-env mirrors this exactly. */
+export function resolveSiteUrl(raw?: string): string {
+  const v = (raw || '').trim();
+  if (!v || /\s/.test(v)) return DEFAULT_SITE_URL;
+  try {
+    const u = new URL(v);
+    if ((u.protocol !== 'http:' && u.protocol !== 'https:')
+      || u.username || u.password || u.search || u.hash) {
+      return DEFAULT_SITE_URL;
+    }
+    return u.origin + u.pathname.replace(/\/+$/, '');
+  } catch {
+    return DEFAULT_SITE_URL;
+  }
+}
 
 interface SitemapEntry {
   path: string;
@@ -32,7 +57,7 @@ function escapeXml(value: string): string {
 
 export function createSitemapRoutes(options?: { siteUrl?: string }): Router {
   const router = Router();
-  const baseUrl = (options?.siteUrl || process.env.SITE_URL || DEFAULT_SITE_URL).replace(/\/+$/, '');
+  const baseUrl = resolveSiteUrl(options?.siteUrl || process.env.SITE_URL);
   const lastmod = new Date().toISOString().slice(0, 10);
 
   router.get('/sitemap.xml', (_req: Request, res: Response) => {

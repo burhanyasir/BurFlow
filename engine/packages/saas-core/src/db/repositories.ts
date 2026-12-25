@@ -2888,10 +2888,43 @@ export class AuditLogRepository {
   }
 }
 
+/**
+ * Per-tenant count caps (security58): webhooks and API keys were the
+ * last tenant-config rows with no count bound (KB/documents/data
+ * sources/team seats are plan-capped). Unbounded webhooks fan every
+ * event out to N delivery rows + N outbound sends; unbounded API
+ * keys mint never-expiring credentials without limit. 20 each is far
+ * above real use (7 webhook event types exist). Enforced in create()
+ * so no caller can bypass; routes surface ResourceLimitError as 400.
+ * Deleting a webhook / revoking a key frees a slot.
+ */
+export const MAX_WEBHOOKS_PER_TENANT = 20;
+export const MAX_API_KEYS_PER_TENANT = 20;
+
+export class ResourceLimitError extends Error {
+  readonly code = 'RESOURCE_LIMIT';
+  constructor(message: string) {
+    super(message);
+    this.name = 'ResourceLimitError';
+  }
+}
+
 export class EnhancedApiKeyRepository {
   constructor(private db: SqlDatabase) {}
 
+  countActiveByTenant(tenantId: string): number {
+    const row = this.db.prepare(
+      'SELECT COUNT(*) as c FROM tenant_api_keys WHERE tenant_id = ? AND revoked_at IS NULL',
+    ).get(tenantId) as any;
+    return Number(row?.c ?? 0);
+  }
+
   create(tenantId: string, label: string, role: string, createdBy: string, expiresAt?: string, permissions?: ApiKeyPermission[]): { key: string; record: EnhancedApiKey } {
+    if (this.countActiveByTenant(tenantId) >= MAX_API_KEYS_PER_TENANT) {
+      throw new ResourceLimitError(
+        `A workspace can have at most ${MAX_API_KEYS_PER_TENANT} active API keys. Revoke one before creating another.`,
+      );
+    }
     const id = generateId();
     const now = new Date().toISOString();
     // Phase 1C root cause: expiresAt was accepted here and silently dropped
@@ -2993,7 +3026,19 @@ export class EnhancedApiKeyRepository {
 export class WebhookRepository {
   constructor(private db: SqlDatabase) {}
 
+  countByTenant(tenantId: string): number {
+    const row = this.db.prepare(
+      'SELECT COUNT(*) as c FROM webhooks WHERE tenant_id = ?',
+    ).get(tenantId) as any;
+    return Number(row?.c ?? 0);
+  }
+
   create(tenantId: string, url: string, events: WebhookEvent[], signingSecret: string): Webhook {
+    if (this.countByTenant(tenantId) >= MAX_WEBHOOKS_PER_TENANT) {
+      throw new ResourceLimitError(
+        `A workspace can have at most ${MAX_WEBHOOKS_PER_TENANT} webhooks. Delete one before creating another.`,
+      );
+    }
     const id = generateId();
     const now = new Date().toISOString();
     this.db.prepare(
@@ -3606,15 +3651,75 @@ function capCrmActivity(activity: any[]): any[] {
     ? { ...a, detail: a.detail.slice(0, MAX_CRM_ACTIVITY_DETAIL_LENGTH) } : a));
 }
 
-/** Apply the bookingRequests (security53) and crm tags/activity
- * (security55) bounds to a metadata blob about to be stored,
- * without mutating the caller's object. Within-limit blobs are
- * returned unchanged. */
+/** Storage bound (security56): booking statusHistory is append-only
+ * (one entry per staff decision, no cap anywhere) and its length
+ * doubled as the ICS calendar SEQUENCE, so it could not simply be
+ * truncated. The booking now carries a separate `sequence` counter
+ * (booking-calendar.ts bookingSequence/nextBookingSequence); this
+ * choke point caps stored history at the newest 50 entries — in
+ * bookingRequests entries and the legacy metadata.booking copy
+ * alike — and stamps sequence = max(existing sane counter, original
+ * history length) whenever it truncates, so SEQUENCE never moves
+ * backwards for legacy bloated rows. Entry strings are bounded too
+ * (status/at/by are server-written, but a legacy or foreign caller
+ * could store megabyte strings in one entry). Within-limit bookings
+ * are returned unchanged. */
+export const MAX_BOOKING_STATUS_HISTORY = 50;
+export const MAX_BOOKING_HISTORY_STATUS_LENGTH = 32;
+export const MAX_BOOKING_HISTORY_AT_LENGTH = 64;
+export const MAX_BOOKING_HISTORY_BY_LENGTH = 254;
+
+function boundBookingHistory(booking: any): any {
+  if (!booking || typeof booking !== 'object' || Array.isArray(booking)) return booking;
+  const history = booking.statusHistory;
+  if (!Array.isArray(history)) return booking;
+  const oversizedEntry = (e: any) => e && typeof e === 'object' && (
+    (typeof e.status === 'string' && e.status.length > MAX_BOOKING_HISTORY_STATUS_LENGTH)
+    || (typeof e.at === 'string' && e.at.length > MAX_BOOKING_HISTORY_AT_LENGTH)
+    || (typeof e.by === 'string' && e.by.length > MAX_BOOKING_HISTORY_BY_LENGTH));
+  const truncated = history.length > MAX_BOOKING_STATUS_HISTORY;
+  if (!truncated && !history.some(oversizedEntry)) return booking;
+  let capped = truncated ? history.slice(-MAX_BOOKING_STATUS_HISTORY) : history;
+  if (capped.some(oversizedEntry)) {
+    capped = capped.map((e: any) => (oversizedEntry(e) ? {
+      ...e,
+      ...(typeof e.status === 'string'
+        ? { status: e.status.slice(0, MAX_BOOKING_HISTORY_STATUS_LENGTH) } : {}),
+      ...(typeof e.at === 'string'
+        ? { at: e.at.slice(0, MAX_BOOKING_HISTORY_AT_LENGTH) } : {}),
+      ...(typeof e.by === 'string'
+        ? { by: e.by.slice(0, MAX_BOOKING_HISTORY_BY_LENGTH) } : {}),
+    } : e));
+  }
+  if (!truncated) return { ...booking, statusHistory: capped };
+  const counter = booking.sequence;
+  const sane = typeof counter === 'number' && Number.isFinite(counter) && counter >= 0
+    ? Math.floor(counter) : 0;
+  return {
+    ...booking,
+    statusHistory: capped,
+    sequence: Math.max(sane, history.length),
+  };
+}
+
+/** Apply the bookingRequests (security53), crm tags/activity
+ * (security55) and booking statusHistory (security56) bounds to a
+ * metadata blob about to be stored, without mutating the caller's
+ * object. Within-limit blobs are returned unchanged. */
 function boundLeadMetadata<T extends Record<string, unknown>>(metadata: T): T {
   let next: Record<string, unknown> = metadata;
   const requests = (metadata as any)?.bookingRequests;
-  if (Array.isArray(requests) && requests.length > MAX_BOOKING_REQUESTS_PER_LEAD) {
-    next = { ...next, bookingRequests: capBookingRequests(requests) };
+  if (Array.isArray(requests)) {
+    const capped = capBookingRequests(requests);
+    const bounded = capped.map(boundBookingHistory);
+    if (bounded.some((b, i) => b !== capped[i]) || capped !== requests) {
+      next = { ...next, bookingRequests: bounded };
+    }
+  }
+  const legacyBooking = (metadata as any)?.booking;
+  if (legacyBooking && typeof legacyBooking === 'object' && !Array.isArray(legacyBooking)) {
+    const bounded = boundBookingHistory(legacyBooking);
+    if (bounded !== legacyBooking) next = { ...next, booking: bounded };
   }
   const crm = (metadata as any)?.crm;
   if (crm && typeof crm === 'object' && !Array.isArray(crm)) {

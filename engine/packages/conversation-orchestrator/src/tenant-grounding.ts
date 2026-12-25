@@ -11,27 +11,77 @@ export const OUT_OF_KNOWLEDGE_REPLY =
  *  question ("Discount code hai koi?", "Data kis country mein
  *  store hota hai?") answered with the English template read as
  *  not listening live (2026-12-18). */
-export function outOfKnowledgeReply(language?: string, vertical?: string): string {
+export function outOfKnowledgeReply(
+  language?: string, vertical?: string, askedMessage?: string,
+): string {
   // Decline topics must be the tenant's own vertical: store language
   // ("products or policies") leaked onto clinic/restaurant/education
   // tenants, and SaaS language must not leak onto a store. Only an
   // ordering store vertical (or the legacy pet-store kind) gets
   // product/policy topics; an unknown vertical gets neutral wording.
-  const topics: Record<string, [string, string]> = {
-    saas: ['plans, pricing or features', 'Plans, pricing ya features'],
-    clinic: ['services, pricing or appointments', 'Services, pricing ya appointments'],
-    services: ['services, pricing or appointments', 'Services, pricing ya appointments'],
-    restaurant: ['the menu, prices or opening hours', 'Menu, prices ya opening hours'],
-    'real-estate': ['listings, prices or viewings', 'Listings, prices ya viewings'],
-    education: ['courses, fees or admission', 'Courses, fees ya admission'],
-    pet: ['prices, products or policies', 'Prices, products ya policies'],
-    beauty: ['prices, products or policies', 'Prices, products ya policies'],
-    home: ['prices, products or policies', 'Prices, products ya policies'],
-    ecommerce: ['prices, products or policies', 'Prices, products ya policies'],
-    'pet-store': ['prices, products or policies', 'Prices, products ya policies'],
-    store: ['prices, products or policies', 'Prices, products ya policies'],
+  // Each topic is a typed record [EN label, RU label, asked-shape]:
+  // a decline must never suggest asking about the very topic the
+  // visitor just asked about (live 2026-12-25 20:53 PKT: hours ask
+  // declined with "Menu, prices ya opening hours ke baray mein
+  // poochein"). The asked topic is filtered out of the suggestion
+  // in every vertical; the rest of the list stays.
+  type Topic = [string, string, RegExp];
+  const HOURS_ASK = /\b(opening hours|hours|timings?|khul\w*|band (kab|hota|hoti|ho)|when (do|does|are)|what time)\b/i;
+  const PRICE_ASK = /\b(prices?|pricing|cost|kitne ka|kitni ka|kitna hai|kitne hain)\b/i;
+  const storeTopics: Topic[] = [
+    ['prices', 'Prices', PRICE_ASK],
+    ['products', 'products', /\bproducts?\b/i],
+    ['policies', 'policies', /\bpolic\w*\b/i],
+  ];
+  const topics: Record<string, Topic[]> = {
+    saas: [
+      ['plans', 'Plans', /\bplans?\b/i],
+      ['pricing', 'pricing', PRICE_ASK],
+      ['features', 'features', /\bfeatures?\b/i],
+    ],
+    clinic: [
+      ['services', 'Services', /\bservices?\b/i],
+      ['pricing', 'pricing', PRICE_ASK],
+      ['appointments', 'appointments', /\bappointments?\b/i],
+    ],
+    services: [
+      ['services', 'Services', /\bservices?\b/i],
+      ['pricing', 'pricing', PRICE_ASK],
+      ['appointments', 'appointments', /\bappointments?\b/i],
+    ],
+    restaurant: [
+      ['the menu', 'Menu', /\b(menu|dishes)\b/i],
+      ['prices', 'prices', PRICE_ASK],
+      ['opening hours', 'opening hours', HOURS_ASK],
+    ],
+    'real-estate': [
+      ['listings', 'Listings', /\b(listings?|propert\w*)\b/i],
+      ['prices', 'prices', PRICE_ASK],
+      ['viewings', 'viewings', /\bviewings?\b/i],
+    ],
+    education: [
+      ['courses', 'Courses', /\b(courses|course list)\b/i],
+      ['fees', 'fees', /\bfees?\b/i],
+      ['admission', 'admission', /\b(admission|enrol\w*)\b/i],
+    ],
+    pet: storeTopics,
+    beauty: storeTopics,
+    home: storeTopics,
+    ecommerce: storeTopics,
+    'pet-store': storeTopics,
+    store: storeTopics,
   };
-  const topic = vertical ? topics[vertical] : undefined;
+  const asked = (askedMessage || '').toLowerCase();
+  const kept = vertical && topics[vertical]
+    ? topics[vertical].filter((t) => !asked || !t[2].test(asked))
+    : [];
+  const joinTopics = (labels: string[], orWord: string): string => labels.length <= 1
+    ? (labels[0] || '')
+    : `${labels.slice(0, -1).join(', ')} ${orWord} ${labels[labels.length - 1]}`;
+  const topic: [string, string] | undefined = kept.length
+    ? [joinTopics(kept.map((t) => t[0]), 'or'),
+      joinTopics(kept.map((t) => t[1]), 'ya')]
+    : undefined;
   if (language === 'roman-urdu') {
     return 'Ye tafseel mere paas yahan listed nahi hai, is liye main andaza nahi lagaunga. '
       + (topic
@@ -3549,6 +3599,104 @@ function knowledgeUnits(knowledge: string): KnowledgeUnit[] {
   return units.map((u) => ({ ...u }));
 }
 
+/**
+ * Lat1632 (2026-12-25): buildGroundedExtractiveAnswer re-derived
+ * its usable/clean unit lists on every call — measured on a
+ * 47,235-char corpus at ~46ms single-topic / ~105ms compound
+ * (loaded VM; ~12/33ms unloaded), and removing "% off" lines
+ * halved it because isForeignUnit rebuilt a lowercased join of
+ * ALL units for every discount unit. The derivation is a pure
+ * function of the exact corpus plus the asksLegal flag, so it is
+ * memoised on exact content (=== entry array, bounded) with the
+ * elsewhere join computed once per derivation: a hit requires
+ * byte-identical knowledge, so units never cross tenants.
+ * Copy-on-return so caller mutation cannot poison the cache.
+ * Small corpora derive directly.
+ */
+const extractiveUnitsCache: {
+  knowledge: string; asksLegal: boolean;
+  unitCount: number; usable: KnowledgeUnit[]; clean: string[];
+}[] = [];
+const EXTRACTIVE_UNITS_CACHE_MAX = 32;
+const EXTRACTIVE_UNITS_CACHE_MIN_CHARS = 1000;
+
+function extractiveUnits(knowledge: string, asksLegal: boolean): {
+  unitCount: number; usable: KnowledgeUnit[]; clean: string[];
+} {
+  const key = knowledge || '';
+  if (key.length >= EXTRACTIVE_UNITS_CACHE_MIN_CHARS) {
+    const idx = extractiveUnitsCache.findIndex(
+      (e) => e.knowledge === key && e.asksLegal === asksLegal);
+    if (idx >= 0) {
+      const [hit] = extractiveUnitsCache.splice(idx, 1);
+      extractiveUnitsCache.push(hit);
+      return {
+        unitCount: hit.unitCount,
+        usable: hit.usable.map((u) => ({ ...u })),
+        clean: hit.clean.slice(),
+      };
+    }
+  }
+  const units = knowledgeUnits(key);
+  const isQuestionUnit = (t: string) =>
+    /^(q:|question:)/i.test(t.trim()) || /\?\s*$/.test(t.trim())
+    || /^(do|does|how|what|when|can|is|are)\b[^.]*\?/i.test(t.trim());
+  const isLegalBoilerplate = (t: string) =>
+    // Privacy-chunk tails ("Transaction information including the
+    // items you view, put in your cart\u2026") leaked into a returns
+    // answer live (2026-12-18) — data-collection phrasing is legal
+    // boilerplate unless the visitor actually asked about privacy.
+    /\b(privacy policy|personal information|applicable law|last updated|terms of service|we (?:do not|may) (?:sell|share|collect)|transaction information|device information|usage data|items you (?:view|put in your cart)|information we collect|tracking (?:cookies|technologies)|web beacons)\b/i.test(t);
+  let elsewhere: string | null = null;
+  const isForeignUnit = (t: string) => {
+    if (/55501\d{2}/.test(t.replace(/\D/g, ''))) return true;
+    const discount = t.toLowerCase().match(/\d+(?:\.\d+)?\s*%\s*off\s*(?:all|on|for)?\s*([a-z][a-z -]{2,40})/);
+    if (!discount) return false;
+    const words = discount[1].split(/[^a-z]+/)
+      .filter((w) => w.length > 3 && !/^(all|the|and|for|with|today|now|orders?|items?|products?|everything)$/.test(w));
+    if (words.length === 0) return false;
+    if (elsewhere === null) {
+      elsewhere = units.map((u) => `${u.context} ${u.text}`.toLowerCase())
+        .filter((x) => !/\d+(?:\.\d+)?\s*%\s*off/.test(x)).join(' ');
+    }
+    const haystack = elsewhere;
+    return !words.some((w) => haystack.includes(w)
+      || (w.endsWith('s') && haystack.includes(w.slice(0, -1))));
+  };
+  const usable = units.filter((u) =>
+    (asksLegal || !isLegalBoilerplate(u.text)) && !isForeignUnit(u.text)
+    // Cart chrome ("Subtotal $0.00 Taxes and shipping calculated at
+    // checkout", "Shop the featured range") answered "shiping
+    // cost?" live instead of the free-shipping policy.
+    && !(/\b(subtotal|taxes and shipping calculated|shipping calculated at checkout|shop the featured range|your cart is empty)\b/i.test(u.text)
+      // A PDP unit mentioning checkout shipping still carries the
+      // priced product record; only chrome with no real amount drops.
+      && !/(?:A\$|US\$|\$|\u00a3|\u20ac)\s?[1-9]\d*(?:\.\d{2})?/.test(u.text))
+    && !(/\badd to cart\b/i.test(u.text) && u.text.trim().length < 80)
+    // Cart drawer chrome with stray product amounts ("Your cart is
+    // empty... A$42.95... Subtotal $0.00") is never an answer unit.
+    && !/\b(your cart|view cart|cart is empty)\b/i.test(u.text)
+    // MenuChip1953: bare zero-price record line with no free
+    // wording is scraped free-tool junk (USD 0 beside plans).
+    && !(/^\s*price:\s*(?:AUD|A\$|USD|EUR|GBP|US\$|\$|\u20ac|\u00a3)\s?0(?:\.0+)?\s*$/i.test(u.text)
+      && !/\bfree\b/i.test(`${u.context} ${u.text}`)));
+  const clean = usable.map((u) => u.text.trim())
+    .filter((t) => t.length >= 12 && !isQuestionUnit(t));
+  const derived = { unitCount: units.length, usable, clean };
+  if (key.length >= EXTRACTIVE_UNITS_CACHE_MIN_CHARS) {
+    extractiveUnitsCache.push({ knowledge: key, asksLegal, ...derived });
+    while (extractiveUnitsCache.length > EXTRACTIVE_UNITS_CACHE_MAX) {
+      extractiveUnitsCache.shift();
+    }
+    return {
+      unitCount: derived.unitCount,
+      usable: usable.map((u) => ({ ...u })),
+      clean: clean.slice(),
+    };
+  }
+  return derived;
+}
+
 /** A unit carries a quotable price: a current-role amount (currency
  *  or labelled bare). A was/saving/threshold amount alone is not a
  *  price and must never headline as one. */
@@ -3762,7 +3910,58 @@ function quoteFromUnit(
 
 export type ExtractiveLanguage = DeclineLanguage;
 
+/**
+ * Lat2032 (2026-12-25): the extractive answer is a pure function
+ * of (message, knowledge, language, internal) — no Date/random/
+ * env anywhere in the path — but the brain calls it from ~20
+ * sites, several with identical arguments in one turn
+ * (fast-factual, dump retry, groundedFallback, verifier retry),
+ * and each repeat re-ran the full gated-handler + ranking scan
+ * over every usable unit. Measured on a 47,235-char corpus at
+ * low VM load on top of lat1632+lat1832: ~5.7-9.9ms/call
+ * single-topic, ~7.8-10.1ms compound, the largest remaining
+ * per-call slice (everyday fallthrough ~6.5-8.5ms). Memoised on
+ * exact content in a bounded entry-array cache (=== compare, no
+ * concatenated-key copy of the corpus): a hit requires
+ * byte-identical knowledge, so an answer can never cross
+ * tenants or survive a KB rescan. Strings are immutable, so no
+ * copy-on-return is needed. Small corpora answer directly.
+ */
+const extractiveAnswerCache: {
+  message: string; knowledge: string;
+  language: ExtractiveLanguage; internal: boolean;
+  answer: string | null;
+}[] = [];
+const EXTRACTIVE_ANSWER_CACHE_MAX = 128;
+const EXTRACTIVE_ANSWER_CACHE_MIN_CHARS = 1000;
+
 export function buildGroundedExtractiveAnswer(
+  message: string,
+  knowledgeRaw: string,
+  language: ExtractiveLanguage = 'en',
+  internal = false,
+): string | null {
+  const knowledge = knowledgeRaw || '';
+  if (knowledge.length < EXTRACTIVE_ANSWER_CACHE_MIN_CHARS) {
+    return buildGroundedExtractiveAnswerInner(message, knowledge, language, internal);
+  }
+  const idx = extractiveAnswerCache.findIndex((e) =>
+    e.knowledge === knowledge && e.message === message
+    && e.language === language && e.internal === internal);
+  if (idx >= 0) {
+    const [hit] = extractiveAnswerCache.splice(idx, 1);
+    extractiveAnswerCache.push(hit);
+    return hit.answer;
+  }
+  const answer = buildGroundedExtractiveAnswerInner(message, knowledge, language, internal);
+  extractiveAnswerCache.push({ message, knowledge, language, internal, answer });
+  while (extractiveAnswerCache.length > EXTRACTIVE_ANSWER_CACHE_MAX) {
+    extractiveAnswerCache.shift();
+  }
+  return answer;
+}
+
+function buildGroundedExtractiveAnswerInner(
   message: string,
   knowledgeRaw: string,
   language: ExtractiveLanguage = 'en',
@@ -3808,8 +4007,10 @@ export function buildGroundedExtractiveAnswer(
   // chunks on a filler word match — the caller answers conversationally
   // or declines honestly instead of dumping catalogue copy.
   if (!internal && contentTerms(message).length === 0) return null;
-  const units = knowledgeUnits(knowledge || '');
-  if (units.length === 0) return null;
+  const asksLegal = /\b(privacy|personal (data|information)|terms|cookie|gdpr|data protection)\b/i.test(message);
+  const { unitCount, usable: usableUnits, clean: cleanUnits } =
+    extractiveUnits(knowledge || '', asksLegal);
+  if (unitCount === 0) return null;
 
   // Intent guards: these turns never quote chunks, whatever path
   // reaches the extractive composer first. Stock is a snapshot,
@@ -3822,43 +4023,6 @@ export function buildGroundedExtractiveAnswer(
     if (contactReply) return contactReply;
   }
 
-  const isQuestionUnit = (t: string) =>
-    /^(q:|question:)/i.test(t.trim()) || /\?\s*$/.test(t.trim())
-    || /^(do|does|how|what|when|can|is|are)\b[^.]*\?/i.test(t.trim());
-  const asksLegal = /\b(privacy|personal (data|information)|terms|cookie|gdpr|data protection)\b/i.test(message);
-  const isLegalBoilerplate = (t: string) =>
-    // Privacy-chunk tails ("Transaction information including the
-    // items you view, put in your cart…") leaked into a returns
-    // answer live (2026-12-18) — data-collection phrasing is legal
-    // boilerplate unless the visitor actually asked about privacy.
-    /\b(privacy policy|personal information|applicable law|last updated|terms of service|we (?:do not|may) (?:sell|share|collect)|transaction information|device information|usage data|items you (?:view|put in your cart)|information we collect|tracking (?:cookies|technologies)|web beacons)\b/i.test(t);
-  const isForeignUnit = (t: string) => {
-    if (/55501\d{2}/.test(t.replace(/\D/g, ''))) return true;
-    const discount = t.toLowerCase().match(/\d+(?:\.\d+)?\s*%\s*off\s*(?:all|on|for)?\s*([a-z][a-z -]{2,40})/);
-    if (!discount) return false;
-    const words = discount[1].split(/[^a-z]+/)
-      .filter((w) => w.length > 3 && !/^(all|the|and|for|with|today|now|orders?|items?|products?|everything)$/.test(w));
-    if (words.length === 0) return false;
-    const elsewhere = units.map((u) => `${u.context} ${u.text}`.toLowerCase())
-      .filter((x) => !/\d+(?:\.\d+)?\s*%\s*off/.test(x)).join(' ');
-    return !words.some((w) => elsewhere.includes(w)
-      || (w.endsWith('s') && elsewhere.includes(w.slice(0, -1))));
-  };
-  const usableUnits = units.filter((u) =>
-    (asksLegal || !isLegalBoilerplate(u.text)) && !isForeignUnit(u.text)
-    // Cart chrome ("Subtotal $0.00 Taxes and shipping calculated at
-    // checkout", "Shop the featured range") answered "shiping
-    // cost?" live instead of the free-shipping policy.
-    && !(/\b(subtotal|taxes and shipping calculated|shipping calculated at checkout|shop the featured range|your cart is empty)\b/i.test(u.text)
-      // A PDP unit mentioning checkout shipping still carries the
-      // priced product record; only chrome with no real amount drops.
-      && !/(?:A\$|US\$|\$|£|€)\s?[1-9]\d*(?:\.\d{2})?/.test(u.text))
-    && !(/\badd to cart\b/i.test(u.text) && u.text.trim().length < 80)
-    // Cart drawer chrome with stray product amounts ("Your cart is
-    // empty... A$42.95... Subtotal $0.00") is never an answer unit.
-    && !/\b(your cart|view cart|cart is empty)\b/i.test(u.text));
-  const cleanUnits = usableUnits.map((u) => u.text.trim())
-    .filter((t) => t.length >= 12 && !isQuestionUnit(t));
   // Shipping-cost ask with listed free shipping: compose from the
   // parsed fact, never chunk ranking — cart/policy chrome units
   // outranked the policy live ("shiping cost?" cart dump, then a

@@ -17,8 +17,8 @@ export interface PrehijackPurgeDeps {
   widgetConfigRepo: WidgetConfigRepository;
   /**
    * Primary DB for the email/tenant-keyed billing tables
-   * (payment_confirmations, subscription_requests) and the armed
-   * website_scans schedules, which have no
+   * (payment_confirmations, subscription_requests), the armed
+   * website_scans schedules, and queued kb_jobs, which have no
    * repository. Optional so existing callers/tests keep compiling;
    * production wiring (index.ts) always passes it.
    */
@@ -38,6 +38,7 @@ export interface PrehijackPurgeResult {
   scanSchedulesDisarmed: number;
   queuedScansCancelled: number;
   bookingRemindersCancelled: number;
+  kbJobsCancelled: number;
 }
 
 /** Tables created lazily by their routes / PG migrations may not exist. */
@@ -85,7 +86,13 @@ function billingTableExists(db: SqlDatabase, table: string): boolean {
  * (security52: the booking-decision route is staffOrAbove only, so a
  * squatter could self-book with an arbitrary email, confirm it, and
  * the 5-minute reminder scheduler would email that recipient in the
- * claimed workspace's name after the claim).
+ * claimed workspace's name after the claim), and a queued KB crawl
+ * job (security57: signup and the admin document-retry route enqueue
+ * kb_jobs without the verified-persistence guard, so a pending,
+ * retry-waiting, or running crawl of a squatter-chosen site survived
+ * the claim and the KB worker indexed its mutable content into the
+ * claimed workspace; a running job also kept its attempt fence, so
+ * its knowledge writes still landed after the claim).
  * When the mailbox owner
  * claims the account — Google sign-in or password reset against a
  * still-unverified account — everything planted in the workspaces the
@@ -109,6 +116,7 @@ export async function purgePrehijackPersistence(
     settingsSlackTargetsCleared: 0, followupSchedulesDisabled: 0,
     pendingBillingCancelled: 0, scanSchedulesDisarmed: 0,
     queuedScansCancelled: 0, bookingRemindersCancelled: 0,
+    kbJobsCancelled: 0,
   };
   const tenants = deps.tenantRepo.findByOwner(userId);
   for (const tenant of tenants) {
@@ -265,6 +273,27 @@ export async function purgePrehijackPersistence(
           result.bookingRemindersCancelled += cancelledIds.size;
         }
       }
+    }
+    // Queued KB crawl jobs (security57): cancel, never delete — job
+    // history stays for owner review, but the worker must not crawl
+    // a squatter-chosen site into the claimed workspace after the
+    // claim. 'failed' is the queue's own terminal state (retention
+    // cleanup and stats already handle it); clearing next_retry_at
+    // and leaving 'running' also kills the running attempt's fence,
+    // so its knowledge writes cannot land. A legit unverified user
+    // re-enqueues in one click.
+    if (tenantIds.length && billingTableExists(deps.db, 'kb_jobs')) {
+      const placeholders = tenantIds.map(() => '?').join(', ');
+      const cancelled = deps.db.prepare(
+        `UPDATE kb_jobs
+         SET status = 'failed', error_message = ?, next_retry_at = NULL,
+             completed_at = ?, updated_at = ?
+         WHERE tenant_id IN (${placeholders}) AND status IN ('pending', 'running')`
+      ).run(
+        'Cancelled: account was claimed by its mailbox owner; re-run indexing if this was yours.',
+        now, now, ...tenantIds,
+      ) as any;
+      result.kbJobsCancelled += Number(cancelled?.changes ?? 0);
     }
   }
   createContextLogger(baseLogger).warn(

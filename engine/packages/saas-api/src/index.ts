@@ -95,7 +95,7 @@ import { createAgentChatRoutes } from './routes/agent-chat';
 import { createWebsiteScannerRoutes } from './routes/website-scanner';
 import { createAgencyRoutes } from './routes/agency';
 import { createLeadCapturedNotifier } from './services/lead-notifier';
-import { assertStrongProductionSecret, parseTrustProxy, parseCorsOrigin, assertNoDangerousProductionFlags, requiresProductionHardening, parseStrictEnvInt, resolveMaxBodySize } from './utils/env-config';
+import { assertStrongProductionSecret, parseTrustProxy, parseCorsOrigin, assertNoDangerousProductionFlags, requiresProductionHardening, parseStrictEnvInt, resolveMaxBodySize, resolveEmbeddingDimension } from './utils/env-config';
 import { countTenantKnowledgeChunks, enqueueReindexIfKnowledgeEmpty } from './utils/knowledge-chunks';
 import { scheduleBootKnowledgeHealthCheck } from './utils/boot-health-check';
 import { embeddingProviderFromEnv, configuredEmbeddingApiKey, chosenEmbeddingKeyEnv, isPlaceholderEmbeddingKey, isMalformedEmbeddingKey } from './utils/knowledge-indexing';
@@ -470,7 +470,7 @@ const kbIndexWorker = new KbIndexWorker({
   db,
   knowledgeDb,
   embeddingApiKey: configuredEmbeddingApiKey(),
-  embeddingDimension: parseInt(process.env.EMBEDDING_DIMENSION || '1536', 10),
+  embeddingDimension: resolveEmbeddingDimension(process.env.EMBEDDING_DIMENSION),
 });
 
 const app = express();
@@ -937,7 +937,7 @@ const knowledgeDeps = {
   knowledgeDb,
   subRepo,
   embeddingApiKey: configuredEmbeddingApiKey(),
-    embeddingDimension: parseInt(process.env.EMBEDDING_DIMENSION || '1536', 10),
+    embeddingDimension: resolveEmbeddingDimension(process.env.EMBEDDING_DIMENSION),
   unansweredRepo,
   widgetConfigRepo,
 };
@@ -1091,7 +1091,7 @@ app.use('/api', createHardeningRoutes(() => [
   }},
 ]));
 
-// Public marketing sitemap (base URL from SITE_URL env, default https://burflow.vercel.app)
+// Public marketing sitemap (base URL from SITE_URL env, default https://bur-flow.vercel.app)
 app.use(createSitemapRoutes());
 
 // ─── 404 / 405 (JSON, with Allow) ─────────────────────────────

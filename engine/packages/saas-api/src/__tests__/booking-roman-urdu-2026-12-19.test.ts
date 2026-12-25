@@ -39,7 +39,8 @@ describe('Roman Urdu booking intent (live fails 1-2)', () => {
       expect(turn!.draft.kind).toBe('demo');
       expect(turn!.draft.awaiting).toBe('name');
       expect(turn!.reply).toMatch(/demo request/i);
-      expect(turn!.reply).toMatch(/not confirmed/i);
+      // Facets 1753: RU ask gets RU prompts, honesty intact.
+      expect(turn!.reply).toMatch(/not confirmed|confirm nahi/i);
     }
   });
 

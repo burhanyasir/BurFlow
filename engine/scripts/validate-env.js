@@ -716,6 +716,129 @@ function validateEnv(env = process.env) {
   } else if (logLevel === 'silent' || logLevel === 'fatal') {
     warnings.push('LOG_LEVEL: set to a level that hides error logs in production — boot/deploy failures will be invisible; set "info" (or "warn") unless silencing is intended');
   }
+  // Crawl currency/locale + embedding dimension (ops 1632): runtime
+  // normalizes (normalizeCrawlCurrency/normalizeCrawlLocale in
+  // saas-core structured-data, resolveEmbeddingDimension in saas-api
+  // env-config) — junk currency used to be indexed into product
+  // records as the price label, junk locale threw inside fetch
+  // Headers, parseInt dimension junk silently skewed the storage
+  // quota estimate. Mirror exactly. Names/rules only.
+  const crawlCurrencyRaw = env.CRAWL_CURRENCY || '';
+  const crawlCurrency = get('CRAWL_CURRENCY').toUpperCase();
+  if (crawlCurrency && !/^[A-Z]{3}$/.test(crawlCurrency)) {
+    warnings.push('CRAWL_CURRENCY: set but not an ISO currency code (3 letters, e.g. AUD) — it is ignored, crawled prices are labelled "currency unconfirmed" and no cart_currency cookie is sent; set a valid code or unset it');
+  } else if (crawlCurrency && crawlCurrencyRaw !== crawlCurrency) {
+    warnings.push('CRAWL_CURRENCY: normalized at runtime (trimmed/uppercased) — fix the dashboard value to the exact uppercase ISO code');
+  }
+  const crawlLocaleRaw = env.CRAWL_LOCALE || '';
+  const crawlLocale = get('CRAWL_LOCALE');
+  if (crawlLocale && !/^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/.test(crawlLocale)) {
+    warnings.push('CRAWL_LOCALE: set but not a valid locale (e.g. en-AU) — it is ignored and scans send Accept-Language en-US; set a valid locale or unset it');
+  } else if (crawlLocale && crawlLocaleRaw !== crawlLocale) {
+    warnings.push('CRAWL_LOCALE: normalized at runtime (trimmed) — fix the dashboard value to the exact locale with no surrounding whitespace');
+  }
+  const embeddingDimension = get('EMBEDDING_DIMENSION');
+  if (embeddingDimension) {
+    const dimValid = /^\d+$/.test(embeddingDimension)
+      && Number(embeddingDimension) >= 16 && Number(embeddingDimension) <= 8192;
+    if (!dimValid) {
+      warnings.push('EMBEDDING_DIMENSION: set but not a strict integer 16-8192 — it is ignored and 1536 is used for the storage-quota estimate; set the dimension matching EMBEDDING_MODEL or unset it');
+    } else if (production && Number(embeddingDimension) !== 1536) {
+      // Default model is text-embedding-3-small (1536 native); a
+      // different dimension with no model pin is usually the dev
+      // compose 128 leaking into production, which under-estimates
+      // storage quota ~12x. A pinned non-default model is the
+      // operator's choice and stays silent.
+      const embeddingModel = get('EMBEDDING_MODEL');
+      if (!embeddingModel || embeddingModel.includes('text-embedding-3-small')) {
+        warnings.push('EMBEDDING_DIMENSION: does not match the default embedding model text-embedding-3-small (1536) and no EMBEDDING_MODEL pin explains it — the storage-quota estimate will be wrong (a dev 128 leaking into production under-estimates ~12x); set 1536, pin the matching EMBEDDING_MODEL, or unset it');
+      }
+    }
+  }
+  // Async pool + HTTP timeouts (ops 1832): the pool is default-ON
+  // when DATABASE_URL is present (saas-core db/select
+  // isAsyncDbPoolEnabled) but any unrecognised explicit value turns
+  // it OFF — the sync-bridge latency bottleneck returns while the
+  // operator believes they enabled it. POOL_MAX and the HTTP
+  // timeouts are strict digits (junk ignored for the default,
+  // out-of-range clamped). Mirror exactly. Names/rules only.
+  const poolRaw = env.BURFLOW_ASYNC_DB_POOL || '';
+  const poolFlag = get('BURFLOW_ASYNC_DB_POOL').toLowerCase();
+  const poolOn = ['1', 'true', 'yes', 'on'];
+  const poolOff = ['0', 'false', 'no', 'off'];
+  if (poolFlag && !poolOn.includes(poolFlag) && !poolOff.includes(poolFlag)) {
+    warnings.push('BURFLOW_ASYNC_DB_POOL: set but not a recognised value (1/true/yes/on or 0/false/no/off) — the async DB pool stays OFF even though it defaults ON when DATABASE_URL is set, so chat runs on the sync bridge only; set a recognised value or unset it');
+  } else if (poolFlag && poolRaw !== poolFlag) {
+    warnings.push('BURFLOW_ASYNC_DB_POOL: normalized at runtime (trimmed/lowercased) — fix the dashboard value to the exact recognised spelling');
+  }
+  const strictTuning = (key, def, min, max) => {
+    const raw = env[key] || '';
+    const v = get(key);
+    if (!v) return;
+    if (!/^\d+$/.test(v) || Number(v) === 0 && def !== null && min > 0 && key.startsWith('BURFLOW_HTTP')) {
+      warnings.push(`${key}: set but not a strict positive integer — it is ignored and ${def} is used; set a plain integer or unset it`);
+    } else if (Number(v) < min || Number(v) > max) {
+      warnings.push(`${key}: outside the honoured range ${min}-${max} — it is clamped at runtime, so the effective value is not the one set; set a value inside the range or unset it`);
+    } else if (raw !== v) {
+      warnings.push(`${key}: normalized at runtime (trimmed) — fix the dashboard value to the exact integer with no surrounding whitespace`);
+    }
+  };
+  strictTuning('BURFLOW_ASYNC_DB_POOL_MAX', 5, 1, 10);
+  strictTuning('BURFLOW_HTTP_KEEPALIVE_TIMEOUT_MS', 65000, 10000, 300000);
+  strictTuning('BURFLOW_HTTP_REQUEST_TIMEOUT_MS', 120000, 30000, 600000);
+
+  // SITE_URL / DEBUG_CONVERSATION / BURFLOW_KNOWLEDGE_QUALITY
+  // (ops2032): SITE_URL went raw into sitemap <loc> values and the
+  // sitemap default host did not match render.yaml/live;
+  // DEBUG_CONVERSATION was bare truthiness, so "false"/"0" turned
+  // per-turn debug logging ON in production logs; the knowledge-
+  // quality dark flag (P0, stays OFF) silently ignored junk.
+  // Runtime now canonicalises SITE_URL (resolveSiteUrl) and uses
+  // 1/true/yes/on opt-in for DEBUG_CONVERSATION; mirror exactly.
+  // Names/rules only, never values.
+  const siteRaw = env.SITE_URL || '';
+  const siteVal = get('SITE_URL');
+  if (siteVal) {
+    let siteCanon = null;
+    let siteProto = '';
+    if (!/\s/.test(siteVal)) {
+      try {
+        const u = new URL(siteVal);
+        if ((u.protocol === 'http:' || u.protocol === 'https:')
+          && !u.username && !u.password && !u.search && !u.hash) {
+          siteCanon = u.origin + u.pathname.replace(/\/+$/, '');
+          siteProto = u.protocol;
+        }
+      } catch { siteCanon = null; }
+    }
+    if (siteCanon === null) {
+      warnings.push('SITE_URL: set but not an http/https origin (missing scheme, query/hash, userinfo or whitespace) — it is ignored and sitemap locs use the default https://bur-flow.vercel.app; set a plain origin like https://bur-flow.vercel.app or unset it');
+    } else if (siteRaw !== siteCanon) {
+      warnings.push('SITE_URL: normalized at runtime (trimmed/trailing slash/host case) — fix the dashboard value to the exact canonical origin');
+    } else if (production && siteProto === 'http:') {
+      warnings.push('SITE_URL: plain http in production — sitemap locs will advertise insecure http URLs; set the https origin');
+    }
+  }
+  const flagOn = ['1', 'true', 'yes', 'on'];
+  const flagOff = ['0', 'false', 'no', 'off'];
+  const mirrorFlag = (key, junkMsg, prodOnMsg) => {
+    const raw = env[key] || '';
+    const v = get(key).toLowerCase();
+    if (!v) return;
+    if (!flagOn.includes(v) && !flagOff.includes(v)) {
+      warnings.push(junkMsg);
+    } else if (raw !== v) {
+      warnings.push(`${key}: normalized at runtime (trimmed/lowercased) — fix the dashboard value to the exact recognised spelling`);
+    } else if (prodOnMsg && production && flagOn.includes(v)) {
+      warnings.push(prodOnMsg);
+    }
+  };
+  mirrorFlag('DEBUG_CONVERSATION',
+    'DEBUG_CONVERSATION: set but not a recognised value (1/true/yes/on or 0/false/no/off) — conversation debug logging stays OFF; set a recognised value or unset it',
+    'DEBUG_CONVERSATION: enabled in production — per-turn goal/topic/strategy debug lines are written to production logs; unset it unless that is intended');
+  mirrorFlag('BURFLOW_KNOWLEDGE_QUALITY',
+    'BURFLOW_KNOWLEDGE_QUALITY: set but not a recognised value (1/true/yes/on or 0/false/no/off) — the knowledge-quality flag stays OFF and no recording/routes mount; set a recognised value or unset it',
+    null);
   if (get('DATA_SOURCE_ENCRYPTION_KEY') && !isValidEncryptionKey(get('DATA_SOURCE_ENCRYPTION_KEY'))) {
     errors.push('DATA_SOURCE_ENCRYPTION_KEY: set but invalid — expected base64-encoded 32 bytes or a 64-character hex string');
   } else if (production && isLowEntropyEncryptionKey(get('DATA_SOURCE_ENCRYPTION_KEY'))) {

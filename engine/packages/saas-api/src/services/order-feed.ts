@@ -497,7 +497,14 @@ export interface OrderFeedSummary {
   orders: number;
   /** Counted order value per currency, latest amount per order. */
   revenueByCurrency: { currency: string; amount: number; orders: number }[];
-  /** Lead ids referenced by counted orders (manual-revenue dedupe). */
+  /**
+   * Lead ids whose manual revenue is the same sale as a feed order
+   * (manual-revenue dedupe): counted orders of this window, plus
+   * orders whose latest state is refunded/cancelled — a refunded
+   * sale must not reappear as Bought through the lead's typed
+   * revenue. A counted order that belongs to an earlier window
+   * (continuation notice only) does not dedupe this window.
+   */
   leadIds: string[];
   /** True when the bounded scan hit its cap; counts may undercount. */
   truncated: boolean;
@@ -536,6 +543,15 @@ export function summarizeOrderFeed(
   // DB row order.
   const latest = new Map<string, any>();
   const latestAt = new Map<string, string>();
+  // Latest lead-LINKED event per order (dash2032): refund/cancel and
+  // partial-refund notices usually carry no leadId, so reading the
+  // link off the bare latest event loses it — the lead's manual
+  // revenue for that same sale then counts beside (or, after a
+  // refund, instead of) the feed order. A link moved to another
+  // lead is a later linked event and wins, so only the current
+  // lead dedupes.
+  const linkedLatest = new Map<string, any>();
+  const linkedLatestAt = new Map<string, string>();
   const eventsByHash = new Map<string, { status: string; at: string; seq: number }[]>();
   for (const row of rows) {
     let props: any = {};
@@ -554,6 +570,13 @@ export function summarizeOrderFeed(
       latest.set(hash, props);
       latestAt.set(hash, at);
     }
+    if (typeof props.leadId === 'string' && props.leadId) {
+      const prevLinked = linkedLatest.get(hash);
+      if (!prevLinked || eventBeats(props, at, prevLinked, linkedLatestAt.get(hash) || '')) {
+        linkedLatest.set(hash, props);
+        linkedLatestAt.set(hash, at);
+      }
+    }
   }
   // Window attribution: an order belongs to the window in which it
   // BECAME a bought order. If it was already counted before `since`
@@ -569,6 +592,11 @@ export function summarizeOrderFeed(
   const preLatestStatus = new Map<string, string>();
   const preLatestProps = new Map<string, any>();
   const preLatestAt = new Map<string, string>();
+  // Same lead-link tracking pre-window (dash2032): paid+linked
+  // before the window, bare refund inside it — the link only
+  // exists on the pre-window event.
+  const preLinkedLatest = new Map<string, any>();
+  const preLinkedLatestAt = new Map<string, string>();
   let preTruncated = false;
   if (latest.size > 0) {
     try {
@@ -596,12 +624,20 @@ export function summarizeOrderFeed(
           preLatestProps.set(hash, props);
           preLatestAt.set(hash, at);
         }
+        if (typeof props.leadId === 'string' && props.leadId) {
+          const prevLinked = preLinkedLatest.get(hash);
+          if (!prevLinked || eventBeats(props, at, prevLinked, preLinkedLatestAt.get(hash) || '')) {
+            preLinkedLatest.set(hash, props);
+            preLinkedLatestAt.set(hash, at);
+          }
+        }
       }
     } catch {
       // Pre-window state unreadable: keep the in-window result
       // rather than dropping real orders.
       preLatestStatus.clear();
       preLatestProps.clear();
+      preLinkedLatest.clear();
     }
   }
   const belongsToEarlierWindow = (hash: string): boolean => {
@@ -628,11 +664,29 @@ export function summarizeOrderFeed(
   const byCurrency = new Map<string, { currency: string; amount: number; orders: number }>();
   const leadIds = new Set<string>();
   let orders = 0;
+  // The order's current lead link: the latest lead-linked event,
+  // in-window first (it is newer than any pre-window link).
+  const linkedLeadId = (hash: string): string | null => {
+    const linked = linkedLatest.get(hash) || preLinkedLatest.get(hash);
+    return linked && typeof linked.leadId === 'string' && linked.leadId
+      ? linked.leadId
+      : null;
+  };
   for (const [hash, props] of latest.entries()) {
-    if (!COUNTED_STATUSES.has(String(props.status))) continue;
+    if (!COUNTED_STATUSES.has(String(props.status))) {
+      // Refunded/cancelled (dash2032): not a bought order, but the
+      // lead it references holds manual revenue for that same
+      // sale — dedupe it, or the refunded sale reappears as Bought
+      // through the typed revenue. The link is read from the
+      // latest lead-linked event, as refund notices are bare.
+      const leadId = linkedLeadId(hash);
+      if (leadId) leadIds.add(leadId);
+      continue;
+    }
     if (belongsToEarlierWindow(hash)) continue;
     orders += 1;
-    if (typeof props.leadId === 'string' && props.leadId) leadIds.add(props.leadId);
+    const leadId = linkedLeadId(hash);
+    if (leadId) leadIds.add(leadId);
     const amount = Number(props.amount);
     const currency = typeof props.currency === 'string' ? props.currency : '';
     if (Number.isFinite(amount) && amount > 0 && /^[A-Z]{3}$/.test(currency)) {

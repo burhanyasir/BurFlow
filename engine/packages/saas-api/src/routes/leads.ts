@@ -17,6 +17,7 @@ import {
 } from '../services/lead-crm';
 import {
   buildIcsCalendar, buildReminders, isValidTimezone, zonedTimeToUtc, REMINDER_DELIVERY_NOTE,
+  nextBookingSequence,
 } from '../services/booking-calendar';
 import { buildRevenueAttribution, validateRevenueInput } from '../services/revenue-attribution';
 import { resolveTenantBusinessKind, type BusinessKind } from '../services/order-feed';
@@ -439,6 +440,10 @@ export function createLeadRoutes(
             ...(Array.isArray(booking.statusHistory) ? booking.statusHistory : []),
             { status, at: now, by: actor },
           ],
+          // ICS SEQUENCE counter (security56): stored history is
+          // capped at the newest 50, so the counter — not the
+          // history length — carries SEQUENCE monotonically.
+          sequence: nextBookingSequence(booking),
         };
         // Confirming (or rescheduling) queues reminders for the
         // scheduler; declining/reopening stands them down.

@@ -138,9 +138,13 @@ export function isAsyncDbPoolEnabled(env: NodeJS.ProcessEnv = process.env): bool
 }
 
 export function asyncDbPoolMax(env: NodeJS.ProcessEnv = process.env): number {
-  const parsed = parseInt(env.BURFLOW_ASYNC_DB_POOL_MAX || '', 10);
-  if (Number.isNaN(parsed)) return 5;
-  return Math.min(10, Math.max(1, parsed));
+  // Strict digits only (ops 1832): parseInt turned '3abc' into 3 and
+  // '1e9' into 1, silently shrinking the pool the operator sized.
+  // Junk is ignored for the default 5; a strict integer still clamps
+  // 1-10. validate-env mirrors this exactly.
+  const raw = (env.BURFLOW_ASYNC_DB_POOL_MAX || '').trim();
+  if (!/^\d+$/.test(raw)) return 5;
+  return Math.min(10, Math.max(1, Number(raw)));
 }
 
 export interface CreateAsyncDatabaseOptions {

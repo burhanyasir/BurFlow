@@ -148,7 +148,7 @@ function offerLines(offers: unknown): string[] {
     const spec = asRecord(offer.priceSpecification);
     const price = textOf(offer.price ?? offer.lowPrice ?? spec?.price ?? '');
     const high = textOf(offer.highPrice ?? '');
-    const currency = textOf(offer.priceCurrency ?? spec?.priceCurrency ?? '');
+    const currency = normalizeCrawlCurrency(textOf(offer.priceCurrency ?? spec?.priceCurrency ?? '')) || '';
     const availability = textOf(offer.availability ?? '');
     const availLabel = availability ? availability.split('/').pop() : '';
     const label = textOf(offer.name ?? offer.sku ?? '');
@@ -256,6 +256,27 @@ export function extractJsonLdText(html: string): string {
   return out.join('\n\n');
 }
 
+/**
+ * Crawl currency/locale normalization (ops 1632). CRAWL_CURRENCY and
+ * tenant-supplied currency went raw into the cart_currency cookie and
+ * into product records ("Price: banana 59.95" indexed into the KB;
+ * ' aud ' mislabelled every price), and CRAWL_LOCALE went raw into
+ * Accept-Language, where CRLF junk throws inside fetch Headers and
+ * kills the crawl. Honour only an ISO-4217-shaped code (trimmed,
+ * uppercased) / BCP-47-shaped locale; junk is ignored (prices read
+ * "currency unconfirmed", locale falls back to en-US).
+ * scripts/validate-env.js mirrors this exactly.
+ */
+export function normalizeCrawlCurrency(raw: string | null | undefined): string | undefined {
+  const v = String(raw || '').trim().toUpperCase();
+  return /^[A-Z]{3}$/.test(v) ? v : undefined;
+}
+
+export function normalizeCrawlLocale(raw: string | null | undefined): string | undefined {
+  const v = String(raw || '').trim();
+  return /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/.test(v) ? v : undefined;
+}
+
 export interface ShopifyProductRecord {
   title: string;
   url: string;
@@ -267,7 +288,8 @@ export interface ShopifyProductRecord {
  * records (title, price, variants, availability, URL). Returns [] for
  * non-Shopify payloads.
  */
-export function formatShopifyProducts(payload: unknown, origin: string, currency?: string): ShopifyProductRecord[] {
+export function formatShopifyProducts(payload: unknown, origin: string, currencyHint?: string): ShopifyProductRecord[] {
+  const currency = normalizeCrawlCurrency(currencyHint);
   const root = asRecord(payload);
   const products = root && Array.isArray(root.products) ? root.products : null;
   if (!products) return [];

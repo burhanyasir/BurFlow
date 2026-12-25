@@ -561,13 +561,38 @@ export function getVisitorFunnelSummary(
   const dwellExpr = jsonExpr('dwellBucket');
   const seqExpr = jsonExpr('seq');
 
+  // Per-type gating, resolved server-side from the saved business
+  // type up front so every surface below (raw stages, comparison,
+  // paths, sequential/engagement funnels, order feed) applies the
+  // same gate: a known booking/SaaS workspace never receives store
+  // signals even if a client renders whatever the API returns.
+  // Unknown kind keeps them (recorded-data rescue for a tenant that
+  // skipped onboarding).
+  const businessKind = resolveTenantBusinessKind(db, tenantId);
+  const mayRecordOrders = kindMayRecordOrders(businessKind);
+  // The same gate for aggregate totals (dash1632): commerce-typed
+  // events and page views/exits on commerce pages are store signals,
+  // so for a known booking/SaaS kind they must not inflate
+  // totalSessions, the page_view stage, the source mix, the daily
+  // visitors chart or the engagement page_view step — the owner
+  // would see visitors no visible surface can explain, and every
+  // conversion percentage would divide by commerce page views.
+  // Neutral signals (widget_open, message_sent, proactive) count on
+  // any page, as they do in the engagement funnel. Legacy rows
+  // without a page type cannot be proven commerce and stay.
+  const ownSignalFilter = mayRecordOrders
+    ? ''
+    : `AND event NOT IN ('visitor_product_view', 'visitor_cart_view', 'visitor_add_to_cart', 'visitor_checkout_view')
+       AND NOT (event IN ('visitor_page_view', 'visitor_page_exit')
+         AND COALESCE(${pageTypeExpr}, 'other') IN ('product', 'cart', 'checkout'))`;
+
   const stageCounts = (from: string, to?: string) => {
     const rows = db
       .prepare(
         `SELECT event, COUNT(*) AS events, COUNT(DISTINCT ${sessionExpr}) AS sessions
          FROM analytics_events
          WHERE tenant_id = ? AND event LIKE 'visitor_%' AND occurred_at >= ?
-           ${to ? 'AND occurred_at < ?' : ''}
+           ${to ? 'AND occurred_at < ?' : ''} ${ownSignalFilter}
          GROUP BY event`,
       )
       .all(...(to ? [tenantId, from, to] : [tenantId, from])) as any[];
@@ -583,20 +608,11 @@ export function getVisitorFunnelSummary(
         `SELECT COUNT(DISTINCT ${sessionExpr}) AS sessions
          FROM analytics_events
          WHERE tenant_id = ? AND event LIKE 'visitor_%' AND occurred_at >= ?
-           ${to ? 'AND occurred_at < ?' : ''}`,
+           ${to ? 'AND occurred_at < ?' : ''} ${ownSignalFilter}`,
       )
       .get(...(to ? [tenantId, from, to] : [tenantId, from])) as any;
     return { byType: map, totalSessions: Number(total?.sessions) || 0 };
   };
-  // Per-type gating, resolved server-side from the saved business
-  // type up front so every surface below (raw stages, comparison,
-  // paths, sequential/engagement funnels, order feed) applies the
-  // same gate: a known booking/SaaS workspace never receives store
-  // signals even if a client renders whatever the API returns.
-  // Unknown kind keeps them (recorded-data rescue for a tenant that
-  // skipped onboarding).
-  const businessKind = resolveTenantBusinessKind(db, tenantId);
-  const mayRecordOrders = kindMayRecordOrders(businessKind);
   const visibleEventTypes = VISITOR_EVENT_TYPES.filter(
     (type) => mayRecordOrders
       || !(COMMERCE_EVENT_TYPES as readonly string[]).includes(type),
@@ -622,6 +638,14 @@ export function getVisitorFunnelSummary(
     };
   });
 
+  // Commerce paths are a store signal, gated in the SQL before the
+  // LIMIT (dash1832): filtering a top-50 window afterwards let many
+  // stray commerce paths crowd a clinic/SaaS tenant's own pages out
+  // of the list entirely, so the owner saw visits (dash1632 totals)
+  // with a short/empty top-pages list and no truncation flag. The
+  // LIMIT now applies to the tenant's own pages. Legacy rows
+  // without a page type cannot be proven commerce and stay, as on
+  // the dwell surface.
   const topPaths = (
     db
       .prepare(
@@ -629,9 +653,10 @@ export function getVisitorFunnelSummary(
                 COUNT(DISTINCT ${sessionExpr}) AS sessions
          FROM analytics_events
          WHERE tenant_id = ? AND event = 'visitor_page_view' AND occurred_at >= ?
+           ${mayRecordOrders ? '' : `AND COALESCE(${pageTypeExpr}, 'other') NOT IN ('product', 'cart', 'checkout')`}
          GROUP BY path, page_type
          ORDER BY views DESC, path ASC
-         LIMIT 50`,
+         LIMIT 10`,
       )
       .all(tenantId, since) as any[]
   ).map((row) => ({
@@ -639,11 +664,7 @@ export function getVisitorFunnelSummary(
     pageType: String(row.page_type || 'other'),
     views: Number(row.views) || 0,
     sessions: Number(row.sessions) || 0,
-  }))
-    // Commerce paths are a store signal (headroom above so gating
-    // them out still leaves a full top-10 of the tenant's own pages).
-    .filter((row) => !isCommercePath(row.pageType))
-    .slice(0, 10);
+  }));
 
   const totalSessions = currentWindow.totalSessions;
 
@@ -655,7 +676,7 @@ export function getVisitorFunnelSummary(
         `SELECT COALESCE(${sourceExpr}, 'unknown') AS source, COUNT(*) AS page_views,
                 COUNT(DISTINCT ${sessionExpr}) AS sessions
          FROM analytics_events
-         WHERE tenant_id = ? AND event = 'visitor_page_view' AND occurred_at >= ?
+         WHERE tenant_id = ? AND event = 'visitor_page_view' AND occurred_at >= ? ${ownSignalFilter}
          GROUP BY source
          ORDER BY sessions DESC, page_views DESC, source ASC
          LIMIT 20`,
@@ -826,7 +847,7 @@ export function getVisitorFunnelSummary(
     .prepare(
       `SELECT event, occurred_at, ${sessionExpr} AS session, ${seqExpr} AS seq
        FROM analytics_events
-       WHERE tenant_id = ? AND occurred_at >= ?
+       WHERE tenant_id = ? AND occurred_at >= ? ${ownSignalFilter}
          AND event IN (${seqStageTypes.map((t) => `'visitor_${t}'`).join(', ')})
        ORDER BY occurred_at DESC
        LIMIT 20000`,
@@ -1066,7 +1087,7 @@ export function getVisitorFunnelSummary(
               COUNT(DISTINCT ${sessionExpr}) AS sessions,
               SUM(CASE WHEN event = 'visitor_page_view' THEN 1 ELSE 0 END) AS page_views
        FROM analytics_events
-       WHERE tenant_id = ? AND event LIKE 'visitor_%' AND occurred_at >= ?
+       WHERE tenant_id = ? AND event LIKE 'visitor_%' AND occurred_at >= ? ${ownSignalFilter}
        GROUP BY day ORDER BY day ASC`,
     )
     .all(tenantId, since) as any[];

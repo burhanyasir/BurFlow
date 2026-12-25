@@ -37,6 +37,13 @@ export interface CalendarBooking {
   requestedAt?: string | null;
   decidedAt?: string | null;
   statusHistory?: Array<{ status: string; at: string; by?: string | null }>;
+  /** ICS SEQUENCE counter (security56). Stored statusHistory is
+   * capped at the newest 50 entries at the repository choke point,
+   * so SEQUENCE cannot be the history length any more; this counter
+   * is stamped/incremented on every decision and never decreases.
+   * Absent on legacy bookings — SEQUENCE then falls back to the
+   * history length, exactly as before. */
+  sequence?: number;
   reminders?: BookingReminder[];
 }
 
@@ -58,6 +65,28 @@ export interface BookingReminder {
 }
 
 export const REMINDER_OFFSETS_MINUTES = [24 * 60, 60] as const;
+
+/** Current ICS SEQUENCE for a booking: the stored counter when it is
+ * a sane non-negative integer, never below the history length (so a
+ * legacy booking, or one whose counter was lost, keeps the SEQUENCE
+ * its history implies). Garbage counters fall back to history. */
+export function bookingSequence(
+  booking: { statusHistory?: unknown; sequence?: unknown },
+): number {
+  const historyLength = Array.isArray(booking?.statusHistory)
+    ? booking.statusHistory.length : 0;
+  const counter = booking?.sequence;
+  const sane = typeof counter === 'number' && Number.isFinite(counter) && counter >= 0
+    ? Math.floor(counter) : 0;
+  return Math.max(sane, historyLength);
+}
+
+/** SEQUENCE to stamp on the next staff decision. */
+export function nextBookingSequence(
+  booking: { statusHistory?: unknown; sequence?: unknown },
+): number {
+  return bookingSequence(booking) + 1;
+}
 const DURATION_MINUTES: Record<string, number> = { demo: 60, appointment: 60, table: 90, viewing: 45, counselling: 45 };
 
 export function isValidTimezone(tz: unknown): tz is string {
@@ -203,7 +232,7 @@ export function bookingEventLines(booking: CalendarBooking, now: Date = new Date
     `SUMMARY:${escapeIcsText(summary)}`,
     `DESCRIPTION:${escapeIcsText(description)}`,
     `STATUS:${status}`,
-    `SEQUENCE:${Array.isArray(booking.statusHistory) ? booking.statusHistory.length : 0}`,
+    `SEQUENCE:${bookingSequence(booking)}`,
   ];
   if (booking.status !== 'declined') {
     for (const offset of REMINDER_OFFSETS_MINUTES) {
