@@ -4249,7 +4249,7 @@ export function buildGroundedExtractiveAnswer(
     // are answered only when the knowledge mentions them — a generic
     // shipping answer must not imply yes.
     const specificTerms = ['cash on delivery', 'cod', 'express', 'overnight',
-      'same day', 'same-day', 'tracking', 'international', 'worldwide',
+      'same day', 'same-day', 'tracking', 'international', 'internationally', 'worldwide',
       'click and collect', 'pickup', 'pick up'];
     const askedSpecific = specificTerms.filter((term) =>
       new RegExp(`\\b${term.replace(/ /g, '\\s+')}\\b`, 'i').test(message));
@@ -4258,6 +4258,25 @@ export function buildGroundedExtractiveAnswer(
         new RegExp(`\\b${term.replace(/ /g, '\\s+')}\\b`, 'i').test(t)))
       : [];
     if (askedSpecific.length && specificUnits.length === 0) {
+      // Brain185: international/worldwide ask on a scoped tenant
+      // returned only a stray timing/price line ("Estimated
+      // delivery is 5-7 business days") with no scope honesty.
+      // The listed scope IS the answer: name it, promise nothing
+      // outside it. Other specific terms keep the old return.
+      if (askedSpecific.some((t) => t === 'international' || t === 'internationally' || t === 'worldwide')) {
+        const earlyFact = analyzeFreeShipping(knowledge);
+        const earlyScope = earlyFact.scope
+          || kbLines(knowledge).map((l) => parseShippingScope(l)).find(Boolean)
+          || null;
+        if (earlyScope && !/^(nationwide|worldwide)$/i.test(earlyScope)) {
+          const freeBit = earlyFact.kind === 'unconditional'
+            ? `Free shipping is listed for ${earlyScope} only`
+            : `Shipping is listed for ${earlyScope} only`;
+          return language === 'roman-urdu' || language === 'urdu'
+            ? `Bahar/international delivery yahan listed nahi hai — shipping sirf ${earlyScope} ke liye listed hai, is liye main ${earlyScope} se bahar delivery ka wada nahi kar sakta.`
+            : `${freeBit} — I don't have international shipping outside ${earlyScope} listed here, so I can't promise delivery there.`;
+        }
+      }
       const priceLine = priceLineFor();
       return priceLine;
     }
@@ -4484,7 +4503,7 @@ export function buildGroundedExtractiveAnswer(
           && !new RegExp(`\\b${place}\\b`, 'i').test(knowledge)
           && (!scopeLabel || regionOf(place) !== regionOf(scopeLabel)));
       const askedOutsideScope = !!askedPlace
-        || /\b(international|overseas|worldwide)\b/i.test(message);
+        || /\b(international(?:ly)?|overseas|worldwide)\b/i.test(message);
       const freeOnlyEn = freeFact.kind === 'unconditional'
         ? `free shipping is listed for ${scopeLabel} only`
         : `shipping is listed for ${scopeLabel} only`;

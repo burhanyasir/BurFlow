@@ -512,7 +512,33 @@ function europeanPricingReplyInner(
 ): string | null {
   const m = euNormalize(message);
   if (!m || m.length > 240) return null;
-  const hit = EU_PRICE_PATTERNS.find(([, re]) => re.test(m));
+  // Brain185 (live probe 12:46 PKT 2026-12-25): telegraphic
+  // price asks — "consultation stratégique prix ?",
+  // "clavier mécanique prix ?" — carry only the bare price
+  // word, no "quel est le"/"combien coûte", so no pattern hit
+  // and the visitor got an English canned decline. A short
+  // ask whose price word sits first/last (or with "?") is the
+  // same pricing intent in every EU language; statements with
+  // the price word mid-sentence ("le prix est trop eleve")
+  // stay out.
+  const EU_TELEGRAPHIC: Array<[EuLang, RegExp]> = [
+    ['fr', /\b(prix|tarifs)\b/],
+    ['de', /\b(preis|preise|tarife)\b/],
+    ['es', /\b(precio|precios|tarifas)\b/],
+    ['nl', /\b(prijs|prijzen|tarieven)\b/],
+    ['it', /\b(prezzo|prezzi|tariffe)\b/],
+    ['pt', /\b(preco|precos|tarifas)\b/],
+  ];
+  const words = m.split(/[^a-z0-9]+/).filter(Boolean);
+  const telegraphic = words.length <= 8
+    ? EU_TELEGRAPHIC.find(([, re]) => {
+      const wm = re.exec(m);
+      if (!wm) return false;
+      const word = wm[1];
+      return m.includes('?') || words[0] === word || words[words.length - 1] === word;
+    })
+    : undefined;
+  const hit = EU_PRICE_PATTERNS.find(([, re]) => re.test(m)) || telegraphic;
   if (!hit) return null;
   const lang = hit[0];
   // Compound second half (demo/booking/refund) belongs to the
@@ -543,28 +569,44 @@ function europeanPricingReplyInner(
     title: string; price: string; amount: number; currency: string;
     packSize: number; packAmount: number;
   }> = [];
-  for (const block of kb.split(/\n\s*\n/)) {
-    // Brain184: service/menu tenants label priced blocks
-    // "Service:"/"Dish:" (dentist Teeth Cleaning GBP 65,
-    // restaurant Margherita Pizza EUR 12.50) — Product:-only
-    // parsing made every EU noun on those verticals decline
-    // even when the noun was already in the lexicon (limpieza).
-    const titleM = block.match(/(?:Product|Service|Dish|Course|Treatment|Item):\s*([^\n]+)/i);
-    // Brain182: EUR/GBP listed prices ("Price: EUR 79.95") never
-    // parsed, so EU-vertical products were invisible to binding.
-    const priceM = block.match(/Price:\s*(AUD|A\$|USD|EUR|GBP|\$|€|£)?\s*([\d][\d.,]*)/i);
-    if (!titleM || !priceM) continue;
+  // Brain185 (live probe 12:46 PKT 2026-12-25): asal KB chunk
+  // shape mein blank lines nahi hotin — knowledge-upload
+  // normalizer (buildSections) blank lines drop karke lines
+  // single-newline join karta hai, chunk dump "[filename]
+  // <lines>" aata hai. Blank-line block split par sirf PEHLA
+  // Product:/Service: dikhta tha, baqi catalogue invisible:
+  // "Quel est le prix du clavier mécanique ?" (7th product)
+  // decline, bare "chaqueta" Denim par silent bind. Scan every
+  // labelled title in the corpus; its price/variants are read
+  // from the segment up to the next labelled title, so chunk
+  // joins and overlap duplicates cannot hide or steal prices.
+  // Brain184 labels (Service:/Dish:) and Brain182 currency
+  // codes (EUR/GBP) stay.
+  const titleMatches = [...kb.matchAll(/(?:Product|Service|Dish|Course|Treatment|Item):\s*([^\n|]+)/gi)];
+  for (let i = 0; i < titleMatches.length; i++) {
+    const titleM = titleMatches[i];
+    const segStart = titleM.index || 0;
+    const segEnd = i + 1 < titleMatches.length
+      ? (titleMatches[i + 1].index || kb.length) : kb.length;
+    const block = kb.slice(segStart, segEnd);
+    const priceM = block.match(/Price:\s*(AUD|A\$|USD|US\$|EUR|GBP|NZD|NZ\$|CAD|CA\$|\$|€|£)?\s*([\d][\d.,]*)/i);
+    if (!priceM) continue;
     const cur = !priceM[1] || priceM[1] === '$' ? '$'
       : /^aud$/i.test(priceM[1]) ? 'A$'
-      : /^(usd|eur|gbp)$/i.test(priceM[1]) ? `${priceM[1].toUpperCase()} `
+      : /^(usd|eur|gbp|nzd|cad)$/i.test(priceM[1]) ? `${priceM[1].toUpperCase()} `
       : priceM[1];
     let packSize = 0; let packAmount = 0;
-    for (const vm of block.matchAll(/Variant:\s*([^\n|]+)\|\s*Price:\s*(?:AUD|A\$|USD|EUR|GBP|\$|€|£)?\s*([\d][\d.,]*)/gi)) {
+    for (const vm of block.matchAll(/Variant:\s*([^\n|]+)\|\s*Price:\s*(?:AUD|A\$|USD|US\$|EUR|GBP|NZD|NZ\$|CAD|CA\$|\$|€|£)?\s*([\d][\d.,]*)/gi)) {
       const packM = vm[1].match(/\b(\d+)\s*[- ]?pack\b/i);
       if (packM) { packSize = parseInt(packM[1], 10); packAmount = parseFloat(vm[2].replace(/,/g, '')); }
     }
+    const title = titleM[1].trim();
+    const price = `${cur}${priceM[2]}`;
+    // Chunk-overlap duplicates list once.
+    if (products.some((p) => p.title.toLowerCase() === title.toLowerCase()
+      && p.price === price)) continue;
     products.push({
-      title: titleM[1].trim(), price: `${cur}${priceM[2]}`,
+      title, price,
       amount: parseFloat(priceM[2].replace(/,/g, '')), currency: cur,
       packSize, packAmount,
     });
@@ -988,18 +1030,31 @@ type PricedProduct = { title: string; price: string };
 
 function parsePricedProducts(kb: string): PricedProduct[] {
   const products: PricedProduct[] = [];
-  for (const block of kb.split(/\n\s*\n/)) {
-    // Real KB shape splits Product:/Price: across blocks, both
-    // prefixed "[Title]" — accept either title source.
-    const titleM = block.match(/Product:\s*([^\n]+)/i)
-      || block.match(/^\[([^\]]{3,120})\]\s*(?:Price:|Variant:)/i);
-    const priceM = block.match(/Price:\s*(AUD|A\$|USD|US\$|NZD|NZ\$|\$|€|£)?\s*([\d][\d.,]*)/i);
-    if (!titleM || !priceM) continue;
+  // Brain185: same live chunk shape as the EU scan above —
+  // blank lines are dropped by the upload normalizer, so a
+  // blank-line block split saw only the first labelled title
+  // in each chunk. Scan every labelled title (Product:/Service:/
+  // Dish:/… and the "[Title] Price:" shape); price comes from
+  // the segment up to the next labelled title.
+  const titleMatches = [
+    ...kb.matchAll(/(?:Product|Service|Dish|Course|Treatment|Item):\s*([^\n|]+)/gi),
+    ...kb.matchAll(/(?:^|\n)\[([^\]]{3,120})\]\s*(?:Price:|Variant:)/gi),
+  ].sort((a, b) => (a.index || 0) - (b.index || 0));
+  for (let i = 0; i < titleMatches.length; i++) {
+    const titleM = titleMatches[i];
+    const segStart = titleM.index || 0;
+    const segEnd = i + 1 < titleMatches.length
+      ? (titleMatches[i + 1].index || kb.length) : kb.length;
+    const block = kb.slice(segStart, segEnd);
+    const priceM = block.match(/Price:\s*(AUD|A\$|USD|US\$|EUR|GBP|NZD|NZ\$|CAD|CA\$|\$|€|£)?\s*([\d][\d.,]*)/i);
+    if (!priceM) continue;
     const title = titleM[1].trim();
     const cur = !priceM[1] || priceM[1] === '$' ? '$'
       : /^aud$/i.test(priceM[1]) ? 'A$'
       : /^usd$/i.test(priceM[1]) ? 'US$'
-      : /^nzd$/i.test(priceM[1]) ? 'NZ$' : priceM[1];
+      : /^nzd$/i.test(priceM[1]) ? 'NZ$'
+      : /^(eur|gbp|cad)$/i.test(priceM[1]) ? `${priceM[1].toUpperCase()} `
+      : priceM[1];
     const price = `${cur}${priceM[2]}`;
     if (products.some((p) => p.title.toLowerCase() === title.toLowerCase()
       && p.price === price)) continue;
