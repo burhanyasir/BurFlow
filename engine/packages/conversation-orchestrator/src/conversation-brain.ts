@@ -90,7 +90,7 @@ import {
   buildComparisonAnswer, buildTotalsAnswer, buildSizeAnswer, buildObjectionAnswer, bindNamedCards,
   qualificationPrompt, detectSalesIntent, ProductCard, Citation,
   isComboBundle, isWrongSizeAsk, isReturnPolicyAsk, parseRequestedQuantity, buildQuantityAnswer,
-  ensureQuantityTotal, correctNamedPriceHeadline, buildWrongSizeExchangeAnswer, buildReturnPolicyAnswer, returnPolicyNotListedReply, vagueBestProductReply, barePriceAskReply, featuresReply, catalogueListReply, isCatalogueListAsk, absentOfferingExistenceReply, assemblyServiceReply, installSetupReply, bookingHowToReply, planDetailReply, planLimitReply, planComparisonReply, productPriceSizeReply, deliveryEstimateReply, sizedProductPriceReply, shippingHalfReply, verticalCapabilityReply, followUpFeatureReply, namedSinglePriceReply, warrantyReply, paymentMethodReply, saasRefundReply, planChangeReply, leadCaptureReply, clientCountReply, singlePlanPriceReply, postOrderAddressChangeReply, mechanismSuitabilityReply, sizeChartReply, orderTrackingReply, productCareReply, ageSuitabilityReply, allergenReply, giftShippingReply, storeScopeReply, saasStoreScopeReply, dealsReply, brain0553TypedReply, composePlanPricingReply, planRatesRecommendReply, saasCapabilityReply, burflowProductKnowledge, aiIdentityReply, competitorComparisonReply, freePlanDurationReply, subscriptionCancelReply, languageSupportReply, unlistedSizeReply, normalizeUrduScript, isMultiItemTotalAsk,
+  ensureQuantityTotal, correctNamedPriceHeadline, buildWrongSizeExchangeAnswer, buildReturnPolicyAnswer, returnPolicyNotListedReply, vagueBestProductReply, barePriceAskReply, featuresReply, catalogueListReply, isCatalogueListAsk, absentOfferingExistenceReply, assemblyServiceReply, installSetupReply, bookingHowToReply, planDetailReply, planLimitReply, planComparisonReply, productPriceSizeReply, deliveryEstimateReply, sizedProductPriceReply, shippingHalfReply, verticalCapabilityReply, followUpFeatureReply, namedSinglePriceReply, warrantyReply, paymentMethodReply, saasRefundReply, planChangeReply, leadCaptureReply, clientCountReply, singlePlanPriceReply, postOrderAddressChangeReply, mechanismSuitabilityReply, sizeChartReply, orderTrackingReply, productCareReply, ageSuitabilityReply, allergenReply, assemblyNeedReply, assemblyChargeReply, giftShippingReply, storeScopeReply, saasStoreScopeReply, dealsReply, brain0553TypedReply, composePlanPricingReply, planRatesRecommendReply, saasCapabilityReply, burflowProductKnowledge, aiIdentityReply, competitorComparisonReply, freePlanDurationReply, subscriptionCancelReply, languageSupportReply, unlistedSizeReply, normalizeUrduScript, isMultiItemTotalAsk,
   termInText, kbLines, cleanDisplayTitle, decodeHtmlEntities, buildProductOrderFlow, isProductOrderIntent, ProductOrderFlow, OrderContext,
   buildPackDisambiguationAnswer, buildStatedFactsRecall, extractStatedFacts,
   singleVariantPrice, mergeProductCard, packSizeOfCard, parseNegatedIntent, buildPetHeatReply, parseShippingScope, negatedProductSwitchReply, petAgeSpeciesSafetyReply, medicalClaimReply, haggleReply, originReply, bundlePriceReply, privacyDataReply, sellForMeReply,
@@ -2737,6 +2737,11 @@ async function processConversationBrainInner(input: BrainInput): Promise<BrainOu
       // AUD 90 weekly fee) and exited before the compound
       // verifier could bind the recurring line.
       && !/\b(monthly|mahana|annual|annually|yearly|salana|weekly|daily)\b/i.test(priceAsk[1])
+      // Sup2232: "how much is assembly for the oak table" is
+      // the assembly-charge facet, not the table's price —
+      // the fast binder quoted GBP 299 and exited before the
+      // charge facet could quote the listed GBP 49 service.
+      && !/\b(assembly|installation)\b/i.test(priceAsk[1])
       && !/\b(two|three|four|five|six|seven|eight|nine|ten|\d+|2-pack|bundle|combo|pack|dollars?|aud|usd|eur|gbp|rupees?|currency|total|each|per|and|or|not|never|discount|sale|cheapest|best|size|shipping|delivery|exchange|return)\b/i.test(priceAsk[1]);
     if (isPlansAsk || isFeaturesAsk || isCatalogueAskCanon || priceShapeOk || shipAsk || isSizeAsk) {
       let dump = '';
@@ -3913,7 +3918,20 @@ buyingIntentDetected: memory.buyingIntentDetected,
         capabilityKnowledge || `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
         visitorLanguage)
       : null;
-    const scopeOrDeals = ambiguousReply
+    // Sup2232 assembly-need vs charge claims before the
+    // ambiguous/vertical shapes: they claimed the charge ask
+    // as the named product price and a sibling-record need
+    // ask as an absent offering. Need binds the asked
+    // record's own line; charge quotes the listed service
+    // charge — neither drops to order push or product price.
+    const assemblyReply2232 = assemblyNeedReply(routingMessage, capability,
+        `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        visitorLanguage)
+      || assemblyChargeReply(routingMessage, capability,
+        `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        visitorLanguage);
+    const scopeOrDeals = assemblyReply2232
+      || ambiguousReply
       // Brain0553 typed facets (wrong-premise correction, group
       // discount, negated-item other-options) claim before the
       // vertical/everyday facet shapes that misrouted them live
