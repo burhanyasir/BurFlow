@@ -263,3 +263,70 @@ export function resolveEmbeddingDimension(raw: string | undefined): number {
   const n = parseStrictEnvInt(raw);
   return n !== undefined && n >= 16 && n <= 8192 ? n : DEFAULT_EMBEDDING_DIMENSION;
 }
+
+/**
+ * Filesystem path env values (ops0032). Mirror of resolveEnvPath /
+ * resolveDatabasePath in core-types env-values.ts (saas-api has no
+ * core-types dependency; ops-db-path-env-0032 tests both agree).
+ * Blank = unset (fall through), padding/one quote pair stripped,
+ * control-char junk ignored for the fallback, internal spaces kept.
+ * Raw values let a whitespace DATABASE_PATH shadow DB_PATH into a
+ * fresh empty DB health called "connected".
+ */
+export function resolveEnvPath(raw: string | undefined, fallback: string): string {
+  let value = (raw || '').trim();
+  if (value.length >= 2
+    && ((value.startsWith('"') && value.endsWith('"'))
+      || (value.startsWith("'") && value.endsWith("'")))) {
+    value = value.slice(1, -1).trim();
+  }
+  if (!value || /[\0\r\n]/.test(value)) return fallback;
+  return value;
+}
+
+export function resolveDatabasePath(
+  databasePath: string | undefined,
+  dbPath: string | undefined,
+  fallback: string,
+): string {
+  return resolveEnvPath(databasePath, resolveEnvPath(dbPath, fallback));
+}
+
+/**
+ * Build-proof canonicalisation (ops 0232, 2026-12-26): the health
+ * commit/version fields are what an operator compares against the
+ * expected deploy SHA after a ship/rollback. Raw reads broke that
+ * proof three ways: a whitespace-only RENDER_GIT_COMMIT shadowed a
+ * valid GIT_COMMIT (commit "   "), padded/quoted values sliced raw
+ * (" 709ea4") and never equalled the expected short SHA, and non-SHA
+ * junk ("main", "unknown") was exposed AS the commit. APP_VERSION
+ * was read raw in three places, so whitespace-only showed "   ".
+ * Canonical rule, mirrored in scripts/validate-env.js: trim + strip
+ * one quote pair, blank = unset (fall through), commit must be
+ * 7-40 hex (lowercased, short 7) or honestly null, version with
+ * internal whitespace/control chars falls back to the default.
+ */
+function normalizeProofValue(raw: string | undefined): string {
+  let v = (raw || '').trim();
+  if (v.length >= 2
+    && ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'")))) {
+    v = v.slice(1, -1).trim();
+  }
+  return v;
+}
+
+export const DEFAULT_APP_VERSION = '1.0.0';
+
+export function resolveAppVersion(env: NodeJS.ProcessEnv = process.env): string {
+  const v = normalizeProofValue(env.APP_VERSION);
+  if (!v || /[\s\u0000-\u001f\u007f]/.test(v)) return DEFAULT_APP_VERSION;
+  return v;
+}
+
+export function resolveBuildCommit(env: NodeJS.ProcessEnv = process.env): string | null {
+  for (const raw of [env.RENDER_GIT_COMMIT, env.GIT_COMMIT]) {
+    const v = normalizeProofValue(raw).toLowerCase();
+    if (/^[0-9a-f]{7,40}$/.test(v)) return v.slice(0, 7);
+  }
+  return null;
+}

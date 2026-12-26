@@ -17,6 +17,7 @@ import { getVisitorFunnelSummary } from '../services/visitor-behavior';
 import { initialAllowedDomains, invalidateWidgetAuthCache } from '../middleware/auth';
 import { invalidateTenantCache } from '../middleware/tenant';
 import { configuredOwnerEmail } from '../utils/owner-email';
+import { resolveAppVersion } from '../utils/env-config';
 
 const logger = createLogger('saas-api:owner-admin');
 
@@ -909,7 +910,7 @@ function buildOverview(db: any, tenantRepo: any, subRepo: any, conversationRepo:
       dbLatencyMs,
       uptimeSeconds: Math.round(process.uptime()),
       nodeEnv: process.env.NODE_ENV || 'development',
-      version: process.env.APP_VERSION || '1.0.0',
+      version: resolveAppVersion(), // canonical, ops 0232
     },
     generatedAt: new Date().toISOString(),
   };

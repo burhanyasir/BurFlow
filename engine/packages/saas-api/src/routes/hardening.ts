@@ -1,7 +1,7 @@
 import { Router, Request, Response } from 'express';
 import Database from 'better-sqlite3';
 import { createLogger } from '@conversation-engine/logger';
-import { isExplicitDevOrTestEnv } from '../utils/env-config';
+import { isExplicitDevOrTestEnv, resolveAppVersion } from '../utils/env-config';
 
 const logger = createLogger('saas-api:hardening');
 
@@ -15,7 +15,7 @@ export function createHardeningRoutes(getDependencies: () => HealthCheckDependen
 
   const startTime = Date.now();
   const serviceName = 'saas-api';
-  const appVersion = process.env.APP_VERSION || '1.0.0';
+  const appVersion = resolveAppVersion(); // canonical, ops 0232
 
   function getUptime(): number {
     return Math.floor((Date.now() - startTime) / 1000);

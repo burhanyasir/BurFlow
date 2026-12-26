@@ -328,10 +328,19 @@ export function detectBookingIntent(
   const watchDemoAction =
     /^\s*(watch|see|view|show me|play)\s+(a\s+|the\s+|your\s+)?demo\s*[.!?]*$/.test(raw)
     || /\b(i want|i'd like|i would like|can i|could i|let me|please)\b[^.?!]*\b(watch|see|view)\b[^.?!]*\bdemo\b/.test(text);
+  // Weak action verbs (make/arrange/request/set up) are booking
+  // actions only with a booking object. Bare "make my teeth
+  // whiter" (guarantee question, live 2026-12-26), "arrange a
+  // loan", "request a refund" and "set up my website" opened the
+  // appointment flow and the actual facet was never declined —
+  // the verb alone carries no booking intent, its object does.
+  const weakVerbBookingObject =
+    /\b(arrange|set up|make|request)\b[^.?!]{0,40}\b(demo class|trial class|demo|appointment|booking|reservation|table|viewing|counselling|counseling|consultation|call|meeting|visit|check-?up|walkthrough|callback)\b/.test(text);
   const action = watchDemoAction || romanUrduKindAction || romanUrduBareAction || howToBookAction ||
-    /\b(i want|i'd like|i would like|i need|can i|could i|please|let me|help me)\b[^.?!]*\b(book|reserve|schedule|arrange|set up|make|request)\b/.test(text) ||
-    /^(book|reserve|schedule|arrange|set up|make|request)\b/.test(raw) ||
-    /\b(book|reserve|schedule|arrange|set up|make|request)\s+(me|us|a|an|the|my)\b/.test(text) ||
+    weakVerbBookingObject ||
+    /\b(i want|i'd like|i would like|i need|can i|could i|please|let me|help me)\b[^.?!]*\b(book|reserve|schedule)\b/.test(text) ||
+    /^(book|reserve|schedule)\b/.test(raw) ||
+    /\b(book|reserve|schedule)\s+(me|us|a|an|the|my)\b/.test(text) ||
     /\b(i want|i'd like|i would like|i need|can i|could i)\b[^.?!]*\b(an?|the)\s+(demo class|trial class|demo|appointment|table|reservation|consultation|visit|viewing|counselling|counseling)\b/.test(text) ||
     /\b(demo class|trial class|demo|appointment|table|reservation|viewing|counselling|counseling)\s+please\b/.test(text) ||
     /\b(sign me up|enrol me|enroll me)\b[^.?!]*\b(demo class|trial class|counselling|counseling|appointment|viewing)\b/.test(text) ||
@@ -1098,12 +1107,16 @@ export function isTopicSwitch(text: string, awaiting?: BookingField, kind?: Book
   const changeMarker = /^(actually|wait|no|nope|instead|rather|just|only|hold on|sorry)\b/i.test(t)
     || /\b(instead|rather)\b/i.test(t)
     || /\b(don'?t|do not|dont)\s+(want|need)\b/i.test(t)
-    || /\b(demo|booking)\s+(nahi|nhi|nahin)\b/i.test(t);
+    || /\b(demo|booking|appointment|table|reservation|consultation|viewing|counselling|counseling)\s+(nahi|nhi|nahin)\b/i.test(t);
   const topicWord = /\b(pricing|prices?|cost|plans?|features?|shipping|delivery|returns?|refund|exchange|discount|offers?|menu|listings?|batao|bata dein)\b/i.test(t);
   if (changeMarker && topicWord) return true;
   if (/^(just|only)\s+(the\s+)?(pricing|prices?|cost|plans?|features?)\b/i.test(t)) return true;
   if (/\b(pricing|prices?|plans?)\s+(batao|bata dein|chahiye)\b/i.test(t)) return true;
   if (/\b(don'?t|do not|dont)\s+(want|need)\b[^.?!]{0,40}\b(demo|book|booking|appointment|table)\b/i.test(t)) return true;
+  // Explicit negated kind in Roman Urdu escapes on its own, with
+  // or without a topic word ("consultation nahi chahiye" was
+  // swallowed as a field answer mid-flow).
+  if (/\b(demo|booking|appointment|table|reservation|consultation|viewing|counselling|counseling)\s+(nahi|nhi|nahin)\b/i.test(t)) return true;
   if (detectFeeIntent(t) && /(\?|how much|what|tell me)/i.test(t)) return true;
   if (detectDiagnosisRequest(t) || detectEmergency(t)) return true;
   // A question is never a name/contact/date/time answer. Service answers

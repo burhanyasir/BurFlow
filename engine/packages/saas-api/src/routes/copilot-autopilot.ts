@@ -5,6 +5,7 @@ import {
 } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { staffOrAbove, adminOrOwner } from '../middleware/roles';
+import { createRateLimit } from '../middleware/rate-limit';
 import { requireJsonObject, validateUUID } from '../middleware/validate';
 import { getEmailService, EmailPayload } from '../services/email';
 import { mergeLeadMetadata } from '../services/lead-metadata-merge';
@@ -288,6 +289,27 @@ export function createCopilotAutopilotRoutes(deps: AutopilotDeps): Router {
   const presence = deps.presenceStore || new PresenceStore();
   const staff = staffOrAbove(deps.tenantRepo);
   const admin = adminOrOwner(deps.tenantRepo);
+
+  // security60: a manual ROI report run emails up to 10
+  // admin-chosen recipients from BurFlow's own mailer on every
+  // call — the send claim only blocks while a send is in flight
+  // and each run mints a fresh idempotency scope
+  // (manual:<timestamp>), so a completed run repeats immediately.
+  // It had no per-tenant bound — only per-IP limiters, which IP
+  // rotation bypasses — so one free admin could loop the run to
+  // flood victim inboxes from BurFlow's sender and burn the shared
+  // email quota/reputation (email twin of the security59 replay
+  // class). Manual sends are occasional; 10/hour per tenant is
+  // generous. Mounted after admin so only admins consume the
+  // budget; dry-run previews send nothing and stay exempt. The
+  // scheduled run-due path is cadence-gated and untouched.
+  const reportRunTenantLimit = createRateLimit({
+    windowMs: 3600000,
+    max: 10,
+    keyFn: (req: Request) => `roi-report-run-tenant:${req.tenantId || req.user?.tenantId || req.ip || 'unknown'}`,
+    skip: (req: Request) => (req.body as any)?.dryRun === true,
+    message: 'Too many manual ROI report sends from this workspace. Please try again later.',
+  });
   const whatsappConfigured = (tenantId: string) =>
     deps.whatsappConfiguredFor ? deps.whatsappConfiguredFor(tenantId) : (process.env.WHATSAPP_TENANT_ID || '').trim() === tenantId;
 
@@ -623,7 +645,7 @@ export function createCopilotAutopilotRoutes(deps: AutopilotDeps): Router {
     res.json({ report, text: renderRoiReportText(report, tenant?.name || 'your workspace'), schedule: config.roi });
   });
 
-  router.post('/reports/run', admin, requireJsonObject, async (req: Request, res: Response) => {
+  router.post('/reports/run', admin, requireJsonObject, reportRunTenantLimit, async (req: Request, res: Response) => {
     const tenantId = req.tenantId!;
     const config = getAutopilotConfig(deps, tenantId);
     if (req.body.dryRun === true) {

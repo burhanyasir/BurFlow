@@ -9,6 +9,7 @@ import { createRateLimit } from '../middleware/rate-limit';
 import { normalizeBillingPeriod, billingPeriodFromBody, approvalPeriodEnd } from '../utils/billing-period';
 import { dispatchLeadAlerts, LeadNotificationConfig } from '../services/lead-notifier';
 import { requestHandoff } from '../services/handoff-request';
+import { widgetHandoffTenantLimiter } from './widget-handoff';
 import { configuredOwnerEmail, isConfiguredOwnerEmail } from '../utils/owner-email';
 
 const logger = createLogger('saas-api:support');
@@ -458,7 +459,11 @@ export function createSupportRoutes(
   // Same spam class as /api/widget/handoff: each unique session creates
   // a conversation + handoff + tenant alert. Tenant is only known after
   // token verification inside the handler, so the mount limiter keys on
-  // IP; 10/min is far above legitimate use.
+  // IP; 10/min is far above legitimate use. security63: the per-IP
+  // bound alone was bypassed by IP rotation, so once the tenant is
+  // verified the handler also consumes the SAME per-tenant budget
+  // (30/min) as /api/widget/handoff — switching endpoints must not
+  // double a tenant's handoff/alert flood budget.
   const requestHumanLimiter = createRateLimit({
     windowMs: 60_000,
     max: 10,
@@ -499,6 +504,15 @@ export function createSupportRoutes(
       }
       const originCheck = checkAllowedOrigin(widgetConfigRepo, tenantId, req);
       if (!originCheck.ok) return res.status(originCheck.status).json({ error: originCheck.error });
+
+      // security63: consume the shared per-tenant handoff budget only
+      // after token/tenant/origin validation, so invalid requests
+      // cannot burn a tenant's budget. The limiter is synchronous:
+      // it either calls next() or has already sent the 429.
+      req.tenantId = tenantId;
+      let tenantBudgetOk = false;
+      widgetHandoffTenantLimiter(req, res, () => { tenantBudgetOk = true; });
+      if (!tenantBudgetOk) return;
 
       const now = new Date().toISOString();
       const note = typeof message === 'string' && message.trim()

@@ -4,12 +4,11 @@ import { createLogger } from '@conversation-engine/logger';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { installedEmailFrom, isCustomerDeliverableSender, isEmailConfigured, isMalformedMailKey, isPlaceholderMailKey } from '../services/email';
 import { encryptionKeyStatus } from '../services/db-connector';
-import { parseTrustProxy } from '../utils/env-config';
+import { parseTrustProxy, resolveAppVersion, resolveBuildCommit } from '../utils/env-config';
 
 const logger = createLogger('saas-api:health');
 
 const SERVICE_NAME = 'saas-api';
-const APP_VERSION = process.env.APP_VERSION || '1.0.0';
 
 /**
  * Build + memory snapshot for restart/502 correlation. Version alone
@@ -96,9 +95,10 @@ function buildAndMemory(): {
 } {
   const mem = process.memoryUsage();
   const mb = (bytes: number): number => Math.round(bytes / 1024 / 1024);
-  const commit = process.env.RENDER_GIT_COMMIT || process.env.GIT_COMMIT || '';
   return {
-    commit: commit ? commit.slice(0, 7) : null,
+    // Canonical build proof (ops 0232): blank/junk values never
+    // shadow a valid SHA or pose as one — see env-config.
+    commit: resolveBuildCommit(),
     rssMb: mb(mem.rss),
     heapUsedMb: mb(mem.heapUsed),
     heapTotalMb: mb(mem.heapTotal),
@@ -247,7 +247,7 @@ export function createHealthRoutes(db: SqlDatabase, opts: HealthRouteOptions = {
     res.status(200).json({
       status: databaseConnected ? 'ok' : 'degraded',
       service: SERVICE_NAME,
-      version: APP_VERSION,
+      version: resolveAppVersion(),
       database: databaseConnected ? 'connected' : 'disconnected',
       ...buildAndMemory(),
       uptime: uptimeSeconds(),
@@ -368,7 +368,7 @@ export function createHealthRoutes(db: SqlDatabase, opts: HealthRouteOptions = {
     res.status(allHealthy ? 200 : 503).json({
       status: allHealthy ? 'ok' : 'degraded',
       service: SERVICE_NAME,
-      version: APP_VERSION,
+      version: resolveAppVersion(),
       ...build,
       uptime: uptimeSeconds(),
       checks,

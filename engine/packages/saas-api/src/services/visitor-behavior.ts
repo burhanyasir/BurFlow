@@ -390,16 +390,30 @@ export interface VisitorDwellStat {
   sharePct: number | null;
 }
 
-/** Ordered commerce steps for the sequential funnel (in-order sessions only). */
+/**
+ * Commerce milestones for the sequential funnel, in display order.
+ * A milestone counts when it happens after a page view in the same
+ * session — skipping an earlier milestone does not erase it: a
+ * quick-add from the home/search page never views a product page,
+ * and buy-now goes straight to checkout, yet both are real
+ * add-to-cart / checkout sessions the owner must see (the raw
+ * stages and trend rows already counted them, so the funnel rows
+ * disagreed with the same panel). A milestone before any page view
+ * still does not count.
+ */
 export const SEQUENTIAL_FUNNEL_STAGES = [
   'page_view', 'product_view', 'add_to_cart', 'checkout_view',
 ] as const;
 
 export interface SequentialFunnelStage {
   type: (typeof SEQUENTIAL_FUNNEL_STAGES)[number];
-  /** Sessions reaching this step after every earlier step, in order. */
+  /** Sessions reaching this milestone after a page view. */
   sessions: number;
-  /** Share of the previous sequential step, 0-100, or null. */
+  /**
+   * Share of the previous milestone, 0-100, or null — null also
+   * when this milestone has MORE sessions than the previous one
+   * (quick-add/buy-now skips), rather than a >100% "conversion".
+   */
   conversionFromPreviousPct: number | null;
   /** Share of sequential page-view sessions, 0-100, or null. */
   conversionFromFirstPct: number | null;
@@ -478,8 +492,8 @@ export interface VisitorFunnelSummary {
    *  checkout) are omitted entirely for a known booking/SaaS kind. */
   stages: VisitorFunnelStage[];
   /**
-   * In-order commerce funnel; a step only counts after the earlier
-   * steps. Empty for a known booking/SaaS workspace — product/cart/
+   * Commerce milestones after a page view (quick-add / buy-now
+   * skips still count). Empty for a known booking/SaaS workspace — product/cart/
    * checkout is a store signal and must not leak across types even
    * when a stray /shop page recorded commerce events there. A store
    * and an unknown kind (recorded-data rescue) get the full funnel.
@@ -513,9 +527,12 @@ export interface VisitorFunnelSummary {
   /** Dwell distribution across measured page exits; commerce page
    *  exits are excluded for known booking/SaaS kinds. */
   dwellBuckets: VisitorDwellStat[];
-  /** Most common ordered page-view journeys, by session. A gated
-   *  commerce step (known booking/SaaS) reads as '…' so no direct
-   *  transition is fabricated and no commerce path is named. */
+  /** Most common ordered page journeys, by session. A return to
+   *  an already-seen page (widget de-dupes its page_view) still
+   *  appears as a leg, evidenced by that page's sequenced exit.
+   *  A gated commerce step (known booking/SaaS) reads as '…' so
+   *  no direct transition is fabricated and no commerce path is
+   *  named. */
   topJourneys: { journey: string; sessions: number }[];
   proactive: {
     shown: number;
@@ -803,19 +820,33 @@ export function getVisitorFunnelSummary(
   // exit has no later view after it. Legacy events without seq
   // share one order key, so an exit at the same key as the last
   // view still counts, as it did before.
+  // The gated page itself needs no view to suppress (dash0832):
+  // on a revisit the widget de-dupes its page_view, so a clinic
+  // session that returned to a stray /shop page and left from
+  // there carries only the gated page_exit after its own exit —
+  // checking views alone promoted /services into the leaving page.
+  // A gated exit strictly later than the own candidate suppresses
+  // it, exactly like a gated view; an equal order key (legacy
+  // no-seq tie) keeps the previous behaviour.
   const exitPages = countPaths(
     [...exitsBySession.entries()]
       .map(([session, steps]) => {
         const views = [...(viewsBySession.get(session) || [])].sort(byOrder);
         const lastView = views[views.length - 1];
-        const own = ownSteps([...steps].sort(byOrder))
+        const sorted = [...steps].sort(byOrder);
+        const own = ownSteps(sorted)
           .filter((step) => !lastView || byOrder(step, lastView) >= 0);
-        return own[own.length - 1];
+        const candidate = own[own.length - 1];
+        if (!candidate) return undefined;
+        const leftFromGatedPage = sorted.some(
+          (step) => isCommercePath(step.pageType) && byOrder(step, candidate) > 0,
+        );
+        return leftFromGatedPage ? undefined : candidate;
       })
-      .filter(Boolean),
+      .filter((step): step is JourneyStep => Boolean(step)),
   );
   const journeyCounts = new Map<string, number>();
-  for (const steps of viewsBySession.values()) {
+  for (const [session, steps] of viewsBySession.entries()) {
     // A gated commerce step is marked '…', never silently joined
     // over: dropping it fabricated a direct transition that never
     // happened (home -> stray /shop -> /pricing read as
@@ -823,8 +854,24 @@ export function getVisitorFunnelSummary(
     // page — the same promotion entryPages above refuses. The marker
     // names no commerce path, so nothing leaks; store/unknown kinds
     // gate nothing and keep the full journey.
+    // Return legs (dash1032): the widget de-dupes page_view per
+    // path within a tab session, so a visitor who returns to a
+    // page they already saw emits only its page_exit — reading
+    // views alone ended the journey on the previous page while
+    // exitPages above reported the return page, and the panel
+    // contradicted itself on page from/to. A sequenced exit for
+    // a page this session already viewed is evidence of that
+    // return leg and joins the journey in seq order (consecutive
+    // duplicates collapse, so hide/show dwell segments add no
+    // leg). An exit for a never-viewed page invents no leg, and
+    // a legacy no-seq exit shares one order key with every view,
+    // so it cannot be ordered into a return leg either.
+    const viewedPaths = new Set(steps.map((step) => step.path));
+    const returnLegs = (exitsBySession.get(session) || []).filter(
+      (step) => step.seq !== Number.MAX_SAFE_INTEGER && viewedPaths.has(step.path),
+    );
     const legs: string[] = [];
-    for (const step of [...steps].sort(byOrder)) {
+    for (const step of [...steps, ...returnLegs].sort(byOrder)) {
       const leg = isCommercePath(step.pageType) ? '…' : step.path;
       if (legs[legs.length - 1] !== leg) legs.push(leg);
     }
@@ -839,9 +886,13 @@ export function getVisitorFunnelSummary(
     .sort((a, b) => b.sessions - a.sessions || (a.journey < b.journey ? -1 : 1))
     .slice(0, 8);
 
-  // Sequential funnel: a session only reaches a step if it fired every
-  // earlier step before it (client seq first, occurred_at breaks ties).
-  // Out-of-order or skipped-step sessions stop at the step they broke.
+  // Sequential funnel: a commerce milestone counts when it fires
+  // after a page view in the same session (client seq first,
+  // occurred_at breaks ties). Skipping an earlier milestone —
+  // quick-add with no product page, buy-now straight to checkout —
+  // does not erase the milestone; one fired before any page view
+  // does not count. The engagement funnel below stays strict
+  // in-order (visit -> open -> message).
   const seqStageTypes = [...new Set([...SEQUENTIAL_FUNNEL_STAGES, ...ENGAGEMENT_SEQUENTIAL_STAGES])];
   const seqRows = db
     .prepare(
@@ -872,12 +923,22 @@ export function getVisitorFunnelSummary(
   for (const events of seqBySession.values()) {
     const ordered = [...events].sort((a, b) =>
       a.seq - b.seq || (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
-    let step = 0;
+    let visited = false;
+    const reached = new Set<string>();
     for (const event of ordered) {
-      if (event.type === SEQUENTIAL_FUNNEL_STAGES[step]) step += 1;
-      if (step >= SEQUENTIAL_FUNNEL_STAGES.length) break;
+      if (event.type === 'page_view') {
+        if (!visited) {
+          visited = true;
+          sequentialCounts[0] += 1;
+        }
+        continue;
+      }
+      const stageIndex = (SEQUENTIAL_FUNNEL_STAGES as readonly string[]).indexOf(event.type);
+      if (visited && stageIndex > 0 && !reached.has(event.type)) {
+        reached.add(event.type);
+        sequentialCounts[stageIndex] += 1;
+      }
     }
-    for (let i = 0; i < step; i += 1) sequentialCounts[i] += 1;
     let eStep = 0;
     for (const event of ordered) {
       if (event.type === ENGAGEMENT_SEQUENTIAL_STAGES[eStep]) eStep += 1;
@@ -890,7 +951,11 @@ export function getVisitorFunnelSummary(
   const sequentialFunnel: SequentialFunnelStage[] = SEQUENTIAL_FUNNEL_STAGES.map((type, i) => ({
     type,
     sessions: sequentialCounts[i],
-    conversionFromPreviousPct: i === 0 ? null : pctOf(sequentialCounts[i], sequentialCounts[i - 1]),
+    // More sessions than the previous milestone (skipped step) is
+    // not a conversion rate; present null, never >100%.
+    conversionFromPreviousPct: i === 0 || sequentialCounts[i] > sequentialCounts[i - 1]
+      ? null
+      : pctOf(sequentialCounts[i], sequentialCounts[i - 1]),
     conversionFromFirstPct: pctOf(sequentialCounts[i], sequentialCounts[0]),
   }));
 

@@ -276,6 +276,35 @@ export function tokenIssuedWithinCooldown(
   return issuedMs <= nowMs && nowMs - issuedMs < cooldownMs;
 }
 
+/**
+ * In-flight claim for auth email sends (security61). The cooldown
+ * above reads the persisted token, but the new token is only
+ * persisted after the provider accepts the email (a failed send must
+ * keep the old link valid) — so while one send is in flight, parallel
+ * requests all pass the cooldown check and each sends: a rotating-IP
+ * burst bombs the inbox despite the per-recipient cooldown. Claim
+ * the per-user slot synchronously before sending; release it once
+ * the token is persisted (the cooldown then takes over) or the send
+ * has failed (a retry stays possible). A claim older than the
+ * cooldown is treated as abandoned (hung provider) so a stuck send
+ * can never lock the user out of auth email. In-process, like the
+ * other rate limiters; single-instance deployment.
+ */
+const authEmailSendClaims = new Map<string, number>();
+
+export function tryClaimAuthEmailSend(key: string, nowMs: number = Date.now()): boolean {
+  const claimedAt = authEmailSendClaims.get(key);
+  if (claimedAt !== undefined && nowMs - claimedAt < EMAIL_RESEND_COOLDOWN_MS) {
+    return false;
+  }
+  authEmailSendClaims.set(key, nowMs);
+  return true;
+}
+
+export function releaseAuthEmailSend(key: string): void {
+  authEmailSendClaims.delete(key);
+}
+
 export function sanitizeEmailSubject(value: string): string {
   return value.replace(/[\r\n]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 200);
 }
