@@ -4664,15 +4664,21 @@ export function assemblyServiceReply(
   language?: VisitorLanguage,
 ): string | null {
   const m = (message || '').toLowerCase();
-  if (!/\bassembly\b|\bassemble\b/.test(m)) return null;
-  // Negated assembly ("assembly nahi chahiye, sirf price") is a
-  // product/price turn, never a service quote.
-  if (/\b(don'?t|do not|no|not|nahi|nahin)\b[^?.]{0,24}\bassembly\b/.test(m)
-    || /\bassembly\b[^?.]{0,16}\b(nahi|nahin)\b/.test(m)) return null;
+  // Brain2353: offer-installation chip is the same service
+  // facet — the asked word binds, its sibling service never
+  // answers (assembly sentence for an installation chip).
+  const word = /\binstallation\b/.test(m) && !/\bassembly\b/.test(m)
+    ? 'installation' : 'assembly';
+  if (!/\bassembly\b|\bassemble\b|\binstallation\b/.test(m)) return null;
+  // Negated assembly/installation ("nahi chahiye, sirf
+  // price") is a product/price turn, never a service quote.
+  if (new RegExp(`\\b(don'?t|do not|no|not|nahi|nahin)\\b[^?.]{0,24}\\b${word}\\b`).test(m)
+    || new RegExp(`\\b${word}\\b[^?.]{0,16}\\b(nahi|nahin)\\b`).test(m)) return null;
+  const wordRe = new RegExp(`\\b${word}\\b`, 'i');
   const sentences = kbSentencesLines(knowledge || '')
     .map((s) => s.replace(/^\[[^\]]{1,120}\]\s*/, '').replace(/\s+/g, ' ').trim())
     .filter((s) => s.length >= 15 && s.length <= 260 && !/\?$/.test(s)
-      && /\bassembly\b/i.test(s)
+      && wordRe.test(s)
       && !/^product:|^price:|^variant:/i.test(s));
   if (!sentences.length) return null;
   // The priced service sentence wins over a passing mention.
@@ -4681,7 +4687,7 @@ export function assemblyServiceReply(
     || /(?:GBP|EUR|USD|AUD|A\$|US\$|\$|€|£)\s?\d/.test(s)) || sentences[0];
   const body = sentence.replace(/[.:]+$/, '');
   if (language === 'roman-urdu') {
-    return `Assembly ki tafseel yahan listed hai: ${body}.`;
+    return `${word === 'installation' ? 'Installation' : 'Assembly'} ki tafseel yahan listed hai: ${body}.`;
   }
   const lowered = /^[A-Z][a-z]/.test(body)
     ? body.charAt(0).toLowerCase() + body.slice(1) : body;
@@ -8068,8 +8074,79 @@ export function isAssemblyChargeAsk(message: string): boolean {
   const m = (message || '').toLowerCase();
   if (/\b(don'?t|do not|no|not|nahi|nahin)\b[^?.]{0,24}\bassembly\b/.test(m)
     || /\bassembly\b[^?.]{0,16}\b(nahi|nahin)\b/.test(m)) return false;
-  return /\b(?:assembly|installation)\b[^?]{0,40}\b(?:charge|charges|cost|costs|fee|fees|price|kitne|kitna|kitni|kharcha|kharch)\b/.test(m)
-    || /\b(?:how much|kitne|kitna|kitni|charge|cost|fee|price|kharcha)\b[^?]{0,32}\b(?:assembly|installation)\b/.test(m);
+  // Brain2353: assembly and installation charges are
+  // different facets — an installation charge ask must never
+  // bind (or be named as) the assembly charge, and vice
+  // versa. "Is assembly included?" is the charge facet too.
+  return /\bassembly\b[^?]{0,40}\b(?:charge|charges|cost|costs|fee|fees|price|kitne|kitna|kitni|kharcha|kharch|included|shamil)\b/.test(m)
+    || /\b(?:how much|kitne|kitna|kitni|charge|cost|fee|price|kharcha)\b[^?]{0,32}\bassembly\b/.test(m);
+}
+
+/**
+ * Brain2353 typed installation-NEED vs installation-CHARGE
+ * facet (sup2232 named next candidate; assembly above is the
+ * same class, generalised — not repeated): "does the wall
+ * heater need installation?" unlisted shipped an order push
+ * + "installation charge is not listed", listed in its own
+ * record ("Professional installation required.") shipped
+ * price + charge honest, a sibling fan's installation line
+ * bound to the heater, RU "installation karni paregi?"
+ * dropped to price + charge honest, and the charge ask
+ * itself quoted an assembly service / named the assembly
+ * charge and appended the product price. Need binds the
+ * asked record's own installation-required / no-installation
+ * line; charge/included quotes the listed installation
+ * service charge or included line — never the assembly
+ * service, never the product price, never an order push.
+ * Software install/how-to asks keep installSetupReply: this
+ * facet needs a need/required/included/charge shape and the
+ * reply is ordering/booking-gated, never trialDemo.
+ */
+export const INSTALLATION_NEED_KB_RE = /\binstallation (?:is )?(?:required|needed|necessary|included)\b|\b(?:requires?|needs?) (?:professional )?installation\b|\bprofessional installation\b|\bno installation (?:needed|required)\b|\binstallation not (?:needed|required)\b|\bself[- ]installation\b|\b(?:must|needs?|has) to be (?:professionally )?installed\b|\binstalled by a (?:professional|qualified|certified)\b|\bpre[- ]?installed\b|\bplug[- ]and[- ]play\b[^.]{0,40}\bno installation\b/i;
+export function isInstallationNeedAsk(message: string): boolean {
+  const m = (message || '').toLowerCase();
+  // Negated installation ("installation nahi chahiye, sirf
+  // price") is a product/price turn, never a need ask.
+  if (/\b(don'?t|do not|no|not|nahi|nahin)\b[^?.]{0,24}\binstallation\b/.test(m)
+    || /\binstallation\b[^?.]{0,16}\b(nahi|nahin)\b/.test(m)) return false;
+  return /\b(?:need|needs|require|requires|required)\b[^?]{0,24}\binstallation\b/.test(m)
+    || /\binstallation\b[^?]{0,16}\b(?:required|needed|necessary)\b/.test(m)
+    || /\bneed(?:s)? to be (?:professionally )?installed\b/.test(m)
+    || /\b(?:come|comes|arrive|arrives|delivered|supplied|shipped)\b[^?]{0,16}\binstalled\b/.test(m)
+    || /\bpre[- ]?installed\b/.test(m)
+    || /\binstall\b[^?]{0,20}\b(?:myself|yourself|ourselves)\b/.test(m)
+    // Roman Urdu: installation karni/lagani paregi,
+    // installation chahiye hogi, lagana parega beside the
+    // installation word (bare lagana is the software-install
+    // shape and stays with installSetupReply).
+    || /\binstallation\b[^?]{0,20}\b(?:karni|karna|lagani|lagana)\b[^?]{0,16}\b(?:paregi|parega)\b/.test(m)
+    || /\binstallation\b[^?]{0,20}\bchahiye\b[^?]{0,16}\b(?:hogi|hoga)\b/.test(m)
+    || /\b(?:lagana|lagani|lagwana|lagwani)\b[^?]{0,24}\binstallation\b/.test(m);
+}
+export function isInstallationChargeAsk(message: string): boolean {
+  const m = (message || '').toLowerCase();
+  if (/\b(don'?t|do not|no|not|nahi|nahin)\b[^?.]{0,24}\binstallation\b/.test(m)
+    || /\binstallation\b[^?.]{0,16}\b(nahi|nahin)\b/.test(m)) return false;
+  return /\binstallation\b[^?]{0,40}\b(?:charge|charges|cost|costs|fee|fees|price|kitne|kitna|kitni|kharcha|kharch|included|shamil)\b/.test(m)
+    || /\b(?:how much|kitne|kitna|kitni|charge|cost|fee|price|kharcha)\b[^?]{0,32}\binstallation\b/.test(m);
+}
+/** Which service facet word the ask names (earliest wins when
+ *  both appear), or null. Shared by the need/charge replies
+ *  and the compound completer so the asked word — never its
+ *  sibling service — binds and is named. */
+export function serviceNeedAskWord(message: string): 'assembly' | 'installation' | null {
+  const m = (message || '').toLowerCase();
+  const a = isAssemblyNeedAsk(m) ? m.search(/\bassembly|assembled|jorna|jodni\b/) : -1;
+  const i = isInstallationNeedAsk(m) ? m.search(/\binstallation|installed\b/) : -1;
+  if (a < 0 && i < 0) return null;
+  return i >= 0 && (a < 0 || i < a) ? 'installation' : 'assembly';
+}
+export function serviceChargeAskWord(message: string): 'assembly' | 'installation' | null {
+  const m = (message || '').toLowerCase();
+  const a = isAssemblyChargeAsk(m) ? m.search(/\bassembly\b/) : -1;
+  const i = isInstallationChargeAsk(m) ? m.search(/\binstallation\b/) : -1;
+  if (a < 0 && i < 0) return null;
+  return i >= 0 && (a < 0 || i < a) ? 'installation' : 'assembly';
 }
 
 export function assemblyNeedReply(
@@ -8081,13 +8158,18 @@ export function assemblyNeedReply(
   if (capability.trialDemo) return null;
   if (!capability.ordering && !capability.booking) return null;
   const m = (message || '').toLowerCase();
-  if (!isAssemblyNeedAsk(m)) return null;
+  // Brain2353: assembly/installation need share this typed
+  // facet; the asked word decides the KB line and the name.
+  const word = serviceNeedAskWord(m);
+  if (!word) return null;
+  const needKbRe = word === 'installation'
+    ? INSTALLATION_NEED_KB_RE : ASSEMBLY_NEED_KB_RE;
   // A compound price ask keeps both halves via the compound
   // completer's assemblyNeed attribute segment; the lone
   // facet here would drop the price half if it claimed it.
   if (/\b(price|cost|how much|kitne ka|kitne ki|qeemat|keemat)\b/.test(m)) return null;
   const ru = language === 'roman-urdu'
-    || /\b(jorna|jodni|parega|paregi|khud|karni)\b/.test(m);
+    || /\b(jorna|jodni|parega|paregi|khud|karni|lagana|chahiye hogi)\b/.test(m);
   const msgTerms = new Set(m.replace(/[^a-z0-9 ]/g, ' ').split(/\s+/)
     .filter((w) => w.length > 2).map(stemTerm));
   const scoredAsked = extractProductCards(knowledge || '', 96)
@@ -8124,7 +8206,7 @@ export function assemblyNeedReply(
       && allCards.length === 1
       && titleTerms(allCards[0].title).map(stemTerm)
         .every((t) => recordTerms.has(t));
-    const genericHeading = /\b(faq|policy|policies|assembly|delivery)\b/i
+    const genericHeading = /\b(faq|policy|policies|assembly|installation|delivery)\b/i
       .test(heading);
     const headingTerms = new Set(heading.split(/\s+[—–|]\s+|\s+-\s+/)[0]
       .toLowerCase().replace(/[^a-z0-9 ]/g, ' ').split(/\s+/)
@@ -8136,7 +8218,7 @@ export function assemblyNeedReply(
       const line = sentence.replace(/^[\s\-*#>]+/, '')
         .replace(/\s+/g, ' ').trim();
       if (line.length < 10 || line.length > 260) continue;
-      if (!ASSEMBLY_NEED_KB_RE.test(line)) continue;
+      if (!needKbRe.test(line)) continue;
       if (/\b(price|order now|add to cart|sale ends)\b/i.test(line)) continue;
       // A priced service line is charge evidence, never need.
       if (/(?:A\$|US\$|\$|€|£|AUD|USD|EUR|GBP)\s?\d/.test(line)
@@ -8158,14 +8240,15 @@ export function assemblyNeedReply(
     }
     if (needLines.length >= 2) break;
   }
+  const cap = word === 'installation' ? 'Installation' : 'Assembly';
   if (needLines.length) {
     return ru
-      ? `Assembly karni paregi ya nahi, is ke baray mein yahan ye listed hai: ${needLines.join(' ')}`
-      : `On whether assembly is needed, here is what is listed: ${needLines.join(' ')}`;
+      ? `${cap} karni paregi ya nahi, is ke baray mein yahan ye listed hai: ${needLines.join(' ')}`
+      : `On whether ${word} is needed, here is what is listed: ${needLines.join(' ')}`;
   }
   return ru
-    ? 'Assembly karni paregi ya nahi, ye tafseel yahan listed nahi hai, is liye main andaza nahi lagaunga — product page ya team se assembly ki tafseel confirm kar lein.'
-    : 'Whether assembly is needed is not listed here, so I will not guess — please confirm the assembly details on the product page or with the team.';
+    ? `${cap} karni paregi ya nahi, ye tafseel yahan listed nahi hai, is liye main andaza nahi lagaunga — product page ya team se ${word} ki tafseel confirm kar lein.`
+    : `Whether ${word} is needed is not listed here, so I will not guess — please confirm the ${word} details on the product page or with the team.`;
 }
 
 /**
@@ -8184,7 +8267,12 @@ export function assemblyChargeReply(
   if (capability.trialDemo) return null;
   if (!capability.ordering && !capability.booking) return null;
   const m = (message || '').toLowerCase();
-  if (!isAssemblyChargeAsk(m)) return null;
+  // Brain2353: the asked service word binds and is named —
+  // an assembly service never answers an installation
+  // charge ask (or vice versa).
+  const word = serviceChargeAskWord(m);
+  if (!word) return null;
+  const wordRe = new RegExp(`\\b${word}\\b`, 'i');
   const clauses = m.split(/\b(?:aur|and|also)\b|[,;+?]/i);
   if (clauses.some((c) => /\b(price|cost|how much|kitne|qeemat|keemat)\b/.test(c)
     && !/\b(assembly|installation)\b/.test(c))) return null;
@@ -8193,7 +8281,7 @@ export function assemblyChargeReply(
   const sentences = kbSentencesLines(knowledge || '')
     .map((x) => x.replace(/^\[[^\]]{1,120}\]\s*/, '').replace(/\s+/g, ' ').trim())
     .filter((x) => x.length >= 12 && x.length <= 260 && !/\?$/.test(x)
-      && /\b(assembly|installation)\b/i.test(x)
+      && wordRe.test(x)
       && !/^product:|^price:|^variant:/i.test(x)
       && (/(?:A\$|US\$|\$|€|£|AUD|USD|EUR|GBP)\s?\d/.test(x)
         || /\b(free|included|no charge|no extra charge)\b/i.test(x)));
@@ -8201,13 +8289,15 @@ export function assemblyChargeReply(
     const sentence = sentences.find((x) =>
       /(?:A\$|US\$|\$|€|£|AUD|USD|EUR|GBP)\s?\d/.test(x)) || sentences[0];
     const body = sentence.replace(/[.:]+$/, '');
+    const cap = word === 'installation' ? 'Installation' : 'Assembly';
     return ru
-      ? `Assembly charge ke baray mein yahan ye listed hai: ${body}.`
-      : `On the assembly charge, here is what is listed: ${body}.`;
+      ? `${cap} charge ke baray mein yahan ye listed hai: ${body}.`
+      : `On the ${word} charge, here is what is listed: ${body}.`;
   }
+  const cap = word === 'installation' ? 'Installation' : 'Assembly';
   return ru
-    ? 'Assembly charge yahan listed nahi hai, is liye main andaza nahi lagaunga — team se assembly charge confirm kar lein.'
-    : 'The assembly charge is not listed here, so I will not guess — please confirm the assembly charge with the team.';
+    ? `${cap} charge yahan listed nahi hai, is liye main andaza nahi lagaunga — team se ${word} charge confirm kar lein.`
+    : `The ${word} charge is not listed here, so I will not guess — please confirm the ${word} charge with the team.`;
 }
 
 /** City -> country for gift/direct-ship derivation. Geography,
@@ -28536,8 +28626,11 @@ const specAttrRe = /\b(ram|storage|ssd|hdd|processor|cpu|gpu|graphics|display|re
               // Sup2232: assembly-need beside price is its own
               // typed attribute — the need half shipped a
               // charge honest ("assembly charge is not
-              // listed") beside the price answer.
-              : (isAssemblyNeedAsk(msg)
+              // listed") beside the price answer. Brain2353:
+              // installation-need is the same typed attribute
+              // kind; the asked word (below) decides the KB
+              // line, label and coverage — never its sibling.
+              : ((isAssemblyNeedAsk(msg) || isInstallationNeedAsk(msg))
                 ? 'assemblyNeed'
               : (careMethod1832
                 ? 'care'
@@ -28554,7 +28647,7 @@ const specAttrRe = /\b(ram|storage|ssd|hdd|processor|cpu|gpu|graphics|display|re
         .find((c) => allergenFacet2053.askRe.test(c))
     : attrKind === 'assemblyNeed'
       ? msg.split(/\b(?:aur|and|also)\b|[,;+?]/i)
-        .find((c) => isAssemblyNeedAsk(c))
+        .find((c) => isAssemblyNeedAsk(c) || isInstallationNeedAsk(c))
     : attrKind === 'care' && careMethod1832
       ? msg.split(/\b(?:aur|and|also)\b|[,;+?]/i)
         .find((c) => careMethod1832.askRe.test(c))
@@ -28563,7 +28656,7 @@ const specAttrRe = /\b(ram|storage|ssd|hdd|processor|cpu|gpu|graphics|display|re
           .find((c) => /\b(battery|dard|pain|hurt|sensitivity|discomfort|side effects?|thanda|thandi|cool|kaam karega|effective|specs?|specifications?|waterproof|washable|material)\b/i.test(c))
         : undefined;
   const attrWord = attrClause?.match(specAttrRe)?.[1]?.toLowerCase();
-  const attrStop = new Set(['battery', 'dard', 'pain', 'hurt', 'hurts', 'sensitivity', 'discomfort', 'side', 'effect', 'effects', 'thanda', 'thandi', 'cool', 'garmi', 'garam', 'warm', 'kitne', 'kitna', 'kitni', 'ghante', 'hours', 'hour', 'chalti', 'chalta', 'chalega', 'rakhega', 'rakhta', 'rakhti', 'hota', 'hoti', 'hoga', 'hogi', 'hai', 'hain', 'kya', 'ke', 'ki', 'ka', 'ko', 'mein', 'baad', 'kutte', 'kutta', 'dog', 'my', 'the', 'a', 'an', 'does', 'do', 'will', 'it', 'is', 'are', 'how', 'long', 'last', 'life', 'charge', 'backup', 'after', 'afterwards', 'price', 'qeemat', 'bhi', 'bata', 'dein', 'kaam', 'karega', 'karta', 'effective', 'asar', 'faida', 'spec', 'specs', 'specifications', 'waterproof', 'washable', 'material', 'kis', 'heat', 'in', 'for', 'your', 'konsa', 'konsi', 'konsay', 'which', 'what', 'have', 'has', 'much', 'version', 'they', 'them', 'their', 'support', 'supports', 'supported', 'machine', 'tumble', 'dryer', 'iron', 'istri', 'bleach', 'dishwasher', 'microwave', 'oven', 'dry', 'clean', 'hand', 'safe', 'put', 'use', 'only', 'run', 'runs', 'par', 'chalte', 'operate', 'operates', 'rated', 'input', 'age', 'umar', 'suitable', 'appropriate', 'old', 'year', 'years', 'saal', 'bachay', 'bacha', 'bache', 'child', 'children', 'kid', 'kids', 'baby', 'newborn', 'toddler', 'theek', 'liye', 'treat', 'contain', 'contains', 'containing', 'allergen', 'allergens', 'allergy', 'allergic', 'peanut', 'peanuts', 'moongphali', 'gluten', 'vegan', 'vegetarian', 'dairy', 'lactose', 'egg', 'eggs', 'soy', 'soya', 'sesame', 'shellfish', 'prawn', 'prawns', 'shrimp', 'nut', 'nuts', 'free', 'anda', 'anday', 'til', 'jheenga', 'shakahari', 'assembly', 'assembled', 'need', 'needs', 'required', 'jorna', 'jodni', 'parega', 'paregi', 'karni', 'khud', 'come', 'comes', 'arrive', 'arrives', 'myself', 'yourself']);
+  const attrStop = new Set(['battery', 'dard', 'pain', 'hurt', 'hurts', 'sensitivity', 'discomfort', 'side', 'effect', 'effects', 'thanda', 'thandi', 'cool', 'garmi', 'garam', 'warm', 'kitne', 'kitna', 'kitni', 'ghante', 'hours', 'hour', 'chalti', 'chalta', 'chalega', 'rakhega', 'rakhta', 'rakhti', 'hota', 'hoti', 'hoga', 'hogi', 'hai', 'hain', 'kya', 'ke', 'ki', 'ka', 'ko', 'mein', 'baad', 'kutte', 'kutta', 'dog', 'my', 'the', 'a', 'an', 'does', 'do', 'will', 'it', 'is', 'are', 'how', 'long', 'last', 'life', 'charge', 'backup', 'after', 'afterwards', 'price', 'qeemat', 'bhi', 'bata', 'dein', 'kaam', 'karega', 'karta', 'effective', 'asar', 'faida', 'spec', 'specs', 'specifications', 'waterproof', 'washable', 'material', 'kis', 'heat', 'in', 'for', 'your', 'konsa', 'konsi', 'konsay', 'which', 'what', 'have', 'has', 'much', 'version', 'they', 'them', 'their', 'support', 'supports', 'supported', 'machine', 'tumble', 'dryer', 'iron', 'istri', 'bleach', 'dishwasher', 'microwave', 'oven', 'dry', 'clean', 'hand', 'safe', 'put', 'use', 'only', 'run', 'runs', 'par', 'chalte', 'operate', 'operates', 'rated', 'input', 'age', 'umar', 'suitable', 'appropriate', 'old', 'year', 'years', 'saal', 'bachay', 'bacha', 'bache', 'child', 'children', 'kid', 'kids', 'baby', 'newborn', 'toddler', 'theek', 'liye', 'treat', 'contain', 'contains', 'containing', 'allergen', 'allergens', 'allergy', 'allergic', 'peanut', 'peanuts', 'moongphali', 'gluten', 'vegan', 'vegetarian', 'dairy', 'lactose', 'egg', 'eggs', 'soy', 'soya', 'sesame', 'shellfish', 'prawn', 'prawns', 'shrimp', 'nut', 'nuts', 'free', 'anda', 'anday', 'til', 'jheenga', 'shakahari', 'assembly', 'assembled', 'installation', 'installed', 'install', 'need', 'needs', 'required', 'jorna', 'jodni', 'parega', 'paregi', 'karni', 'lagana', 'lagani', 'chahiye', 'hogi', 'khud', 'come', 'comes', 'arrive', 'arrives', 'myself', 'yourself']);
   const attrNamedWords = attrClause
     ? [...new Set(attrClause.toLowerCase().replace(/[^a-z ]/g, ' ').split(/\s+/)
       .filter((w) => w.length > 2 && !attrStop.has(w)))].slice(0, 3)
@@ -28874,7 +28967,14 @@ const specAttrRe = /\b(ram|storage|ssd|hdd|processor|cpu|gpu|graphics|display|re
       // price clause ("monthly retainer kitna hai aur session
       // ki price kya hai" prices the session here, the
       // retainer there, never one clause twice).
-      && !recurringClause1753(c));
+      && !recurringClause1753(c)
+      // Brain2353: an assembly/installation CHARGE clause
+      // ("how much is installation for the wall heater?") is
+      // the charge facet, never the named-product price
+      // clause — binding it appended the product price
+      // beside the charge answer/honest. A separate price
+      // clause beside it still binds.
+      && !(isAssemblyChargeAsk(c) || isInstallationChargeAsk(c)));
   if (priceClause) {
     // Brain143: generic per/person/unit/milti words are
     // not a named thing — "bowling per person price"
@@ -29565,6 +29665,11 @@ const specAttrRe = /\b(ram|storage|ssd|hdd|processor|cpu|gpu|graphics|display|re
   // with the substance), else facet honest. No invented spec,
   // efficacy or medical claim.
   if (attrKind) {
+    // Brain2353: asked service word for the need attribute.
+    const needWord2353 = attrKind === 'assemblyNeed'
+      ? (serviceNeedAskWord(msg) || 'assembly') : 'assembly';
+    const needKbRe2353 = needWord2353 === 'installation'
+      ? INSTALLATION_NEED_KB_RE : ASSEMBLY_NEED_KB_RE;
     // Brain1553: battery substance in every shape store KBs
     // write — "battery life up to 40 hours", "battery: 40
     // hours", "40-hour battery", "40h battery", "up to 40
@@ -29592,7 +29697,7 @@ const specAttrRe = /\b(ram|storage|ssd|hdd|processor|cpu|gpu|graphics|display|re
           : attrKind === 'allergen' && allergenFacet2053
             ? allergenFacet2053.kbRe
           : attrKind === 'assemblyNeed'
-            ? ASSEMBLY_NEED_KB_RE
+            ? needKbRe2353
           : attrKind === 'care' && careMethod1832
             ? careMethod1832.kbRe
           : attrWord && /^(bluetooth|wi-?fi)$/i.test(attrWord)
@@ -29621,7 +29726,7 @@ const specAttrRe = /\b(ram|storage|ssd|hdd|processor|cpu|gpu|graphics|display|re
           : attrKind === 'allergen' && allergenFacet2053
             ? `${allergenFacet2053.labelRu} ki tafseel`
           : attrKind === 'assemblyNeed'
-            ? 'Assembly karni paregi ya nahi (assembly need) ki tafseel'
+            ? `${needWord2353 === 'installation' ? 'Installation' : 'Assembly'} karni paregi ya nahi (${needWord2353} need) ki tafseel`
           : attrKind === 'care' && careMethod1832
             ? `${careMethod1832.labelRu} ki tafseel`
             : specLabel ? `${specLabel} ki tafseel` : 'Specifications ki tafseel';
@@ -29636,7 +29741,7 @@ const specAttrRe = /\b(ram|storage|ssd|hdd|processor|cpu|gpu|graphics|display|re
           : attrKind === 'allergen' && allergenFacet2053
             ? allergenFacet2053.labelEn
           : attrKind === 'assemblyNeed'
-            ? 'Whether assembly is needed'
+            ? `Whether ${needWord2353} is needed`
           : attrKind === 'care' && careMethod1832
             ? careMethod1832.labelEn
             : specLabel ? `The ${specLabel} details` : 'Specification details';
@@ -29726,11 +29831,11 @@ const specAttrRe = /\b(ram|storage|ssd|hdd|processor|cpu|gpu|graphics|display|re
             // Covered only by listed need substance quoted, or
             // the facet-named honest when truly unpublished —
             // a charge honest never covers a need half.
-            ? ((!!substance && ASSEMBLY_NEED_KB_RE.test(answer)
+            ? ((!!substance && needKbRe2353.test(answer)
                 && !/\b(not listed|listed nahi)\b/i.test(answer))
-              || (!substance && /\bassembly\b/i.test(answer)
+              || (!substance && new RegExp(`\\b${needWord2353}\\b`, 'i').test(answer)
                 && /\b(not listed|listed nahi)\b/i.test(answer)
-                && !/\bassembly charge\b/i.test(answer)))
+                && !new RegExp(`\\b${needWord2353} charge\\b`, 'i').test(answer)))
           : attrKind === 'care' && careMethod1832
             // Covered only by the method's own listed substance
             // quoted, or its facet-named honest when truly
@@ -30446,18 +30551,24 @@ const specAttrRe = /\b(ram|storage|ssd|hdd|processor|cpu|gpu|graphics|display|re
   {
     const assemblyWord = /\binstallation\b/i.test(ask) && !/\bassembly\b/i.test(ask)
       ? 'Installation' : 'Assembly';
+    // Brain2353: quote/coverage bind the asked word only —
+    // an assembly service line never covers or answers an
+    // installation charge half (or vice versa).
+    const assemblyWordRe = new RegExp(`\\b${assemblyWord.toLowerCase()}\\b`, 'i');
     add('assembly',
       // Sup2232: a need-only ask is the assemblyNeed facet
       // above — this charge topic appended a charge honest
       // beside the need answer. Need+charge keeps both.
+      // Brain2353: installation-need-only likewise.
       /\b(assembly|assemble|installation)\b/i.test(ask)
-        && !(isAssemblyNeedAsk(msg) && !isAssemblyChargeAsk(msg)),
-      /\b(assembly|installation)\b/i.test(answer)
+        && !((isAssemblyNeedAsk(msg) && !isAssemblyChargeAsk(msg))
+          || (isInstallationNeedAsk(msg) && !isInstallationChargeAsk(msg))),
+      assemblyWordRe.test(answer)
         && /(?:A\$|US\$|\$|\u20ac|\u00a3|AUD|USD|EUR|GBP)\s?\d|\b(listed nahi|not listed|included|free)\b/i.test(answer),
       quoted(`${assemblyWord} ke baray mein`, `On ${assemblyWord.toLowerCase()}`,
-        /\b(assembly|installation)\b[^.]{0,90}(?:A\$|US\$|\$|\u20ac|\u00a3|AUD|USD|EUR|GBP)\s?\d/i)
+        new RegExp(`\\b${assemblyWord.toLowerCase()}\\b[^.]{0,90}(?:A\\$|US\\$|\\$|\\u20ac|\\u00a3|AUD|USD|EUR|GBP)\\s?\\d`, 'i'))
         || quoted(`${assemblyWord} ke baray mein`, `On ${assemblyWord.toLowerCase()}`,
-          /\b(assembly|installation)\b[^.]{0,90}\b(available|offered|included|service)\b/i)
+          new RegExp(`\\b${assemblyWord.toLowerCase()}\\b[^.]{0,90}\\b(available|offered|included|service)\\b`, 'i'))
         || honest(`${assemblyWord} charge`, `The ${assemblyWord.toLowerCase()} charge`));
   }
   add('origin',
