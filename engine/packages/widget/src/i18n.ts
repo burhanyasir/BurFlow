@@ -53,6 +53,7 @@ export type TranslationKey =
   | 'agent.label'
   | 'error.unavailable'
   | 'error.busy'
+  | 'error.quota'
   | 'error.stream'
   | 'welcome.title'
   | 'welcome.meta'
@@ -237,6 +238,8 @@ const en: Record<string, string> = {
   'error.unavailable': 'Sorry, that did not go through. Ask me about prices, services or booking, tap Try again, or leave your email and the team will follow up with you.',
   // English only for now; other locales fall back to this via t().
   'error.busy': "We're handling a lot of chats right now — please wait a few seconds and tap Try again.",
+  // English only for now; other locales fall back to this via t().
+  'error.quota': "This chat has reached its monthly conversation limit, so I can't reply right now. Please contact the business directly, or try again next month.",
   'error.stream': 'Connection error. Please try again.',
   'welcome.title': 'HOW CAN I HELP?',
   'welcome.meta': 'Pick a topic or type your question',

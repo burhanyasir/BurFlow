@@ -460,10 +460,34 @@ const URDU_SCRIPT_WORDS: Record<string, string> = {
   // binding token like للقطط/قطة, never the roman label.
   // Same generic routing map; binding still needs the
   // English token in THIS tenant's KB.
+  // Brain1153: Arabic context qualifiers السيارة (car) /
+  // النافذة (window) were unmapped, so أرجوحة السيارة للكلاب
+  // routed as bare hammock+dog and the cat-window sibling
+  // bound. Qualifier nouns route like every other noun;
+  // binding still needs the English token in THIS tenant KB.
+  'السيارة': 'car', 'سيارة': 'car', 'للسيارة': 'car',
+  'النافذة': 'window', 'نافذة': 'window',
   'أعضاء': 'team', 'فريق': 'members', 'عدد': 'kitne',
   'أدفانسد': 'advanced', 'قميص': 'shirt', 'كتان': 'linen',
   'بلی': 'cat', 'پانی': 'water', 'فاؤنٹین': 'fountain',
   'میز': 'table', 'کھانے': 'dining',
+  // Brain1353: Arabic/Urdu plan-limit facet nouns were
+  // unmapped, so a compound free-trial/Free-limits ask
+  // (conversations+documents+knowledge bases+team+prices)
+  // reached only the team facet or an English feature dump
+  // and dropped the rest (visual 12:53 PKT 2026-12-26).
+  // Same generic routing map; binding still needs the
+  // English facet token in THIS tenant's listed plan record.
+  'مجانية': 'free', 'المجانية': 'free', 'تجربة': 'trial',
+  'حدود': 'limits', 'مستندات': 'documents',
+  'وثائق': 'documents', 'قواعد': 'knowledge',
+  'معرفة': 'bases', 'أسعار': 'pricing',
+  'موقع': 'website', 'موقعًا': 'websites', 'مواقع': 'websites',
+  'تشمل': 'includes', 'يشمل': 'includes', 'عضو': 'member',
+  'دستاویزات': 'documents', 'نالج': 'knowledge',
+  'بیس': 'bases', 'ٹیم': 'team', 'ممبرز': 'members',
+  'ملتے': 'milte', 'فری': 'free', 'ٹرائل': 'trial',
+  'سائٹس': 'sites',
 };
 export function normalizeUrduScript(message: string): string {
   const text = message || '';
@@ -479,7 +503,13 @@ export function normalizeUrduScript(message: string): string {
       // then ال-stripped (and وال-stripped) fallback.
       const mapped = URDU_SCRIPT_WORDS[bare]
         || (bare.startsWith('ال') ? URDU_SCRIPT_WORDS[bare.slice(2)] : undefined)
-        || (bare.startsWith('وال') ? URDU_SCRIPT_WORDS[bare.slice(3)] : undefined);
+        || (bare.startsWith('وال') ? URDU_SCRIPT_WORDS[bare.slice(3)] : undefined)
+        // Brain1353: conjunction/preposition prefixes are the
+        // same word class (وقواعد = and-knowledge, وأسعار =
+        // and-pricing, بأسعار = with-pricing) — without the
+        // strip the compound facet nouns never routed.
+        || ((bare.startsWith('و') || bare.startsWith('ب'))
+          ? URDU_SCRIPT_WORDS[bare.slice(1)] : undefined);
       return mapped ? word.replace(bare, mapped) : word;
     })
     .join(' ');
@@ -3863,6 +3893,11 @@ export function freePlanDurationReply(
   const tryAsk = /\b(try|trial|test)\b[^?]{0,40}\b(bina pay|without pay|bina paisay|free|pehle)\b/.test(m)
     || /\b(bina pay kiye|without paying|try kar sakta|try kar sakti|can i try)\b/.test(m);
   if (!/\bfree\s+(?:wala\s+|wali\s+)?(plan|trial)\b/.test(m) && !tryAsk) return null;
+  // Brain1353: a compound free/trial + plan-limits/prices ask
+  // (Arabic visual shape) is the facet composer's turn —
+  // answering the trial half alone dropped every limit facet.
+  if (/\b(conversations?|documents?|knowledge bases?|team members?|websites?|limits?)\b/.test(m)
+    && /\b(plan|plans|pricing|limits?)\b/.test(m)) return null;
   // Limit-exhausted ask is planLimitReply's turn, not duration
   // (brain27: "100 conversations khatam ho jayen" -> trial reply).
   if (/\b(conversations?|messages?|limit)\b[^?]{0,40}\b(khatam|exceed|exhaust|cross|run out)\b/.test(m)) return null;
@@ -4061,7 +4096,7 @@ export function subscriptionCancelReply(
   if (asksRefund) {
     const refundLines = kbSentencesNoQ(kb)
       .map((l) => l.replace(/^\s*\[[^\]]{1,80}\]\s*/, '').replace(/\s+/g, ' ').trim().replace(/[.:]+$/, ''))
-      .filter((l) => l.length >= 12 && l.length <= 260 && /\brefund\b/i.test(l) && !/\?/.test(l));
+      .filter((l) => l.length >= 12 && l.length <= 260 && /\brefunds?\b/i.test(l) && !/\?/.test(l));
     refundBit = refundLines.length
       ? (ru ? `Refund ke baray mein listed hai: ${refundLines[0]}. `
         : `On refunds, what is listed is: ${refundLines[0]}. `)
@@ -4074,7 +4109,7 @@ export function subscriptionCancelReply(
       || /\bcancel\b[^.]{0,25}\b(not|nahi|unavailable)\b/i.test(l));
     return ru
       ? `${trialBit}${negated ? '' : 'Ji, '}cancel ke baray mein yahan ye listed hai: ${lines.join('; ')}. ${dataBit}${refundBit}${!asksTrial && !asksData && !asksRefund && freePlan ? 'Free plan $0/month listed hai, is liye shuru karne mein koi charges nahi hain. ' : ''}Aur kuch janna hai to bata dein.`
-      : `${trialBit}${negated ? 'Here' : 'Yes — here'} is what is listed about cancelling: ${lines.join('; ')}. ${dataBit}${!asksTrial && !asksData && freePlan ? 'The Free plan is listed at $0/month, so starting costs nothing. ' : ''}Anything else you'd like to know?`;
+      : `${trialBit}${negated ? 'Here' : 'Yes — here'} is what is listed about cancelling: ${lines.join('; ')}. ${dataBit}${refundBit}${!asksTrial && !asksData && !asksRefund && freePlan ? 'The Free plan is listed at $0/month, so starting costs nothing. ' : ''}Anything else you'd like to know?`;
   }
   return ru
     ? `${trialBit}${refundBit}Cancel karne ki tafseel yahan listed nahi hai, is liye main andaza nahi lagaunga. ${dataBit}${freePlan && !asksTrial ? 'Free plan $0/month listed hai — us par koi charges nahi hain. ' : ''}Chahein to main team se connect kar dun taake cancel ki sharaait confirm ho jayein?`
@@ -8866,9 +8901,28 @@ export function saasCapabilityReply(
       ? monthly.filter((pl) => pl.name.toLowerCase()
         === (namedPlan.toLowerCase() === 'professional' ? 'pro' : namedPlan.toLowerCase()))
       : monthly.filter((pl) => pl.amount > 0);
+    // Brain1353b: a listed annual percent-save ("annual
+    // billing: save 20%") IS listed annual terms — yearly
+    // figures compute from it, never a not-listed denial
+    // beside the table it just produced (live 13:53 #1).
+    const annualPct = (() => {
+      const hit = kb.match(/\b(?:annual|yearly|annually)\b[^.\n]{0,80}?\bsave\s*(\d+(?:\.\d+)?)\s*%/i)
+        || kb.match(/\bsave\s*(\d+(?:\.\d+)?)\s*%[^.\n]{0,80}?\b(?:annual|yearly|annually)\b/i)
+        || kb.match(/\b(\d+(?:\.\d+)?)\s*%\s*(?:off|discount|saving)[^.\n]{0,60}?\b(?:annual|yearly|annually)\b/i)
+        || kb.match(/\b(?:annual|yearly|annually)\b[^.\n]{0,60}?\b(\d+(?:\.\d+)?)\s*%\s*(?:off|discount|saving)/i);
+      const pct = hit ? Number(hit[1]) : null;
+      return pct !== null && pct > 0 && pct < 100 ? pct : null;
+    })();
     const bits: string[] = [];
+    if (annualPct !== null && targets.some((pl) => pl.amount > 0)) {
+      bits.push(say(
+        `Yes — annual billing is listed here with a ${annualPct}% saving against monthly billing.`,
+        `Ji haan — annual billing yahan listed hai, monthly ke muqable ${annualPct}% ki bachat ke saath.`));
+    }
     for (const pl of targets) {
-      const yearly = yearlyOf(pl.name);
+      const yearly = yearlyOf(pl.name)
+        ?? (annualPct !== null && pl.amount > 0
+          ? Math.round(pl.amount * 12 * (1 - annualPct / 100)) : null);
       const monthlyYear = pl.amount * 12;
       if (yearly !== null && pl.amount > 0) {
         const saving = monthlyYear - yearly;
@@ -9137,12 +9191,18 @@ function computeBaseProductTitle(title: string): string {
     // Descriptor suffix ("Dog Cooling Vest — Wet, Wring & Wear") is not
     // part of the base product, or its own 2-pack never pairs with it.
     .replace(/\s*[—–]\s+.*$/, ' ')
-    .replace(/\b(2|two|3|three|4|four)[- ]?pack\b/g, ' ')
+    .replace(/\b(2|two|3|three|4|four|5|five|6|six)[- ]?pack\b/g, ' ')
     .replace(/\bbundle\b/g, ' ')
     .replace(/\s*[—–-]\s*(xs|s|m|l|xl|xxl|small|medium|large)\s*$/i, ' ')
     .replace(/\((xs|s|m|l|xl|xxl|small|medium|large)\)/gi, ' ')
     .replace(/[^a-z0-9+ ]/g, ' ')
     .replace(/\s+/g, ' ')
+    .trim()
+    // Trailing geo/market suffix is not part of the product
+    // ("Dog Cooling Vest Australia" single vs "Dog Cooling Vest
+    // 2-Pack" card never paired by base, brain1253 — the single
+    // lookup then bound the harness sibling's price).
+    .replace(/\s+(australia|australian|new zealand|nz|uk|usa|us|eu|europe|canada)$/, '')
     .trim();
 }
 
@@ -9167,7 +9227,7 @@ function isBundleForm(title: string): boolean {
   const key = title || '';
   const hit = bundleFormCache.get(key);
   if (hit !== undefined) return hit;
-  const result = /\b(2|two|3|three|4|four)[- ]?pack\b|\bbundle\b/i.test(key);
+  const result = /\b(2|two|3|three|4|four|5|five|6|six)[- ]?pack\b|\bbundle\b/i.test(key);
   titleMemoSet(bundleFormCache, key, result);
   return result;
 }
@@ -9637,6 +9697,44 @@ function bindNamedCardsUncached(cards: ProductCard[], message: string): ProductC
     return !!head && tokens.has(head.replace(/s$/, ''));
   });
   const headBases = new Set(headCards.map((c) => baseProductTitle(c.title)));
+  // Brain1153 sibling qualifier bind: the head-noun fallback
+  // picked the one card whose HEAD is the named noun even when
+  // the ask's qualifier tokens name a sibling carrying that
+  // noun mid-title ("dog hammock" -> Cat Window Hammock, head
+  // hammock, while Dog Car Hammock & Waterproof Seat Cover
+  // carries dog+hammock and its head is cover; Arabic أرجوحة
+  // السيارة للكلاب same class). Qualifier tokens in the ask
+  // must bind: a priced sibling sharing the named head noun
+  // anywhere in its title and covering strictly more named
+  // title terms than every head card is the asked product —
+  // the conflicting-qualifier sibling never binds. Ties keep
+  // the head card ("vest" beside the vest harness).
+  if (headCards.length) {
+    const headTerms1153 = new Set(headCards
+      .map((c) => (headTermOf(c.title) || '').replace(/s$/, '')));
+    const namedTitleTerms1153 = [...termCards.keys()]
+      .filter((t) => tokens.has(t.replace(/s$/, '')) || m.includes(` ${t} `));
+    const hits1153 = (card: ProductCard) => {
+      const terms = titleTermsRef(card.title);
+      return namedTitleTerms1153.filter((t) => terms.includes(t)).length;
+    };
+    const headHits1153 = Math.max(...headCards.map(hits1153));
+    const qualifierWinners1153 = priced.filter((card) =>
+      !headCards.includes(card)
+      && (!wantsCombo ? !isComboBundle(card.title) : true)
+      && (!wantsPack ? !packSizeOf(card.title) : true)
+      && titleTermsRef(card.title)
+        .some((t) => headTerms1153.has(t.replace(/s$/, '')))
+      && hits1153(card) >= 2 && hits1153(card) > headHits1153);
+    if (qualifierWinners1153.length) {
+      const best1153 = Math.max(...qualifierWinners1153.map(hits1153));
+      const winners1153 = qualifierWinners1153
+        .filter((c) => hits1153(c) === best1153);
+      if (new Set(winners1153.map((c) => baseProductTitle(c.title))).size === 1) {
+        return [...winners1153].sort((a, b) => a.title.length - b.title.length);
+      }
+    }
+  }
   if (headBases.size === 1) {
     return [...headCards].sort((a, b) => a.title.length - b.title.length);
   }
@@ -10134,7 +10232,14 @@ export function ambiguousBindingReply(
     // ("cat fountain" ~ Cat Water Fountain, one term short).
     // A bare "vest" beside Dog Cooling Vest Australia /
     // …Vest Harness… is the head-noun bind, not this family.
-    && [...a.titleSet].filter((t) => !terms.includes(t)).length <= 1));
+    && [...a.titleSet].filter((t) => !terms.includes(t)).length <= 1
+    // Brain1253: an extra sibling-form term (vest -> vest
+    // HARNESS) is a different product with its own head noun,
+    // not a family extension — the geo-suffix base strip made
+    // the vest title a strict subset of the harness title and
+    // every vest price ask turned ambiguous.
+    && ![...b.titleSet].some((t) => !a.titleSet.has(t)
+      && /^(harness|bandana|hammock|fountain|bottle|cleaner|sprinkler|mat|cover|case|stand|holder|charger|cable|adapter)$/.test(t))));
   const duplicateTitle = deduped.some((a, i) => deduped.slice(i + 1)
     .some((b) => a.title === b.title && a.value !== b.value));
   const variantFamily = deduped.length > 1
@@ -11384,9 +11489,16 @@ export function buildTotalsAnswer(
   const bindSide = (segment: string) => {
     const bound = bindForQuantity(priced, segment, 1)
       .filter((c) => !isComboBundle(c.title));
-    const anchor = bound.find((c) => singleVariantPrice(c)) || bound[0];
+    const anchor = bound.find((c) => !packSizeOf(c.title) && singleVariantPrice(c))
+      || bound.find((c) => singleVariantPrice(c)) || bound[0];
     if (!anchor) return null;
-    const price = singleVariantPrice(anchor);
+    const siblingSingle = packSizeOf(anchor.title)
+      ? priced.find((c) => !isBundleForm(c.title)
+        && baseProductTitle(c.title) === baseProductTitle(anchor.title)
+        && singleVariantPrice(c))
+      : undefined;
+    const price = siblingSingle ? singleVariantPrice(siblingSingle)
+      : singleVariantPrice(anchor);
     const value = price ? moneyValue(price) : null;
     if (!price || value === null) return null;
     return { card: anchor, price, value };
@@ -11459,7 +11571,11 @@ export function buildTotalsAnswer(
     return { value: flat.value, free: false };
   };
   const deliveryAsked = /\b(delivery|shipping|postage)\b/.test(m)
-    && /\b(samet|including|included|grand total|mila ke|mila kar)\b/.test(m);
+    && (/\b(samet|samait|including|included|grand total|mila ke|mila kar)\b/.test(m)
+      // Brain1253: "delivery ke sath" (exact live ask) and EN
+      // "with delivery" are the same inclusion facet.
+      || /\b(delivery|shipping|postage)\b[^?]{0,20}\b(ke sath|ke saath)\b/.test(m)
+      || /\b(with|including)\s+(delivery|shipping|postage)\b/.test(m));
 
   // 2. Named item + priced add-on service total.
   const addonWord = m.match(/\b(assembly|installation|install)\b/)?.[1];
@@ -11533,6 +11649,172 @@ export function buildTotalsAnswer(
     return base;
   }
 
+  // 3a. Brain1153: mixed-basket delivery-samet total ("1
+  // cooling vest aur 1 dog car hammock lun to delivery samet
+  // total kitna hoga?") — the single-item branch below bound
+  // only the vest and quoted its price as the grand total,
+  // dropping the hammock and the A$139.90 basket total (live
+  // the shipping dump hijacked the whole ask). Two or more
+  // segments binding distinct priced products compose the
+  // basket: every item price, subtotal, listed delivery
+  // (free when listed / over threshold) and grand total.
+  // One binding segment keeps the single-item branch; an
+  // unbound segment yields (null) rather than totalling a
+  // partial basket as if it were the whole ask.
+  if (deliveryAsked && knowledge
+    && /\b(total|kitna|kitne|kitni|how much|parega|padega|hoga)\b/.test(m)
+    && !/\b(kitne din|how long|kab tak|days?)\b/.test(m)) {
+    const basketSegs = stripNegated(m)
+      .split(/\b(?:aur|and|plus)\b|\+/)
+      .map((seg) => seg
+        .replace(/\b(delivery|shipping|postage|samet|including|included|grand total|total|kitna|kitne|kitni|how much|parega|padega|hoga|chahiye|lun|loon|lena|to|mila ke|mila kar)\b/g, ' ')
+        .replace(/\s+/g, ' ').trim())
+      .filter((seg) => /[a-z]/.test(seg)
+        && seg.split(/\s+/).some((w) => w.length > 2
+          && !/^\d+$/.test(w)));
+    if (basketSegs.length >= 2
+      && basketSegs.some((seg) => (parseRequestedQuantity(seg) || 1) > 1)) {
+      const items: Array<{ card: ProductCard; price: string; value: number; qty: number; label?: string; addends?: string[] }> = [];
+      let basketOk = true;
+      for (const seg of basketSegs) {
+        const boundSeg = bindSide(seg);
+        if (!boundSeg) { basketOk = false; break; }
+        if (items.some((it) =>
+          baseProductTitle(it.card.title) === baseProductTitle(boundSeg.card.title))) {
+          basketOk = false; break;
+        }
+        const qtySeg = parseRequestedQuantity(seg) || 1;
+        if (qtySeg < 1 || qtySeg > 10) { basketOk = false; break; }
+        // Brain1253: a basket segment prices the cheapest listed
+        // form combination for its quantity (2 vests = listed
+        // 2-Pack A$99.95), never qty x single beside a cheaper
+        // pack and never qty x pack-card price. Same form set
+        // as the one-product quantity builder.
+        const segBase = baseProductTitle(boundSeg.card.title);
+        interface SegForm { size: number; price: string; value: number; label: string }
+        const segForms = new Map<number, SegForm>();
+        const segSingleVal = moneyValue(boundSeg.price);
+        if (segSingleVal !== null && !packSizeOf(boundSeg.card.title)) {
+          segForms.set(1, { size: 1, price: boundSeg.price, value: segSingleVal, label: boundSeg.card.title });
+        } else if (segSingleVal !== null) {
+          // Pack-titled anchor: boundSeg.price is the sibling
+          // single when one is listed (bindSide), else the pack
+          // price itself — only the former is a size-1 form.
+          const sib = priced.find((c) => !isBundleForm(c.title)
+            && baseProductTitle(c.title) === segBase && singleVariantPrice(c));
+          if (sib) segForms.set(1, { size: 1, price: boundSeg.price, value: segSingleVal, label: sib.title });
+        }
+        for (const card of priced) {
+          if (baseProductTitle(card.title) !== segBase || isComboBundle(card.title)) continue;
+          const titledSize = packSizeOf(card.title);
+          if (titledSize && card.price && !card.price.includes('–')) {
+            const v = moneyValue(card.price);
+            if (v !== null && !segForms.has(titledSize)) {
+              segForms.set(titledSize, { size: titledSize, price: card.price, value: v, label: card.title });
+            }
+          }
+          for (let sz = 2; sz <= 6; sz++) {
+            if (segForms.has(sz)) continue;
+            const vp = packVariantPrice(card, sz);
+            if (vp) {
+              const v = moneyValue(vp.price);
+              if (v !== null) segForms.set(sz, { size: sz, price: vp.price, value: v, label: `${cleanDisplayTitle(boundSeg.card.title)} ${sz}-Pack` });
+            }
+          }
+        }
+        if (knowledge) {
+          for (let sz = 2; sz <= 6; sz++) {
+            if (segForms.has(sz)) continue;
+            const kp = packPriceFromKnowledge2153(knowledge, segBase, sz);
+            if (!kp) continue;
+            const v = moneyValue(kp);
+            if (v !== null) segForms.set(sz, { size: sz, price: kp, value: v, label: `${cleanDisplayTitle(boundSeg.card.title)} ${sz}-Pack` });
+          }
+        }
+        const segFormList = [...segForms.values()].filter((f) => f.size <= qtySeg);
+        const segBest: Array<{ cost: number; parts: SegForm[] } | null> =
+          Array.from({ length: qtySeg + 1 }, () => null);
+        segBest[0] = { cost: 0, parts: [] };
+        for (let n = 1; n <= qtySeg; n++) {
+          for (const f of segFormList) {
+            const prev = segBest[n - f.size];
+            if (!prev) continue;
+            const cand = { cost: prev.cost + f.value, parts: [...prev.parts, f] };
+            if (!segBest[n] || cand.cost < segBest[n]!.cost - 0.001
+              || (Math.abs(cand.cost - segBest[n]!.cost) <= 0.001
+                && cand.parts.length < segBest[n]!.parts.length)) {
+              segBest[n] = cand;
+            }
+          }
+        }
+        const segCombo = segBest[qtySeg];
+        if (!segCombo || !segCombo.parts.length) {
+          // No listed form composes this quantity (pack-only
+          // anchor at qty 1): keep the pre-1253 unit-price
+          // behaviour instead of nulling the whole basket.
+          if (segSingleVal === null) { basketOk = false; break; }
+          items.push({
+            card: boundSeg.card, price: boundSeg.price,
+            value: segSingleVal * qtySeg, qty: qtySeg,
+            addends: Array.from({ length: qtySeg }, () => boundSeg.price),
+          });
+          continue;
+        }
+        const segCur = currencyOf(segCombo.parts[0].price);
+        const segLabel = segCombo.parts.length === 1 && segCombo.parts[0].size > 1
+          ? cleanDisplayTitle(segCombo.parts[0].label)
+          : segCombo.parts.some((f) => f.size > 1)
+            ? segCombo.parts.map((f) => f.size === 1
+              ? `${cleanDisplayTitle(f.label)} single` : cleanDisplayTitle(f.label)).join(' + ')
+            : undefined;
+        items.push({
+          card: boundSeg.card,
+          price: `${segCur}${money2(segCombo.cost)}`,
+          value: segCombo.cost,
+          qty: qtySeg,
+          label: segLabel,
+          addends: segCombo.parts.map((f) => f.price),
+        });
+      }
+      if (basketOk && items.length >= 2
+        && new Set(items.map((it) => totalsMoneyCode(it.price))).size === 1) {
+        const subtotal = items.reduce((sum, it) => sum + it.value, 0);
+        const del = deliveryCharge(subtotal, totalsMoneyCode(items[0].price));
+        if (del) {
+          const cur = currencyOf(items[0].price);
+          const subText = `${cur}${money2(subtotal)}`;
+          const grand = `${cur}${money2(subtotal + del.value)}`;
+          const delText = `${cur}${money2(del.value)}`;
+          const itemBits = items.map((it) => it.label
+            ? `${it.label} (${it.price})`
+            : it.qty > 1
+              ? `${it.qty} × ${cleanDisplayTitle(it.card.title)} (${it.addends?.[0] || it.price} har ek)`
+              : `${cleanDisplayTitle(it.card.title)} (${it.price})`);
+          const itemBitsEn = items.map((it) => it.label
+            ? `the ${it.label} (${it.price})`
+            : it.qty > 1
+              ? `${it.qty} × the ${cleanDisplayTitle(it.card.title)} (${it.addends?.[0] || it.price} each)`
+              : `the ${cleanDisplayTitle(it.card.title)} (${it.price})`);
+          const equation = items.flatMap((it) => it.addends && it.addends.length
+            ? it.addends : [it.price]).join(' + ');
+          const base = ru
+            ? `Total ${subText} hoga — ${itemBits.join(' + ')}: ${equation} = ${subText}.`
+            : `That would be ${subText} in total — ${itemBitsEn.join(' + ')}: ${equation} = ${subText}.`;
+          return base + (del.free
+            ? (ru
+              ? ` Delivery free hai, is liye delivery samet grand total bhi ${grand} hi hai.`
+              : ` Delivery is free, so the grand total including delivery is also ${grand}.`)
+            : (ru
+              ? ` Delivery charge ${delText} hai, is liye delivery samet grand total ${subText} + ${delText} = ${grand} hoga.`
+              : ` Delivery is ${delText}, so the grand total including delivery is ${subText} + ${delText} = ${grand}.`));
+        }
+      }
+      // A multi-segment ask whose segments do not all bind is
+      // never the single-item total below.
+      if (basketSegs.length >= 2 && items.length >= 1) return null;
+    }
+  }
+
   // 3. Brain0953: single named item + delivery-samet total
   // ("walnut table delivery samet total kitna parega" quoted
   // the shipping charge only and declined the item total).
@@ -11541,9 +11823,16 @@ export function buildTotalsAnswer(
   if (deliveryAsked && knowledge
     && /\b(total|kitna|kitne|kitni|how much|parega|padega|hoga)\b/.test(m)
     && !/\b(kitne din|how long|kab tak|days?)\b/.test(m)
-    && !(parseRequestedQuantity(message) && (parseRequestedQuantity(message) as number) > 1)) {
+    && !(parseRequestedQuantity(message) && (parseRequestedQuantity(message) as number) > 1)
+    // Brain1253: a two-segment basket ask is never the
+    // single-item total (margherita+tiramisu quoted tiramisu
+    // alone once "delivery charge ke sath" counted as asked).
+    && stripNegated(m).split(/\b(?:aur|and|plus)\b|\+/)
+      .filter((seg) => seg.replace(/[^a-z ]/g, ' ').split(/\s+/)
+        .some((w) => w.length > 2
+          && !/^(delivery|shipping|postage|charge|charges|samet|samait|including|included|total|kitna|kitne|kitni|how|much|parega|padega|hoga|chahiye|with|mila|kar|ke|sath|saath|lun|loon|lena|one|ek|aik)$/.test(w))).length < 2) {
     const itemText = stripNegated(m)
-      .replace(/\b(delivery|shipping|postage|samet|including|included|grand total|total|kitna|kitne|kitni|how much|parega|padega|hoga|chahiye|with|aur|and|mila ke|mila kar)\b/g, ' ');
+      .replace(/\b(delivery|shipping|postage|samet|samait|including|included|grand total|total|kitna|kitne|kitni|how much|parega|padega|hoga|chahiye|with|aur|and|mila ke|mila kar|ke sath|ke saath|lun|loon|lena|to)\b/g, ' ');
     const item = bindSide(itemText);
     if (item) {
       const del = deliveryCharge(item.value, totalsMoneyCode(item.price));
@@ -11592,10 +11881,16 @@ function packPriceFromKnowledge2153(
   // whose head is the base record can still carry a sibling
   // record's pack variant earlier in the text (harness 2-pack
   // A$159.90 before vest 2-pack A$99.95, vest-binding-1553).
-  const records2153 = knowledge.split(/\n(?=\[)/);
+  const records2153 = knowledge.split(/\n(?=\[|Product:)/);
   for (const block of records2153) {
     const low = block.toLowerCase();
     if (!baseTerms.every((t) => new RegExp(`\\b${t}\\b`).test(low))) continue;
+    // Brain1253: the pack mention's own record head must name
+    // this product — a merged corpus block containing the base
+    // terms elsewhere claimed another product's pack price
+    // ("Ceramic Mug 2-Pack" invented from the candle record).
+    const headLine1253 = low.split('\n')[0];
+    if (!baseTerms.every((t) => new RegExp(`\\b${t}\\b`).test(headLine1253))) continue;
     const head = low.split('\n')[0];
     if (/\b(bundle|combo)\b/.test(head)) continue;
     if (['harness', 'bandana', 'hammock', 'fountain', 'bottle',
@@ -14401,12 +14696,18 @@ function buildQuantityAnswerInner(
     // A$59.95 single the maths rests on.
     const saving = savingAmount
       ? `, saving ${savingAmount} versus buying ${qtyWord} singles${singlePrice ? ` at ${singlePrice} each` : ''}` : '';
-    if (language === 'roman-urdu') {
+    // Brain1253: a listed pack that is NOT cheaper than the
+    // singles is never quoted as the quantity total — fall
+    // through to the singles total below.
+    if (singleValue !== null && total >= singleValue * qty - 0.001) {
+      // fall through
+    } else if (language === 'roman-urdu') {
       const savingRu = savingAmount
         ? `, ${qtyWordLocal} alag single${singlePrice ? ` (${singlePrice} har ek)` : ''} lene se ${savingAmount} ki bachat hai` : '';
       return `${capQty} ka total ${totalText} hai — ye ${packTitle} hai${savingRu}.`;
+    } else if (!(singleValue !== null && total >= singleValue * qty - 0.001)) {
+      return `${capQty} would be ${totalText} in total — that's the ${packTitle}${saving}.`;
     }
-    return `${capQty} would be ${totalText} in total — that's the ${packTitle}${saving}.`;
   }
   // Pack-only product, unit quantity not divisible by the pack
   // size (brain46: "paanch bandana" canned — no single is
@@ -14747,9 +15048,16 @@ export function correctNamedPriceHeadline(
   if (topQuoted && !firstIsWrong) return answer;
   if (!topQuoted && !sentences.some(namesOtherCard)
     && !firstSentenceWrongAmount) return answer;
+  // Brain1153: Arabic/Urdu asks got the English headline
+  // template when this guard rewrote the answer — reply
+  // language follows the visitor, like every other composer.
   const headline = language === 'roman-urdu'
     ? `${cleanDisplayTitle(top.title)} ki price ${topPrice} hai.`
-    : `The ${cleanDisplayTitle(top.title)} is ${topPrice}.`;
+    : language === 'arabic'
+      ? `سعر ${cleanDisplayTitle(top.title)} هو ${topPrice}.`
+      : language === 'urdu'
+        ? `${cleanDisplayTitle(top.title)} کی قیمت ${topPrice} ہے۔`
+        : `The ${cleanDisplayTitle(top.title)} is ${topPrice}.`;
   // Drop sentences headlining another (combo/neighbour) product;
   // keep genuine extra facts (shipping, sizing) after the headline.
   const kept = sentences.filter((s, i) => !(i === 0 && firstIsWrong)
@@ -18343,9 +18651,13 @@ function verticalTypedReplyInner(
     }
     // Gym/fitness (services): trial workout, joining fee,
     // membership choice + capture, annual-vs-monthly comparison.
+    // Brain1353: a SaaS compound trial+plan-limits ask is
+    // never a gym trial — the facet composer owns it.
     if (/\b(trial|free trial)\b/.test(m)
       && /\b(workout|session|gym|training|milta|milti|hai|free)\b/.test(m)
-      && !/\b(class|lesson)\b/.test(m)) {
+      && !/\b(class|lesson)\b/.test(m)
+      && !(/\b(conversations?|documents?|knowledge bases?|team members?|websites?|limits?)\b/.test(m)
+        && /\b(plan|plans|pricing)\b/.test(m))) {
       const line = kbLine(/\btrial\b/i);
       if (line) return ru
         ? `Ji, trial ke baray mein ye listed hai: ${line}. Aana hai to naam aur din/time bhej dein, main request note kar dunga — team confirm karegi.`
@@ -19328,7 +19640,7 @@ function verticalTypedReplyInner(
  * that was pure capture becomes null so the facet paths answer.
  */
 const BOOKING_CTA_SENTENCE =
-  /\b(send|share|tell me|give me)\b[^.!?]*\b(name|naam)\b|\bwhat name should\b|\bshall i (book|note|arrange|schedule)\b|\bi (can|will) note (the|your)\b[^.!?]*\brequest\b|\bnote kar (dunga|deta|leti|leta)\b|\bnaam\b[^.!?]*\b(bhej dein|bata dein|bhej do)\b|\bbas apna naam\b|\bbook karna hai to\b|\brequest note kar\b|\bnaam aur (time|phone|din)\b|\b(appointment|booking|demo) (ki )?request\b[^.!?]*\b(note|confirm)\b|\bconfirmed nahi hogi\b|\brequest note kar (deta|leti|leta|dunga)\b/i;
+  /\b(send|share|tell me|give me)\b[^.!?]*\b(name|naam)\b|\bwhat name should\b|\bshall i (book|note|arrange|schedule)\b|\bi (can|will) note (the|your)\b[^.!?]*\brequest\b|\bnote kar (dunga|deta|leti|leta)\b|\bnaam\b[^.!?]*\b(bhej dein|bata dein|bhej do)\b|\bbas apna naam\b|\bbook karna hai to\b|\brequest note kar\b|\bnaam aur (time|phone|din)\b|\b(appointment|booking|demo) (ki )?request\b[^.!?]*\b(note|confirm)\b|\bconfirmed nahi hogi\b|\brequest note kar (deta|leti|leta|dunga)\b|\bdemo book kar (dun|deta|leti|leta|dunga)\b|\bbook a demo\b|\bwant me to book\b[^.!?]*\bdemo\b|\bshall i book\b[^.!?]*\bdemo\b/i;
 
 export function verticalTypedReply(
   message: string,
@@ -19380,6 +19692,36 @@ export function verticalTypedReply(
  * generic core, never tenant-hardcoded.
  */
 export function everydayParaphraseReply(
+  message: string,
+  capability: { vertical?: string; trialDemo?: boolean; ordering?: boolean; pet?: boolean },
+  knowledge: string,
+  language?: VisitorLanguage,
+  identityName = '',
+  history: string[] = [],
+  options: { suppressDemoCta?: boolean } = {},
+): string | null {
+  const reply = everydayParaphraseReplyInner(
+    message, capability, knowledge, language, identityName, history);
+  if (!reply) return reply;
+  // Brain1153: explicit negated demo ("mujhe demo booking
+  // nahi chahiye, sirf ye batao widget lagane mein kitna time
+  // lagta hai") still ended "Chahein to main demo book kar
+  // dun?" — the brain routes on the residual ask with the
+  // negated clause stripped, so suppression must arrive as a
+  // flag (parsed here too for direct callers), exactly like
+  // verticalTypedReply. Drop demo-booking CTA sentences,
+  // keep the facet answer.
+  const negated = options.suppressDemoCta
+    || parseNegatedIntent(message).negated;
+  if (!negated) return reply;
+  const kept = reply.split(/(?<=[.!?])\s+/)
+    .filter((sent) => sent.trim() && !BOOKING_CTA_SENTENCE.test(sent)
+      && !/\bdemo\b[^.!?]*\bbook kar\b|\bbook kar\b[^.!?]*\bdemo\b/i.test(sent));
+  const cleaned = kept.join(' ').trim();
+  return cleaned || null;
+}
+
+function everydayParaphraseReplyInner(
   message: string,
   capability: { vertical?: string; trialDemo?: boolean; ordering?: boolean; pet?: boolean },
   knowledge: string,
@@ -22547,11 +22889,29 @@ export function everydayParaphraseReply(
     // is quoted; a next-sale date is never invented.
     if (!/\b(code|coupon|voucher|promo)\b/.test(m)
       && ((/\bsale\b/.test(m)
-          && /\b(kab|agli|agla|next|upcoming|anay wali|aane wali|shuru|start|when|chal rahi|chal raha|hai kya|lagi hai|on hai)\b/.test(m))
+          && /\b(kab|agli|agla|next|upcoming|anay wali|aane wali|shuru|start|when|end|ends|khatam|expire|chal rahi|chal raha|hai kya|lagi hai|on hai)\b/.test(m))
         || /\b(koi|any)\s+(offer|sale|deal)\b[^?]{0,20}\b(hai|abhi|available|running)\b/.test(m)
         || /\b(offer|deal)\s+(hai|chal raha|chal rahi)\b[^?]{0,15}\b(abhi|kya)\b/.test(m))) {
       const saleName49 = kb.match(/\b(Christmas|Boxing Day|Black Friday|Cyber Monday|EOFY|Summer|Winter|Spring|Autumn|Fall|New Year|Easter|Mother'?s Day|Father'?s Day)\s+Sale\b/i)?.[0];
-      const nextAsk49 = /\b(agli|agla|next|upcoming|anay wali|aane wali|kab|when|shuru|start)\b/.test(m);
+      // "when does the sale end / sale kab khatam hogi" asks the
+      // CURRENT sale's listed end, not the next sale (live
+      // 2026-12-26: banner 31 Dec AEDT, widget said next sale
+      // date not listed). Only agli/next/upcoming/start is next.
+      const nextAsk49 = /\b(agli|agla|next|upcoming|anay wali|aane wali|shuru|start)\b/.test(m)
+        && !/\b(end|ends|khatam|expire)\b/.test(m);
+      const endAsk49 = /\b(end|ends|khatam|expire)\b/.test(m)
+        || (/\b(when|kab)\b/.test(m) && !nextAsk49);
+      const saleEnd49 = kb.match(/\bsale ends?\s+(?:on\s+)?(\d{1,2}\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*(?:\s+(?:19|20)\d{2})?|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\s+\d{1,2}(?:,?\s+(?:19|20)\d{2})?|\d{4}-\d{2}-\d{2})/i)?.[1];
+      const saleTime49 = kb.match(/\b(\d{1,2}:\d{2}\s*(?:am|pm)\s*(?:AEDT|AEST|ACDT|ACST|AWST|UTC|GMT|EST|EDT|PST|PDT)?)\b/i)?.[1];
+      if (endAsk49 && saleEnd49) {
+        const when49 = `${saleEnd49}${saleTime49 ? `, ${saleTime49.trim()}` : ''}`;
+        const price49 = namedPrice49 && /\b(price|rate|kitna|kitne|cost)\b/.test(m)
+          ? (ru ? ` ${title49} ki listed price ${namedPrice49} hai.` : ` The ${title49} is listed at ${namedPrice49}.`)
+          : '';
+        return ru
+          ? `${saleName49 ? `${saleName49} ` : 'Sale '}ki aakhri tareekh yahan listed hai: ${when49}.${price49}`
+          : `The ${saleName49 ? `${saleName49} ` : 'sale '}ends ${when49}, as listed here.${price49}`;
+      }
       if (saleName49 && !nextAsk49) {
         return ru
           ? `Ji haan — is waqt ${saleName49} chal rahi hai aur sale prices product pages par listed hain. Konsi cheez ki sale price bata dun?`
@@ -23191,6 +23551,130 @@ export function everydayParaphraseReply(
         : undefined);
     if (namedPlan) {
       const name = namedPlan[0].toUpperCase() + namedPlan.slice(1).toLowerCase();
+      // Brain1353: Arabic/Urdu/Roman-Urdu compound plan-facet
+      // completion (visual 12:53 PKT 2026-12-26: Arabic
+      // free-trial/Free-limits ask answered prices only, Free
+      // limits dropped, free use unconfirmed; locally the
+      // same ask dumped the English feature list and a
+      // Pro price+conversations+team ask kept team only).
+      // The facet nouns alone are the ask in these languages
+      // (حدود الخطة المجانية من المحادثات والمستندات… carries
+      // no kitni/how-many cue the handlers below require),
+      // so every asked facet — conversations, documents,
+      // knowledge bases, team, websites — composes from
+      // THIS plan's listed record in the visitor's language,
+      // with the price facet (single plan or full list) and
+      // an honest free/trial confirmation beside it. Two
+      // named plans stay with the comparison handler;
+      // annual/cheapest/recommend keep their own paths.
+      {
+        const distinctPlans1353 = [...new Set(planMentions.map((n) => n.toLowerCase()))]
+          .filter((n) => !/^(team|business|plus)$/.test(n)
+            || new RegExp(`\\b${n}\\s+plan\\b`, 'i').test(m));
+        const facetDefs1353: Array<{ key: string; ask: RegExp; unit: string }> = [
+          { key: 'conversations', ask: /\bconversations?\b/, unit: 'conversations?' },
+          { key: 'documents', ask: /\bdocuments?\b/, unit: 'documents?' },
+          { key: 'knowledge bases', ask: /\bknowledge bases?\b/, unit: 'knowledge bases?' },
+          { key: 'team members', ask: /\b(team members?|seats?|members?|kitne log)\b/, unit: 'team members?' },
+          { key: 'websites', ask: /\bwebsites?\b|\bweb sites\b/, unit: 'websites?' },
+        ];
+        const asked1353 = facetDefs1353.filter((f) => f.ask.test(m));
+        const priceAsk1353 = /\b(price|pricing|qeemat|keemat|rates?|cost)\b/.test(m);
+        const limitsAsk1353 = /\b(limits?|included|includes|include)\b/.test(m);
+        const freeAsk1353 = /\bfree\b/.test(m);
+        const trialAsk1353 = /\btrial\b/.test(m);
+        const lang1353 = language === 'arabic' || language === 'urdu'
+          || language === 'roman-urdu' || ru;
+        if (lang1353 && distinctPlans1353.length <= 1 && asked1353.length
+          && (asked1353.length >= 2 || limitsAsk1353 || priceAsk1353
+            || freeAsk1353 || trialAsk1353
+            || asked1353.some((f) => f.key === 'websites'))
+          && !/\b(annual|yearly|salana|bachat|cheapest|sab se sasta|recommend|compare|farq|versus|vs)\b/.test(m)) {
+          const limitValue1353 = (unitRe: string): string | undefined =>
+            kb.match(new RegExp(
+              `${name}(?:\\s+plan)?(?:(?!\\b(?:${planNames})\\b)[^.\\n]){0,140}?(\\d[\\d,]*)\\s+${unitRe}`, 'i'))?.[1]
+            || kb.match(new RegExp(
+              `\\b${name}\\b[^.\\n]{0,160}?(\\d[\\d,]*)\\s+${unitRe}\\b`, 'i'))?.[1];
+          const facets1353 = asked1353.map((f) => ({
+            key: f.key,
+            value: limitValue1353(f.unit)
+              || (f.key === 'knowledge bases'
+                ? kb.match(new RegExp(`knowledge bases per plan:[^.]*\\b${name}\\s+(\\d[\\d,]*)`, 'i'))?.[1]
+                : undefined),
+          }));
+          const plans1353 = parsePlanPricing(kb);
+          const ownPlan1353 = plans1353.find((pl) => pl.name.toLowerCase() === name.toLowerCase());
+          const freePlan1353 = plans1353.find((pl) => pl.amount === 0);
+          const labels1353: Record<string, Record<string, string>> = {
+            arabic: {
+              conversations: 'محادثة', documents: 'مستندًا',
+              'knowledge bases': 'قاعدة معرفة',
+              'team members': 'عضوًا في الفريق', websites: 'موقعًا',
+            },
+            urdu: {
+              conversations: 'گفتگو', documents: 'دستاویزات',
+              'knowledge bases': 'نالج بیس',
+              'team members': 'ٹیم ممبرز', websites: 'ویب سائٹس',
+            },
+          };
+          const label1353 = (key: string) =>
+            (language === 'arabic' || language === 'urdu'
+              ? labels1353[language][key] : undefined) || key;
+          const found1353 = facets1353.filter((f) => f.value);
+          const missing1353 = facets1353.filter((f) => !f.value);
+          const parts1353: string[] = [];
+          // Free/trial confirmation: only what is listed. A
+          // listed no-trial record is said plainly; a listed
+          // trial length is quoted; silence is not a yes.
+          if (trialAsk1353 || (freeAsk1353 && /\b(kya|hai|is there|available)\b/.test(m))) {
+            const trialDays1353 = kb.match(/\b(\d+)[- ]day (?:free )?trial\b/i)?.[1];
+            const noTrial1353 = /\bno (?:paid )?trial\b|no trial period/i.test(kb);
+            if (language === 'arabic') {
+              if (trialDays1353) parts1353.push(`توجد تجربة مجانية لمدة ${trialDays1353} يومًا كما هو مدرج هنا.`);
+              else if (noTrial1353 && freePlan1353) parts1353.push(`لا توجد فترة تجريبية منفصلة؛ البداية تكون بالخطة المجانية ${freePlan1353.name} بسعر $0 شهريًا.`);
+              else if (freePlan1353) parts1353.push(`نعم، توجد خطة مجانية ${freePlan1353.name} بسعر $0 شهريًا${trialAsk1353 ? '، وفترة تجريبية منفصلة غير مدرجة هنا' : ''}.`);
+              else if (trialAsk1353) parts1353.push('فترة تجريبية مجانية غير مدرجة هنا، لذلك لن أعد بها.');
+            } else if (language === 'urdu') {
+              if (trialDays1353) parts1353.push(`یہاں ${trialDays1353} دن کا مفت ٹرائل درج ہے۔`);
+              else if (noTrial1353 && freePlan1353) parts1353.push(`الگ ٹرائل مدت نہیں ہے؛ آغاز مفت پلان ${freePlan1353.name} ($0 ماہانہ) سے ہوتا ہے۔`);
+              else if (freePlan1353) parts1353.push(`جی ہاں، مفت پلان ${freePlan1353.name} $0 ماہانہ پر موجود ہے${trialAsk1353 ? '، الگ ٹرائل مدت یہاں درج نہیں ہے' : ''}۔`);
+              else if (trialAsk1353) parts1353.push('مفت ٹرائل یہاں درج نہیں ہے، اس لیے میں اس کا وعدہ نہیں کروں گا۔');
+            } else {
+              if (trialDays1353) parts1353.push(`Ji, yahan ${trialDays1353}-day free trial listed hai.`);
+              else if (noTrial1353 && freePlan1353) parts1353.push(`Alag trial period nahi hai — shuruaat Free plan (${freePlan1353.name} $0/month) se hoti hai.`);
+              else if (freePlan1353) parts1353.push(`Ji, Free plan listed hai — ${freePlan1353.name} $0/month${trialAsk1353 ? ', alag trial period yahan listed nahi hai' : ''}.`);
+              else if (trialAsk1353) parts1353.push('Free trial yahan listed nahi hai, is liye main us ka wada nahi karunga.');
+            }
+          }
+          if (found1353.length) {
+            const bits1353 = found1353.map((f) => `${f.value} ${label1353(f.key)}`);
+            if (language === 'arabic') parts1353.push(`خطة ${name} تشمل ${bits1353.join(' و')}.`);
+            else if (language === 'urdu') parts1353.push(`${name} پلان میں ${bits1353.join(' اور ')} درج ہیں۔`);
+            else parts1353.push(`${name} plan mein ${bits1353.join(' aur ')} listed hain.`);
+          }
+          if (missing1353.length) {
+            const miss1353 = missing1353.map((f) => label1353(f.key)).join(
+              language === 'arabic' ? ' و' : language === 'urdu' ? ' اور ' : ' aur ');
+            if (language === 'arabic') parts1353.push(`عدد ${miss1353} في خطة ${name} غير مدرج هنا، لذلك لن أخمن.`);
+            else if (language === 'urdu') parts1353.push(`${name} پلان میں ${miss1353} کی تعداد یہاں درج نہیں ہے، اس لیے میں اندازہ نہیں لگاؤں گا۔`);
+            else parts1353.push(`${name} plan mein ${miss1353} ki tadaad yahan listed nahi hai, is liye main andaza nahi lagaunga.`);
+          }
+          if (priceAsk1353 && plans1353.length) {
+            const listAsk1353 = /\b(plans|pricing)\b/.test(m) && plans1353.length >= 2;
+            const list1353 = plans1353.map((pl) => `${pl.name} $${fmtPlanAmount(pl.amount)}/month`).join(', ');
+            if (listAsk1353) {
+              if (language === 'arabic') parts1353.push(`الخطط هي: ${list1353}.`);
+              else if (language === 'urdu') parts1353.push(`پلان یہ ہیں: ${list1353}۔`);
+              else parts1353.push(`Plans ye hain: ${list1353}.`);
+            } else if (ownPlan1353) {
+              if (language === 'arabic') parts1353.push(`سعر خطة ${name} هو $${fmtPlanAmount(ownPlan1353.amount)} شهريًا.`);
+              else if (language === 'urdu') parts1353.push(`${name} پلان کی قیمت $${fmtPlanAmount(ownPlan1353.amount)} ماہانہ ہے۔`);
+              else parts1353.push(`${name} plan ki price $${fmtPlanAmount(ownPlan1353.amount)}/month hai.`);
+            }
+          }
+          if (parts1353.length) return parts1353.join(' ');
+        }
+      }
       const teamAsk = /\b(team members?|seats?|users?|kitne log|log add|members?)\b/.test(m);
       const kbAsk = /\b(knowledge bases?|kb)\b/.test(m) && /\b(kitni|kitne|how many|count)\b/.test(m);
       // Brain1053: compound limit facets ("Advanced plan
@@ -23385,6 +23869,131 @@ export function everydayParaphraseReply(
         : (ru
           ? 'Galat jawab ki surat mein kya hota hai, ye tafseel yahan listed nahi hai, is liye main andaza nahi lagaunga. Demo mein aap agent ko apni website ke sawalon par test kar sakte hain — demo book kar dun?'
           : 'What happens if the agent answers wrongly is not listed here, so I will not guess. In a demo you can test the agent on your own website questions — shall I book one?');
+    }
+    // Brain1253b constraint-fit cheapest plan (live probe
+    // 12:53 PKT 2026-12-26 #1: "3 websites + 4000
+    // conversations, sab se sasta konsa plan chalega?" got
+    // Starter $29 — a 3,000-conversation plan sold for a
+    // 4,000 need, volume re-asked, websites facet ignored).
+    // Class rule for any SaaS plan table: when the visitor
+    // states numeric needs (conversations / team / knowledge
+    // bases / websites) and asks which/cheapest plan fits,
+    // the verdict is the cheapest listed plan whose listed
+    // limits cover EVERY stated need — never a plan whose
+    // listed limit is below the need, never a re-ask of a
+    // stated number. A need no plan lists a limit for
+    // (websites) is addressed honestly as not-listed, never
+    // invented. Named-plan fit asks without a cheapest/price
+    // cue keep the exact-fit composer below.
+    {
+      const convNeed1253 = m.match(/\b(\d[\d,]*)\s*(conversations?|chats?)\b/)?.[1];
+      const teamNeed1253 = m.match(/\bteam\b[^?]{0,24}\b(\d{1,4})\s*(logon|log|banday|bandon|members?|seats?|users?|people)\b/)?.[1]
+        || m.match(/\b(\d{1,4})\s*(team members?|seats?|banday|bandon)\b/)?.[1]
+        || m.match(/\b(\d{1,4})\s*(logon|bandon)\b[^?]{0,20}\bteam\b/)?.[1];
+      const kbNeed1253 = m.match(/\b(\d{1,4})\s*knowledge bases?\b/)?.[1];
+      const webNeed1253 = m.match(/\b(\d{1,3})\s*(websites?|sites?|stores?|domains?)\b/)?.[1];
+      const cheapestCue1253 = /\b(sab se sasta|cheapest|lowest[- ]priced)\b/.test(m);
+      const fitCue1253 = cheapestCue1253
+        || /\b(konsa plan|kaunsa plan|which plan|chalega|chalegi|fit|lena parega|theek rahega|sahi rahega)\b/.test(m);
+      const needs1253: Array<{ attr: string; need: number; label: string; re: RegExp }> = [];
+      if (convNeed1253) needs1253.push({ attr: 'conversations', need: Number(convNeed1253.replace(/,/g, '')), label: 'conversations/month', re: /(\d[\d,]*)\s+(?:conversations?|chats?)\b/i });
+      if (teamNeed1253) needs1253.push({ attr: 'team', need: Number(teamNeed1253), label: 'team members', re: /(\d[\d,]*)\s+(?:team members?|seats?|users?)\b/i });
+      if (kbNeed1253) needs1253.push({ attr: 'knowledge bases', need: Number(kbNeed1253), label: 'knowledge bases', re: /(\d[\d,]*)\s+knowledge bases?\b/i });
+      if (webNeed1253) needs1253.push({ attr: 'websites', need: Number(webNeed1253), label: 'websites', re: /(\d[\d,]*)\s+(?:websites?|sites?|domains?)\b/i });
+      const plans1253 = parsePlanPricing(kb).sort((a, b) => a.amount - b.amount);
+      const named1253 = plans1253.filter((pl) =>
+        new RegExp(`\\b${pl.name}\\b`, 'i').test(m));
+      const priceAsk1253 = /\b(price|qeemat|kitna|kitne|cost)\b/.test(m);
+      if (needs1253.length && fitCue1253 && plans1253.length >= 2
+        && /\b(plan|sasta|cheapest)\b/.test(m)
+        && !(named1253.length && !cheapestCue1253 && !priceAsk1253)) {
+        const negated1253 = new Set(named1253.filter((pl) =>
+          new RegExp(`\\b${pl.name}\\b[^?,;]{0,20}\\b(nahi|nahin|not)\\b`, 'i').test(m)
+          || new RegExp(`\\b(nahi|nahin|not)\\b[^?,;]{0,20}\\b${pl.name}\\b`, 'i').test(m))
+          .map((pl) => pl.name));
+        // Listed limit per plan/attr from this tenant's KB:
+        // scan every plan-record occurrence (pricing line,
+        // features line), segment cut at the next plan name
+        // so a neighbour's limit never bleeds in; list shape
+        // ("knowledge bases per plan: Free 1, Starter 5")
+        // as fallback. No listed limit -> null, never guessed.
+        const limit1253 = (planName: string, need: typeof needs1253[number]): number | null => {
+          const occRe = new RegExp(`\\b${planName}\\b(?=\\s+plan\\b|\\s+features\\b|\\s*:|\\s+\\$)`, 'gi');
+          let occ: RegExpExecArray | null;
+          while ((occ = occRe.exec(kb)) !== null) {
+            let segment = kb.slice(occ.index, occ.index + 300);
+            for (const other of plans1253) {
+              if (other.name === planName) continue;
+              const cut = segment.slice(planName.length)
+                .search(new RegExp(`\\b${other.name}\\b(?=\\s+plan\\b|\\s+features\\b|\\s*:|\\s+\\$)`, 'i'));
+              if (cut >= 0) segment = segment.slice(0, planName.length + cut);
+            }
+            const hit = segment.match(need.re)?.[1];
+            if (hit) return Number(hit.replace(/,/g, ''));
+          }
+          const listLine = kb.match(new RegExp(`${need.attr} per plan:([^.\\n]+)`, 'i'))?.[1] || '';
+          const listHit = listLine.match(new RegExp(`\\b${planName}\\s+(\\d[\\d,]*)`, 'i'))?.[1];
+          return listHit ? Number(listHit.replace(/,/g, '')) : null;
+        };
+        const limits1253 = new Map<string, Map<string, number | null>>();
+        for (const pl of plans1253) {
+          const per = new Map<string, number | null>();
+          for (const need of needs1253) per.set(need.attr, limit1253(pl.name, need));
+          limits1253.set(pl.name, per);
+        }
+        const listedNeeds1253 = needs1253.filter((need) =>
+          plans1253.some((pl) => limits1253.get(pl.name)?.get(need.attr) != null));
+        const unlistedNeeds1253 = needs1253.filter((need) => !listedNeeds1253.includes(need));
+        if (listedNeeds1253.length) {
+          const paidOnly1253 = /\bpaid\b/.test(m);
+          const candidates1253 = plans1253.filter((pl) =>
+            !negated1253.has(pl.name) && (!paidOnly1253 || pl.amount > 0));
+          const covers1253 = (pl: typeof plans1253[number]) =>
+            listedNeeds1253.every((need) => {
+              const limit = limits1253.get(pl.name)?.get(need.attr);
+              return limit != null && limit >= need.need;
+            });
+          const fit1253 = candidates1253.find(covers1253);
+          const fmtN1253 = (n: number) => n.toLocaleString('en-US');
+          const needText1253 = needs1253
+            .map((need) => `${fmtN1253(need.need)} ${need.label}`).join(' + ');
+          const unlistedBit1253 = unlistedNeeds1253.map((need) => (ru
+            ? `Har plan mein kitni ${need.label} lag sakti hain, ye tadaad yahan listed nahi hai, is liye ${fmtN1253(need.need)} ${need.label} wali baat team se confirm karni hogi — main andaza nahi lagaunga.`
+            : `How many ${need.label} each plan allows is not listed here, so the ${fmtN1253(need.need)} ${need.label} part needs team confirmation — I will not guess.`)).join(' ');
+          if (fit1253) {
+            const fitLimits1253 = listedNeeds1253.map((need) =>
+              `${fmtN1253(limits1253.get(fit1253.name)?.get(need.attr) || 0)} ${need.label}`).join(', ');
+            const tooSmall1253 = candidates1253
+              .filter((pl) => pl.amount < fit1253.amount && !covers1253(pl))
+              .pop();
+            let tooSmallBit1253 = '';
+            if (tooSmall1253) {
+              const failNeed1253 = listedNeeds1253.find((need) => {
+                const limit = limits1253.get(tooSmall1253.name)?.get(need.attr);
+                return limit == null || limit < need.need;
+              });
+              const failLimit1253 = failNeed1253
+                ? limits1253.get(tooSmall1253.name)?.get(failNeed1253.attr) : null;
+              if (failNeed1253 && failLimit1253 != null) {
+                tooSmallBit1253 = ru
+                  ? ` ${tooSmall1253.name} ($${fmtPlanAmount(tooSmall1253.amount)}/mo) mein sirf ${fmtN1253(failLimit1253)} ${failNeed1253.label} listed hain, jo aap ki zaroorat ${fmtN1253(failNeed1253.need)} se kam hai.`
+                  : ` ${tooSmall1253.name} ($${fmtPlanAmount(tooSmall1253.amount)}/mo) lists only ${fmtN1253(failLimit1253)} ${failNeed1253.label}, below your need of ${fmtN1253(failNeed1253.need)}.`;
+              }
+            }
+            return ru
+              ? `Aap ki zaroorat (${needText1253}) ke liye sab se sasta fit plan ${fit1253.name} ($${fmtPlanAmount(fit1253.amount)}/mo) hai — is mein ${fitLimits1253} listed hain.${tooSmallBit1253}${unlistedBit1253 ? ` ${unlistedBit1253}` : ''}`
+              : `For your need (${needText1253}), the cheapest fitting plan is ${fit1253.name} ($${fmtPlanAmount(fit1253.amount)}/mo), which lists ${fitLimits1253}.${tooSmallBit1253}${unlistedBit1253 ? ` ${unlistedBit1253}` : ''}`;
+          }
+          const top1253 = candidates1253[candidates1253.length - 1];
+          const topLimits1253 = listedNeeds1253.map((need) => {
+            const limit = limits1253.get(top1253.name)?.get(need.attr);
+            return limit != null ? `${fmtN1253(limit)} ${need.label}` : null;
+          }).filter(Boolean).join(', ');
+          return ru
+            ? `Koi listed plan aap ki zaroorat (${needText1253}) ko poora cover nahi karta — sab se bara listed plan ${top1253.name} ($${fmtPlanAmount(top1253.amount)}/mo) mein ${topLimits1253} listed hain, jo kam hai.${unlistedBit1253 ? ` ${unlistedBit1253}` : ''} Email dein, team aap ke hisab se confirm kar degi.`
+            : `No listed plan fully covers your need (${needText1253}) — the largest listed plan, ${top1253.name} ($${fmtPlanAmount(top1253.amount)}/mo), lists ${topLimits1253}, which is below it.${unlistedBit1253 ? ` ${unlistedBit1253}` : ''} Share your email and the team can confirm the right setup.`;
+        }
+      }
     }
     // Multiple websites on one plan ("2 websites ke liye ek hi
     // plan chalega?" canned-declined, brain29).
@@ -27503,6 +28112,60 @@ export function compoundTwoQuestionCompletion(
         ? `${plan} plan mein mahine ki ${count} conversations listed hain.`
         : `The ${plan} plan lists ${count} conversations per month.`) : null);
   }
+  // Brain1353b: single named-plan limit facets (team /
+  // documents / knowledge bases / websites) beside a price
+  // or conversations half had no topic — visual RU Advanced
+  // price+conversations+team dropped team 50 while pricing
+  // and conversations landed. Every asked facet composes
+  // from this plan's own listed record segment, or is said
+  // honestly not-listed; two-plan compares keep their own
+  // composer. Class-generic any plan table.
+  {
+    const facetDefs = [
+      { key: 'team', askRe: /\b(team members?|team|seats?|users?)\b/i, labelEn: 'team members', labelRu: 'team members', valRe: /([\d,]+)\s*(?:team members?|seats?|users?)\b/i, ansRe: /\b(team|seats?|users?)\b/i },
+      { key: 'documents', askRe: /\bdocuments?\b/i, labelEn: 'documents', labelRu: 'documents', valRe: /([\d,]+)\s*documents?\b/i, ansRe: /\bdocuments?\b/i },
+      { key: 'kb', askRe: /\bknowledge bases?\b/i, labelEn: 'knowledge bases', labelRu: 'knowledge bases', valRe: /([\d,]+)\s*knowledge bases?\b/i, ansRe: /\bknowledge bases?\b/i },
+      { key: 'websites', askRe: /\bwebsites?\b/i, labelEn: 'websites', labelRu: 'websites', valRe: /([\d,]+)\s*websites?\b/i, ansRe: /\bwebsites?\b/i },
+    ].filter((f) => f.askRe.test(ask));
+    const plans1353 = parsePlanPricing(kb);
+    const named1353 = plans1353.filter((p) =>
+      new RegExp(`\\b${p.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(ask));
+    if (facetDefs.length && named1353.length === 1) {
+      const plan = named1353[0];
+      const esc = plan.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      // This plan's record segments: from each plan-name
+      // occurrence to the next plan name / sentence end.
+      const segments: string[] = [];
+      for (const m of kb.matchAll(new RegExp(`\\b${esc}\\b`, 'gi'))) {
+        const start = m.index ?? 0;
+        let seg = kb.slice(start, start + 320);
+        const nextPlan = seg.slice(plan.name.length)
+          .search(new RegExp(`\\b(${plans1353.filter((p) => p.name !== plan.name)
+            .map((p) => p.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})\\b`, 'i'));
+        if (nextPlan >= 0) seg = seg.slice(0, plan.name.length + nextPlan);
+        segments.push(seg);
+      }
+      const bits: string[] = [];
+      let allCovered = true;
+      for (const f of facetDefs) {
+        const value = segments.map((s) => s.match(f.valRe)?.[1])
+          .find((v) => v !== undefined) ?? null;
+        const coveredFacet = value !== null
+          ? f.ansRe.test(answer) && answer.includes(value)
+          : f.ansRe.test(answer)
+            && /\b(listed nahi|not listed|not in the listed)\b/i.test(answer);
+        if (!coveredFacet) allCovered = false;
+        bits.push(value !== null
+          ? (ru
+            ? `${plan.name} plan mein ${value} ${f.labelRu} listed hain.`
+            : `The ${plan.name} plan lists ${value} ${f.labelEn}.`)
+          : (ru
+            ? `${plan.name} plan mein ${f.labelRu} ki limit yahan listed nahi hai.`
+            : `A ${f.labelEn} limit for the ${plan.name} plan is not listed here.`));
+      }
+      add('planLimitFacets', true, allCovered, bits.join(' '));
+    }
+  }
   // Binding2153: a dimension listed in the named record's title/
   // details (27-inch monitor) covers the size facet; the honest
   // fires only when no dimension and no variant sizes are listed.
@@ -28170,16 +28833,39 @@ export function compoundTwoQuestionCompletion(
       && !/\b(return postage|replacement ships)\b/i.test(ask)),
     // Brain154: bare "Returns policy applies" nav junk is
     // not coverage — substance (days/postage/replacement)
-    // or a facet-named honest is.
+    // or a facet-named honest is. Brain1353b: coverage is
+    // facet-aware — a window-only quote beside an asked
+    // postage/process half is NOT covered (live 13:53 #8
+    // postage + process dropped).
     /\b(exchange|return|wapas)\b/i.test(answer)
-      && /\b(\d+\s*(days|din)|postage|replacement|listed nahi|not listed)\b/i.test(answer),
+      && /\b(\d+\s*(days|din)|postage|replacement|listed nahi|not listed)\b/i.test(answer)
+      && (!/\bpostage\b/i.test(ask) || /\bpostage\b/i.test(answer))
+      && (!/\b(process|kaise|kese|how)\b/i.test(ask)
+        || /\b(replacement|postage|listed nahi|not listed)\b/i.test(answer)),
     // Brain154: prefer the substantive wrong-size exchange
     // line over any policy-applies junk sentence.
-    (quoted('Exchange/return ke baray mein', 'On exchange/returns',
-      /\b(wrong[- ]size|size)\b[^.]{0,60}\bexchange\b[^.]{0,60}\b(within|\d+\s*days)\b|\bexchange\b[^.]{0,60}\bwithin\s+\d+\s*days\b/i)
-      || quoted('Exchange/return ke baray mein', 'On exchange/returns',
-        /\b(exchange|returns?)\b[^.]{0,90}\b(within|\d+\s*days|postage)\b/i)
-      || honest('Exchange/return policy ki tafseel', 'Exchange/return policy details'))
+    // Brain1353b: split-sentence policies compose every
+    // asked facet — window sentence + postage sentence +
+    // replacement sentence from this tenant's own records,
+    // never a sibling product name/price bind.
+    (() => {
+      const windowBit = quoted('Exchange/return ke baray mein', 'On exchange/returns',
+        /\b(wrong[- ]size|size)\b[^.]{0,60}\bexchange\b[^.]{0,60}\b(within|\d+\s*days)\b|\bexchange\b[^.]{0,60}\bwithin\s+\d+\s*days\b/i)
+        || quoted('Exchange/return ke baray mein', 'On exchange/returns',
+          /\b(exchange|returns?)\b[^.]{0,90}\b(within|\d+\s*days|postage)\b/i);
+      if (!windowBit) return honest('Exchange/return policy ki tafseel', 'Exchange/return policy details');
+      const postageUnit = units.find((u) => /\bpostage\b/i.test(u)
+        && /\b(return|exchange|customer|cover|paid|pays|cost|free)\b/i.test(u)
+        && !windowBit.includes(u.replace(/[.!?]$/, '')));
+      const replacementUnit = units.find((u) => /\breplacement\b/i.test(u)
+        && /\b(free|sent|ships|shipped|charge)\b/i.test(u)
+        && !windowBit.includes(u.replace(/[.!?]$/, ''))
+        && u !== postageUnit);
+      const dot = (s: string) => (/[.!?]$/.test(s) ? s : `${s}.`);
+      return windowBit
+        + (postageUnit && !/\bpostage\b/i.test(answer) ? ` ${dot(postageUnit)}` : '')
+        + (replacementUnit && !/\breplacement\b/i.test(answer) ? ` ${dot(replacementUnit)}` : '');
+    })()
       // 2053 whole record in the completion segment too:
       // label scope + condition quoted when listed/absent
       // from the answer.
@@ -28248,7 +28934,7 @@ export function compoundTwoQuestionCompletion(
       || /\b(kar dete|kar sakte|le sakte|de sakte)\b/i.test(c));
   const scopeShape = !!scopeClause
     && !firstMeetingAsk
-    && !/\b(price|qeemat|keemat|kitne|kitni|how much|book|booking|appointment|shipping|delivery|stock|demo|trial|install|embed|cancel|refund|exchange|return|warranty|hours|address|location)\b/i.test(scopeClause);
+    && !/\b(price|qeemat|keemat|kitne|kitni|how much|book|booking|appointment|shipping|delivery|stock|demo|trial|install|embed|cancel|refunds?|exchanges?|returns?|warranty|hours|address|location)\b/i.test(scopeClause);
   // This tenant's listed records (title / price / details),
   // whatever the vertical — services, treatments, products.
   const scopeRecords = (() => {
@@ -28344,10 +29030,28 @@ export function compoundTwoQuestionCompletion(
         `\\b${words[0]}s?\\b[^.]{0,120}\\b(operator|not self-serve|not available|channel|integration)\\b`, 'i'));
       const capBit = capLine
         ? (ru ? ` Listed ye hai: ${capLine}` : ` Listed here: ${capLine}`) : '';
+      // Brain1353b: scope records are service/product blocks
+      // only, so a listed billing/policy capability ("annual
+      // billing: save 20%") matched nothing and the guard
+      // appended a not-listed denial under the yearly table
+      // the answer had just listed (live 13:53 #1). A
+      // non-negated KB sentence naming every asked word (or
+      // its annual/yearly synonym) is listed evidence —
+      // confirm by quoting it, never deny beside it.
+      const synonymIn = (text: string, w: string) => stemIn(text, w)
+        || ((w === 'annual' || w === 'yearly' || w === 'annually')
+          && /\b(annual|yearly|annually)\b/i.test(text));
+      const evidence = matched ? null : units.find((u) =>
+        words.every((w) => synonymIn(u, w))
+        && !/\b(not|no|never|nahi|unavailable|not listed|not available)\b/i.test(u));
       const segment = matched
         ? (ru
           ? `Ji, ${matched.title} yahan listed hai${matched.price ? ` — ${matched.price}` : ''}.`
           : `Yes, ${matched.title} is listed here${matched.price ? ` — ${matched.price}` : ''}.`)
+        : evidence
+          ? (ru
+            ? `Ji, ${label} yahan listed hai: ${/[.!?]$/.test(evidence) ? evidence : `${evidence}.`}`
+            : `Yes — ${label} is listed here: ${/[.!?]$/.test(evidence) ? evidence : `${evidence}.`}`)
         : (ru
           ? `${label} yahan listed nahi hai, is liye main is ka wada nahi kar sakta.${capBit}${scopeSteer ? ` Yahan listed ${scopeSteer.kindRu} ye hain: ${scopeSteer.list}. In mein se kisi ke baray mein poochein to main listed tafseel bata dunga.` : ''}`
           : `${label} is not in the listed details here, so I cannot promise it.${capBit}${scopeSteer ? ` Listed ${scopeSteer.kindEn} here are: ${scopeSteer.list}. Ask about any of these and I will share the listed details.` : ''}`);
@@ -28377,10 +29081,31 @@ export function compoundTwoQuestionCompletion(
         // scope answer — never append a second honest beside it.
         || (words.some((w) => ['whatsapp', 'instagram', 'facebook'].includes(w))
           && /\b(widget|channel|operator)\b/i.test(answer)
-          && words.some((w) => stemIn(answer, w))));
+          && words.some((w) => stemIn(answer, w)))
+        // Brain1353b: a yearly-prices/saving table already in
+        // the answer IS the annual-billing answer (synonym),
+        // even without the words "annual billing" standing.
+        || (words.some((w) => ['annual', 'yearly', 'annually', 'billing'].includes(w))
+          && /\b(yearly|annual)\b/i.test(answer)
+          && /(\$\s?[\d,]+\s*\/\s*year|\bsaving\b|\bsave\s*\d+\s*%)/i.test(answer)
+          && !/\b(annual|yearly)\b[^.]{0,60}\b(not listed|listed nahi|cannot promise)\b/i.test(answer)));
       add('serviceScope', true, covered, finalSegment);
     }
   }
+  // Brain1353b: refund half of a cancel+refund compound —
+  // the long EN shape routes through the effectiveness
+  // handler, which answered cancel and dropped refund
+  // entirely (visual 13:53). Refund facet always addressed:
+  // listed refund line quoted, else honest not-listed.
+  add('refundFacet1353b',
+    /\b(refunds?|money back|paisay wapas|paise wapas)\b/i.test(ask)
+      && /\b(cancel|subscribe|subscription|plan)\b/i.test(ask),
+    /\brefund/i.test(answer),
+    quoted('Refund ke baray mein', 'On refunds',
+      /\brefunds?\b[^.]{0,120}\b(within|days|available|full|policy)\b/i)
+      || (ru
+        ? 'Paisay wapas (refund) ki policy yahan listed nahi hai, is liye main refund ka wada nahi kar sakta — team se confirm kar lein.'
+        : 'A money-back refund policy is not listed here, so I cannot promise a refund — please confirm with the team.'));
   // Brain154 refund-vs-exchange: change-of-mind half beside
   // a size-exchange half (either order). One primary handler
   // answered one side and dropped the other.
@@ -28619,6 +29344,9 @@ export function compoundTwoQuestionCompletion(
       // shipping answer ("size exchange kitne din mein ho
       // jata hai, label milega?" -> shipping charge only).
       'exchangeReturn',
+      // Brain1353b: lone refund half / plan-limit facets
+      // hijacked by a neighbouring handler likewise.
+      'refundFacet1353b', 'planLimitFacets',
       'serviceScope', 'firstMeeting', 'duration', 'coverage', 'categoryList'].includes(topics[0].key)
       || (topics[0].key === 'shipping' && shippingChargeAsk))
     // Lone named price: complete only the absent-honest facet
@@ -28657,6 +29385,7 @@ export function compoundTwoQuestionCompletion(
         'duration', 'deliveryDays', 'warranty',
         'assembly', 'origin', 'abn', 'ranking',
         'planPricing', 'returnPolicy', 'seatsCapacity', 'tradeIn', 'attributeFacet',
+        'refundFacet1353b', 'planLimitFacets',
         'serviceScope', 'firstMeeting', 'coverage', 'categoryList']
         .includes(t.key)
       && !(t.key === 'namedPrice'
@@ -28881,6 +29610,12 @@ export function grandTotalWithDeliveryCompletion(
     const beforeTotal = hits.filter((h) => (h.index ?? 0) < totalAt);
     const itemised = beforeTotal.length >= 2
       && sent.slice(0, totalAt).includes('+');
+    const totalBound = sent.slice(totalAt).match(
+      /^total\s+(?:is|hoga|hai|hogi|:)?\s*(A\$|US\$|NZ\$|CA\$|\$|€|£|AUD|USD|EUR|GBP|PKR)\s?(\d[\d,]*(?:\.\d{1,2})?)/i);
+    if (totalBound) {
+      subtotal = { cur: totalBound[1], value: parseFloat(totalBound[2].replace(/,/g, '')) };
+      break;
+    }
     const hit = (itemised
       ? hits.find((h) => (h.index ?? 0) > totalAt) : null) || hits[0];
     subtotal = { cur: hit[1], value: parseFloat(hit[2].replace(/,/g, '')) };
@@ -29509,11 +30244,6 @@ export function comparisonCompletion(
   const verdictInAnswer = /\b(sasta|cheaper|mehnga|farq|difference|barabar|equal|same price)\b/i.test(answer);
   const extrasMissing = [cheap, dear].some((i) => i.extra
     && !answer.includes(i.extra.split(' ')[0]));
-  if (!canned && priceInAnswer(cheap) && priceInAnswer(dear)
-      && verdictInAnswer && !extrasMissing) return null;
-  const diff = Math.abs(dear.price - cheap.price);
-  const cur = cheap.cur;
-  const extraText = (i: Item) => (i.extra ? `, ${i.extra}` : '');
   // Brain0953: a plan compare that asks a limit facet
   // ("team members aur conversations dono batao") dropped
   // the team facet and overclaimed "koi feature farq listed
@@ -29521,44 +30251,86 @@ export function comparisonCompletion(
   // facet for both plans from this tenant's KB; the
   // overclaim stands only when the KB lists no
   // feature/limit lines for either plan at all.
-  const facet0953 = /\b(team members?|seats?|banday|bande)\b/i.test(msg)
-    ? { re: 'team members?', label: 'team members' }
-    : /\bdocuments?\b/i.test(msg)
-      ? { re: 'documents?', label: 'documents' }
-      : /\bknowledge bases?\b/i.test(msg)
-        ? { re: 'knowledge bases?', label: 'knowledge bases' }
-        : null;
-  const facetValue0953 = (i: Item): string | null => {
-    if (!facet0953) return null;
+  // Brain1253b (live probe+visual 12:53 PKT 2026-12-26):
+  // the facet pick was a single-facet ternary, so a
+  // compound compare ("Free aur Starter mein team members
+  // aur knowledge bases ka farq, price bhi batao?") kept
+  // team and dropped knowledge bases — 1 of 6 facts live.
+  // ALL asked facets now compose, each for BOTH named
+  // plans from listed records; a facet with no listed
+  // value for a plan is said not-listed, never invented.
+  const bothPlans1253 = / plan$/i.test(cheap.label) && / plan$/i.test(dear.label);
+  const facets1253: Array<{ re: string; label: string }> = [];
+  if (bothPlans1253) {
+    if (/\b(team members?|seats?|banday|bande)\b/i.test(msg)) facets1253.push({ re: 'team members?', label: 'team members' });
+    if (/\bdocuments?\b/i.test(msg)) facets1253.push({ re: 'documents?', label: 'documents' });
+    if (/\bknowledge bases?\b/i.test(msg)) facets1253.push({ re: 'knowledge bases?', label: 'knowledge bases' });
+    if (/\bwebsites?\b/i.test(msg)) facets1253.push({ re: 'websites?', label: 'websites' });
+  }
+  const facetValue1253 = (facet: { re: string; label: string }, i: Item): string | null => {
     const plan = i.label.replace(/\s+plan$/i, '');
     const esc = plan.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const hit = kb.match(new RegExp(
-      `\\b${esc}(?:\\s+plan)?\\s+(\\d[\\d,]*)\\s+${facet0953.re}\\b`, 'i'))
+      `\\b${esc}(?:\\s+plan)?\\s+(\\d[\\d,]*)\\s+${facet.re}\\b`, 'i'))
       || kb.match(new RegExp(
-        `\\b${esc}\\b[^.\\n]{0,160}?(\\d[\\d,]*)\\s+${facet0953.re}\\b`, 'i'));
-    return hit ? hit[1] : null;
+        `\\b${esc}\\b[^.\\n]{0,160}?(\\d[\\d,]*)\\s+${facet.re}\\b`, 'i'));
+    if (hit) return hit[1];
+    const listLine = kb.match(new RegExp(`${facet.label} per plan:([^.\\n]+)`, 'i'))?.[1] || '';
+    return listLine.match(new RegExp(`\\b${esc}\\s+(\\d[\\d,]*)`, 'i'))?.[1] || null;
   };
-  const cheapFacet0953 = facetValue0953(cheap);
-  const dearFacet0953 = facetValue0953(dear);
-  const facetBit0953 = facet0953 && cheapFacet0953 && dearFacet0953
-    ? (ru
-      ? ` ${facet0953.label} mein ${cheap.label} mein ${cheapFacet0953} aur ${dear.label} mein ${dearFacet0953} listed hain.`
-      : ` On ${facet0953.label}, ${cheap.label} lists ${cheapFacet0953} and ${dear.label} lists ${dearFacet0953}.`)
-    : '';
+  const facetBits1253: string[] = [];
+  let facetMissing1253 = false;
+  for (const facet of facets1253) {
+    const cheapValue = facetValue1253(facet, cheap);
+    const dearValue = facetValue1253(facet, dear);
+    if (cheapValue && dearValue) {
+      facetBits1253.push(ru
+        ? `${facet.label} mein ${cheap.label} mein ${cheapValue} aur ${dear.label} mein ${dearValue} listed hain.`
+        : `On ${facet.label}, ${cheap.label} lists ${cheapValue} and ${dear.label} lists ${dearValue}.`);
+      const inAnswer = new RegExp(`\\b${cheapValue.replace(/,/g, ',?')}\\b`).test(answer)
+        && new RegExp(`\\b${dearValue.replace(/,/g, ',?')}\\b`).test(answer)
+        && answer.toLowerCase().includes(facet.label);
+      if (!inAnswer) facetMissing1253 = true;
+    } else {
+      const missing = [!cheapValue ? cheap.label : null, !dearValue ? dear.label : null]
+        .filter(Boolean).join(ru ? ' aur ' : ' and ');
+      const known = cheapValue
+        ? (ru ? `${cheap.label} mein ${cheapValue} listed hain; ` : `${cheap.label} lists ${cheapValue}; `)
+        : dearValue
+          ? (ru ? `${dear.label} mein ${dearValue} listed hain; ` : `${dear.label} lists ${dearValue}; `)
+          : '';
+      facetBits1253.push(ru
+        ? `${facet.label} mein ${known}${missing} ke liye tadaad yahan listed nahi hai, is liye main andaza nahi lagaunga.`
+        : `On ${facet.label}, ${known}the count for ${missing} is not listed here, so I will not guess.`);
+      if (!answer.toLowerCase().includes(facet.label)) facetMissing1253 = true;
+    }
+  }
+  const facetBit0953 = facetBits1253.length ? ` ${facetBits1253.join(' ')}` : '';
   const kbListsPlanFeatures0953 = [cheap, dear].some((i) => {
     const plan = i.label.replace(/\s+plan$/i, '');
     return new RegExp(`\\b${plan}\\b[^.\\n]{0,160}\\b(team members?|documents?|knowledge bases?|features?)\\b`, 'i').test(kb);
   });
+  if (!canned && priceInAnswer(cheap) && priceInAnswer(dear)
+      && verdictInAnswer && !extrasMissing && !facetMissing1253) return null;
+  const diff = Math.abs(dear.price - cheap.price);
+  const cur = cheap.cur;
+  const extraText = (i: Item) => (i.extra ? `, ${i.extra}` : '');
   const seg = diff === 0
     ? (ru
-      ? `Dono ka muqabla ye hai: ${cheap.label} ${fmt(cheap.price, cheap.cur)}${extraText(cheap)} aur ${dear.label} ${fmt(dear.price, dear.cur)}${extraText(dear)}. Dono ki qeemat barabar hai — koi sasta nahi hai.`
-      : `Here is the comparison: ${cheap.label} is ${fmt(cheap.price, cheap.cur)}${extraText(cheap)} and ${dear.label} is ${fmt(dear.price, dear.cur)}${extraText(dear)}. Both are the same price — neither is cheaper.`)
+      ? `Dono ka muqabla ye hai: ${cheap.label} ${fmt(cheap.price, cheap.cur)}${extraText(cheap)} aur ${dear.label} ${fmt(dear.price, dear.cur)}${extraText(dear)}. Dono ki qeemat barabar hai — koi sasta nahi hai.${facetBit0953}`
+      : `Here is the comparison: ${cheap.label} is ${fmt(cheap.price, cheap.cur)}${extraText(cheap)} and ${dear.label} is ${fmt(dear.price, dear.cur)}${extraText(dear)}. Both are the same price — neither is cheaper.${facetBit0953}`)
     : (ru
     ? `Dono ka muqabla ye hai: ${cheap.label} ${fmt(cheap.price, cheap.cur)}${extraText(cheap)} aur ${dear.label} ${fmt(dear.price, dear.cur)}${extraText(dear)}. Qeemat mein ${cheap.label} sasta hai — farq ${fmt(diff, cur)} hai.${facetBit0953}${extrasMissing && !facetBit0953 && !kbListsPlanFeatures0953 ? ' Features/limits mein jo listed farq hai wo upar conversations ki tadaad se wazeh hai; is ke ilawa koi feature farq yahan listed nahi hai, is liye main andaza nahi lagaunga.' : ''}`
     : `Here is the comparison: ${cheap.label} is ${fmt(cheap.price, cheap.cur)}${extraText(cheap)} and ${dear.label} is ${fmt(dear.price, dear.cur)}${extraText(dear)}. On price, ${cheap.label} is cheaper — a difference of ${fmt(diff, cur)}.${facetBit0953}${extrasMissing && !facetBit0953 && !kbListsPlanFeatures0953 ? ' The listed feature/limit difference is the conversation count above; no other feature difference is listed here, so I will not guess.' : ''}`);
   if (canned || !priceInAnswer(cheap) || !priceInAnswer(dear)
       || /\bprorate\b/i.test(answer)) {
     return { prepend: null, append: null, replace: seg };
+  }
+  // Brain1253b: prices + verdict already answered, only the
+  // asked facet(s) missing — append just those, no duplicate
+  // comparison dump.
+  if (verdictInAnswer && facetMissing1253 && facetBit0953) {
+    return { prepend: null, append: facetBit0953.trim(), replace: null };
   }
   return { prepend: null, append: seg, replace: null };
 }
@@ -30632,7 +31404,7 @@ export function giftBulkCorporateCompletion(
   // shapes stay with their existing honest answer.
   if ((/\bsaal ka plan\b|\byearly\b|\bannual\b/i.test(msg))
     && !/\b(do|2|two|teen|3)\s*(saal|year)/i.test(msg)
-    && /\b(rate|padega|bachega|saving|save|price|kitna|mahine|monthly|per month)\b/i.test(msg)) {
+    && /\b(rate|padega|bachega|saving|save|price|kitna|mahine|monthly|per month|discount|billing|upfront|offer)\b/i.test(msg)) {
     // Generic plan names, not only BurFlow's (brain149: a
     // tenant's listed "Basic plan $190/year" was replaced by
     // a false not-listed dodge because Basic was unknown).
@@ -30649,29 +31421,71 @@ export function giftBulkCorporateCompletion(
       const m = sentence.match(new RegExp(`\\b${plan}\\b[^$]{0,30}\\$([\\d,]+(?:\\.\\d{2})?)`, 'i'));
       return m ? parseFloat(m[1].replace(/,/g, '')) : null;
     };
-    if (yearlySentence) {
+    // Brain1353b: listed annual percent-save is listed annual
+    // terms even with no $ yearly list — yearly figures
+    // compute from the listed percent and monthly prices,
+    // and the percent itself is stated, never denied after.
+    const annualPct = (() => {
+      const hit = kb.match(/\b(?:annual|yearly|annually)\b[^.\n]{0,80}?\bsave\s*(\d+(?:\.\d+)?)\s*%/i)
+        || kb.match(/\bsave\s*(\d+(?:\.\d+)?)\s*%[^.\n]{0,80}?\b(?:annual|yearly|annually)\b/i)
+        || kb.match(/\b(\d+(?:\.\d+)?)\s*%\s*(?:off|discount|saving)[^.\n]{0,60}?\b(?:annual|yearly|annually)\b/i)
+        || kb.match(/\b(?:annual|yearly|annually)\b[^.\n]{0,60}?\b(\d+(?:\.\d+)?)\s*%\s*(?:off|discount|saving)/i);
+      const pct = hit ? Number(hit[1]) : null;
+      return pct !== null && pct > 0 && pct < 100 ? pct : null;
+    })();
+    // Not gated on the pre-replace answer: the composer may
+    // already state the percent, and the replace below would
+    // silently discard it (live-shape A1/A3).
+    const pctBit = annualPct !== null
+      ? (ru
+        ? `Annual billing par monthly ke muqable ${annualPct}% ki bachat listed hai.`
+        : `Annual billing is listed with a ${annualPct}% saving against monthly billing.`)
+      : '';
+    const pctSentence = annualPct !== null
+      ? sentences.find((x) => /\b(annual|yearly|annually)\b/i.test(x)
+        && new RegExp(`${annualPct}\\s*%`).test(x)) || null
+      : null;
+    const effectiveSentence = yearlySentence || pctSentence;
+    if (effectiveSentence) {
       const plans = named ? [named] : ['Starter', 'Pro', 'Advanced', 'Basic',
         'Essential', 'Growth', 'Team', 'Business', 'Plus', 'Premium',
         'Scale', 'Enterprise']
-        .filter((n) => amountNear(yearlySentence, n) !== null);
+        .filter((n) => amountNear(effectiveSentence, n) !== null
+          || (annualPct !== null && planPrice(n) !== null && planPrice(n)! > 0));
       const rows = plans.map((n) => {
-        const yearly = amountNear(yearlySentence, n);
-        if (yearly === null) return null;
         const monthly = planPrice(n);
+        const yearly = amountNear(effectiveSentence, n)
+          ?? (annualPct !== null && monthly !== null && monthly > 0
+            ? Math.round(monthly * 12 * (1 - annualPct / 100)) : null);
+        if (yearly === null) return null;
         const saving = monthly !== null ? monthly * 12 - yearly : null;
         return { n, yearly, monthly, saving, perMonth: fmt(yearly / 12) };
       }).filter(Boolean) as { n: string; yearly: number; monthly: number | null; saving: number | null; perMonth: string }[];
       if (rows.length) {
-        if (rows.every((r) => answer.includes(r.perMonth))) return null;
+        if (rows.every((r) => answer.includes(r.perMonth))) {
+          // Table already standing: only the listed percent
+          // may still be missing — append it, never deny.
+          return pctBit && !new RegExp(`${annualPct}\\s*%`).test(answer)
+            ? { prepend: null, append: pctBit, replace: null } : null;
+        }
         // Full arithmetic (brain149): monthly x12 total beside
         // the yearly price, with the saving labelled — dropping
         // the $588 half left the saving unverifiable.
         const maths = rows.map((r) => ru
           ? `${r.n}: saal ka $${fmt(r.yearly).replace(/\.00$/, '')}/year, mahine wala rate $${r.perMonth} padega${r.saving !== null && r.monthly !== null ? `, listed monthly $${fmt(r.monthly).replace(/\.00$/, '')}/month ke hisab se 12 mahine $${fmt(r.monthly * 12).replace(/\.00$/, '')} bante hain, yani saving $${fmt(r.saving).replace(/\.00$/, '')} bachega` : ''}`
           : `${r.n}: $${fmt(r.yearly).replace(/\.00$/, '')}/year, $${r.perMonth} per month${r.saving !== null && r.monthly !== null ? `, saving $${fmt(r.saving).replace(/\.00$/, '')} in total against the listed monthly $${fmt(r.monthly).replace(/\.00$/, '')}/month ($${fmt(r.monthly * 12).replace(/\.00$/, '')} over 12 months)` : ''}`).join('; ');
-        return replace(ru
-          ? `Saal ka (yearly) plan yahan ye listed hai: ${dot(yearlySentence)} Hisab ye hai — ${maths}. ${team}`
-          : `The yearly plan listed here is: ${dot(yearlySentence)} The maths: ${maths}. ${team}`);
+        const annualSeg = ru
+          ? `Saal ka (yearly) plan yahan ye listed hai: ${dot(effectiveSentence)}${pctBit && !effectiveSentence.includes(`${annualPct}%`) ? ` ${pctBit}` : ''} Hisab ye hai — ${maths}. ${team}`
+          : `The yearly plan listed here is: ${dot(effectiveSentence)}${pctBit && !effectiveSentence.includes(`${annualPct}%`) ? ` ${pctBit}` : ''} The maths: ${maths}. ${team}`;
+        // Brain1353b: compound annual + limit facets
+        // (conversations/team/documents beside annual
+        // saving) — replacing the whole answer drops the
+        // limit half the facet guard just completed; append
+        // the annual maths beside it instead.
+        const compoundLimit = /\b(conversations?|team members?|documents?|knowledge bases?)\b/i.test(msg)
+          && /\b(conversations?|team|documents?|knowledge bases?)\b/i.test(answer)
+          && /[\d,]{2,}/.test(answer);
+        return compoundLimit ? append(annualSeg) : replace(annualSeg);
       }
     }
     if (/\b(saal|yearly|annual)\b/i.test(answer) && /listed nahi|not listed/i.test(answer)
@@ -31692,7 +32506,7 @@ export function verticalOutcomeTermsCompletion(
         // included-vs-extra charge ask — this shape replaced
         // the plan price/limit answer with a trial dump.
         && !(/\b(kitni|kitne|kitna|how many|how much)\b/i.test(msg)
-          && /\b(conversations?|team members?|seats?|documents?|knowledge bases?|users?)\b/i.test(msg)
+          && /\b(conversations?|team members?|seats?|documents?|knowledge bases?|users?|websites?)\b/i.test(msg)
           && !/\b(extra|alag|separate|separately|charge)\b/i.test(msg))
         // Brain0953: a grand-total ask ("total including
         // delivery and assembly") is arithmetic, never an
@@ -46654,7 +47468,7 @@ export function brain156ResidualCompletion(
   if (futureRateAsk) {
     const listedLine = sentences.find((s) =>
       /\b(sale|discount|offer)\b[^.]*\b(ends?|until|valid|khatam|expire)/i.test(s)
-      && /\b\d{1,2}\s+(january|february|march|april|may|june|july|august|september|october|november|december)|\d{4}-\d{2}-\d{2}|\d{1,2}\/\d{1,2}\/\d{2,4}\b/i.test(s)) || null;
+      && /\b\d{1,2}\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\b|\b(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\s+\d{1,2}\b|\d{4}-\d{2}-\d{2}|\d{1,2}\/\d{1,2}\/\d{2,4}\b/i.test(s)) || null;
     const alreadyHonest = listedLine
       ? answer.includes(listedLine.slice(0, 36))
       : /future rate|aanay walay rate|rate ka wada|guarantee nahi|no guarantee|cannot promise|can't promise|sale (kab )?khatam hogi, ye|when the sale ends is not listed/i.test(answer);
@@ -46664,8 +47478,8 @@ export function brain156ResidualCompletion(
         // stripPageBoilerplate removes "Christmas Sale ends
         // ... AEDT" banner text from composed answers, which
         // mangled this to "listed hai:." live-shape.
-        const dateM = listedLine.match(/\b\d{1,2}\s+(?:january|february|march|april|may|june|july|august|september|october|november|december)\s+(?:19|20)\d{2}\b/i)
-          || listedLine.match(/\b(?:january|february|march|april|may|june|july|august|september|october|november|december)\s+\d{1,2},?\s+(?:19|20)\d{2}\b/i)
+        const dateM = listedLine.match(/\b\d{1,2}\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*(?:\s+(?:19|20)\d{2})?\b/i)
+          || listedLine.match(/\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\s+\d{1,2}(?:,?\s+(?:19|20)\d{2})?\b/i)
           || listedLine.match(/\b(?:19|20)\d{2}-\d{1,2}-\d{1,2}\b/);
         const timeM = listedLine.match(/\b\d{1,2}:\d{2}\s*(?:am|pm)\s*(?:AEDT|AEST|ACDT|ACST|AWST|UTC|GMT|EST|EDT|PST|PDT)?\b/i);
         const when = dateM ? `${dateM[0]}${timeM ? `, ${timeM[0].trim()}` : ''}` : cleanQuote(listedLine);

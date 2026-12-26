@@ -692,9 +692,95 @@ function europeanPricingReplyInner(
   const euroAsk = /\b(euros?|eur)\b|€/.test(m);
   const euroNote = (price: string) => (euroAsk && !/€|EUR/.test(price) ? tpl.euroNote : '');
 
+  // Brain1253b (live probe 12:53 PKT 2026-12-26 #3):
+  // compound EU plan ask ("¿Cuánto cuesta el plan Pro al
+  // mes y cuántas conversaciones incluye?") answered price
+  // only, conversations facet dropped. Every asked plan
+  // facet (conversations/team/knowledge bases/documents/
+  // websites) now composes from this tenant's listed plan
+  // record in the visitor's language; a facet with no
+  // listed value is said not-listed, never invented.
+  const EU_FACETS: Array<{
+    ask: RegExp; kbRe: RegExp; labels: Record<EuLang, string>;
+  }> = [
+    {
+      ask: /\b(conversaciones|conversations|gesprache|konversationen|gesprekken|conversazioni|conversas)\b/,
+      kbRe: /(\d[\d,]*)\s+(?:conversations?|chats?)\b/i,
+      labels: { fr: 'conversations', de: 'Gespräche', es: 'conversaciones', nl: 'gesprekken', it: 'conversazioni', pt: 'conversas' },
+    },
+    {
+      ask: /\b(equipo|miembros|equipe|membres|mitglieder|leden|membri|equipa|membros|team)\b/,
+      kbRe: /(\d[\d,]*)\s+(?:team members?|seats?|users?)\b/i,
+      labels: { fr: "membres d'équipe", de: 'Teammitglieder', es: 'miembros del equipo', nl: 'teamleden', it: 'membri del team', pt: 'membros da equipa' },
+    },
+    {
+      ask: /\b(bases de conocimiento|bases de connaissances|wissensdatenbanken|kennisbanken|basi di conoscenza|bases de conhecimento)\b/,
+      kbRe: /(\d[\d,]*)\s+knowledge bases?\b/i,
+      labels: { fr: 'bases de connaissances', de: 'Wissensdatenbanken', es: 'bases de conocimiento', nl: 'kennisbanken', it: 'basi di conoscenza', pt: 'bases de conhecimento' },
+    },
+    {
+      ask: /\b(documentos|documents|dokumente|documenten|documenti)\b/,
+      kbRe: /(\d[\d,]*)\s+documents?\b/i,
+      labels: { fr: 'documents', de: 'Dokumente', es: 'documentos', nl: 'documenten', it: 'documenti', pt: 'documentos' },
+    },
+    {
+      ask: /\b(sitios web|paginas web|sites web|webseiten|websites|siti web|sites)\b/,
+      kbRe: /(\d[\d,]*)\s+(?:websites?|sites?|domains?)\b/i,
+      labels: { fr: 'sites web', de: 'Webseiten', es: 'sitios web', nl: 'websites', it: 'siti web', pt: 'sites' },
+    },
+  ];
+  const EU_FACET_TPL: Record<EuLang, { has: (n: string, v: string, l: string) => string; missing: (n: string, l: string) => string }> = {
+    fr: {
+      has: (n, v, l) => ` Le plan ${n} inclut ${v} ${l} selon les informations indiquées ici.`,
+      missing: (n, l) => ` Le nombre de ${l} du plan ${n} n'est pas indiqué ici, donc je ne vais pas deviner.`,
+    },
+    de: {
+      has: (n, v, l) => ` Der ${n}-Plan enthält laut den angegebenen Informationen ${v} ${l}.`,
+      missing: (n, l) => ` Die Anzahl der ${l} im ${n}-Plan ist hier nicht angegeben, daher rate ich nicht.`,
+    },
+    es: {
+      has: (n, v, l) => ` El plan ${n} incluye ${v} ${l} según la información indicada aquí.`,
+      missing: (n, l) => ` El número de ${l} del plan ${n} no está indicado aquí, así que no voy a adivinar.`,
+    },
+    nl: {
+      has: (n, v, l) => ` Het ${n}-abonnement bevat volgens de vermelde informatie ${v} ${l}.`,
+      missing: (n, l) => ` Het aantal ${l} van het ${n}-abonnement staat hier niet vermeld, dus ik ga niet raden.`,
+    },
+    it: {
+      has: (n, v, l) => ` Il piano ${n} include ${v} ${l} secondo le informazioni indicate qui.`,
+      missing: (n, l) => ` Il numero di ${l} del piano ${n} non è indicato qui, quindi non indovino.`,
+    },
+    pt: {
+      has: (n, v, l) => ` O plano ${n} inclui ${v} ${l} segundo as informações indicadas aqui.`,
+      missing: (n, l) => ` O número de ${l} do plano ${n} não está indicado aqui, por isso não vou adivinhar.`,
+    },
+  };
+  const euPlanFacetBits = (planName: string): string => {
+    const asked = EU_FACETS.filter((f) => f.ask.test(m));
+    if (!asked.length) return '';
+    const planNames = 'Free|Starter|Basic|Essential|Pro|Professional|Advanced|Growth|Team|Business|Plus|Premium|Scale|Enterprise';
+    const bits: string[] = [];
+    for (const facet of asked) {
+      let value: string | null = null;
+      const occRe = new RegExp(`\\b${planName}\\b(?=\\s+plan\\b|\\s+features\\b|\\s*:|\\s+\\$)`, 'gi');
+      let occ: RegExpExecArray | null;
+      while ((occ = occRe.exec(kb)) !== null && !value) {
+        let segment = kb.slice(occ.index, occ.index + 300);
+        const cut = segment.slice(planName.length)
+          .search(new RegExp(`\\b(?:${planNames})\\b(?=\\s+plan\\b|\\s+features\\b|\\s*:|\\s+\\$)`, 'i'));
+        if (cut >= 0) segment = segment.slice(0, planName.length + cut);
+        value = segment.match(facet.kbRe)?.[1] || null;
+      }
+      bits.push(value
+        ? EU_FACET_TPL[lang].has(planName, value, facet.labels[lang])
+        : EU_FACET_TPL[lang].missing(planName, facet.labels[lang]));
+    }
+    return bits.join('');
+  };
+
   // Plan prices in this tenant's KB: "Pro $49/month" shapes only.
   const plans = new Map<string, string>();
-  for (const pm of kb.matchAll(/\b(Free|Starter|Pro|Advanced)\b[^$\n]{0,24}\$\s*([\d][\d.,]*)\s*\/\s*month/gi)) {
+  for (const pm of kb.matchAll(/\b(Free|Starter|Basic|Essential|Pro|Professional|Advanced|Growth|Team|Business|Plus|Premium|Scale|Enterprise)\b[^$\n]{0,24}\$\s*([\d][\d.,]*)\s*\/\s*month/gi)) {
     const name = pm[1][0].toUpperCase() + pm[1].slice(1).toLowerCase();
     if (!plans.has(name)) plans.set(name, `$${pm[2]}`);
   }
@@ -758,7 +844,7 @@ function europeanPricingReplyInner(
   if (planWord) {
     for (const [name, price] of plans) {
       if (new RegExp(`\\b${name.toLowerCase()}\\b`).test(m)) {
-        return tpl.plan(name, price) + euroNote(price);
+        return tpl.plan(name, price) + euPlanFacetBits(name) + euroNote(price);
       }
     }
   }
@@ -767,7 +853,7 @@ function europeanPricingReplyInner(
   if (namedPlan) {
     const wanted = namedPlan[1][0].toUpperCase() + namedPlan[1].slice(1);
     const price = plans.get(wanted);
-    if (price) return tpl.plan(wanted, price) + euroNote(price);
+    if (price) return tpl.plan(wanted, price) + euPlanFacetBits(wanted) + euroNote(price);
     if (plans.size > 0) return tpl.decline;
     // No plans in this KB at all: fall through to product binding.
   }
@@ -1320,6 +1406,12 @@ export function currencyConversionReply(
   if (/\b(dollars?|rupees?|aud|pounds?|euros?)\b[^?]{0,20}\b(or|ya)\b[^?]{0,20}\b(dollars?|rupees?|aud|pounds?|euros?)\b/.test(m)) return null;
   // Compound second half belongs to the existing compound flows.
   if (/\b(shipping|delivery|demo|refund|exchange|return|book|booking|appointment|trial|cancel|warranty|size|stock)\b/.test(m)) return null;
+  // Brain1153: a two-named-item compare ("men cotton shirt aur
+  // women cotton shirt ki price mein kitna farq hai") is the
+  // totals composer's shape — the tied-ambiguity list here
+  // asked "konsa wala" about two products the visitor had
+  // already named with their qualifiers.
+  if (/\b(farq|difference)\b/.test(m)) return null;
 
   let kb = '';
   try { kb = getKb() || ''; } catch { kb = ''; }
@@ -1645,6 +1737,11 @@ export function typoPricingReply(
     'usd', 'eur', 'gbp', 'aud', 'nzd'];
   if (earlyTokens.some((t) => compoundWords.includes(t)
     || (t.length >= 4 && compoundWords.some((w) => w.length >= 5 && fuzzyTokenMatch(t, w))))) return null;
+  // Brain1153: compare/farq asks yield to the totals composer
+  // (see currency intercept) — "cotton" skeleton-matches
+  // "kitna", so an exact men-vs-women shirt compare read as a
+  // typo ask and listed both as an ambiguity.
+  if (/\b(farq|difference)\b/.test(m)) return null;
   const shippingAsk = earlyTokens.some((t) => t === 'shipping' || t === 'delivery'
     || fuzzyTokenMatch(t, 'shipping') || fuzzyTokenMatch(t, 'delivery'));
   // Quantity totals keep the quantity flow; never answer a

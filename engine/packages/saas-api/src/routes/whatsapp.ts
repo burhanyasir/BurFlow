@@ -452,7 +452,7 @@ export function createWhatsAppRoutes(options: WhatsAppRouteOptions): Router {
     }
 
     if (options.checkConversationQuota && !options.checkConversationQuota(tenantId)) {
-      const limitReply = 'We have reached the conversation limit for this workspace this month. Please try again after the reset, or ask the account owner to upgrade the plan.';
+      const limitReply = 'This chat has reached its monthly conversation limit, so I can\'t reply right now. Please contact the business directly, or try again next month.';
       messageRepo.create({
         conversationId,
         tenantId,

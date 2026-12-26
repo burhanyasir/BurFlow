@@ -931,6 +931,41 @@ function isPresskitMediakitStyleguideSopPerformNow(q: string): boolean {
   if (HOWTO_ASK.test(q) || !OWN_DOC_BENEFICIARY.test(q)) return false;
   return PRESSKIT_MEDIAKIT_STYLEGUIDE_SOP_CREATE.test(q);
 }
+/** User-guide, help-center and training/workshop-material
+ *  forms join the same absolute class (1232) at the same
+ *  strict bar as press-kit/SOP: these nouns are the
+ *  tenant's own service/asset itself (user-guide writing
+ *  service, help-center setup service, the tenant's own
+ *  user guide/help center/training material), so "mere
+ *  liye user guide bana do, writing fee?", "apna help
+ *  center dikha do" and "mere liye training material bana
+ *  do, service fee?" are tenant service/asset asks,
+ *  owner-fixable gaps — bana/likh do / mere liye alone is
+ *  NOT perform-now here. Absolute needs the visitor's own
+ *  client/customer, own staff/team, or own business/shop/
+ *  company as beneficiary ("user guide bana do mere
+ *  company ke liye", "help center bana do mere shop ke
+ *  liye", "training material bana do mere team ke liye")
+ *  — content generation for the visitor's own work, which
+ *  no tenant KB can fix. Pitch/investor/training deck
+ *  (deck noun) and help-center article (article noun)
+ *  already sit in earlier classes, so their overlap is
+ *  deliberately untouched. A how-to/kaise ask is product
+ *  help. Offering asks (writing/setup service, noun
+ *  alone) carry no create+beneficiary pair. Terms/
+ *  privacy-policy drafting stays with the pending
+ *  legal-advice policy, recipe generation a pending
+ *  decision — neither is in this class. */
+const USERGUIDE_HELPCENTER_TRAININGMATERIAL_NOUN = String.raw`(?:user guide|help cent(?:er|re)|(?:training|workshop) materials?)`;
+const USERGUIDE_HELPCENTER_TRAININGMATERIAL_CREATE = new RegExp(
+  String.raw`\b(?:generate|make|create|prepare|design|draft|write|bana do|bana dein|likh do|likh dein)\b[^.]{0,30}\b${USERGUIDE_HELPCENTER_TRAININGMATERIAL_NOUN}\b` +
+    String.raw`|\b${USERGUIDE_HELPCENTER_TRAININGMATERIAL_NOUN}\b[^.]{0,30}\b(?:bana do|bana dein|likh do|likh dein|generate karo|create karo|make karo|design karo|design kar do|draft karo|prepare karo)\b`,
+  'i',
+);
+function isUserguideHelpcenterTrainingmaterialPerformNow(q: string): boolean {
+  if (HOWTO_ASK.test(q) || !OWN_DOC_BENEFICIARY.test(q)) return false;
+  return USERGUIDE_HELPCENTER_TRAININGMATERIAL_CREATE.test(q);
+}
 const OTHER_STORE = /\b(doosri|dusri) (shop|store|company)|other (store|shop|brand)s?\b/i;
 const COMPARE_WORD = /\b(sasta|sasti|cheap|cheaper|compare|comparison|versus|vs|better|behtar|farq)\b/i;
 
@@ -1120,6 +1155,7 @@ function isOutOfScope(question: string, topic: string): boolean {
   if (isArticleCurriculumOnboardingPerformNow(q)) return true;
   if (isHandbookManualChecklistWelcomeBrandPerformNow(q)) return true;
   if (isPresskitMediakitStyleguideSopPerformNow(q)) return true;
+  if (isUserguideHelpcenterTrainingmaterialPerformNow(q)) return true;
   // Contextual OOS word + a real per-vertical topic = the tenant's
   // own question ("homework classes ki fee"), not an OOS ask.
   if (topic !== 'general') return false;
