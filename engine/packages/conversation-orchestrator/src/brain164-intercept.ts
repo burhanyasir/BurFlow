@@ -291,6 +291,30 @@ export function generalFactReply(message: string): string | null {
  * silently dropped. Pure general asks keep their existing
  * intercept/filler paths; the caller dedups against the answer.
  */
+// Lat1432: sorted keys + compiled patterns built once, not per
+// call. This runs on every turn via brain151ResidualCompletion;
+// rebuilding ~140x3 capital + ~22x2 author RegExp per call was
+// the completion chain's largest null-path CPU slice. Same
+// regex sources, same length-desc order (stable sort), no /g
+// flag so .test stays stateless — exact semantics.
+const GENERAL_TAIL = String.raw`(?=\s*(?:\?|$|\band\b|\baur\b|[,;]|\bkya hai\b|\bkonsa hai\b|\bkonsi hai\b|\bhai\b|\bplease\b|\bbatao\b|\bsheher\b|\bcity\b))`;
+const escGeneral = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const CAPITAL_PATTERNS = Object.keys(CAPITALS)
+  .sort((a, b) => b.length - a.length)
+  .map((country) => ({
+    country,
+    en: new RegExp(String.raw`\bcapital(?: city)? of\s+(?:the\s+)?${escGeneral(country)}${GENERAL_TAIL}`),
+    ru1: new RegExp(String.raw`\b${escGeneral(country)}\s+(?:ka|ki)\s+capital${GENERAL_TAIL}`),
+    ru2: new RegExp(String.raw`\b${escGeneral(country)}\s+capital\s+(?:kya hai|konsa hai|konsi hai)${GENERAL_TAIL}`),
+  }));
+const AUTHOR_PATTERNS = Object.keys(AUTHORS)
+  .sort((a, b) => b.length - a.length)
+  .map((title) => ({
+    title,
+    en: new RegExp(String.raw`\bwho wrote\s+(?:the\s+)?${escGeneral(title)}${GENERAL_TAIL}`),
+    ruForm: new RegExp(String.raw`\b${escGeneral(title)}\s+kis ne likha${GENERAL_TAIL}`),
+  }));
+
 export function compoundGeneralHalvesReply(message: string): string[] {
   const msg = (message || '').trim();
   if (!msg) return [];
@@ -306,41 +330,49 @@ export function compoundGeneralHalvesReply(message: string): string[] {
   const titleCase = (s: string) => s.replace(/\b\w/g, (c) => c.toUpperCase());
   // Clause tail after a known country/title must be a question
   // tail, conjunction or end — "capital of France poster price"
-  // is a product ask, not a fact ask.
-  const tail = String.raw`(?=\s*(?:\?|$|\band\b|\baur\b|[,;]|\bkya hai\b|\bkonsa hai\b|\bkonsi hai\b|\bhai\b|\bplease\b|\bbatao\b|\bsheher\b|\bcity\b))`;
-  const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  // is a product ask, not a fact ask (GENERAL_TAIL above).
+  // Lat1432 gates: every capital pattern contains the literal
+  // 'capital', every author pattern 'who wrote' or
+  // 'kis ne likha', and every maths return needs a digit, so
+  // skipping those scans when the literal is absent cannot
+  // change the result — plain business asks skip all three.
   let knownCapital = false;
   let knownAuthor = false;
-  for (const country of Object.keys(CAPITALS).sort((a, b) => b.length - a.length)) {
-    const en = new RegExp(String.raw`\bcapital(?: city)? of\s+(?:the\s+)?${esc(country)}${tail}`).test(m);
-    const ruForm = new RegExp(String.raw`\b${esc(country)}\s+(?:ka|ki)\s+capital${tail}`).test(m)
-      || new RegExp(String.raw`\b${esc(country)}\s+capital\s+(?:kya hai|konsa hai|konsi hai)${tail}`).test(m);
-    if (en || ruForm) {
-      knownCapital = true;
-      push(ruForm || ru
-        ? `${titleCase(country)} ka capital ${CAPITALS[country]} hai.`
-        : `The capital of ${titleCase(country)} is ${CAPITALS[country]}.`,
-      CAPITALS[country]);
-      break;
+  if (m.includes('capital')) {
+    for (const p of CAPITAL_PATTERNS) {
+      const en = p.en.test(m);
+      const ruForm = p.ru1.test(m) || p.ru2.test(m);
+      if (en || ruForm) {
+        knownCapital = true;
+        push(ruForm || ru
+          ? `${titleCase(p.country)} ka capital ${CAPITALS[p.country]} hai.`
+          : `The capital of ${titleCase(p.country)} is ${CAPITALS[p.country]}.`,
+        CAPITALS[p.country]);
+        break;
+      }
     }
   }
-  for (const title of Object.keys(AUTHORS).sort((a, b) => b.length - a.length)) {
-    const en = new RegExp(String.raw`\bwho wrote\s+(?:the\s+)?${esc(title)}${tail}`).test(m);
-    const ruForm = new RegExp(String.raw`\b${esc(title)}\s+kis ne likha${tail}`).test(m);
-    if (en || ruForm) {
-      knownAuthor = true;
-      push(ruForm || ru
-        ? `${titleCase(title)} ${AUTHORS[title]} ne likha tha.`
-        : `${titleCase(title)} was written by ${AUTHORS[title]}.`,
-      AUTHORS[title]);
-      break;
+  if (m.includes('who wrote') || m.includes('kis ne likha')) {
+    for (const p of AUTHOR_PATTERNS) {
+      const en = p.en.test(m);
+      const ruForm = p.ruForm.test(m);
+      if (en || ruForm) {
+        knownAuthor = true;
+        push(ruForm || ru
+          ? `${titleCase(p.title)} ${AUTHORS[p.title]} ne likha tha.`
+          : `${titleCase(p.title)} was written by ${AUTHORS[p.title]}.`,
+        AUTHORS[p.title]);
+        break;
+      }
     }
   }
   // Non-anchored curated facts (formula/continents/speed/…) and
   // computable maths already extract from the whole message.
-  const fact = generalFactReply(msg);
+  // Every generalFactReply return needs one of these literals.
+  const fact = /who wrote|capital|water|how many|speed of light|mona lisa|moon/.test(m)
+    ? generalFactReply(msg) : null;
   if (fact) push(fact, '');
-  const maths = generalMathsReply(msg);
+  const maths = /\d/.test(m) ? generalMathsReply(msg) : null;
   if (maths) push(maths, '');
   // Fact-shaped half, no curated answer: honest decline naming
   // it. Clause-scoped so the business half is never misread as
