@@ -22,7 +22,7 @@ export default function NameGeneratorTool({ tool, kind, seedLabel, seedPlacehold
   const generate = () => {
     const list = generateNames(seed, kind, count);
     setNames(list);
-    track('tool_used', { tool_id: tool.slug, category: tool.category, action: 'generate_names', count: list.length, seed: seed || 'none' });
+    track('tool_used', { tool_id: tool.slug, category: tool.category, action: 'generate_names', count: list.length, hasSeed: !!seed.trim() });
   };
 
   const handleGenerate = (e: FormEvent) => {

@@ -3,12 +3,12 @@
  * Usage: npx ts-node scripts/migrate.ts [up|down|seed|backup|restore]
  */
 import { createDatabase } from '@conversation-engine/saas-core';
-import { resolveBackupRetentionDays } from '@conversation-engine/core-types';
+import { resolveBackupRetentionDays, resolveDatabasePath, resolveEnvPath } from '@conversation-engine/core-types';
 import { join } from 'path';
 import { copyFileSync, existsSync, mkdirSync, readdirSync } from 'fs';
 
-const DB_PATH = process.env.DB_PATH || join(__dirname, '..', 'data', 'saas.db');
-const BACKUP_DIR = process.env.DB_BACKUP_DIR || join(__dirname, '..', 'backups');
+const DB_PATH = resolveDatabasePath(process.env.DATABASE_PATH, process.env.DB_PATH, join(__dirname, '..', 'data', 'saas.db'));
+const BACKUP_DIR = resolveEnvPath(process.env.DB_BACKUP_DIR, join(__dirname, '..', 'backups'));
 const RETENTION_DAYS = resolveBackupRetentionDays(process.env.DB_BACKUP_RETENTION_DAYS);
 
 function migrateUp(): void {

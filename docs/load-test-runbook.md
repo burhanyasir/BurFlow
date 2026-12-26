@@ -41,7 +41,10 @@ Round-2 hardening (2026-12-21, load502b) before any retest:
 
 1. The ship stack containing 3796b98 (keep-alive) + load502b is live:
    `/api/health` commit equals the shipped commit. Never retest an
-   older build and call it the fix.
+   older build and call it the fix. Pass that shipped SHA as
+   `--expect-commit <shipped-SHA>` — the harness refuses any
+   non-localhost run without it, and re-proves the match at warmup,
+   before every stage, and on the final sample.
 2. `TRUST_PROXY=2` set on the Render service (see above), service
    restarted by that env change already settled.
 3. No deploy in flight, no other load/manual widget testing from the
@@ -55,7 +58,10 @@ Round-2 hardening (2026-12-21, load502b) before any retest:
 `engine/scripts/load-test-staged.mjs` — safety rails are in code:
 
 - Default base is localhost. A non-localhost base requires BOTH
-  `--i-have-approval` and `BURFLOW_LOAD_APPROVED=1`.
+  `--i-have-approval` and `BURFLOW_LOAD_APPROVED=1`, plus
+  `--expect-commit <shipped-SHA>` (or `BURFLOW_LOAD_EXPECT_COMMIT`),
+  the exact gate sequence `--stages 5,10`, and settle ≥ 65s. The
+  printed plan line binds base/stages/tenant/expectCommit/settle.
 - `--dry-run` prints the plan, sends nothing.
 - Refuses to start unless `/api/health` is 200.
 - Auth is widget-shaped: mints a public token
@@ -78,7 +84,8 @@ Render origin directly would skip the proxy layer under test).
 cd engine
 BURFLOW_LOAD_APPROVED=1 BURFLOW_LOAD_TENANT=burflow-1e3aad \
   node scripts/load-test-staged.mjs \
-    --base https://bur-flow.vercel.app --stages 5,10 --i-have-approval
+    --base https://bur-flow.vercel.app --stages 5,10 \
+    --expect-commit <shipped-SHA> --i-have-approval
 ```
 
 | Stage | Concurrent | Turns | Pacing | Then |
@@ -170,4 +177,9 @@ prove higher concurrency, cold-wake behaviour, or checkout.
 node engine/scripts/load-test-staged.mjs --dry-run
 node engine/scripts/load-test-staged.mjs --base https://bur-flow.vercel.app
 # ^ must REFUSE without approval flags
+BURFLOW_LOAD_APPROVED=1 BURFLOW_LOAD_TENANT=burflow-1e3aad \
+  node engine/scripts/load-test-staged.mjs \
+    --base https://bur-flow.vercel.app --stages 5,10 \
+    --expect-commit <shipped-SHA> --i-have-approval --dry-run
+# ^ prod plan only, no requests; plan line must show expectCommit
 ```

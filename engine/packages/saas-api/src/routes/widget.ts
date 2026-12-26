@@ -1,4 +1,5 @@
 import { Router, Request, Response } from 'express';
+import { createHash } from 'crypto';
 import { WidgetConfigRepository, TenantRepository, UserRepository, OnboardingProgressRepository, deriveWidgetDefaults, assertPublicUrl, fetchPublicUrl, isPrivateHostname, isAllowedUrlPort, isAllowedRedirectTarget, linearRemoveHtmlComments } from '@conversation-engine/saas-core';
 import type { WidgetDerivedDefaults } from '@conversation-engine/saas-core';
 import type { AsyncSqlDatabase, SqlDatabase } from '@conversation-engine/saas-core';
@@ -18,6 +19,54 @@ import { getWidgetSecret, mintWidgetToken, verifyWidgetTokenPayload, WidgetToken
 import { resolveCapabilityProfile, optionAllowedForCapability } from '@conversation-engine/conversation-orchestrator';
 
 const logger = createLogger('saas-api:widget');
+
+/**
+ * Widget bootstrap flood bounds (security66). GET /config/:tenantId was
+ * bounded only by the global 100/min-per-IP limiter and GET
+ * /public-token by 60/min per IP+tenant, so rotating source IPs drove
+ * unbounded unauthenticated requests against one tenant. Each accepted
+ * config request re-reads tenant rows synchronously (branding fallback
+ * + hide-branding) and re-derives starter options from the tenant's
+ * knowledge chunks; each public-token request does a tenant lookup +
+ * config read + token mint. Twins already carry per-tenant caps (chat
+ * 100/min, visitor behavior 300/min, handoff 30/min); bootstrap runs
+ * once per store page load, so each endpoint gets a generous
+ * 600/min-per-tenant cap — finite, and one tenant's flood never
+ * consumes another tenant's budget. Separate buckets per endpoint so a
+ * page load (one token + one config) is not double-charged against a
+ * single budget. In production guardPublicWidgetRoutes runs first and
+ * sets req.tenantId to the resolved id, so invalid/demo/allowlist-
+ * rejected requests burn no budget and slug/id spellings share one
+ * bucket; the param/query fallback only applies to direct mounts.
+ */
+export const WIDGET_BOOTSTRAP_TENANT_MAX_PER_MIN = 600;
+function widgetBootstrapTenantKey(scope: string) {
+  return (req: Request): string => {
+    const raw =
+      req.tenantId ||
+      (typeof req.params?.tenantId === 'string' ? req.params.tenantId : '') ||
+      (typeof req.query?.tenantId === 'string' ? req.query.tenantId : '') ||
+      'unknown';
+    // Bound the retained key: an attacker-controlled tenant segment can
+    // be arbitrarily long (security7 class).
+    const bounded = raw.length <= 64
+      ? raw
+      : `h:${createHash('sha256').update(raw).digest('hex')}`;
+    return `${scope}:${bounded}`;
+  };
+}
+export const widgetConfigTenantLimiter = createRateLimit({
+  windowMs: 60_000,
+  max: WIDGET_BOOTSTRAP_TENANT_MAX_PER_MIN,
+  keyFn: widgetBootstrapTenantKey('widget-config-tenant'),
+  message: 'Too many widget config requests. Please wait a moment.',
+});
+export const widgetPublicTokenTenantLimiter = createRateLimit({
+  windowMs: 60_000,
+  max: WIDGET_BOOTSTRAP_TENANT_MAX_PER_MIN,
+  keyFn: widgetBootstrapTenantKey('widget-public-token-tenant'),
+  message: 'Too many widget token requests. Please wait a moment.',
+});
 
 
 const HEX_COLOR_RE = /^#([A-Fa-f0-9]{6}|[A-Fa-f0-9]{3})$/;
@@ -1071,8 +1120,9 @@ export function createWidgetRoutes(
    * tenant identifier via the public embed snippet, and the widget exchanges it
    * for a fresh, short-lived token at load time — so the pasted snippet never
    * hardcodes an expiring JWT. Widget tokens only unlock the widget config and
-   * chat-as-tenant capabilities that are already public to site visitors, and
-   * the global rate limiter bounds minting per IP.
+   * chat-as-tenant capabilities that are already public to site visitors.
+   * Minting is bounded per IP+tenant at the mount and per tenant here
+   * (security66: IP rotation must not make it unbounded).
    */
 
   /**
@@ -1098,7 +1148,7 @@ export function createWidgetRoutes(
     }
   });
 
-  router.get('/public-token', async (req: Request, res: Response) => {
+  router.get('/public-token', widgetPublicTokenTenantLimiter, async (req: Request, res: Response) => {
     try {
       const tenantId = (req.query.tenantId as string) || '';
       if (!tenantId) {
@@ -1311,7 +1361,7 @@ export function createWidgetRoutes(
 
   // GET /config/:tenantId — Public config endpoint (no token required).
   // Safely returns non-sensitive widget UI settings based on Origin checking.
-  router.get('/config/:tenantId', async (req: Request, res: Response) => {
+  router.get('/config/:tenantId', widgetConfigTenantLimiter, async (req: Request, res: Response) => {
     try {
       const resolved = await configForTenant(req.params.tenantId);
       const tenantId = resolved.tenantId;

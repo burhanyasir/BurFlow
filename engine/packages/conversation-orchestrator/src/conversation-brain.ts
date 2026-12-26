@@ -90,7 +90,7 @@ import {
   buildComparisonAnswer, buildTotalsAnswer, buildSizeAnswer, buildObjectionAnswer, bindNamedCards,
   qualificationPrompt, detectSalesIntent, ProductCard, Citation,
   isComboBundle, isWrongSizeAsk, isReturnPolicyAsk, parseRequestedQuantity, buildQuantityAnswer,
-  ensureQuantityTotal, correctNamedPriceHeadline, buildWrongSizeExchangeAnswer, buildReturnPolicyAnswer, returnPolicyNotListedReply, vagueBestProductReply, barePriceAskReply, featuresReply, catalogueListReply, isCatalogueListAsk, absentOfferingExistenceReply, assemblyServiceReply, installSetupReply, bookingHowToReply, planDetailReply, planLimitReply, planComparisonReply, productPriceSizeReply, deliveryEstimateReply, sizedProductPriceReply, shippingHalfReply, verticalCapabilityReply, followUpFeatureReply, namedSinglePriceReply, warrantyReply, paymentMethodReply, saasRefundReply, planChangeReply, leadCaptureReply, clientCountReply, singlePlanPriceReply, postOrderAddressChangeReply, mechanismSuitabilityReply, sizeChartReply, orderTrackingReply, productCareReply, giftShippingReply, storeScopeReply, saasStoreScopeReply, dealsReply, composePlanPricingReply, planRatesRecommendReply, saasCapabilityReply, burflowProductKnowledge, aiIdentityReply, competitorComparisonReply, freePlanDurationReply, subscriptionCancelReply, languageSupportReply, unlistedSizeReply, normalizeUrduScript, isMultiItemTotalAsk,
+  ensureQuantityTotal, correctNamedPriceHeadline, buildWrongSizeExchangeAnswer, buildReturnPolicyAnswer, returnPolicyNotListedReply, vagueBestProductReply, barePriceAskReply, featuresReply, catalogueListReply, isCatalogueListAsk, absentOfferingExistenceReply, assemblyServiceReply, installSetupReply, bookingHowToReply, planDetailReply, planLimitReply, planComparisonReply, productPriceSizeReply, deliveryEstimateReply, sizedProductPriceReply, shippingHalfReply, verticalCapabilityReply, followUpFeatureReply, namedSinglePriceReply, warrantyReply, paymentMethodReply, saasRefundReply, planChangeReply, leadCaptureReply, clientCountReply, singlePlanPriceReply, postOrderAddressChangeReply, mechanismSuitabilityReply, sizeChartReply, orderTrackingReply, productCareReply, giftShippingReply, storeScopeReply, saasStoreScopeReply, dealsReply, brain0553TypedReply, composePlanPricingReply, planRatesRecommendReply, saasCapabilityReply, burflowProductKnowledge, aiIdentityReply, competitorComparisonReply, freePlanDurationReply, subscriptionCancelReply, languageSupportReply, unlistedSizeReply, normalizeUrduScript, isMultiItemTotalAsk,
   termInText, kbLines, cleanDisplayTitle, decodeHtmlEntities, buildProductOrderFlow, isProductOrderIntent, ProductOrderFlow, OrderContext,
   buildPackDisambiguationAnswer, buildStatedFactsRecall, extractStatedFacts,
   singleVariantPrice, mergeProductCard, packSizeOfCard, parseNegatedIntent, buildPetHeatReply, parseShippingScope, negatedProductSwitchReply, petAgeSpeciesSafetyReply, medicalClaimReply, haggleReply, originReply, bundlePriceReply, privacyDataReply, sellForMeReply,
@@ -3622,6 +3622,11 @@ buyingIntentDetected: memory.buyingIntentDetected,
     /\b(?:then|and then|aur phir|to phir|phir|chalo|chalain|wah|zabardast|kamaal|awesome|amazing|fantastic|excellent|brilliant|superb|lovely)\b/g,
     /\b(?:ok(?:ay)?|alright|cool|great|nice|perfect|got it|understood|sounds good|acha|accha|hmm+|wow|right|exactly|correct|true|bilkul|sahi hai|sahi|theek)\b/g,
     /\b(?:so much|very much|a lot|alot|bohat|bahut|boht|bht)\b/g,
+    // 01:53 2026-12-26 closing discourse (bas yehi poochna tha /
+    // nothing else / all sorted / cheers): pure ack only when
+    // nothing substantive remains after the strip.
+    /\b(?:bas|buss|yehi|yahi|yeh|poochna|puchna|janna|tha|thi|sirf|chahiye|mujhe)\b/g,
+    /\b(?:nothing else|all sorted|sorted|cheers|wanted to ask|that is all|thats all)\b/g,
     /\b(?:bhai|bro|yaar|yar|ji|please|and|aur)\b/g,
   ];
   const ackStripped = ACK_PHRASES.reduce(
@@ -3891,7 +3896,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
     try {
       const slotReply = verticalTypedReply(routingMessage, capability,
         capabilityKnowledge || `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
-        visitorLanguage, historyTexts);
+        visitorLanguage, historyTexts, { suppressBookingCta: suppressDemoOffer });
       if (slotReply) { declineReply = slotReply; scopeProtectedReply = slotReply; }
     } catch {}
   }
@@ -3902,9 +3907,16 @@ buyingIntentDetected: memory.buyingIntentDetected,
         visitorLanguage)
       : null;
     const scopeOrDeals = ambiguousReply
+      // Brain0553 typed facets (wrong-premise correction, group
+      // discount, negated-item other-options) claim before the
+      // vertical/everyday facet shapes that misrouted them live
+      // (senior discount -> old-pet suitability).
+      || brain0553TypedReply(routingMessage, capability,
+        capabilityKnowledge || `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        visitorLanguage)
       || verticalTypedReply(routingMessage, capability,
         capabilityKnowledge || `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
-        visitorLanguage, historyTexts)
+        visitorLanguage, historyTexts, { suppressBookingCta: suppressDemoOffer })
       || everydayParaphraseReply(routingMessage, capability,
         capabilityKnowledge || `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
         visitorLanguage, (businessProfile as any)?.companyName || '', anchorHistoryTexts)
@@ -4408,6 +4420,13 @@ buyingIntentDetected: memory.buyingIntentDetected,
   // price sentence without the labelled record, so merge dump cards
   // (same cached corpus) or no card ever renders live.
   const quantityAsk = parseRequestedQuantity(routingMessage);
+  // Brain0032 (live PR #230): quantity pack-from-knowledge must
+  // scan every corpus the turn can reach — ranked grounding,
+  // the full dump, and targeted pack retrieval. Scanning only
+  // grounding totalled singles A$119.90 beside a listed
+  // 2-pack A$99.95 whose prose record sat in another corpus.
+  const quantityKnowledge = (extra = '') =>
+    `${groundingKnowledge}\n${extra}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`;
   // Quantity asks bind against the full catalogue: an 8-card cap on
   // a dump grounding truncated the named product's pack variant
   // out of the pool live ("two vests total?" deflected).
@@ -4816,7 +4835,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
     // Quantity/pack ask ("What if I buy two vests?"): deterministic
     // total-first answer from typed pack data, never a model
     // per-unit pitch with no total.
-    : quantityAsk || multiItemAsk ? buildQuantityAnswer(routingMessage, allCards, visitorLanguage, anchorHistoryTexts, { requirePack: true, knowledge: groundingKnowledge })
+    : quantityAsk || multiItemAsk ? buildQuantityAnswer(routingMessage, allCards, visitorLanguage, anchorHistoryTexts, { requirePack: true, knowledge: quantityKnowledge() })
     : salesIntent === 'comparison' ? buildComparisonAnswer(allCards, visitorLanguage, effectiveQuery)
     : salesIntent === 'size' && (capability.sizing || capability.pet) ? buildSizeAnswer(routingMessage, groundingKnowledge, visitorLanguage, anchorHistoryTexts, capability.pet)
     : salesIntent === 'objection' ? buildObjectionAnswer(routingMessage, groundingKnowledge, allCards, visitorLanguage, anchorHistoryTexts)
@@ -4904,7 +4923,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
   }
   if (tenantOwnKnowledge && isReturnPolicyAsk(routingMessage)
     && (!advancedAnswer
-      || (/\b(faulty|damaged|defective|kharab)\b/i.test(routingMessage)
+      || (/\b(faulty|damaged|defective|kharab|damage)\b/i.test(routingMessage)
         && !/\b(faulty|damaged)\b/i.test(advancedAnswer)))) {
     if (kbProvider?.getRelevantKnowledge) {
       try {
@@ -5050,11 +5069,11 @@ buyingIntentDetected: memory.buyingIntentDetected,
           if (existing) mergeProductCard(existing, card);
           else allCards.push(card);
         }
-        advancedAnswer = buildQuantityAnswer(routingMessage, allCards, visitorLanguage, anchorHistoryTexts, { requirePack: true, knowledge: groundingKnowledge })
+        advancedAnswer = buildQuantityAnswer(routingMessage, allCards, visitorLanguage, anchorHistoryTexts, { requirePack: true, knowledge: quantityKnowledge(packKnowledge) })
           // Pack record missing live ("two cooling vests" declined
           // while "vest 2-pack" answered): quantity x listed single
           // is grounded and beats a decline.
-          || buildQuantityAnswer(routingMessage, allCards, visitorLanguage, anchorHistoryTexts, { knowledge: groundingKnowledge });
+          || buildQuantityAnswer(routingMessage, allCards, visitorLanguage, anchorHistoryTexts, { knowledge: quantityKnowledge(packKnowledge) });
         if (!advancedAnswer) {
           // Pack variant may live only as a prose/variant unit, not
           // a parsed card (live vest: card carried XS/Single only).
@@ -5627,7 +5646,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
   if (tenantOwnKnowledge && quantityAsk && !advancedAnswer && !ambiguousReply) {
     advancedAnswer = buildQuantityAnswer(
       routingMessage, allCards, visitorLanguage, anchorHistoryTexts,
-      { knowledge: groundingKnowledge });
+      { knowledge: quantityKnowledge() });
     if (advancedAnswer && ['harness', 'bandana', 'hammock', 'fountain',
       'bottle', 'cleaner', 'sprinkler', 'mat'].some((f) =>
       new RegExp(`\\b${f}\\b`, 'i').test(advancedAnswer!)
@@ -6265,7 +6284,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
     // quantity > 1 answer always states the total.
     const guarded = ensureQuantityTotal(
       correctNamedPriceHeadline(enrichedResponse, allCards, routingMessage, visitorLanguage, effectiveQuery),
-      routingMessage, allCards, visitorLanguage, anchorHistoryTexts, { requirePack: true, knowledge: groundingKnowledge });
+      routingMessage, allCards, visitorLanguage, anchorHistoryTexts, { requirePack: true, knowledge: quantityKnowledge() });
     if (guarded !== enrichedResponse) {
       enrichedResponse = guarded;
       turnCards = relevantProductCards(allCards, effectiveQuery, enrichedResponse);
@@ -6358,7 +6377,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
         }
         let rescued = buildQuantityAnswer(
           routingMessage, mergedCards, visitorLanguage, anchorHistoryTexts,
-          { requirePack: true, knowledge: groundingKnowledge });
+          { requirePack: true, knowledge: quantityKnowledge(packKnowledge) });
         if (!rescued) {
           // Binder can still miss on duplicate/thin live records;
           // read the listed pack price straight from the retrieved
@@ -9495,7 +9514,12 @@ funnelStage: ciResult.funnelStage,
         `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
         visitorLanguage,
         enrichedResponse);
-      if (completion?.append
+      if (completion?.replace) {
+        // Sup0832: subtotal facet dropped + false price decline
+        // for a listed item — the composed segment replaces it.
+        enrichedResponse = completion.replace;
+        declineReply = null;
+      } else if (completion?.append
         && !enrichedResponse.includes(completion.append.slice(0, 40))) {
         enrichedResponse = `${enrichedResponse} ${completion.append}`;
       }

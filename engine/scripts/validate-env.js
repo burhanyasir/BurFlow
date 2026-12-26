@@ -716,6 +716,42 @@ function validateEnv(env = process.env) {
   } else if (logLevel === 'silent' || logLevel === 'fatal') {
     warnings.push('LOG_LEVEL: set to a level that hides error logs in production — boot/deploy failures will be invisible; set "info" (or "warn") unless silencing is intended');
   }
+  // Build-proof values (ops 0232, 2026-12-26): health commit/version
+  // are the deploy/rollback proof an operator compares to the
+  // expected SHA. Runtime canonicalises (resolveBuildCommit /
+  // resolveAppVersion in saas-api env-config): trim + one quote pair
+  // stripped, blank = unset, commit must be 7-40 hex or it reads
+  // null, version with internal whitespace falls back to 1.0.0.
+  // Mirror exactly: warn on junk that loses the proof and on
+  // padded/quoted values the runtime has to repair; blank is the
+  // correct unset semantics and stays silent. Names/rules only.
+  const normalizeProof = (raw) => {
+    let v = (raw || '').trim();
+    if (v.length >= 2
+      && ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'")))) {
+      v = v.slice(1, -1).trim();
+    }
+    return v;
+  };
+  for (const key of ['RENDER_GIT_COMMIT', 'GIT_COMMIT']) {
+    const raw = env[key] || '';
+    const v = normalizeProof(raw);
+    if (!v) continue;
+    if (!/^[0-9a-f]{7,40}$/i.test(v)) {
+      warnings.push(`${key}: set but not a git SHA (7-40 hex) — health commit proof ignores it and reads null unless the other commit variable is valid; set the real commit SHA or unset it`);
+    } else if (raw !== v) {
+      warnings.push(`${key}: normalized at runtime (trimmed/unquoted) for the health commit proof — fix the dashboard value to the exact SHA with no surrounding whitespace or quotes`);
+    }
+  }
+  {
+    const raw = env.APP_VERSION || '';
+    const v = normalizeProof(raw);
+    if (v && /[\s\u0000-\u001f\u007f]/.test(v)) {
+      warnings.push('APP_VERSION: contains internal whitespace/control characters — it is ignored and health version falls back to 1.0.0; set a single-token version (e.g. 2.4.1) or unset it');
+    } else if (v && raw !== v) {
+      warnings.push('APP_VERSION: normalized at runtime (trimmed/unquoted) for the health version proof — fix the dashboard value to the exact version with no surrounding whitespace or quotes');
+    }
+  }
   // Crawl currency/locale + embedding dimension (ops 1632): runtime
   // normalizes (normalizeCrawlCurrency/normalizeCrawlLocale in
   // saas-core structured-data, resolveEmbeddingDimension in saas-api
@@ -889,6 +925,44 @@ function validateEnv(env = process.env) {
     } else if (retentionRaw !== retentionVal) {
       warnings.push('DB_BACKUP_RETENTION_DAYS: normalized at runtime (trimmed) — fix the dashboard value to the exact integer with no surrounding whitespace');
     }
+  }
+  // SQLite path family (ops0032): DATABASE_PATH / DB_PATH /
+  // KNOWLEDGE_DB_PATH / DATA_DIR / DB_BACKUP_DIR went raw into fs
+  // paths — whitespace DATABASE_PATH shadowed DB_PATH into a fresh
+  // empty DB health called connected, padded/quoted values created
+  // sibling files, and backup/migrate/restore ignored DATABASE_PATH
+  // entirely (green backups of the wrong database). Runtime resolves
+  // via resolveEnvPath/resolveDatabasePath (core-types env-values.ts,
+  // mirrored in saas-api env-config.ts); mirror exactly. Blank =
+  // unset fall-through stays silent. Names/rules only, never values.
+  const canonPath = (key) => {
+    let v = (env[key] || '').trim();
+    if (v.length >= 2 && ((v.startsWith('"') && v.endsWith('"'))
+      || (v.startsWith("'") && v.endsWith("'")))) v = v.slice(1, -1).trim();
+    return !v || /[\0\r\n]/.test(v) ? '' : v;
+  };
+  for (const key of ['DATABASE_PATH', 'DB_PATH', 'KNOWLEDGE_DB_PATH', 'DATA_DIR', 'DB_BACKUP_DIR']) {
+    const raw = env[key] || '';
+    if (!raw.trim()) continue;
+    const canon = canonPath(key);
+    if (!canon) {
+      warnings.push(`${key}: set but not a usable path (control characters) — it is ignored and the alias/default path is used; set a plain filesystem path or unset it`);
+    } else if (production && canon === ':memory:'
+      && ['DATABASE_PATH', 'DB_PATH', 'KNOWLEDGE_DB_PATH'].includes(key)) {
+      warnings.push(`${key}: ":memory:" in production — health reports connected but every restart wipes the database; set a persistent file path`);
+    } else if (raw !== canon) {
+      warnings.push(`${key}: normalized at runtime (trimmed/quotes stripped) — fix the dashboard value to the exact path with no surrounding whitespace or quotes`);
+    }
+  }
+  const canonDbPath = canonPath('DATABASE_PATH');
+  const canonAliasPath = canonPath('DB_PATH');
+  if (canonDbPath && canonAliasPath && canonDbPath !== canonAliasPath) {
+    warnings.push('DB_PATH: set to a different path than DATABASE_PATH — DATABASE_PATH wins everywhere (app, backup, migrate, restore) and DB_PATH is ignored; unset one of them');
+  }
+  const effectiveDbPath = canonDbPath || canonAliasPath;
+  const canonKnowledgePath = canonPath('KNOWLEDGE_DB_PATH');
+  if (effectiveDbPath && canonKnowledgePath && effectiveDbPath === canonKnowledgePath) {
+    warnings.push('KNOWLEDGE_DB_PATH: same file as the app database path — the knowledge-pipeline stores must live in their own SQLite file; set a separate path');
   }
   if (get('DATA_SOURCE_ENCRYPTION_KEY') && !isValidEncryptionKey(get('DATA_SOURCE_ENCRYPTION_KEY'))) {
     errors.push('DATA_SOURCE_ENCRYPTION_KEY: set but invalid — expected base64-encoded 32 bytes or a 64-character hex string');
@@ -1076,6 +1150,14 @@ function validateEnv(env = process.env) {
   const port = strictInt('PORT');
   if (port === null || (port !== undefined && (port < 1 || port > 65535))) {
     errors.push('PORT: set but invalid — expected digits only, an integer 1-65535; the API refuses to boot on this value');
+  } else if (port === 3456) {
+    // 3456 is the pinned in-container pipeline-orchestrator port
+    // (start-prod ORCHESTRATOR_PORT); PORT is the SaaS API port and
+    // the supervisor throws on the collision before either child
+    // starts. Preflight passed it green (ops 0832) — .env.example
+    // documents 3456 as the orchestrator's internal port, so this
+    // is an easy dashboard copy-paste crash-loop.
+    errors.push('PORT: 3456 collides with the pinned pipeline-orchestrator port — PORT is the SaaS API port; set PORT to a different value (or unset it for the default)');
   }
   const maxBody = get('MAX_BODY_SIZE');
   if (maxBody) {

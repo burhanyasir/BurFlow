@@ -2,7 +2,7 @@ import { Router, Request, Response } from 'express';
 import { UserRepository, RefreshTokenRepository, generateResetToken, hashPassword, isExpired } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger, logAuditEvent } from '@conversation-engine/logger';
 import { requireJsonObject, validateEmail, validateRequiredString, validationError, PASSWORD_MIN, PASSWORD_MAX } from '../middleware/validate';
-import { getEmailService, tokenIssuedWithinCooldown } from '../services/email';
+import { getEmailService, tokenIssuedWithinCooldown, tryClaimAuthEmailSend, releaseAuthEmailSend } from '../services/email';
 import { frontendBaseUrl } from '../services/frontend-url';
 import { purgePrehijackPersistence, type PrehijackPurgeDeps } from '../services/prehijack-purge';
 
@@ -35,6 +35,14 @@ export function createPasswordResetRoutes(userRepo: UserRepository, refreshToken
         && tokenIssuedWithinCooldown(user.resetTokenExpiry, RESET_TOKEN_TTL_MS)) {
         return res.json(generic);
       }
+      // Claim the send slot before the detached send starts: the new
+      // token is only persisted after delivery, so without the claim
+      // a parallel burst passes the cooldown check on every request
+      // and sends one email per request (security61).
+      const claimKey = `reset:${user.id}`;
+      if (!tryClaimAuthEmailSend(claimKey)) {
+        return res.json(generic);
+      }
 
       const { token, expiresAt } = generateResetToken();
       // Persist the new token only after the provider accepts the email:
@@ -55,6 +63,10 @@ export function createPasswordResetRoutes(userRepo: UserRepository, refreshToken
         }
       })().catch((err: any) => {
         createContextLogger(baseLogger).error({ err, to: user.email }, 'Password reset email failed (non-fatal)');
+      }).finally(() => {
+        // On success the persisted token's cooldown now applies; on
+        // failure releasing lets the user retry.
+        releaseAuthEmailSend(claimKey);
       });
 
       logAuditEvent(createContextLogger(baseLogger), { event: 'forgot_password', success: true, userId: user.id });

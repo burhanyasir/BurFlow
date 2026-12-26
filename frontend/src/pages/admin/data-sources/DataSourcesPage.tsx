@@ -9,6 +9,8 @@ import {
   dataSourceAllowlistPlaceholder,
   dataSourceQuotedHint,
 } from '../../../lib/business-kind';
+import { useAuth } from '../../../lib/auth-context';
+import { canManageWorkspaceConfig } from '../../../lib/owner-powers-core';
 
 // API contract (backend): apiClient prefixes paths with API_BASE, which
 // already includes the /api suffix, and adds the Bearer auth header.
@@ -150,6 +152,11 @@ function parseAllowlist(text: string): { allowlist: AllowlistEntry[]; error?: st
 
 export default function DataSourcesPage() {
   const { kind } = useBusinessKind();
+  const { user } = useAuth();
+  // The list is readable by any role, but connect/test/sync/disconnect
+  // are adminOrOwner server-side — mirror the gate so viewer/support
+  // members never get dead buttons that always 403 (dash0232).
+  const canManage = canManageWorkspaceConfig(user?.role);
   const [sources, setSources] = useState<DataSource[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -270,7 +277,17 @@ export default function DataSourcesPage() {
   const isBusy = (source: DataSource, action: string) => busyAction === `${source.id}:${action}`;
   const anyBusy = (source: DataSource) => busyAction?.startsWith(`${source.id}:`) ?? false;
 
-  const formPanel = (
+  const formPanel = !canManage ? (
+    <Panel>
+      <h2 className="text-lg font-bold tracking-tight">Connect a database</h2>
+      <p className="mt-1 text-sm text-muted-foreground">
+        Connected records are managed by workspace owners and admins, so
+        connecting or changing them is not available for your role. You can
+        still see what is connected below — ask the workspace owner if
+        something needs changing.
+      </p>
+    </Panel>
+  ) : (
     <Panel>
       <h2 className="text-lg font-bold tracking-tight">Connect a database</h2>
       <p className="mt-1 text-sm text-muted-foreground">
@@ -354,7 +371,7 @@ export default function DataSourcesPage() {
     </Panel>
   );
 
-  const sourceActions = (source: DataSource) => (
+  const sourceActions = (source: DataSource) => (!canManage ? null :
     confirmDeleteId === source.id ? (
       <div className="flex flex-wrap items-center gap-2">
         <span className="text-xs text-muted-foreground">Disconnect these records?</span>
@@ -428,7 +445,9 @@ export default function DataSourcesPage() {
           <EmptyState
             icon={<Database className="size-6" />}
             title="No records connected"
-            body={`You do not need this to get started — your business info is enough for most questions. Connect live records above only if your agent must answer from changing ${dataSourceRecordsPhrase(kind)}.`}
+            body={canManage
+              ? `You do not need this to get started — your business info is enough for most questions. Connect live records above only if your agent must answer from changing ${dataSourceRecordsPhrase(kind)}.`
+              : 'Nothing is connected yet. Workspace owners and admins can connect live records here if the agent must answer from changing data.'}
           />
         ) : (
           <>
@@ -515,7 +534,7 @@ export default function DataSourcesPage() {
 
   // With nothing connected, the add form is the whole job — lead with it
   // instead of an empty list. Once sources exist, the list comes first.
-  const formFirst = !loading && !loadError && sources.length === 0;
+  const formFirst = canManage && !loading && !loadError && sources.length === 0;
 
   return (
     <DashboardLayout>

@@ -4,6 +4,8 @@ import { DashboardLayout } from '../../../components/dashboard';
 import { PageHead, DashButton, Panel, StatCard, EmptyState } from '../../../components/dash/ui';
 import { fetchWithAuth } from '../../../lib/api-client';
 import { useBusinessKind, knowledgeQuestionsPhrase } from '../../../lib/business-kind';
+import { useAuth } from '../../../lib/auth-context';
+import { canManageWorkspaceConfig } from '../../../lib/owner-powers-core';
 import { useToast } from '../../../components/ui/Toast';
 import { cn } from '../../../utils/cn';
 import { progressAttrs } from '../../../hooks/progressCore';
@@ -131,6 +133,12 @@ function SectionError({ message, onRetry }: { message: string; onRetry: () => vo
 
 export default function KnowledgeDashboard() {
   const navigate = useNavigate(); const { addToast } = useToast();
+  const { user, loading: authLoading } = useAuth();
+  // Every read and power on this page is adminOrOwner server-side, but
+  // the route opens for any role — mirror the gate so viewer/support
+  // members get an honest who-can panel, not dead buttons and Retry
+  // panels that can never succeed (dash0232).
+  const canManage = canManageWorkspaceConfig(user?.role);
   const { kind } = useBusinessKind();
   const [searchParams] = useSearchParams();
   const scanUrlParam = searchParams.get('url') || '';
@@ -145,8 +153,8 @@ export default function KnowledgeDashboard() {
 
   // Auto-open scanner modal if URL param is present (from landing page scan → signup flow)
   useEffect(() => {
-    if (scanUrlParam) setScanModalOpen(true);
-  }, [scanUrlParam]);
+    if (scanUrlParam && canManage) setScanModalOpen(true);
+  }, [scanUrlParam, canManage]);
   const [docsError, setDocsError] = useState<string | null>(null);
   const [monitoringError, setMonitoringError] = useState<string | null>(null);
   const [scanError, setScanError] = useState<string | null>(null);
@@ -160,6 +168,7 @@ export default function KnowledgeDashboard() {
   const pageSize = 20;
 
   const loadDocs = useCallback(async () => {
+    if (!canManage) { setLoading(false); return; }
     setLoading(true); try {
       const params = new URLSearchParams({ limit: String(pageSize), offset: String(page * pageSize) });
       if (searchQuery) params.set('q', searchQuery); if (activeFilter !== 'all') params.set('status', activeFilter);
@@ -171,9 +180,10 @@ export default function KnowledgeDashboard() {
     } catch {
       setDocsError('Documents could not be loaded — this is a loading failure, not an empty list.');
     } finally { setLoading(false); }
-  }, [page, searchQuery, activeFilter]);
+  }, [page, searchQuery, activeFilter, canManage]);
 
   const loadMonitoring = useCallback(async () => {
+    if (!canManage) return;
     try {
       const monRes = await fetchWithAuth('/api/admin/knowledge/monitoring');
       if (!monRes.ok) throw new Error(`Monitoring request failed (${monRes.status})`);
@@ -182,9 +192,10 @@ export default function KnowledgeDashboard() {
     } catch {
       setMonitoringError('Business-info totals could not be loaded, so the summary figures are unavailable — not zero.');
     }
-  }, []);
+  }, [canManage]);
 
   const loadScanStatus = useCallback(async () => {
+    if (!canManage) return;
     try {
       const res = await fetchWithAuth('/api/knowledge/scan/status');
       if (!res.ok) {
@@ -199,9 +210,10 @@ export default function KnowledgeDashboard() {
     } catch {
       setScanError('Website scan status could not be loaded.');
     }
-  }, []);
+  }, [canManage]);
 
   const loadGaps = useCallback(async () => {
+    if (!canManage) return;
     setGapsLoading(true);
     try {
       const res = await fetchWithAuth('/api/admin/unanswered?resolved=false');
@@ -211,7 +223,7 @@ export default function KnowledgeDashboard() {
     } catch {
       setGapsError('Unanswered questions could not be loaded — this does not mean there are none.');
     } finally { setGapsLoading(false); }
-  }, []);
+  }, [canManage]);
 
   useEffect(() => {
     const timer = setTimeout(() => { setSearchQuery(searchInput); setPage(0); }, 300);
@@ -344,6 +356,27 @@ export default function KnowledgeDashboard() {
     { key: 'all', label: 'All' }, { key: 'published', label: 'Ready to use' },
     { key: 'processing', label: 'Being prepared' }, { key: 'failed', label: 'Could not be read' },
   ];
+
+  if (!authLoading && !canManage) {
+    return (
+      <DashboardLayout>
+        <div className="space-y-6">
+          <PageHead
+            title="Business info"
+            sub={`The documents and website pages your agent uses to answer ${knowledgeQuestionsPhrase(kind)}.`}
+          />
+          <Panel>
+            <h2 className="text-lg font-bold tracking-tight">Owners and admins only</h2>
+            <p className="mt-1 text-sm text-muted-foreground">
+              Business info is managed by workspace owners and admins, so it is not
+              shown for your role. Ask the workspace owner if something here needs
+              changing — nothing is broken or missing.
+            </p>
+          </Panel>
+        </div>
+      </DashboardLayout>
+    );
+  }
 
   if (loading && !monitoring) {
     return (

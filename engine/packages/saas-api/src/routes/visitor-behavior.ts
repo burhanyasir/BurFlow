@@ -6,6 +6,34 @@ import {
   validateVisitorBatch,
 } from '../services/visitor-behavior';
 import { createTtlCache } from '../utils/ttl-cache';
+import { createRateLimit } from '../middleware/rate-limit';
+
+/**
+ * Ingest bounds (security64). Per IP+tenant alone is not a bound:
+ * rotating source IPs wrote unbounded analytics_events rows for one
+ * tenant (up to 20 events per batch) and poisoned the owner's
+ * visitor funnel with fake page_view/add_to_cart/checkout_view.
+ * Twins chat (100/min per tenant) and widget handoff (30/min per
+ * tenant) already carry per-tenant caps; behavior batches are
+ * cheaper and more frequent than chat messages, so the tenant cap
+ * is a generous 300 batches/min — finite, and one tenant's flood
+ * never consumes another tenant's budget. Mounted in index.ts
+ * after widget-token auth + tenant + origin checks, so invalid
+ * requests burn no budget; exported so the limits are unit-testable.
+ */
+export const VISITOR_BEHAVIOR_TENANT_MAX_PER_MIN = 300;
+export const visitorBehaviorIpLimiter = createRateLimit({
+  windowMs: 60_000,
+  max: 60,
+  keyFn: (req) => `visitor-behavior:${req.ip || 'unknown'}:${req.tenantId || ''}`,
+  message: 'Too many visitor events. Please wait a moment.',
+});
+export const visitorBehaviorTenantLimiter = createRateLimit({
+  windowMs: 60_000,
+  max: VISITOR_BEHAVIOR_TENANT_MAX_PER_MIN,
+  keyFn: (req) => `visitor-behavior-tenant:${req.tenantId || 'unknown'}`,
+  message: 'Too many visitor events. Please wait a moment.',
+});
 
 const logger = createLogger('saas-api:visitor-behavior');
 

@@ -11,6 +11,8 @@ import { apiClient } from '../../../lib/api-client';
 import { BarChart3, AlertTriangle, RefreshCw } from 'lucide-react';
 import VisitorInsights from '../../../components/dash/VisitorInsights';
 import { analyticsNothingYet } from '../../../lib/visitor-insights-core';
+import { useAuth } from '../../../lib/auth-context';
+import { canViewVisitorFunnel } from '../../../lib/owner-powers-core';
 
 /**
  * Results — one calm page, visual first.
@@ -65,12 +67,14 @@ function Sub({ children }: { children: ReactNode }) {
 
 export default function AnalyticsDashboard() {
   const navigate = useNavigate();
+  const { user } = useAuth();
   const { kind } = useBusinessKind();
   const store = kind === 'store';
 
   const { data, loading, error, reload } = useAnalytics(15000);
   const { data: sessionsData } = useSessions(200, 0, 15000);
-  const visitor = useVisitorFunnel(30, true);
+  const canViewVisitor = canViewVisitorFunnel(user?.role);
+  const visitor = useVisitorFunnel(30, true, canViewVisitor);
 
   const [revenue, setRevenue] = useState<RevenueAttribution | null>(null);
   const [revenueError, setRevenueError] = useState(false);
@@ -237,7 +241,7 @@ export default function AnalyticsDashboard() {
               value={visits != null ? visits.toLocaleString() : '—'}
               trend={visits != null ? <TrendChip current={visits} previous={prevVisits} /> : undefined}
             >
-              <Sub>{visitor.error ? 'Visit tracking unavailable right now' : 'People who came to your site'}</Sub>
+              <Sub>{!canViewVisitor ? 'Available with staff access' : visitor.error ? 'Visit tracking unavailable right now' : 'People who came to your site'}</Sub>
             </BigNumber>
             <BigNumber
               label={store ? 'Customers & sign-ups' : 'New leads'}

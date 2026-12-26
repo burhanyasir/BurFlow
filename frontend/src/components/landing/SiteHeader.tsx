@@ -47,6 +47,7 @@ export function SiteHeader() {
             <Link
               key={n.label}
               to={n.to}
+              aria-current={pathname === n.to ? 'page' : undefined}
               onClick={() => track('nav_click', { item: n.label })}
               className={`text-sm transition-colors ${
                 pathname === n.to
@@ -103,6 +104,7 @@ export function SiteHeader() {
               <Link
                 key={n.label}
                 to={n.to}
+                aria-current={pathname === n.to ? 'page' : undefined}
                 className={`block rounded-lg px-3 py-2 text-sm ${
                   pathname === n.to
                     ? 'bg-accent font-semibold text-foreground'

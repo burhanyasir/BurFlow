@@ -221,7 +221,7 @@ export default function LandingPageV3() {
     setScanDetails(null);
     setScanReadiness(undefined);
     setScanError(null);
-    track('scan_submit', { url });
+    track('scan_submit');
     apiClient.post('/public/leads', { source: 'scan', websiteUrl: url }).catch(() => {});
     document.getElementById('scan-preview')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 
@@ -378,7 +378,7 @@ export default function LandingPageV3() {
   }, []);
 
   return (
-    <main ref={sectionsRef} className="landing min-h-screen bg-background">
+    <div className="landing min-h-screen bg-background">
       <SEO
         title="BurFlow — Autonomous AI Sales Agents That Turn Traffic Into Demo Requests"
         description="BurFlow scans your website, learns your offer, and helps visitors compare options, qualify themselves, and request a demo your team confirms — without dead-end chat."
@@ -388,7 +388,13 @@ export default function LandingPageV3() {
       <Helmet>
         <script type="application/ld+json">{JSON.stringify(faqSchema)}</script>
       </Helmet>
+      {/* Same bypass/landmark structure as PublicLayout (every other
+          public page): skip link first, header banner and footer
+          contentinfo outside main. Homepage previously nested both
+          inside main with no skip link at all. */}
+      <a href="#main-content" className="skip-link">Skip to main content</a>
       <SiteHeader />
+      <main ref={sectionsRef} id="main-content" tabIndex={-1}>
 
       {/* ─── Hero ───────────────────────────────────────────────── */}
       <div className="aurora relative overflow-hidden">
@@ -858,11 +864,13 @@ export default function LandingPageV3() {
         </div>
       </section>
 
+      </main>
+
       <SiteFooter />
 
       <StickyCta />
       <WidgetLauncher />
       <ExitIntentPopup />
-    </main>
+    </div>
   );
 }

@@ -22,6 +22,7 @@ import { fetchWithAuth } from '../../../lib/api-client';
 import { rateOrNull, coverageOrNull, countOrNull } from './dashboardMetrics';
 import VisitorInsights from '../../../components/dash/VisitorInsights';
 import { visitorHasRecordedActivity } from '../../../lib/visitor-insights-core';
+import { canViewVisitorFunnel } from '../../../lib/owner-powers-core';
 
 /**
  * Owner home, kept to what can be read in five seconds:
@@ -82,7 +83,8 @@ export default function DashboardPage() {
   // Visitor/bought activity for the empty-state gate below. The
   // VisitorInsights panel fetches the same summary; the short
   // server cache absorbs the double fetch (same as Results).
-  const visitor = useVisitorFunnel(30, true);
+  const canViewVisitor = canViewVisitorFunnel(user?.role);
+  const visitor = useVisitorFunnel(30, true, canViewVisitor);
 
   const [inbox, setInbox] = useState<ActionInbox | null>(null);
   const [inboxError, setInboxError] = useState(false);

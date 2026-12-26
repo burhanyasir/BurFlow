@@ -87,7 +87,7 @@ import { ResendEmailProvider } from './services/resend-email';
 import { createAnalyticsRoutes } from './routes/analytics';
 import { createActionInboxRoutes } from './routes/action-inbox';
 import { createCopilotAutopilotRoutes, startAutopilotScheduler } from './routes/copilot-autopilot';
-import { createVisitorBehaviorIngestRoutes } from './routes/visitor-behavior';
+import { createVisitorBehaviorIngestRoutes, visitorBehaviorIpLimiter, visitorBehaviorTenantLimiter } from './routes/visitor-behavior';
 import { createOrderFeedRoutes } from './routes/order-feed';
 import { createHealthRoutes } from './routes/health';
 import { createSitemapRoutes } from './routes/sitemap';
@@ -95,7 +95,7 @@ import { createAgentChatRoutes } from './routes/agent-chat';
 import { createWebsiteScannerRoutes } from './routes/website-scanner';
 import { createAgencyRoutes } from './routes/agency';
 import { createLeadCapturedNotifier } from './services/lead-notifier';
-import { assertStrongProductionSecret, parseTrustProxy, parseCorsOrigin, assertNoDangerousProductionFlags, requiresProductionHardening, parseStrictEnvInt, resolveMaxBodySize, resolveEmbeddingDimension } from './utils/env-config';
+import { assertStrongProductionSecret, parseTrustProxy, parseCorsOrigin, assertNoDangerousProductionFlags, requiresProductionHardening, parseStrictEnvInt, resolveMaxBodySize, resolveEmbeddingDimension, resolveEnvPath, resolveDatabasePath } from './utils/env-config';
 import { countTenantKnowledgeChunks, enqueueReindexIfKnowledgeEmpty } from './utils/knowledge-chunks';
 import { scheduleBootKnowledgeHealthCheck } from './utils/boot-health-check';
 import { embeddingProviderFromEnv, configuredEmbeddingApiKey, chosenEmbeddingKeyEnv, isPlaceholderEmbeddingKey, isMalformedEmbeddingKey } from './utils/knowledge-indexing';
@@ -295,7 +295,7 @@ const CORS_ORIGIN: string[] | false | true = parseCorsOrigin(process.env.CORS_OR
 if (!CORS_ORIGIN && PRODUCTION_HARDENING) {
   logger.warn('CORS_ORIGIN not set — API will reject all cross-origin requests. Set CORS_ORIGIN to a comma-separated list of allowed origins.');
 }
-const DB_PATH = process.env.DATABASE_PATH || process.env.DB_PATH || join(__dirname, '..', '..', '..', 'data', 'saas.db');
+const DB_PATH = resolveDatabasePath(process.env.DATABASE_PATH, process.env.DB_PATH, join(__dirname, '..', '..', '..', 'data', 'saas.db'));
 // Digits-only strict parse (ops 1232): parseInt truncated junk
 // ('60000abc' -> 60000, '3457abc' -> 3457) and turned '60s'/'1e9'
 // into boot throws preflight never predicted. validate-env mirrors
@@ -325,7 +325,7 @@ if (PORT === undefined || PORT < 1 || PORT > 65535) {
 
 import Database from 'better-sqlite3';
 const DATABASE_URL = process.env.DATABASE_URL;
-const KNOWLEDGE_DB_PATH = process.env.KNOWLEDGE_DB_PATH || join(__dirname, '..', '..', '..', 'data', 'knowledge-saas.db');
+const KNOWLEDGE_DB_PATH = resolveEnvPath(process.env.KNOWLEDGE_DB_PATH, join(__dirname, '..', '..', '..', 'data', 'knowledge-saas.db'));
 
 /**
  * Database selection (documented precedence):
@@ -718,13 +718,11 @@ const chatQuotaGuard = createQuotaGuard({
 });
 
 // Visitor behavior ingest: same widget-token auth + tenant + origin checks
-// as chat, with a dedicated per-IP+tenant rate limit. Mounted as an exact
-// path so it never collides with the generic widget router above.
-app.use('/api/widget/behavior', publicChatAuth(JWT_SECRET, apiKeyRepo, tenantRepo, userRepo, asyncDb), requireTenant(tenantRepo, { allowDemoTenants: isDemoSeedAllowed(), asyncDb }), requireAllowedOrigin(widgetConfigRepo, tenantRepo, asyncDb), createRateLimit({
-  windowMs: 60_000,
-  max: 60,
-  keyFn: (req) => `visitor-behavior:${req.ip || 'unknown'}:${req.tenantId || ''}`,
-}), createVisitorBehaviorIngestRoutes(db));
+// as chat, with per-IP+tenant AND per-tenant rate limits (security64:
+// per-IP alone let rotating IPs flood one tenant's funnel/DB unbounded).
+// Mounted as an exact path so it never collides with the generic widget
+// router above.
+app.use('/api/widget/behavior', publicChatAuth(JWT_SECRET, apiKeyRepo, tenantRepo, userRepo, asyncDb), requireTenant(tenantRepo, { allowDemoTenants: isDemoSeedAllowed(), asyncDb }), requireAllowedOrigin(widgetConfigRepo, tenantRepo, asyncDb), visitorBehaviorIpLimiter, visitorBehaviorTenantLimiter, createVisitorBehaviorIngestRoutes(db));
 
 // Widget handoff route (uses widget token auth like /api/chat)
 const widgetHandoffAuth = publicChatAuth(JWT_SECRET, apiKeyRepo, tenantRepo, userRepo, asyncDb);

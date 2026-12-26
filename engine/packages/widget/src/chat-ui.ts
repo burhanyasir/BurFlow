@@ -1,6 +1,6 @@
 import { WidgetConfig, ChatMessage, ConversationUIState, SmartButton } from './types';
 import { streamChat, CHAT_BUSY_MESSAGE } from './stream-client';
-import { t, detectLocale, dirForLocale, LOCALES } from './i18n';
+import { t, detectLocale, dirForLocale, dirForText, langForText, LOCALES } from './i18n';
 import { BehaviorTracker, ProactivePrompt } from './behavior';
 import { nextHistoryPollDelayMs, nextConfigPollDelayMs } from './poll-schedule';
 import { isSafeCustomCss } from './custom-css';
@@ -1220,6 +1220,9 @@ export class ChatWidget {
     if (this.srAnnounceTimer) clearTimeout(this.srAnnounceTimer);
     if (this.srAnnounceClearTimer) { clearTimeout(this.srAnnounceClearTimer); this.srAnnounceClearTimer = null; }
     el.textContent = '';
+    // Announcer lang follows the announced text (Urdu reply read as
+    // Urdu), resetting to the widget locale for chrome announcements.
+    el.setAttribute('lang', langForText(text) ?? detectLocale(this.config.locale));
     this.srAnnounceTimer = setTimeout(() => {
       this.srAnnounceTimer = null;
       if (this.srAnnouncerEl !== el) return;
@@ -2802,6 +2805,12 @@ export class ChatWidget {
     const el = document.createElement('div');
     el.className = `cw-message cw-message-${msg.role}`;
     el.setAttribute('data-message-id', msg.id);
+    // Row direction follows the message's own content, not only the
+    // widget locale: an Arabic reply on an English homepage otherwise
+    // right-aligns its text (dir=auto) inside a left bubble with LTR
+    // chip flow (visual-0753). Logical alignment/tails/timestamp then
+    // mirror with the content. Neutral content keeps the locale dir.
+    el.setAttribute('dir', dirForText(msg.content) ?? dirForLocale(this.config.locale));
     el.style.cssText = msg.role === 'user'
       ? 'display:flex;flex-direction:column;align-items:flex-end;width:100%;position:relative;'
       : 'display:flex;flex-direction:column;align-items:flex-start;width:100%;position:relative;';
@@ -2840,6 +2849,10 @@ export class ChatWidget {
     const content = document.createElement('div');
     content.className = 'cw-message-content';
     content.setAttribute('dir', 'auto');
+    // Language of parts: an Urdu/Arabic reply on an English widget
+    // inherited lang="en" and was read in an English voice (visual-0953).
+    const contentLang = langForText(msg.content);
+    if (contentLang) content.setAttribute('lang', contentLang);
     if (isUser) {
       content.textContent = msg.content;
     } else {
@@ -3013,6 +3026,16 @@ export class ChatWidget {
 
     const container = document.createElement('div');
     container.className = 'cw-message-chips';
+    // Chip flow follows the labels' own script: Arabic chips returned
+    // for an Arabic question flowed LTR on an English-locale widget
+    // (visual-0753), even attached to an English welcome row.
+    const labelText = [
+      ...chips.map((chip: any) => String(chip?.label ?? '')),
+      ...options.map((opt) => String(opt ?? '')),
+    ].join(' ');
+    container.setAttribute('dir', dirForText(labelText) ?? dirForLocale(this.config.locale));
+    const chipsLang = langForText(labelText);
+    if (chipsLang) container.setAttribute('lang', chipsLang);
     container.setAttribute('role', 'group');
     container.setAttribute('aria-label', t('chat.suggested', this.config.locale));
     container.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;width:100%;justify-content:flex-start;';
@@ -3045,6 +3068,9 @@ export class ChatWidget {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = `cw-chip cw-chip-${category || 'default'}`;
+      btn.setAttribute('dir', 'auto'); // mixed-script labels self-direct
+      const chipLang = langForText(label);
+      if (chipLang) btn.setAttribute('lang', chipLang);
       btn.textContent = label;
       // A navigate chip that really opens a new tab warns AT first;
       // same-origin and store-funnel-fallback chips stay in-tab/chat.
@@ -3102,7 +3128,13 @@ export class ChatWidget {
     if (!this.messagesEl) return;
     const el = this.messagesEl.querySelector(`[data-message-id="${msg.id}"]`);
     if (!el) return;
+    // Streaming reply starts empty (locale dir); flip the row once the
+    // arriving text has a strong character (visual-0753 Arabic reply).
+    const contentDir = dirForText(msg.content);
+    if (contentDir) el.setAttribute('dir', contentDir);
     const contentEl = el.querySelector('.cw-message-content');
+    const streamLang = langForText(msg.content);
+    if (contentEl && streamLang) contentEl.setAttribute('lang', streamLang);
     if (contentEl) {
       if (msg.role === 'user') {
         contentEl.textContent = msg.content;
@@ -3966,6 +3998,33 @@ export class ChatWidget {
     return null;
   }
 
+  /** Transcript retention matches the 24h session lifetime: remove
+   *  cw_msgs_* transcripts whose newest message is older than that
+   *  (orphans left by sessions that expired before cleanup existed).
+   *  Fresh transcripts survive — including another tenant's active one
+   *  on the same origin — as does the current session's, and any whose
+   *  age cannot be determined. */
+  private sweepStaleTranscripts(): void {
+    try {
+      const cutoff = Date.now() - 24 * 60 * 60 * 1000;
+      const keepKey = this.getMessageStorageKey();
+      const stale: string[] = [];
+      for (let i = 0; i < window.localStorage.length; i++) {
+        const k = window.localStorage.key(i);
+        if (!k || !k.startsWith('cw_msgs_') || k === keepKey) continue;
+        try {
+          const parsed = JSON.parse(window.localStorage.getItem(k) || '[]');
+          if (!Array.isArray(parsed)) continue;
+          const stamps = parsed
+            .map((m: any) => (typeof m?.timestamp === 'number' ? m.timestamp : NaN))
+            .filter((n: number) => Number.isFinite(n));
+          if (stamps.length > 0 && Math.max(...stamps) < cutoff) stale.push(k);
+        } catch { /* unreadable entry — leave it */ }
+      }
+      stale.forEach((k) => { try { window.localStorage.removeItem(k); } catch { /* ignore */ } });
+    } catch { /* localStorage unavailable */ }
+  }
+
   private restoreSessionId(): void {
     if (this.config.sessionId) return;
     const key = this.getSessionStorageKey();
@@ -3977,22 +4036,29 @@ export class ChatWidget {
       this.config.sessionId = generateSessionId();
       return;
     }
+    let endedSessionId: string | null = null;
     try {
       const stored = window.localStorage.getItem(key);
       if (stored) {
         // Support both plain string (legacy) and JSON with expiry
         try {
           const parsed = JSON.parse(stored);
-          if (parsed.sessionId && parsed.expiresAt && Date.now() < parsed.expiresAt) {
+          if (parsed?.sessionId && parsed.expiresAt && Date.now() < parsed.expiresAt) {
             this.config.sessionId = parsed.sessionId;
+            this.sweepStaleTranscripts();
             return;
           }
-          // Expired — generate new session
+          // Expired (or no expiry recorded) — the session has ended, so
+          // its transcript must not linger as an unreachable orphan.
+          if (typeof parsed?.sessionId === 'string' && parsed.sessionId) {
+            endedSessionId = parsed.sessionId;
+          }
         } catch {
           // Legacy plain string — accept but set expiry going forward
           this.config.sessionId = stored;
           const wrapped = JSON.stringify({ sessionId: stored, expiresAt: Date.now() + 24 * 60 * 60 * 1000 });
           window.localStorage.setItem(key, wrapped);
+          this.sweepStaleTranscripts();
           return;
         }
       }
@@ -4007,6 +4073,10 @@ export class ChatWidget {
     } catch {
       // ignore write failures
     }
+    if (endedSessionId && endedSessionId !== this.config.sessionId) {
+      try { window.localStorage.removeItem(`cw_msgs_${endedSessionId}`); } catch { /* ignore */ }
+    }
+    this.sweepStaleTranscripts();
   }
 
   private deriveBusinessProfileFromConfig(): BusinessContextLike {

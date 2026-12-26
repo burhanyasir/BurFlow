@@ -22,6 +22,7 @@ import { useBusinessKind } from '../../../lib/business-kind';
 import { fetchWithAuth } from '../../../lib/api-client';
 import VisitorInsights from '../../../components/dash/VisitorInsights';
 import { visitorHasRecordedActivity } from '../../../lib/visitor-insights-core';
+import { canViewVisitorFunnel } from '../../../lib/owner-powers-core';
 import { scoreToMetricVariant } from '../../../types/conversation-intelligence';
 import { rateOrNull, coverageOrNull, healthScoreOrNull, countOrNull } from './dashboardMetrics';
 import { MessageSquare, Target, BookOpen, RefreshCw, Activity, Zap, Shield } from 'lucide-react';
@@ -38,7 +39,7 @@ function getLast7Days(): Date[] {
 
 export default function ExecutiveDashboard() {
   const navigate = useNavigate();
-  const { tenant } = useAuth();
+  const { user, tenant } = useAuth();
   const { kind } = useBusinessKind();
   const { data: sessionsData, loading: sessionsLoading, error: sessionsError, reload: reloadSessions } = useSessions(200, 0);
   const { data: analyticsData, loading: analyticsLoading, error: analyticsError, reload: reloadAnalytics } = useAnalytics();
@@ -46,7 +47,8 @@ export default function ExecutiveDashboard() {
   // Visitor/bought activity for the empty-state gate below. The
   // VisitorInsights panel fetches the same summary; the short
   // server cache absorbs the double fetch (same as Home/Results).
-  const visitor = useVisitorFunnel(30, true);
+  const canViewVisitor = canViewVisitorFunnel(user?.role);
+  const visitor = useVisitorFunnel(30, true, canViewVisitor);
   // Bumped on Refresh so the self-fetching panel remounts and its
   // visitor/bought figures reload with the rest of the page.
   const [visitorRefresh, setVisitorRefresh] = useState(0);

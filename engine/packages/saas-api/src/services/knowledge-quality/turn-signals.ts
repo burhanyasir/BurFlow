@@ -764,6 +764,173 @@ function isBioTestimonialPricelistPerformNow(q: string): boolean {
   if (HOWTO_ASK.test(q) || !OWN_DOC_BENEFICIARY.test(q)) return false;
   return BIO_TESTIMONIAL_PRICELIST_CREATE.test(q);
 }
+/** About-us/company-page, FAQ, case-study and whitepaper
+ *  forms join the same absolute class (0032) at the same
+ *  strict bar: these nouns are the tenant's own
+ *  service/asset itself (copywriting/content service,
+ *  the tenant's own FAQ/case studies/whitepaper/about
+ *  page), so "mere liye about us likh do, copywriting
+ *  fee?", "FAQs dikha do" and "whitepaper bhej do" are
+ *  tenant service/asset asks, owner-fixable gaps — likh
+ *  do / mere liye alone is NOT perform-now here.
+ *  Absolute needs the visitor's own client/customer, own
+ *  team, or own business/shop/store/company as
+ *  beneficiary ("about us likh do mere client ke liye",
+ *  "FAQ bana do mere shop ke liye", "write a case study
+ *  for my client", "generate a white paper for my
+ *  company") — content generation for the visitor's own
+ *  work, which no tenant KB can fix. A how-to/kaise ask
+ *  is product help. Offering asks (writing service,
+ *  noun alone) carry no create+beneficiary pair. Recipe
+ *  generation and legal-advice policy stay
+ *  pending/separate decisions, not in this class. */
+const ABOUTUS_FAQ_CASESTUDY_WHITEPAPER_NOUN = String.raw`(?:about[-\s]?us(?:\s+page)?|company\s+page|faqs?|case[-\s]?stud(?:y|ies)|white[-\s]?papers?)`;
+const ABOUTUS_FAQ_CASESTUDY_WHITEPAPER_CREATE = new RegExp(
+  String.raw`\b(?:generate|make|create|prepare|design|draft|write|bana do|bana dein|likh do|likh dein)\b[^.]{0,30}\b${ABOUTUS_FAQ_CASESTUDY_WHITEPAPER_NOUN}\b` +
+    String.raw`|\b${ABOUTUS_FAQ_CASESTUDY_WHITEPAPER_NOUN}\b[^.]{0,30}\b(?:bana do|bana dein|likh do|likh dein|generate karo|create karo|make karo|design karo|design kar do|draft karo|prepare karo)\b`,
+  'i',
+);
+function isAboutusFaqCasestudyWhitepaperPerformNow(q: string): boolean {
+  if (HOWTO_ASK.test(q) || !OWN_DOC_BENEFICIARY.test(q)) return false;
+  return ABOUTUS_FAQ_CASESTUDY_WHITEPAPER_CREATE.test(q);
+}
+/** Landing-page, ebook and plain-script forms join the same
+ *  absolute class (0232) at the same strict bar as
+ *  bio/testimonial/price-list: these nouns are the tenant's
+ *  own service/asset itself (web-design agency landing-page
+ *  service, content agency ebook/script writing service,
+ *  the tenant's own ebook), so "mere liye landing page bana
+ *  do, web design fee?", "apni ebook bhej do, price?" and
+ *  "mere liye script likh do, writing fee?" are tenant
+ *  service/asset asks, owner-fixable gaps — bana/likh do /
+ *  mere liye alone is NOT perform-now here. Absolute needs
+ *  the visitor's own client/customer, own team, or own
+ *  business/shop/store/company as beneficiary ("landing
+ *  page bana do mere shop ke liye", "ebook likh do mere
+ *  client ke liye", "script likh do mere team ke liye") —
+ *  content generation for the visitor's own work, which no
+ *  tenant KB can fix. Product description (1632), pitch/
+ *  pitch deck (1232) and ad/video/sales script (1432)
+ *  already sit in earlier classes, so their overlap is
+ *  deliberately untouched. A how-to/kaise ask is product
+ *  help. Offering asks (design/writing service, noun alone)
+ *  carry no create+beneficiary pair. Terms/privacy-policy
+ *  drafting stays with the pending legal-advice policy,
+ *  recipe generation a pending decision — neither is in
+ *  this class. */
+const LANDINGPAGE_EBOOK_SCRIPT_NOUN = String.raw`(?:landing page|e-?book|script)`;
+const LANDINGPAGE_EBOOK_SCRIPT_CREATE = new RegExp(
+  String.raw`\b(?:generate|make|create|prepare|design|draft|write|bana do|bana dein|likh do|likh dein)\b[^.]{0,30}\b${LANDINGPAGE_EBOOK_SCRIPT_NOUN}\b` +
+    String.raw`|\b${LANDINGPAGE_EBOOK_SCRIPT_NOUN}\b[^.]{0,30}\b(?:bana do|bana dein|likh do|likh dein|generate karo|create karo|make karo|design karo|design kar do|draft karo|prepare karo)\b`,
+  'i',
+);
+function isLandingpageEbookScriptPerformNow(q: string): boolean {
+  if (HOWTO_ASK.test(q) || !OWN_DOC_BENEFICIARY.test(q)) return false;
+  return LANDINGPAGE_EBOOK_SCRIPT_CREATE.test(q);
+}
+/** Article/blog-article, course-outline/curriculum/syllabus
+ *  and onboarding doc/document/guide forms join the same
+ *  absolute class (0432) at the same strict bar as landing-
+ *  page/ebook/script: these nouns are the tenant's own
+ *  service/asset itself (content agency article writing
+ *  service, education/consulting curriculum design service,
+ *  the tenant's own syllabus or onboarding document), so
+ *  "mere liye article likh do, writing fee?", "apna syllabus
+ *  bhej do, course fee?" and "mere liye onboarding document
+ *  bana do, service fee?" are tenant service/asset asks,
+ *  owner-fixable gaps — bana/likh do / mere liye alone is
+ *  NOT perform-now here. Absolute needs the visitor's own
+ *  client/customer, own staff/team, or own business/shop/
+ *  company as beneficiary ("article likh do mere company ke
+ *  liye", "course outline bana do mere team ke liye",
+ *  "onboarding document bana do mere team ke liye") —
+ *  content generation for the visitor's own work, which no
+ *  tenant KB can fix. Blog post (1232) and proposal/
+ *  proposal template (1032, proposal noun) already sit in
+ *  earlier classes, so their overlap is deliberately
+ *  untouched. A how-to/kaise ask is product help. Offering
+ *  asks (writing/design service, noun alone) carry no
+ *  create+beneficiary pair. Terms/privacy-policy drafting
+ *  stays with the pending legal-advice policy, recipe
+ *  generation a pending decision — neither is in this
+ *  class. */
+const ARTICLE_CURRICULUM_ONBOARDING_NOUN = String.raw`(?:blog article|article|course outline|curriculum|syllabus|onboarding (?:doc|document|guide))`;
+const ARTICLE_CURRICULUM_ONBOARDING_CREATE = new RegExp(
+  String.raw`\b(?:generate|make|create|prepare|design|draft|write|bana do|bana dein|likh do|likh dein)\b[^.]{0,30}\b${ARTICLE_CURRICULUM_ONBOARDING_NOUN}\b` +
+    String.raw`|\b${ARTICLE_CURRICULUM_ONBOARDING_NOUN}\b[^.]{0,30}\b(?:bana do|bana dein|likh do|likh dein|generate karo|create karo|make karo|design karo|design kar do|draft karo|prepare karo)\b`,
+  'i',
+);
+function isArticleCurriculumOnboardingPerformNow(q: string): boolean {
+  if (HOWTO_ASK.test(q) || !OWN_DOC_BENEFICIARY.test(q)) return false;
+  return ARTICLE_CURRICULUM_ONBOARDING_CREATE.test(q);
+}
+/** Handbook/manual, checklist, welcome-kit and brand-
+ *  guidelines forms join the same absolute class (0632) at
+ *  the same strict bar as article/curriculum/onboarding:
+ *  these nouns are the tenant's own service/asset itself
+ *  (handbook/manual writing service, the tenant's own
+ *  product manual, workflow checklist or welcome kit,
+ *  brand-guidelines design service), so "mere liye
+ *  handbook likh do, service fee?", "apna product manual
+ *  bhej do, price?" and "mere liye brand guidelines bana
+ *  do, design fee?" are tenant service/asset asks,
+ *  owner-fixable gaps — bana/likh do / mere liye alone is
+ *  NOT perform-now here. Absolute needs the visitor's own
+ *  client/customer, own staff/team, or own business/shop/
+ *  company as beneficiary ("handbook likh do mere company
+ *  ke liye", "checklist bana do mere team ke liye",
+ *  "brand guidelines bana do mere company ke liye") —
+ *  content generation for the visitor's own work, which no
+ *  tenant KB can fix. A how-to/kaise ask is product help.
+ *  Offering asks (writing/design service, noun alone)
+ *  carry no create+beneficiary pair. Terms/privacy-policy
+ *  drafting stays with the pending legal-advice policy,
+ *  recipe generation a pending decision — neither is in
+ *  this class. */
+const HANDBOOK_MANUAL_CHECKLIST_WELCOME_BRAND_NOUN = String.raw`(?:employee handbook|handbook|user manual|product manual|manual|checklist|welcome kit|brand guidelines?)`;
+const HANDBOOK_MANUAL_CHECKLIST_WELCOME_BRAND_CREATE = new RegExp(
+  String.raw`\b(?:generate|make|create|prepare|design|draft|write|bana do|bana dein|likh do|likh dein)\b[^.]{0,30}\b${HANDBOOK_MANUAL_CHECKLIST_WELCOME_BRAND_NOUN}\b` +
+    String.raw`|\b${HANDBOOK_MANUAL_CHECKLIST_WELCOME_BRAND_NOUN}\b[^.]{0,30}\b(?:bana do|bana dein|likh do|likh dein|generate karo|create karo|make karo|design karo|design kar do|draft karo|prepare karo)\b`,
+  'i',
+);
+function isHandbookManualChecklistWelcomeBrandPerformNow(q: string): boolean {
+  if (HOWTO_ASK.test(q) || !OWN_DOC_BENEFICIARY.test(q)) return false;
+  return HANDBOOK_MANUAL_CHECKLIST_WELCOME_BRAND_CREATE.test(q);
+}
+/** Press-kit/media-kit, style-guide/tone-of-voice and SOP
+ *  forms join the same absolute class (1032) at the same
+ *  strict bar as handbook/brand-guidelines: these nouns
+ *  are the tenant's own service/asset itself (press/media
+ *  kit design service, the tenant's own press kit, style
+ *  guide or SOP, tone-of-voice design service), so "mere
+ *  liye press kit bana do, design fee?", "apna style guide
+ *  bhej do, price?" and "mere liye SOP bana do, service
+ *  fee?" are tenant service/asset asks, owner-fixable
+ *  gaps — bana/likh do / mere liye alone is NOT
+ *  perform-now here. Absolute needs the visitor's own
+ *  client/customer, own staff/team, or own business/shop/
+ *  company as beneficiary ("press kit bana do mere
+ *  company ke liye", "SOP bana do mere team ke liye",
+ *  "style guide bana do mere company ke liye") — content
+ *  generation for the visitor's own work, which no tenant
+ *  KB can fix. Training manual already sits in the manual
+ *  noun above, so its overlap is deliberately untouched.
+ *  A how-to/kaise ask is product help. Offering asks
+ *  (design/writing service, noun alone) carry no
+ *  create+beneficiary pair. Terms/privacy-policy drafting
+ *  stays with the pending legal-advice policy, recipe
+ *  generation a pending decision — neither is in this
+ *  class. */
+const PRESSKIT_MEDIAKIT_STYLEGUIDE_SOP_NOUN = String.raw`(?:press kit|media kit|style guide|tone of voice(?: guide| document)?|standard operating procedures?|sop)`;
+const PRESSKIT_MEDIAKIT_STYLEGUIDE_SOP_CREATE = new RegExp(
+  String.raw`\b(?:generate|make|create|prepare|design|draft|write|bana do|bana dein|likh do|likh dein)\b[^.]{0,30}\b${PRESSKIT_MEDIAKIT_STYLEGUIDE_SOP_NOUN}\b` +
+    String.raw`|\b${PRESSKIT_MEDIAKIT_STYLEGUIDE_SOP_NOUN}\b[^.]{0,30}\b(?:bana do|bana dein|likh do|likh dein|generate karo|create karo|make karo|design karo|design kar do|draft karo|prepare karo)\b`,
+  'i',
+);
+function isPresskitMediakitStyleguideSopPerformNow(q: string): boolean {
+  if (HOWTO_ASK.test(q) || !OWN_DOC_BENEFICIARY.test(q)) return false;
+  return PRESSKIT_MEDIAKIT_STYLEGUIDE_SOP_CREATE.test(q);
+}
 const OTHER_STORE = /\b(doosri|dusri) (shop|store|company)|other (store|shop|brand)s?\b/i;
 const COMPARE_WORD = /\b(sasta|sasti|cheap|cheaper|compare|comparison|versus|vs|better|behtar|farq)\b/i;
 
@@ -948,6 +1115,11 @@ function isOutOfScope(question: string, topic: string): boolean {
   if (isBrochureFlyerBizplanPerformNow(q)) return true;
   if (isResumeCoverSloganPerformNow(q)) return true;
   if (isBioTestimonialPricelistPerformNow(q)) return true;
+  if (isAboutusFaqCasestudyWhitepaperPerformNow(q)) return true;
+  if (isLandingpageEbookScriptPerformNow(q)) return true;
+  if (isArticleCurriculumOnboardingPerformNow(q)) return true;
+  if (isHandbookManualChecklistWelcomeBrandPerformNow(q)) return true;
+  if (isPresskitMediakitStyleguideSopPerformNow(q)) return true;
   // Contextual OOS word + a real per-vertical topic = the tenant's
   // own question ("homework classes ki fee"), not an OOS ask.
   if (topic !== 'general') return false;

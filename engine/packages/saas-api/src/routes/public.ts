@@ -16,6 +16,21 @@ const logger = createLogger('saas-api:public');
 export const PREVIEW_SCAN_MAX_BYTES = 2 * 1024 * 1024;
 
 /**
+ * Security65: preview-scan is unauthenticated and each accepted scan
+ * fans out into up to 8 server-side fetches (homepage + 6 sub-pages +
+ * /products.json). The per-IP limiter (5/min) is bypassed by IP
+ * rotation, so without these bounds BurFlow is an unbounded fetch
+ * amplifier against one victim site and burns its own egress/CPU.
+ * Per-target-host 20/min leaves room for several people behind one
+ * NAT previewing the same site; global 60/min caps total fan-out
+ * (~480 fetches/min worst case) while staying far above landing-page
+ * demand. Claimed after SSRF validation, so invalid/private URLs
+ * burn no budget.
+ */
+export const PREVIEW_SCAN_HOST_MAX_PER_MIN = 20;
+export const PREVIEW_SCAN_GLOBAL_MAX_PER_MIN = 60;
+
+/**
  * Read a response body with a hard byte cap, aborting the stream once
  * the cap is hit. Buffering the full body and slicing afterwards let a
  * hostile or broken site exhaust memory on an unauthenticated route.
@@ -348,6 +363,64 @@ export function createPublicRoutes(leadRepo: LeadRepository, tenantRepo: TenantR
     keyFn: (req) => `preview-scan:${req.ip || 'unknown'}`,
   });
 
+  // Security65 budgets (see PREVIEW_SCAN_* constants). Claimed
+  // synchronously for both scopes or neither, so a host-rejected
+  // scan burns no global budget and vice versa; a parallel burst
+  // cannot pass the check repeatedly (security61 class).
+  const previewScanGlobalAt: number[] = [];
+  const previewScanHostAt = new Map<string, number[]>();
+  function claimPreviewScan(hostname: string, now: number): boolean {
+    const cutoff = now - 60_000;
+    while (previewScanGlobalAt.length > 0 && previewScanGlobalAt[0] <= cutoff) {
+      previewScanGlobalAt.shift();
+    }
+    if (previewScanHostAt.size > 5000) {
+      for (const [host, at] of previewScanHostAt) {
+        if (at.length === 0 || at[at.length - 1] <= cutoff) previewScanHostAt.delete(host);
+      }
+    }
+    const hostAt = (previewScanHostAt.get(hostname) || []).filter((at) => at > cutoff);
+    if (hostAt.length >= PREVIEW_SCAN_HOST_MAX_PER_MIN) return false;
+    if (previewScanGlobalAt.length >= PREVIEW_SCAN_GLOBAL_MAX_PER_MIN) return false;
+    hostAt.push(now);
+    previewScanHostAt.set(hostname, hostAt);
+    previewScanGlobalAt.push(now);
+    return true;
+  }
+
+  // Security62: the per-IP lead limiter is bypassed by IP rotation,
+  // and every captured lead sends email — one sales notification to
+  // the single SALES_NOTIFY_EMAIL inbox, plus (source=demo) a booking
+  // email to the visitor-supplied address, where varying the slot
+  // also bypasses the same-email+source+slot dedupe. Bound the sends,
+  // never the capture: leads still persist and return 201 (the sales
+  // dashboard stays the source of truth), only the mail is budgeted.
+  // Claims are recorded synchronously before sending so a parallel
+  // burst cannot pass the check repeatedly (security61 class).
+  const SALES_NOTIFY_MAX_PER_HOUR = 30;
+  const DEMO_VISITOR_COOLDOWN_MS = 10 * 60 * 1000;
+  const salesNotifySentAt: number[] = [];
+  const demoVisitorClaimedAt = new Map<string, number>();
+  function claimSalesNotification(now: number): boolean {
+    while (salesNotifySentAt.length > 0 && now - salesNotifySentAt[0] >= 60 * 60 * 1000) {
+      salesNotifySentAt.shift();
+    }
+    if (salesNotifySentAt.length >= SALES_NOTIFY_MAX_PER_HOUR) return false;
+    salesNotifySentAt.push(now);
+    return true;
+  }
+  function claimDemoVisitorEmail(email: string, now: number): boolean {
+    if (demoVisitorClaimedAt.size > 5000) {
+      for (const [key, at] of demoVisitorClaimedAt) {
+        if (now - at >= DEMO_VISITOR_COOLDOWN_MS) demoVisitorClaimedAt.delete(key);
+      }
+    }
+    const prior = demoVisitorClaimedAt.get(email);
+    if (prior !== undefined && now - prior < DEMO_VISITOR_COOLDOWN_MS) return false;
+    demoVisitorClaimedAt.set(email, now);
+    return true;
+  }
+
   // Public pricing truth for the marketing site: plan prices and whether
   // Whop checkout is configured server-side. Checkout URLs and plan ids
   // stay server-side; the authenticated checkout endpoint returns the
@@ -543,13 +616,25 @@ export function createPublicRoutes(leadRepo: LeadRepository, tenantRepo: TenantR
 
       if (source === 'demo' && normalizedEmail) {
         const booking: any = (lead.metadata as any)?.booking;
-        if (booking) {
+        const claimedAt = Date.now();
+        if (booking && !claimDemoVisitorEmail(normalizedEmail, claimedAt)) {
+          // Security62: a demo email to this address went out moments
+          // ago; the lead is captured, the repeat mail is not sent.
+          createContextLogger(logger).warn(
+            'Demo visitor email suppressed by per-recipient cooldown (lead captured)');
+        } else if (booking) {
           // Record the honest outcome on the booking (not_configured
           // when only the console provider exists), same as staff
           // confirm/decline notifications.
           notifyVisitor(booking, (payload) => getEmailService().send(payload), 'BurFlow', new Date(), isEmailConfigured(),
             { replyTo: process.env.SALES_NOTIFY_EMAIL || process.env.EMAIL_REPLY_TO })
             .then((outcome) => {
+              // A send that never landed must not hold the cooldown:
+              // release our claim so a legitimate retry can mail.
+              if (outcome.status !== 'sent'
+                && demoVisitorClaimedAt.get(normalizedEmail) === claimedAt) {
+                demoVisitorClaimedAt.delete(normalizedEmail);
+              }
               try {
                 // Merge ONLY the outcome into the fresh booking: the
                 // email was in flight while staff may have confirmed
@@ -566,7 +651,10 @@ export function createPublicRoutes(leadRepo: LeadRepository, tenantRepo: TenantR
       // provider as the recipient, so a list ("a@x, b@y") or
       // display-name form failed the whole notification send.
       const notifyTo = firstValidEmail(process.env.SALES_NOTIFY_EMAIL);
-      if (notifyTo) {
+      if (notifyTo && !claimSalesNotification(Date.now())) {
+        createContextLogger(logger).warn(
+          'Sales notification email suppressed by hourly budget (lead captured)');
+      } else if (notifyTo) {
         const summary = [
           `New BurFlow ${source} lead`,
           name ? `Name: ${name}` : null,
@@ -616,8 +704,8 @@ export function createPublicRoutes(leadRepo: LeadRepository, tenantRepo: TenantR
       if (wantsStream) { emit('result', payload); res.end(); }
       else res.json(payload);
     };
-    const failEarly = (status: number, message: string) => {
-      if (wantsStream) { emit('error', { code: 'invalid_url', message }); res.end(); }
+    const failEarly = (status: number, message: string, code = 'invalid_url') => {
+      if (wantsStream) { emit('error', { code, message }); res.end(); }
       else res.status(status).json({ error: message });
     };
     try {
@@ -642,6 +730,13 @@ export function createPublicRoutes(leadRepo: LeadRepository, tenantRepo: TenantR
           return failEarly(400, 'Private network URLs are not allowed');
         }
         throw err;
+      }
+
+      // Security65: bound fetch fan-out per target host + globally
+      // (IP rotation bypasses the per-IP limiter). Claimed only
+      // after SSRF validation so invalid/private URLs burn nothing.
+      if (!claimPreviewScan(parsedUrl.hostname.toLowerCase(), Date.now())) {
+        return failEarly(429, 'Too many scans right now. Please wait a moment and try again.', 'rate_limited');
       }
 
       const fetchPage = async (pageUrl: string, timeoutMs = 6000): Promise<string> => {

@@ -82,11 +82,11 @@ export function ExitIntentPopup() {
       }
       setIsSubmitted(true);
       sessionStorage.setItem('exit_intent_submitted', 'true');
-      track('exit_intent_popup_submitted', { url, hasEmail: !!email });
+      track('exit_intent_popup_submitted', { hasEmail: !!email });
     } catch (err) {
       // Never fake success: the lead was not captured, keep the form open.
       setSubmitError(err instanceof Error ? err.message : 'Something went wrong. Please try again.');
-      track('exit_intent_popup_error', { url });
+      track('exit_intent_popup_error');
     } finally {
       setIsSubmitting(false);
     }

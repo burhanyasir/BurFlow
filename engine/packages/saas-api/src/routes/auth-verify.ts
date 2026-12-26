@@ -4,7 +4,7 @@ import { purgePrehijackPersistence, type PrehijackPurgeDeps } from '../services/
 import { createLogger, createContextLogger, logAuditEvent } from '@conversation-engine/logger';
 import { requireJsonObject, validateEmail, validationError } from '../middleware/validate';
 import { authMiddleware } from '../middleware/auth';
-import { getEmailService, tokenIssuedWithinCooldown } from '../services/email';
+import { getEmailService, tokenIssuedWithinCooldown, tryClaimAuthEmailSend, releaseAuthEmailSend } from '../services/email';
 import { frontendBaseUrl } from '../services/frontend-url';
 
 const baseLogger = createLogger('saas-api:auth-verify');
@@ -105,6 +105,13 @@ export function createVerifyRoutes(userRepo: UserRepository, jwtSecret: string, 
         && tokenIssuedWithinCooldown(user.verificationTokenExpiry, VERIFICATION_TOKEN_TTL_MS)) {
         return res.json(generic);
       }
+      // Claim before the detached send: the new token persists only
+      // after delivery, so a parallel burst would otherwise pass the
+      // cooldown check on every request (security61).
+      const claimKey = `verify:${user.id}`;
+      if (!tryClaimAuthEmailSend(claimKey)) {
+        return res.json(generic);
+      }
       const { token, expiresAt } = generateVerificationToken();
       // Persist the new token only after the provider accepts the email:
       // rotating first would kill the old working link when delivery
@@ -124,6 +131,8 @@ export function createVerifyRoutes(userRepo: UserRepository, jwtSecret: string, 
         }
       })().catch((err: any) => {
         createContextLogger(baseLogger).error({ err }, 'Verification email failed (non-fatal)');
+      }).finally(() => {
+        releaseAuthEmailSend(claimKey);
       });
       logAuditEvent(createContextLogger(baseLogger), { event: 'resend_verification', success: true, userId: user.id });
       return res.json(generic);
@@ -156,6 +165,17 @@ export function createVerifyRoutes(userRepo: UserRepository, jwtSecret: string, 
         });
       }
 
+      // Same in-flight claim as the by-email path (shared key): a
+      // parallel burst must not pass the cooldown check repeatedly
+      // while the first send is still in flight (security61).
+      const claimKey = `verify:${user.id}`;
+      if (!tryClaimAuthEmailSend(claimKey)) {
+        return res.status(429).json({
+          error: 'A verification email was sent recently. Check your inbox, or wait a couple of minutes before requesting another.',
+          code: 'EMAIL_COOLDOWN',
+        });
+      }
+      try {
       const { token, expiresAt } = generateVerificationToken();
       // Authenticated caller: report delivery honestly. The new token is
       // persisted only after the provider accepts the email, so a failed
@@ -177,6 +197,9 @@ export function createVerifyRoutes(userRepo: UserRepository, jwtSecret: string, 
 
       logAuditEvent(createContextLogger(baseLogger), { event: 'resend_verification', success: true, userId: user.id });
       res.json({ message: 'Verification email sent' });
+      } finally {
+        releaseAuthEmailSend(claimKey);
+      }
     } catch (err: any) {
       createContextLogger(baseLogger).error({ err }, 'Resend verification failed');
       res.status(500).json({ error: 'Failed to send verification email' });

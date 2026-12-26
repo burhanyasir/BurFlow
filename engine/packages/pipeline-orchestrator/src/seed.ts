@@ -9,8 +9,9 @@ import { SqliteSessionStore } from '@conversation-engine/session-store';
 import { FileConfigStore, defaultTenantConfig } from '@conversation-engine/config-store';
 import { SqliteDedupStore } from '@conversation-engine/dedup-store';
 import { join } from 'path';
+import { resolveEnvPath } from '@conversation-engine/core-types';
 
-const DATA_DIR = process.env.DATA_DIR || join(__dirname, '..', '..', '..', 'data');
+const DATA_DIR = resolveEnvPath(process.env.DATA_DIR, join(__dirname, '..', '..', '..', 'data'));
 
 async function seed(): Promise<void> {
   const nodeEnv = (process.env.NODE_ENV || '').trim().toLowerCase();

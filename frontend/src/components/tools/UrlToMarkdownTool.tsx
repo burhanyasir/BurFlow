@@ -43,7 +43,7 @@ export default function UrlToMarkdownTool({ tool, placeholder, urlLabel, note }:
       addToast('Please enter a valid URL starting with http:// or https://, or paste the page content below', 'error');
       return;
     }
-    track('tool_used', { tool_id: tool.slug, category: tool.category, action: 'convert_url', url: trimmed });
+    track('tool_used', { tool_id: tool.slug, category: tool.category, action: 'convert_url' });
     setBusy(true);
     setError('');
     try {
