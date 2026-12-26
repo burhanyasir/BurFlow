@@ -193,26 +193,68 @@ export const healthProbeRateLimit = createRateLimit({
 });
 
 /**
- * Shared ceiling for unauthenticated account creation (security71):
- * /api/auth/signup and its /api/auth/register alias were bounded only
- * per source IP (10/15min), so rotating IPs drove unbounded signups.
- * Each accepted signup burns a bcrypt-12 hash, writes user + tenant +
- * widget-config + signup-event rows, sends a verification email from
- * the shared sender, and enqueues a 20-page crawl of an
- * attacker-chosen websiteUrl. One constant bucket shared across both
- * aliases (alternating paths must not double the ceiling), mounted
- * beside the per-IP limiters in index.ts. 120/15min = 480/hour is far
- * above legitimate signup cadence while bounding hash/email/crawl
- * burn to 8/min sustained. Login is deliberately not in this bucket:
- * a signup flood must not lock existing users out.
+ * Shared ceiling for unauthenticated account creation (security71 +
+ * security72): /api/auth/signup and its /api/auth/register alias were
+ * bounded only per source IP (10/15min), so rotating IPs drove
+ * unbounded signups. Each accepted signup burns a bcrypt-12 hash,
+ * writes user + tenant + widget-config + signup-event rows, sends a
+ * verification email from the shared sender, and enqueues a 20-page
+ * crawl of an attacker-chosen websiteUrl. The Google OAuth callback
+ * had the same hole on the other channel (per-IP 30/15min only):
+ * rotating IPs with many real Google accounts created unbounded
+ * accounts, each burning a bcrypt hash plus user/tenant/widget/
+ * signup-event/refresh rows. One constant bucket shared across BOTH
+ * channels (alternating signup aliases or signup-vs-Google must not
+ * double the ceiling). 120/15min = 480/hour is far above legitimate
+ * signup cadence while bounding burn to 8/min sustained. Login and
+ * existing-account Google sign-in are deliberately not in this
+ * bucket: an account-creation flood must not lock existing users
+ * out. The Google side consumes via tryConsumeAccountCreation()
+ * inside the callback, only after Google verified the profile and
+ * no existing account was found — a middleware cap on the callback
+ * would let junk requests (bad state/code) burn the bucket and lock
+ * out every Google login.
  */
 export const SIGNUP_GLOBAL_MAX_PER_15MIN = 120;
-export const signupGlobalRateLimit = createRateLimit({
-  windowMs: 900000,
-  max: SIGNUP_GLOBAL_MAX_PER_15MIN,
-  keyFn: () => 'signup-global',
-  message: 'Too many signups right now. Please try again later.',
-});
+
+const accountCreationBucket = (() => {
+  let entry: RateLimitEntry | null = null;
+  return {
+    tryConsume(): { allowed: boolean; remaining: number; resetInMs: number } {
+      const now = Date.now();
+      if (!entry || entry.resetAt <= now) {
+        entry = { count: 0, resetAt: now + 900000 };
+      }
+      const resetInMs = entry.resetAt - now;
+      if (entry.count >= SIGNUP_GLOBAL_MAX_PER_15MIN) {
+        return { allowed: false, remaining: 0, resetInMs };
+      }
+      entry.count++;
+      return {
+        allowed: true,
+        remaining: Math.max(0, SIGNUP_GLOBAL_MAX_PER_15MIN - entry.count),
+        resetInMs,
+      };
+    },
+  };
+})();
+
+/** Consume one slot of the shared account-creation ceiling. */
+export function tryConsumeAccountCreation(): boolean {
+  return accountCreationBucket.tryConsume().allowed;
+}
+
+export const signupGlobalRateLimit = (_req: Request, res: Response, next: NextFunction) => {
+  const { allowed, remaining, resetInMs } = accountCreationBucket.tryConsume();
+  res.setHeader('RateLimit-Limit', String(SIGNUP_GLOBAL_MAX_PER_15MIN));
+  res.setHeader('RateLimit-Remaining', String(remaining));
+  res.setHeader('RateLimit-Reset', String(Math.ceil(resetInMs / 1000)));
+  if (!allowed) {
+    res.setHeader('Retry-After', String(Math.ceil(resetInMs / 1000)));
+    return res.status(429).json({ error: 'Too many signups right now. Please try again later.' });
+  }
+  next();
+};
 
 export const reauthRateLimit = createRateLimit({
   windowMs: 900000,

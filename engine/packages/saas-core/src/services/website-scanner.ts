@@ -121,6 +121,37 @@ export function hashContent(text: string): string {
 }
 
 export function cleanHtml(html: string): string {
+  // Dashboard scanner is a SECOND ingestion path (live PR234):
+  // sale banner extraction existed only in knowledge-pipeline
+  // parsers, so dashboard rescans stripped <header> and the
+  // 31 Dec record never entered kb_chunks at all. Preserve the
+  // latest sale-end sentence from stripped blocks as typed record.
+  const saleSentences: string[] = [];
+  // Shopify announcement bar is a <div> OUTSIDE <header> (live
+  // PR236: header-only scan missed it, hash unchanged, stale
+  // 22 Dec survived). Scan stripped blocks AND full page text.
+  const saleSources: string[] = [linearStripTags(linearRemoveHtmlComments(html))];
+  for (const tag of ['header', 'nav', 'footer', 'aside']) {
+    for (const inner of linearTagBlockInners(html, tag, 4)) saleSources.push(inner);
+  }
+  for (const inner of saleSources) {
+    {
+      const text = linearStripTags(inner).replace(/&nbsp;/gi, ' ').replace(/&amp;/gi, '&').replace(MULTI_WHITESPACE, ' ').trim();
+      for (const m of text.matchAll(/[^.!?\n]{0,60}?\bsale ends?\b[^.!?\n]{0,90}/gi)) {
+      if (/\b\d{1,2}\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\b|\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\s+\d{1,2}\b/i.test(m[0])) {
+        const s = m[0].replace(/^[^A-Za-z]+/, '')
+          .replace(/(\b(?:AEDT|AEST|ACDT|ACST|AWST|UTC|GMT|EST|EDT|PST|PDT)\b).*$/i, '$1')
+          .replace(/\s+\b(?:Home|Shop|About|Contact|Search|Account|Cart|Menu)\b.*$/, '').trim();
+        if (s && !saleSentences.includes(s)) saleSentences.push(s);
+      }
+      }
+    }
+  }
+  if (saleSentences.length > 1) {
+    const M: Record<string, number> = { jan:1,feb:2,mar:3,apr:4,may:5,jun:6,jul:7,aug:8,sep:9,sept:9,oct:10,nov:11,dec:12 };
+    const score = (s: string) => { const a=s.match(/\b(\d{1,2})\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)/i); const b=s.match(/\b(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\s+(\d{1,2})/i); const y=s.match(/\b((?:19|20)\d{2})\b/); return (y?+y[1]:0)*10000+(a?M[a[2].toLowerCase()]:b?M[b[1].toLowerCase()]:0)*100+(a?+a[1]:b?+b[2]:0); };
+    saleSentences.sort((x, y) => score(y) - score(x)); saleSentences.length = 1;
+  }
   let cleaned = linearStripTags(
     linearRemoveHtmlComments(linearRemoveTagBlocks(html, STRIP_TAG_NAMES))
       .replace(BLOCK_TAGS, ' '),
@@ -131,7 +162,11 @@ export function cleanHtml(html: string): string {
     .replace(/&gt;/gi, '>')
     .replace(/&quot;/gi, '"')
     .replace(/&#39;/gi, "'");
-  return cleaned.replace(MULTI_WHITESPACE, ' ').trim();
+  const body = cleaned.replace(MULTI_WHITESPACE, ' ').trim();
+  // Always emit typed record: announcement div text stays in body,
+  // and brain precedence keys on the Sale policy label (PR236).
+  const fresh = saleSentences;
+  return fresh.length ? `${fresh.map((s) => `Sale policy: ${s.replace(/[.\s]+$/, '')}.`).join('\n')}\n${body}` : body;
 }
 
 export function extractTitle(html: string): string {
@@ -1214,6 +1249,17 @@ export class WebsiteScannerService {
     // Status/count describe the whole knowledge base, not just this
     // scan's changed pages: an unchanged rescan used to flip a
     // completed KB back to pending with 0 documents.
+    // Purge stale sale copies on THIS path too (PR234 purge lived
+    // in persistCrawledPages, which dashboard scans never call),
+    // including all-unchanged rescans.
+    try {
+      const MONTHS: Record<string, number> = { jan:1,feb:2,mar:3,apr:4,may:5,jun:6,jul:7,aug:8,sep:9,sept:9,oct:10,nov:11,dec:12 };
+      let incomingMax = 0;
+      for (const p of pages) { const re=/\bsale ends?\s+(?:on\s+)?(\d{1,2})\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*(?:\s+((?:19|20)\d{2}))?/gi; let m: RegExpExecArray|null; while((m=re.exec(p.text))!==null){ incomingMax=Math.max(incomingMax,(m[3]?+m[3]:0)*10000+MONTHS[m[2].toLowerCase()]*100+(+m[1])); } }
+      if (incomingMax && this.deps.chunkRepo.purgeStaleSaleChunks(scan.tenantId, incomingMax) > 0) {
+        try { this.deps.onKnowledgeChanged?.(scan.tenantId); } catch { /* TTL */ }
+      }
+    } catch { /* best-effort */ }
     const liveDocs = this.deps.docRepo.listByKnowledgeBase(kb.id)
       .filter((d) => (d.status as string) !== 'deleted');
     const hasChunks = liveDocs.some((d) => (d.chunkCount || 0) > 0) || chunksWritten > 0;

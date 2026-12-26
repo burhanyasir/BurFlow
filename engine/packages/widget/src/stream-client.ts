@@ -106,7 +106,12 @@ export async function streamChat(options: StreamClientOptions): Promise<void> {
   type JsonAttempt = { ok: true } | { ok: false; status?: number; code?: string };
   const jsonAttempt = async (): Promise<JsonAttempt> => {
     const fbController = new AbortController();
-    const fbTimer = setTimeout(() => fbController.abort(), 30_000);
+    // 20s, matching the ladder math below and the chat-ui watchdog:
+    // at 30s the ladder settled at ~90.5s (empty) / ~140s (partial
+    // token + heartbeat hard cap), past the 90s UI watchdog that is
+    // supposed to outlast it (chip-no-reply 2026-12-26; the
+    // stream-timeout test encoding the 20s design was failing).
+    const fbTimer = setTimeout(() => fbController.abort(), 20_000);
     const onOuter = () => fbController.abort();
     if (signal) signal.addEventListener('abort', onOuter, { once: true });
     try {

@@ -571,6 +571,8 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
   const [actionLoading, setActionLoading] = useState<string | null>(null);
 
   const [extendDays, setExtendDays] = useState<Record<string, string>>({});
+  const [overridePlan, setOverridePlan] = useState<Record<string, PlanId>>({});
+  const [overrideExpiry, setOverrideExpiry] = useState<Record<string, string>>({});
   const [renameValue, setRenameValue] = useState<Record<string, string>>({});
   const [showRename, setShowRename] = useState<string | null>(null);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState<string | null>(null);
@@ -725,6 +727,34 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
       `Extended by ${days} days`,
     );
     setExtendDays((prev) => ({ ...prev, [tenantId]: '' }));
+  };
+
+  // Plan override: set plan + explicit expiry in one action. Unlike the
+  // Plan menu (same-plan re-select is a no-op) and Add days (never
+  // reactivates status), this revives an expired/cancelled tenant —
+  // e.g. a demo tenant whose period ended and chat now 429s.
+  const handlePlanOverride = (tenantId: string) => {
+    const tenant = tenants.find((t) => t.id === tenantId);
+    const plan = overridePlan[tenantId] || (tenant?.plan as PlanId) || 'advanced';
+    const expiry = overrideExpiry[tenantId];
+    if (!expiry) {
+      addToast('Choose the date the override runs until', 'error');
+      return;
+    }
+    // End of the chosen day, so "until 15 Jan" covers 15 Jan.
+    const expiresAt = new Date(`${expiry}T23:59:59`);
+    if (isNaN(expiresAt.getTime()) || expiresAt.getTime() <= Date.now()) {
+      addToast('Override expiry must be a future date', 'error');
+      return;
+    }
+    if (!window.confirm(`Set ${tenant?.name || 'this business'} to the ${planLabel(plan)} plan until ${expiry}? Their limits change straight away.`)) return;
+    runAction(tenantId, `override-${tenantId}`, () =>
+      ownerFetch(`/tenants/${tenantId}/plan-override`, {
+        method: 'POST',
+        body: JSON.stringify({ plan, expiresAt: expiresAt.toISOString() }),
+      }),
+      `${planLabel(plan)} override applied until ${expiry}`,
+    );
   };
 
   const handleCancel = (tenantId: string) => {
@@ -1417,6 +1447,31 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
                           className="flex min-h-11 items-center gap-1 rounded-lg border border-hairline bg-surface-2 px-3 text-xs font-medium transition hover:bg-surface-2 disabled:opacity-50"
                         >
                           <Timer className="size-3" /> Add days
+                        </button>
+                      </div>
+
+                      <div className="flex items-center gap-1.5">
+                        <select
+                          value={overridePlan[t.id] || t.plan}
+                          onChange={(e) => setOverridePlan((prev) => ({ ...prev, [t.id]: e.target.value as PlanId }))}
+                          aria-label={`Override plan for ${t.name}`}
+                          className="min-h-11 rounded-lg border border-hairline bg-surface-2 px-2 text-xs text-foreground focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
+                        >
+                          {PLAN_OPTIONS.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}
+                        </select>
+                        <input
+                          type="date"
+                          value={overrideExpiry[t.id] || ""}
+                          onChange={(e) => setOverrideExpiry((prev) => ({ ...prev, [t.id]: e.target.value }))}
+                          aria-label={`Override expiry date for ${t.name}`}
+                          className="min-h-11 rounded-lg border border-hairline bg-surface-2 px-2 text-xs text-foreground focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
+                        />
+                        <button
+                          onClick={() => handlePlanOverride(t.id)}
+                          disabled={isBusy("override-" + t.id)}
+                          className="flex min-h-11 items-center gap-1 rounded-lg border border-hairline bg-surface-2 px-3 text-xs font-medium transition hover:bg-surface-2 disabled:opacity-50"
+                        >
+                          <Zap className="size-3" /> Apply override
                         </button>
                       </div>
 
