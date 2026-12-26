@@ -4425,9 +4425,9 @@ const OTHER_LANGUAGE_NAMES = [
   'vietnamese', 'ukrainian', 'hebrew', 'swahili', 'klingon',
 ];
 const SUPPORTED_LANGUAGE_PATTERNS = SUPPORTED_LANGUAGE_NAMES
-  .map((name) => ({ name, re: new RegExp(`\\b${name}\\b`) }));
+  .map((name) => ({ name, re: new RegExp(`\\b${name}\\b`, 'g'), supported: true }));
 const OTHER_LANGUAGE_PATTERNS = OTHER_LANGUAGE_NAMES
-  .map((name) => ({ name, re: new RegExp(`\\b${name}\\b`) }));
+  .map((name) => ({ name, re: new RegExp(`\\b${name}\\b`, 'g'), supported: false }));
 export function languageSupportReply(
   message: string,
   capability: { vertical?: string; trialDemo?: boolean; ordering?: boolean },
@@ -4436,27 +4436,77 @@ export function languageSupportReply(
   const m = (message || '').trim().toLowerCase();
   if (!m) return null;
   // Product/manual/label/packaging language is a tenant fact.
-  if (/\b(manual|label|packaging|instructions?|booklet|guide|website|site|page)\b[^?]{0,30}\blanguages?\b/.test(m)
-    || /\blanguages?\b[^?]{0,30}\b(manual|label|packaging|instructions?|booklet|guide)\b/.test(m)
-    || /\b(label|manual|packaging)\b[^?]{0,20}\b(english|urdu|arabic|hindi)\b/.test(m)) return null;
-  // Lat1432: patterns compiled once below, not per call
-  // (this runs every turn via brain151ResidualCompletion).
-  const namedOthers = OTHER_LANGUAGE_PATTERNS.filter((p) => p.re.test(m)).map((p) => p.name);
-  const namedSupporteds = SUPPORTED_LANGUAGE_PATTERNS.filter((p) => p.re.test(m)).map((p) => p.name);
-  const namedOther = namedOthers[0];
-  const namedSupported = namedSupporteds[0];
+  if (/\b(manual|label|packaging|instructions?|booklet|guide|website|site|page|menu)\b[^?]{0,30}\blanguages?\b/.test(m)
+    || /\blanguages?\b[^?]{0,30}\b(manual|label|packaging|instructions?|booklet|guide|menu)\b/.test(m)
+    || /\b(label|manual|packaging|menu)\b[^?]{0,20}\b(english|urdu|arabic|hindi)\b/.test(m)
+    || /\b(menu|manual|label|packaging|website|site|page|booklet|guide|instructions?)\b[^?]{0,30}\bin\s+(english|urdu|arabic|hindi|french|spanish|german|italian|dutch|portuguese|polish|chinese|thai|japanese|korean|russian|turkish)\b/.test(m)
+    // A language course/class/lesson is a tenant offering, not
+    // the agent's reply capability ("Spanish language courses?").
+    || /\blanguages?\s+(courses?|class(?:es)?|lessons?|school)\b/.test(m)) return null;
+  // Brain2153b language-name hijack: a language word inside a
+  // product/dish name ("Do you have Pad Thai?", "price of the
+  // French fries?", "Urdu calligraphy print hai kya?") is not a
+  // capability ask. A named language counts only when bound to a
+  // language predicate as its object — speak/support/understand
+  // LANG, chat/reply/answer in LANG, LANG supported/available,
+  // LANG mein jawab/baat, LANG bol/samajh — and not when it
+  // modifies a following noun (Thai food, French fries, Spanish
+  // language course). Only bound names are judged in the reply,
+  // so a compound naming a dish beside a real language ask
+  // never earns a "can't promise Thai" half.
+  const boundNames = new Set<string>();
+  const allPatterns = [...SUPPORTED_LANGUAGE_PATTERNS, ...OTHER_LANGUAGE_PATTERNS];
+  const attributive = (after: string): boolean => {
+    const next = after.match(/^\s+([a-z]+)/)?.[1];
+    if (!next) return false;
+    if (next === 'language') {
+      return !/^\s+language\s+(supported|available|please|and|or)\b/.test(after)
+        && !/^\s+language\s*[?.!,]?\s*$/.test(after);
+    }
+    return !/^(please|mein|main|supported|support|available|and|or|aur|too|also|script|bol\w*|samajh\w*)$/.test(next);
+  };
+  for (const p of allPatterns) {
+    p.re.lastIndex = 0;
+    for (const hit of m.matchAll(p.re)) {
+      const idx = hit.index ?? 0;
+      const before = m.slice(Math.max(0, idx - 48), idx);
+      const after = m.slice(idx + hit[0].length, idx + hit[0].length + 48);
+      if (attributive(after)) continue;
+      const boundBefore =
+        /\b(speak|talk|chat|reply|replies|respond|answer|communicate|write|help|support|supports|understand|know)\s+(in\s+)?$/.test(before)
+        || /\b(chat|reply|replies|respond|answer|talk|speak|communicate|write|help|work|works|available)\b[^?]{0,30}\bin\s+$/.test(before);
+      const boundAfter =
+        /^\s+(supported|available|support)\b/.test(after)
+        || /^\s+(mein|main)\b[^?]{0,25}\b(jawab|baat|chat|reply|bol\w*|likh\w*)\b/.test(after)
+        || /^\s+(bol|samajh)\w*\b/.test(after)
+        || /^\s+language\s+(supported|available)\b/.test(after);
+      if (!boundBefore && !boundAfter) continue;
+      boundNames.add(p.name);
+      // List continuation: "support Spanish and Italian" binds
+      // every listed name (unless it modifies a noun).
+      let rest = after;
+      for (;;) {
+        const cont = rest.match(/^\s*(?:,|and|or|aur)\s+/);
+        if (!cont) break;
+        const tail = rest.slice(cont[0].length);
+        const listed = allPatterns.find((q) => tail.startsWith(q.name)
+          && !/[a-z]/.test(tail[q.name.length] || ''));
+        if (!listed) break;
+        const listedAfter = tail.slice(listed.name.length);
+        if (!attributive(listedAfter)) boundNames.add(listed.name);
+        rest = listedAfter;
+      }
+    }
+  }
+  const namedOthers = OTHER_LANGUAGE_PATTERNS.filter((p) => boundNames.has(p.name)).map((p) => p.name);
+  const namedSupporteds = SUPPORTED_LANGUAGE_PATTERNS.filter((p) => boundNames.has(p.name)).map((p) => p.name);
   const asksLanguages =
     /\b(what|which|how many|kitni|kin|konsi|kaun si)\b[^?]{0,25}\b(languages?|zuban|zubanein|zubane|bhasha)\b/.test(m)
     || /\b(languages?|zuban|zubanein)\b[^?]{0,30}\b(support|supported|available|chat|reply|respond|speak|talk|understand|jawab|baat)\b/.test(m)
     || /\b(support|supports|supported)\b[^?]{0,20}\blanguages?\b/.test(m)
     || /\b(kin|kis|kitni)\s+(languages?|zuban)/.test(m)
     || /\b(languages?|zuban)\s+(mein|main)\b[^?]{0,25}\b(jawab|baat|chat)\b/.test(m);
-  const asksSpeakNamed = (!!namedOther || !!namedSupported)
-    && (/\b(do you|can you|could you|does it|can it|will it|support\w*|speak|talk|chat|repl\w*|respond\w*|answer\w*|understand)\b/.test(m)
-      || /\b(baat|jawab|bol|samajh)\b[^?]{0,20}\b(sakte|sakta|sakti|saktay)\b/.test(m)
-      || /\b(kya|kia)\b[^?]{0,30}\b(urdu|english|arabic|hindi)\b/.test(m)
-      || /\b(urdu|english|arabic|hindi)\s+(mein|main)\b[^?]{0,25}\b(jawab|baat|chat|reply)\b/.test(m)
-      || /\b(jawab|baat)\s+(deta|deti|dete|karta|karti)\b/.test(m));
+  const asksSpeakNamed = boundNames.size > 0;
   if (!asksLanguages && !asksSpeakNamed) return null;
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(kin|kis|kitni|jawab|baat|sakta|sakte|mein|zuban)\b/.test(m);
@@ -7387,6 +7437,202 @@ export function careMethodOf(message: string): CareMethod | null {
 }
 
 /**
+ * Brain2053 typed allergen/dietary facet: an allergen-contains
+ * ask (peanut / gluten / vegan / dairy / egg / soy / sesame /
+ * shellfish / nuts, EN + Roman Urdu) is one facet class across
+ * food verticals. Sup2032 probe: a listed peanut sauce answered
+ * generic canned and a vegan ask bound a gluten line. The facet
+ * vocabulary is the definition — substance binds to the ASKED
+ * facet in the asked product/dish's own record only (a gluten
+ * line never answers a vegan ask and vice versa, a sibling
+ * dish's allergen line never binds), warnings/negations quoted
+ * verbatim, and an unpublished facet declines facet-named,
+ * never an invented "safe / allergen-free / does not contain".
+ * Shared by allergenReply (lone ask) and the compound attribute
+ * facet (price + allergen), care-method pattern (sup1832).
+ */
+export interface AllergenFacet {
+  id: string;
+  askRe: RegExp;
+  kbRe: RegExp;
+  labelEn: string;
+  labelRu: string;
+}
+export const ALLERGEN_FACETS: AllergenFacet[] = [
+  { id: 'peanut',
+    askRe: /\b(peanuts?|moongphali|groundnuts?)\b/i,
+    kbRe: /\b(peanuts?|groundnuts?)\b/i,
+    labelEn: 'Peanut content', labelRu: 'Peanut (moongphali) hona' },
+  { id: 'gluten',
+    askRe: /\bgluten\b/i,
+    kbRe: /\b(gluten|wheat)\b/i,
+    labelEn: 'Gluten content', labelRu: 'Gluten hona' },
+  { id: 'vegan',
+    askRe: /\bvegan\b/i,
+    kbRe: /\bvegan\b/i,
+    labelEn: 'Being vegan', labelRu: 'Vegan hona' },
+  { id: 'vegetarian',
+    askRe: /\bvegetarian\b|\bshakahari\b/i,
+    kbRe: /\bvegetarian\b/i,
+    labelEn: 'Being vegetarian', labelRu: 'Vegetarian (shakahari) hona' },
+  { id: 'dairy',
+    askRe: /\b(dairy|lactose)\b/i,
+    kbRe: /\b(dairy|milk|lactose)\b/i,
+    labelEn: 'Dairy content', labelRu: 'Dairy hona' },
+  { id: 'egg',
+    askRe: /\beggs?\b|\banday?\b/i,
+    kbRe: /\beggs?\b/i,
+    labelEn: 'Egg content', labelRu: 'Anda (egg) hona' },
+  { id: 'soy',
+    askRe: /\b(soy|soya)\b/i,
+    kbRe: /\b(soy|soya)\b/i,
+    labelEn: 'Soy content', labelRu: 'Soy hona' },
+  { id: 'sesame',
+    askRe: /\bsesame\b|\btil\b/i,
+    kbRe: /\bsesame\b/i,
+    labelEn: 'Sesame content', labelRu: 'Sesame (til) hona' },
+  { id: 'shellfish',
+    askRe: /\b(shellfish|prawns?|shrimps?|jheengay?)\b/i,
+    kbRe: /\b(shellfish|prawns?|shrimps?|crustaceans?)\b/i,
+    labelEn: 'Shellfish content', labelRu: 'Shellfish (jheenga) hona' },
+  { id: 'nuts',
+    askRe: /\b(tree nuts?|nuts?)\b/i,
+    kbRe: /\b(nuts?|almonds?|cashews?|walnuts?|hazelnuts?|pistachios?)\b/i,
+    labelEn: 'Nut content', labelRu: 'Nuts hona' },
+  { id: 'allergen',
+    askRe: /\b(allergens?|allergy|allergic)\b/i,
+    kbRe: /\b(allergens?|contains|may contain)\b/i,
+    labelEn: 'Allergen information', labelRu: 'Allergen ki tafseel' },
+];
+export function allergenFacetOf(message: string): AllergenFacet | null {
+  const m = (message || '').toLowerCase();
+  const facet = ALLERGEN_FACETS.find((f) => f.askRe.test(m)) || null;
+  if (!facet) return null;
+  // Catalogue/options shape ("what vegan options do you have?",
+  // "do you sell peanuts?", "peanut butter chahiye", vegan
+  // leather material) is never an allergen-contains facet —
+  // those facets own their answers.
+  if (/\b(options?|menu|dishes|items)\b[^?]{0,30}\b(do you|have|hain|available)\b|\bwhat\b[^?]{0,40}\b(options?|dishes)\b/.test(m)) return null;
+  if (/\bvegan leather\b|\bleather\b[^?]{0,20}\bvegan\b/.test(m)) return null;
+  if (/\b(do you|have you got)\b[^?]{0,30}\b(have|sell|stock)\b|\b(in stock|chahiye|buy|purchase|order kar)\b/.test(m)
+    && !/\b(contain|contains|allergen|allergy|free|hai kya)\b/.test(m)) {
+    return null;
+  }
+  // The facet word must be asked ABOUT the thing (contains / is
+  // it X / X-free / mein hai kya / allergy), never merely part
+  // of a product name beside a price ("peanut butter price").
+  const askedAbout = /\b(contain|contains|containing|allergen|allergy|allergic|free|safe for)\b/.test(m)
+    || /\b(is|are|was)\b[^?]{0,40}\b(vegan|vegetarian|gluten|dairy|egg|soy|sesame|peanut|nut)/.test(m)
+    || /\b(vegan|vegetarian|gluten|dairy|egg|soy|sesame|peanut|moongphali|shakahari|anda|til|jheenga)\b[^?]{0,20}\b(hai|hain)\b/.test(m)
+    || /\bmein\b[^?]{0,40}\b(hai|hain)\b/.test(m)
+    || /\bwhat\b[^?]{0,30}\b(allergens?|ingredients?)\b/.test(m);
+  if (!askedAbout) return null;
+  return facet;
+}
+
+/**
+ * Lone allergen-contains ask (brain2053): quote the asked
+ * facet's listed line(s) from the asked record / generic
+ * allergen chunk / sole record, warnings verbatim; unpublished
+ * = facet-named honest, never invented safe/allergen-free,
+ * never another facet's or a sibling product's line.
+ */
+export function allergenReply(
+  message: string,
+  capability: { ordering?: boolean },
+  knowledge: string,
+  language?: VisitorLanguage,
+): string | null {
+  const facet = allergenFacetOf(message);
+  if (!facet) return null;
+  const m = (message || '').toLowerCase();
+  // Compound price + allergen is completed by the compound
+  // attribute facet beside the price half, never swallowed here.
+  if (/\b(price|how much|kitna|kitni|kitne|qeemat|keemat|cost)\b/.test(m)) return null;
+  const ru = language === 'roman-urdu'
+    || /\b(sakta|sakti|kya|hai|mein|moongphali)\b/.test(m);
+  const msgTerms = new Set(m.replace(/[^a-z0-9 ]/g, ' ').split(/\s+/)
+    .filter((w) => w.length > 2).map(stemTerm));
+  const scoredAsked = extractProductCards(knowledge || '', 96)
+    .map((c) => ({
+      c,
+      hits: titleTerms(c.title).map(stemTerm)
+        .filter((t) => msgTerms.has(t)).length,
+    }))
+    .filter((x) => x.hits >= 1);
+  const maxAskedHits = scoredAsked.length
+    ? Math.max(...scoredAsked.map((x) => x.hits)) : 0;
+  const askedCards = scoredAsked
+    .filter((x) => x.hits === maxAskedHits).map((x) => x.c);
+  const askedTerms = new Set(askedCards
+    .flatMap((c) => titleTerms(c.title).map(stemTerm)));
+  const askedMsgTerms = [...askedTerms].filter((t) => msgTerms.has(t));
+  const namesAsked = (terms: Set<string>) => askedMsgTerms.length > 0
+    && askedMsgTerms.every((t) => terms.has(t));
+  const allCards = extractProductCards(knowledge || '', 96);
+  const substance: string[] = [];
+  const warnings: string[] = [];
+  let heading = '';
+  let currentProduct = '';
+  for (const rawLine of kbLines((knowledge || ''))) {
+    const label = rawLine.match(/^\s*\[([^\]]{1,120})\]\s*/);
+    if (label) { heading = label[1]; currentProduct = ''; }
+    const productTitle = rawLine
+      .replace(/^\s*\[[^\]]{1,120}\]\s*/, '')
+      .match(/^(?:product|service|dish)\s*:\s*(.+)$/i)?.[1]?.trim();
+    if (productTitle) currentProduct = productTitle;
+    const recordTerms = new Set(titleTerms(currentProduct).map(stemTerm));
+    const ownRecord = !!currentProduct && namesAsked(recordTerms);
+    const foreignRecord = !!currentProduct && askedCards.length > 0 && !ownRecord;
+    const soleRecord = !!currentProduct && askedCards.length === 0
+      && allCards.length === 1
+      && titleTerms(allCards[0].title).map(stemTerm)
+        .every((t) => recordTerms.has(t));
+    const genericHeading = /\b(allergen|dietary|nutrition|policy|policies|faq)\b/i
+      .test(heading);
+    const headingTerms = new Set(heading.split(/\s+[—–|]\s+|\s+-\s+/)[0]
+      .toLowerCase()
+      .replace(/[^a-z0-9 ]/g, ' ').split(/\s+/)
+      .filter((w) => w.length > 2).map(stemTerm));
+    const headingIsAsked = namesAsked(headingTerms);
+    for (const sentence of rawLine
+      .replace(/^\s*\[[^\]]{1,120}\]\s*/, '')
+      .split(/(?<=[.!])\s+/)) {
+      const line = sentence.replace(/^[\s\-*#>]+/, '')
+        .replace(/\s+/g, ' ').trim();
+      if (line.length < 8 || line.length > 260) continue;
+      if (/^(product|service|dish|price|variant)\s*:/i.test(line)) continue;
+      if (/\b(price|order now|add to cart|sale ends)\b/i.test(line)) continue;
+      const isSubstance = facet.kbRe.test(line);
+      const isWarning = /\b(may contain|handles|prepared in|made in a (kitchen|facility)|cross[- ]?contamination|traces of)\b/i.test(line);
+      if (!isSubstance && !isWarning) continue;
+      const lineTerms = new Set(line.toLowerCase()
+        .replace(/[^a-z0-9 ]/g, ' ').split(/\s+/)
+        .filter((w) => w.length > 2).map(stemTerm));
+      const lineNamesAsked = namesAsked(lineTerms);
+      if (foreignRecord) continue;
+      if (askedCards.length > 0
+        && !genericHeading && !headingIsAsked && !lineNamesAsked
+        && !ownRecord) continue;
+      if (askedCards.length === 0 && !genericHeading && heading
+        && !soleRecord && !lineNamesAsked) continue;
+      const bucket = isSubstance ? substance : warnings;
+      if (!bucket.includes(line)) bucket.push(line);
+    }
+  }
+  if (substance.length) {
+    const lines = [...substance.slice(0, 2),
+      ...warnings.filter((w) => !substance.includes(w)).slice(0, 1)];
+    return ru
+      ? `${facet.labelRu} ke baray mein yahan ye listed hai: ${lines.join(' ')}`
+      : `On ${facet.labelEn.toLowerCase()}, here is what is listed: ${lines.join(' ')}`;
+  }
+  return ru
+    ? `${facet.labelRu} ki tafseel yahan listed nahi hai, is liye main andaza nahi lagaunga — order se pehle team se confirm kar lein.`
+    : `${facet.labelEn} is not listed here, so I will not guess — please confirm with the team before ordering.`;
+}
+
+/**
  * Washing/care ask (brain17 probe 72): generic canned decline
  * although care is in-scope for every store. Quote the tenant's
  * listed care lines; a machine-wash ask with no machine line
@@ -9865,7 +10111,7 @@ function computeBaseProductTitle(title: string): string {
     // Descriptor suffix ("Dog Cooling Vest — Wet, Wring & Wear") is not
     // part of the base product, or its own 2-pack never pairs with it.
     .replace(/\s*[—–]\s+.*$/, ' ')
-    .replace(/\b(2|two|3|three|4|four|5|five|6|six)[- ]?pack\b/g, ' ')
+    .replace(/\b(2|two|3|three|4|four|5|five|6|six|twin|double)[- ]?pack\b/g, ' ')
     .replace(/\bbundle\b/g, ' ')
     .replace(/\s*[—–-]\s*(xs|s|m|l|xl|xxl|small|medium|large)\s*$/i, ' ')
     .replace(/\((xs|s|m|l|xl|xxl|small|medium|large)\)/gi, ' ')
@@ -12689,7 +12935,7 @@ function packPriceFromKnowledge2153(
       && headTitle1232.length <= 90
       && titleTerms(headTitle1232).map(stemTerm).every((t) =>
         baseStem1232.has(t)
-        || /^(australia|wet|wring|wear|guide|policy|shipping|delivery|product|products|summer|pet|pets)$/.test(t));
+        || /^(australia|wet|wring|wear|guide|policy|shipping|delivery|product|products|summer|pet|pets|dog|dogs|cat|cats|puppy|puppies)$/.test(t));
     if (!everyTerm1232 && !subsetTitle1232) continue;
     // Brain1253 (kept in integrate): the pack mention's own record
     // head must name this product — a merged corpus block containing
@@ -12713,7 +12959,7 @@ function packPriceFromKnowledge2153(
       const headTerms2153 = titleTerms(headTitle2153).map(stemTerm);
       const baseStem2153 = new Set(baseTerms.map(stemTerm));
       if (headTerms2153.some((t) => !baseStem2153.has(t)
-        && !/^(australia|wet|wring|wear|guide|policy|shipping|delivery|product|products|summer|pet|pets)$/.test(t))) continue;
+        && !/^(australia|wet|wring|wear|guide|policy|shipping|delivery|product|products|summer|pet|pets|dog|dogs|cat|cats|puppy|puppies)$/.test(t))) continue;
     }
     const hit = block.match(packRe) || block.match(packReNextLine)
       || block.match(packReBefore);
@@ -28072,7 +28318,12 @@ const specAttrRe = /\b(ram|storage|ssd|hdd|processor|cpu|gpu|graphics|display|re
   // kind — washable was a spec word with a garbled label and
   // tumble/iron/dishwasher had no facet at all beside price.
   const careMethod1832 = careMethodOf(msg);
-  const attrKind: 'battery' | 'sideEffect' | 'efficacy' | 'age' | 'care' | 'spec' | null =
+  // Brain2053: allergen-contains asks are their own typed
+  // attribute kind beside price — the allergen half dropped
+  // silently ("price + does it contain peanuts" shipped price
+  // only) and a vegan half could bind a gluten line.
+  const allergenFacet2053 = allergenFacetOf(msg);
+  const attrKind: 'battery' | 'sideEffect' | 'efficacy' | 'age' | 'allergen' | 'care' | 'spec' | null =
     (/\bbattery\b/i.test(msg)
       && /\b(kitne|kitna|how long|life|chalti|chalta|last|backup|ghante|hours?|charge)\b/i.test(msg))
       ? 'battery'
@@ -28084,19 +28335,28 @@ const specAttrRe = /\b(ram|storage|ssd|hdd|processor|cpu|gpu|graphics|display|re
           ? 'efficacy'
           // Sup2032: child age-suitability beside price is its
           // own typed attribute — the age half dropped silently
-          // beside the price answer.
+          // beside the price answer. Brain2053 allergen beside
+          // it: triggers are disjoint (age needs a child/age
+          // reference + suitability word; allergen needs a
+          // substance + contains/allergy/is-X shape), so neither
+          // shadows the other in a normal ask.
           : (isAgeSuitabilityAsk(msg)
             ? 'age'
-          : (careMethod1832
-            ? 'care'
-            : ((/\b(specs?|specifications?|waterproof|washable|material kya|kis material)\b/i.test(msg)
-                || !!specClause)
-              ? 'spec' : null)))));
+            : (allergenFacet2053
+              ? 'allergen'
+              : (careMethod1832
+                ? 'care'
+                : ((/\b(specs?|specifications?|waterproof|washable|material kya|kis material)\b/i.test(msg)
+                    || !!specClause)
+                  ? 'spec' : null))))));
   const attrClause = attrKind === 'spec' && specClause
     ? specClause
     : attrKind === 'age'
       ? msg.split(/\b(?:aur|and|also)\b|[,;+?]/i)
         .find((c) => isAgeSuitabilityAsk(c))
+    : attrKind === 'allergen' && allergenFacet2053
+      ? msg.split(/\b(?:aur|and|also)\b|[,;+?]/i)
+        .find((c) => allergenFacet2053.askRe.test(c))
     : attrKind === 'care' && careMethod1832
       ? msg.split(/\b(?:aur|and|also)\b|[,;+?]/i)
         .find((c) => careMethod1832.askRe.test(c))
@@ -28105,7 +28365,7 @@ const specAttrRe = /\b(ram|storage|ssd|hdd|processor|cpu|gpu|graphics|display|re
           .find((c) => /\b(battery|dard|pain|hurt|sensitivity|discomfort|side effects?|thanda|thandi|cool|kaam karega|effective|specs?|specifications?|waterproof|washable|material)\b/i.test(c))
         : undefined;
   const attrWord = attrClause?.match(specAttrRe)?.[1]?.toLowerCase();
-  const attrStop = new Set(['battery', 'dard', 'pain', 'hurt', 'hurts', 'sensitivity', 'discomfort', 'side', 'effect', 'effects', 'thanda', 'thandi', 'cool', 'garmi', 'garam', 'warm', 'kitne', 'kitna', 'kitni', 'ghante', 'hours', 'hour', 'chalti', 'chalta', 'chalega', 'rakhega', 'rakhta', 'rakhti', 'hota', 'hoti', 'hoga', 'hogi', 'hai', 'hain', 'kya', 'ke', 'ki', 'ka', 'ko', 'mein', 'baad', 'kutte', 'kutta', 'dog', 'my', 'the', 'a', 'an', 'does', 'do', 'will', 'it', 'is', 'are', 'how', 'long', 'last', 'life', 'charge', 'backup', 'after', 'afterwards', 'price', 'qeemat', 'bhi', 'bata', 'dein', 'kaam', 'karega', 'karta', 'effective', 'asar', 'faida', 'spec', 'specs', 'specifications', 'waterproof', 'washable', 'material', 'kis', 'heat', 'in', 'for', 'your', 'konsa', 'konsi', 'konsay', 'which', 'what', 'have', 'has', 'much', 'version', 'they', 'them', 'their', 'support', 'supports', 'supported', 'machine', 'tumble', 'dryer', 'iron', 'istri', 'bleach', 'dishwasher', 'microwave', 'oven', 'dry', 'clean', 'hand', 'safe', 'put', 'use', 'only', 'run', 'runs', 'par', 'chalte', 'operate', 'operates', 'rated', 'input', 'age', 'umar', 'suitable', 'appropriate', 'old', 'year', 'years', 'saal', 'bachay', 'bacha', 'bache', 'child', 'children', 'kid', 'kids', 'baby', 'newborn', 'toddler', 'theek', 'liye', 'treat']);
+  const attrStop = new Set(['battery', 'dard', 'pain', 'hurt', 'hurts', 'sensitivity', 'discomfort', 'side', 'effect', 'effects', 'thanda', 'thandi', 'cool', 'garmi', 'garam', 'warm', 'kitne', 'kitna', 'kitni', 'ghante', 'hours', 'hour', 'chalti', 'chalta', 'chalega', 'rakhega', 'rakhta', 'rakhti', 'hota', 'hoti', 'hoga', 'hogi', 'hai', 'hain', 'kya', 'ke', 'ki', 'ka', 'ko', 'mein', 'baad', 'kutte', 'kutta', 'dog', 'my', 'the', 'a', 'an', 'does', 'do', 'will', 'it', 'is', 'are', 'how', 'long', 'last', 'life', 'charge', 'backup', 'after', 'afterwards', 'price', 'qeemat', 'bhi', 'bata', 'dein', 'kaam', 'karega', 'karta', 'effective', 'asar', 'faida', 'spec', 'specs', 'specifications', 'waterproof', 'washable', 'material', 'kis', 'heat', 'in', 'for', 'your', 'konsa', 'konsi', 'konsay', 'which', 'what', 'have', 'has', 'much', 'version', 'they', 'them', 'their', 'support', 'supports', 'supported', 'machine', 'tumble', 'dryer', 'iron', 'istri', 'bleach', 'dishwasher', 'microwave', 'oven', 'dry', 'clean', 'hand', 'safe', 'put', 'use', 'only', 'run', 'runs', 'par', 'chalte', 'operate', 'operates', 'rated', 'input', 'age', 'umar', 'suitable', 'appropriate', 'old', 'year', 'years', 'saal', 'bachay', 'bacha', 'bache', 'child', 'children', 'kid', 'kids', 'baby', 'newborn', 'toddler', 'theek', 'liye', 'treat', 'contain', 'contains', 'containing', 'allergen', 'allergens', 'allergy', 'allergic', 'peanut', 'peanuts', 'moongphali', 'gluten', 'vegan', 'vegetarian', 'dairy', 'lactose', 'egg', 'eggs', 'soy', 'soya', 'sesame', 'shellfish', 'prawn', 'prawns', 'shrimp', 'nut', 'nuts', 'free', 'anda', 'anday', 'til', 'jheenga', 'shakahari']);
   const attrNamedWords = attrClause
     ? [...new Set(attrClause.toLowerCase().replace(/[^a-z ]/g, ' ').split(/\s+/)
       .filter((w) => w.length > 2 && !attrStop.has(w)))].slice(0, 3)
@@ -29131,6 +29391,8 @@ const specAttrRe = /\b(ram|storage|ssd|hdd|processor|cpu|gpu|graphics|display|re
           // substance; unpublished connectivity stays honest.
           : attrKind === 'age'
             ? AGE_SUITABILITY_KB_RE
+          : attrKind === 'allergen' && allergenFacet2053
+            ? allergenFacet2053.kbRe
           : attrKind === 'care' && careMethod1832
             ? careMethod1832.kbRe
           : attrWord && /^(bluetooth|wi-?fi)$/i.test(attrWord)
@@ -29156,6 +29418,8 @@ const specAttrRe = /\b(ram|storage|ssd|hdd|processor|cpu|gpu|graphics|display|re
           ? 'Thanda rakhega ya nahi, ye efficacy'
           : attrKind === 'age'
             ? 'Umar (age suitability) ki tafseel'
+          : attrKind === 'allergen' && allergenFacet2053
+            ? `${allergenFacet2053.labelRu} ki tafseel`
           : attrKind === 'care' && careMethod1832
             ? `${careMethod1832.labelRu} ki tafseel`
             : specLabel ? `${specLabel} ki tafseel` : 'Specifications ki tafseel';
@@ -29167,6 +29431,8 @@ const specAttrRe = /\b(ram|storage|ssd|hdd|processor|cpu|gpu|graphics|display|re
           ? 'Whether it keeps cool (efficacy)'
           : attrKind === 'age'
             ? 'Age suitability'
+          : attrKind === 'allergen' && allergenFacet2053
+            ? allergenFacet2053.labelEn
           : attrKind === 'care' && careMethod1832
             ? careMethod1832.labelEn
             : specLabel ? `The ${specLabel} details` : 'Specification details';
@@ -29180,8 +29446,17 @@ const specAttrRe = /\b(ram|storage|ssd|hdd|processor|cpu|gpu|graphics|display|re
     // bluetooth" binds the speaker record, sibling version
     // never quoted). Scanner KBs head blocks [Products] with
     // the thing on the Product: line, so that title binds too.
-    const thingWords1653 = attrNamedWords.filter((w) => w !== attrWord);
-    for (const block of ((attrKind === 'care' || attrKind === 'age') ? kbBlocksHeadedProduct(kb) : kbBlocksHeaded(kb))) {
+    const thingWords1653 = attrKind === 'allergen'
+      // Brain2053: the price clause names the dish ("how much
+      // is the satay noodles and does it contain peanuts") —
+      // thing words come from the whole ask minus facet/price
+      // vocabulary, so a sibling dish's allergen line never
+      // binds beside price.
+      ? [...new Set(msg.toLowerCase().replace(/[^a-z ]/g, ' ')
+          .split(/\s+/)
+          .filter((w) => w.length > 2 && !attrStop.has(w)))].slice(0, 3)
+      : attrNamedWords.filter((w) => w !== attrWord);
+    for (const block of ((attrKind === 'care' || attrKind === 'age' || attrKind === 'allergen') ? kbBlocksHeadedProduct(kb) : kbBlocksHeaded(kb))) {
       const label = block.match(/^\s*\[([^\]]+)\]/)?.[1]?.trim() || '';
       const titleLine1653 = block.match(/^\s*(?:\[[^\]]*\]\s*)?(?:product|service|dish)\s*:\s*(.+)$/im)?.[1] || '';
       if (thingWords1653.length
@@ -29196,7 +29471,7 @@ const specAttrRe = /\b(ram|storage|ssd|hdd|processor|cpu|gpu|graphics|display|re
       if (line) { substance = /[.!?]$/.test(line) ? line : `${line}.`; break; }
     }
     if (!substance && attrNamedWords.length
-      && !((attrKind === 'care' || attrKind === 'age') && thingWords1653.length)) {
+      && !((attrKind === 'care' || attrKind === 'age' || attrKind === 'allergen') && thingWords1653.length)) {
       substance = quote(new RegExp(
         `\\b(?:${attrNamedWords.join('|')})\\b[^.]{0,120}(?:${substanceRe.source})|(?:${substanceRe.source})[^.]{0,120}\\b(?:${attrNamedWords.join('|')})\\b`, 'i'));
     }
@@ -29230,6 +29505,18 @@ const specAttrRe = /\b(ram|storage|ssd|hdd|processor|cpu|gpu|graphics|display|re
             ? ((!!substance && AGE_SUITABILITY_KB_RE.test(answer)
                 && !/\b(not listed|listed nahi)\b/i.test(answer))
               || (!substance && /\b(age|umar)\b/i.test(answer)
+                && /\b(not listed|listed nahi)\b/i.test(answer)))
+          : attrKind === 'allergen' && allergenFacet2053
+            // Covered only by the asked facet's own listed
+            // substance quoted, or its facet-named honest when
+            // truly unpublished — a gluten line in the answer
+            // never covers a vegan half (brain2053).
+            ? ((!!substance && allergenFacet2053.kbRe.test(answer)
+                && !/\b(not listed|listed nahi)\b/i.test(answer))
+              || (!substance && allergenFacet2053.kbRe.test(answer)
+                && /\b(listed|listed nahi|not listed)\b/i.test(answer))
+              || (!substance
+                && new RegExp(allergenFacet2053.labelEn.split(' ')[0], 'i').test(answer)
                 && /\b(not listed|listed nahi)\b/i.test(answer)))
           : attrKind === 'care' && careMethod1832
             // Covered only by the method's own listed substance
@@ -34014,7 +34301,7 @@ export function verticalOutcomeTermsCompletion(
     const n = qtyN163;
     const word = stemTerm(qtyM[2].toLowerCase());
     const word2 = qtyM[3] ? stemTerm(qtyM[3].toLowerCase()) : null;
-    const priceRe163 = /(A\$|\$)(\d[\d,]*(?:\.\d{2})?)/g;
+    const priceRe163 = /(A\$|US\$|NZ\$|CA\$|€|£|\$)(\d[\d,]*(?:\.\d{2})?)/g;
     const amounts163 = (text: string) => [...text.matchAll(priceRe163)]
       .map((mm) => ({ text: `${mm[1]}${mm[2]}`, value: parseFloat(mm[2].replace(/,/g, '')),
         at: mm.index ?? 0 }));
@@ -34058,16 +34345,21 @@ export function verticalOutcomeTermsCompletion(
         .filter((s) => !/\b(what'?s included|included:|bought separately|bundle)\b/i.test(s))
         .join(' ');
       const packs = new Map<number, { text: string; value: number }>();
-      for (const mm of ownText.matchAll(/\b(2|3|4|two|three|four)[- ]?pack\b[^A$\n]{0,24}(A\$|\$)(\d[\d,]*(?:\.\d{2})?)/gi)) {
+      const setPack163 = (size: number, text: string, value: number) => {
+        const cur = packs.get(size);
+        if (!cur || value < cur.value) packs.set(size, { text, value });
+      };
+      for (const mm of ownText.matchAll(/\b(2|3|4|two|three|four)[- ]?pack\b[^A$€£\n]{0,24}(A\$|US\$|NZ\$|CA\$|€|£|\$)(\d[\d,]*(?:\.\d{2})?)/gi)) {
         const size = PACK_WORDS[mm[1].toLowerCase()] || parseInt(mm[1], 10);
-        if (!packs.has(size)) packs.set(size, { text: `${mm[2]}${mm[3]}`,
-          value: parseFloat(mm[3].replace(/,/g, '')) });
+        setPack163(size, `${mm[2]}${mm[3]}`,
+          parseFloat(mm[3].replace(/,/g, '')));
       }
       // Typed variant lines price the pack/single exactly.
-      for (const mm of ownText.matchAll(/Variant:[^\n]*?\b(2|3|4)[- ]?pack\b[^\n]*?Price:\s*(?:AUD\s*)?(A\$|\$)?(\d[\d,]*\.\d{2})/gi)) {
+      for (const mm of ownText.matchAll(/Variant:[^\n]*?\b(2|3|4)[- ]?pack\b[^\n]*?Price:\s*(AUD|USD|EUR|GBP|NZD|CAD|A\$|US\$|NZ\$|CA\$|€|£|\$)?\s?(\d[\d,]*\.\d{2})/gi)) {
         const size = parseInt(mm[1], 10);
-        if (!packs.has(size)) packs.set(size, { text: `A$${mm[3]}`,
-          value: parseFloat(mm[3].replace(/,/g, '')) });
+        const sym = mm[2] ? currencyOf(`${mm[2]} ${mm[3]}`) : 'A$';
+        setPack163(size, `${sym}${mm[3]}`,
+          parseFloat(mm[3].replace(/,/g, '')));
       }
       // Brain1953: a separate pack CARD ("Dog Cooling Vest
       // 2-Pack / Price: AUD 99.95") prices its pack form on the
@@ -34075,25 +34367,83 @@ export function verticalOutcomeTermsCompletion(
       // follows the pack mention, so the completer totalled
       // singles beside the listed pack.
       const titledPack163 = packSizeOf(b.title);
-      if (titledPack163 && !packs.has(titledPack163)) {
+      if (titledPack163) {
         const priceLine163 = ownText.match(
           /Price:\s*(A\$|US\$|NZ\$|CA\$|AUD|USD|EUR|GBP|NZD|CAD|€|£|\$)?\s?(\d[\d,]*\.\d{2})/i);
         if (priceLine163) {
-          const sym163 = currencyOf(`${priceLine163[1] || ''} ${priceLine163[2]}`);
-          packs.set(titledPack163, {
-            text: `${sym163}${priceLine163[2]}`,
-            value: parseFloat(priceLine163[2].replace(/,/g, '')),
-          });
+          const sym163 = priceLine163[1]
+            ? currencyOf(`${priceLine163[1]} ${priceLine163[2]}`) : 'A$';
+          setPack163(titledPack163, `${sym163}${priceLine163[2]}`,
+            parseFloat(priceLine163[2].replace(/,/g, '')));
         }
       }
       const packPrices = new Set([...packs.values()].map((p) => p.value));
-      const singles = amounts163(ownText)
+      // Brain2153 (live PR #236): the scanned page chunk
+      // "Dog Cooling Vest Australia. Regular price A$109.95.
+      // Sale price A$59.95." bound its FIRST amount as the
+      // single and totalled 3 x A$109.95 = A$329.85, while the
+      // typed single record prices in currency code (Price:
+      // AUD 59.95) which this scan never read. A compare-at /
+      // was / regular-price amount, a cross-sell neighbour's
+      // amount, a shipping-threshold or save/discount amount
+      // is never the single unit; the typed Price/Variant
+      // single line and the sale-price amount are. Among the
+      // credible candidates the cheapest is the base single.
+      const typedSingles163: Array<{ text: string; value: number }> = [];
+      for (const mm of ownText.matchAll(/Variant:[^\n]*?\bsingle\b[^\n]*?Price:\s*(AUD|USD|EUR|GBP|NZD|CAD|A\$|US\$|NZ\$|CA\$|€|£|\$)?\s?(\d[\d,]*\.\d{2})/gi)) {
+        const sym = mm[1] ? currencyOf(`${mm[1]} ${mm[2]}`) : 'A$';
+        typedSingles163.push({ text: `${sym}${mm[2]}`,
+          value: parseFloat(mm[2].replace(/,/g, '')) });
+      }
+      if (!titledPack163) {
+        // Headline Price line: a range's low end is the single
+        // form ("AUD 59.95 - AUD 99.95" beside a pack variant);
+        // a lone headline on a pack-variant record is the pack
+        // headline, not a single, so it binds only with no pack
+        // form in the block or as a range low end.
+        const priceLine163 = ownText.match(
+          /Price:\s*(A\$|US\$|NZ\$|CA\$|AUD|USD|EUR|GBP|NZD|CAD|€|£|\$)?\s?(\d[\d,]*\.\d{2})(\s*[-–]\s*(?:A\$|US\$|NZ\$|CA\$|AUD|USD|EUR|GBP|NZD|CAD|€|£|\$)?\s?\d[\d,]*\.\d{2})?/i);
+        if (priceLine163 && (priceLine163[3] || !packs.size)) {
+          const sym = priceLine163[1]
+            ? currencyOf(`${priceLine163[1]} ${priceLine163[2]}`) : 'A$';
+          typedSingles163.push({ text: `${sym}${priceLine163[2]}`,
+            value: parseFloat(priceLine163[2].replace(/,/g, '')) });
+        }
+      }
+      const credible163 = amounts163(ownText)
         .filter((a) => !packPrices.has(a.value)
-          && !/\b(2|3|4|two|three|four)[- ]?pack\b[^A$]{0,24}$/i
-            .test(ownText.slice(Math.max(0, a.at - 32), a.at)));
-      // Sale pair "A$59.95 A$77.86 Sale": first amount is the
-      // selling price, the higher neighbour is compare-at.
-      const single = singles[0] || null;
+          && !/\b(2|3|4|two|three|four)[- ]?pack\b[^A$€£]{0,24}$/i
+            .test(ownText.slice(Math.max(0, a.at - 32), a.at)))
+        .map((a) => {
+          const before = ownText.slice(Math.max(0, a.at - 64), a.at);
+          const sentenceStart = Math.max(before.lastIndexOf('. '),
+            before.lastIndexOf('! '), before.lastIndexOf('? '));
+          const ctx = sentenceStart >= 0 ? before.slice(sentenceStart + 2) : before;
+          const compareAt = /\b(regular price|compare[- ]?at|was|rrp|retail price|list price|original price|valued at|before)\b[^A$€£]{0,24}$/i.test(ctx)
+            || /\b(regular price|compare[- ]?at)\b/i.test(ctx);
+          const crossSell = /\b(complete the set|complete your|pairs? (well )?with|add the|also available|you may also|frequently bought|customers also|goes well with)\b/i.test(ctx);
+          const nonPrice = /\b(save|discount|off|free shipping|shipping|delivery|threshold|spend|orders? over|minimum)\b[^A$€£]{0,24}$/i.test(ctx);
+          const sale = /\b(sale price|now|only|special price|our price)\b[^A$€£]{0,16}$/i.test(ctx);
+          return { ...a, compareAt, crossSell, nonPrice, sale };
+        })
+        .filter((a) => !a.compareAt && !a.crossSell && !a.nonPrice);
+      // Sale pair in either order ("A$59.95 A$77.86 Sale" or
+      // "Regular price A$109.95. Sale price A$59.95."): the
+      // sale-marked amount is the selling price; unmarked, the
+      // cheapest credible amount in the block is the base
+      // single (size variants price upward from it), never a
+      // higher same-name amount while a base amount exists.
+      const saleSingles163 = credible163.filter((a) => a.sale);
+      // Priority: the typed single line is authoritative for
+      // its record, then a sale-marked amount, then the
+      // cheapest credible amount — a cheaper add-on amount in
+      // the same chunk never undercuts a typed/sale single.
+      const pool163 = (typedSingles163.length ? typedSingles163
+        : saleSingles163.length ? saleSingles163 : credible163)
+        .filter((a) => !packPrices.has(a.value));
+      const single = pool163.length
+        ? pool163.reduce((lo, a) => (a.value < lo.value ? a : lo))
+        : null;
       return { packs, single };
     };
     // Brain0753: SEO titles ("Dog Cooling Vest Australia | Wet,
@@ -34117,11 +34467,22 @@ export function verticalOutcomeTermsCompletion(
         .filter((o) => o.single || o.packs.size);
       const singleValues163 = new Set(offers163.map((o) => o.single?.value)
         .filter((v) => v !== undefined));
-      // Distinct same-head products at distinct prices stay
-      // ambiguous (bare "mat"); one offer binds.
-      if (offers163.length && singleValues163.size <= 1) {
-        const offer = offers163.find((o) => o.packs.size && o.single)
-          || offers163.find((o) => o.single) || offers163[0];
+      // Brain2153: same-base records are ONE product in several
+      // shapes (typed single card, typed pack card, scanned
+      // page chunk, higher-priced same-name chunk) — the base
+      // single is the cheapest credible single among them and
+      // pack forms merge cheapest-per-size, so a premium /
+      // compare-at-shaped record never binds as the single
+      // while a base single exists. Distinct same-head
+      // products (different bases) at distinct prices stay
+      // ambiguous (bare "mat") and total nothing.
+      const bases163 = new Set(offers163.map((o) => baseProductTitle(o.b.title)));
+      if (offers163.length && (bases163.size <= 1 || singleValues163.size <= 1)) {
+        const withSingle163 = offers163.filter((o) => o.single);
+        const offer = withSingle163.length
+          ? withSingle163.reduce((lo, o) =>
+            (o.single!.value < lo.single!.value ? o : lo))
+          : offers163[0];
         const forms163: Array<{ size: number; text: string; value: number }> = [];
         if (offer.single) forms163.push({ size: 1, ...offer.single });
         // Brain1953: pack forms merge across same-base records
@@ -34130,11 +34491,15 @@ export function verticalOutcomeTermsCompletion(
         for (const o of offers163) {
           if (baseProductTitle(o.b.title) !== baseProductTitle(offer.b.title)) continue;
           for (const [size, p] of o.packs) {
-            if (!mergedPacks163.has(size)) mergedPacks163.set(size, p);
+            const cur = mergedPacks163.get(size);
+            if (!cur || p.value < cur.value) mergedPacks163.set(size, p);
           }
         }
         for (const [size, p] of mergedPacks163) {
-          if (size <= n) forms163.push({ size, ...p });
+          if (size <= n && (!offer.single
+            || currencyOf(p.text) === currencyOf(offer.single.text))) {
+            forms163.push({ size, ...p });
+          }
         }
         if (forms163.length) {
           const best163: Array<{ cost: number; parts: string[] } | null> =
@@ -34155,7 +34520,7 @@ export function verticalOutcomeTermsCompletion(
           const combo163 = best163[n];
           if (combo163) {
             bound163 = { total: combo163.cost,
-              cur: forms163[0].text.match(/^(A\$|\$)/)?.[1] || 'A$',
+              cur: forms163[0].text.match(/^(A\$|US\$|NZ\$|CA\$|€|£|\$)/)?.[1] || 'A$',
               line: `${cleanDisplayTitle(offer.b.title)} — listed ${combo163.parts.join(' + ')}` };
           }
         }
