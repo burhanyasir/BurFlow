@@ -1,9 +1,10 @@
 import { join } from 'path';
 import { existsSync, copyFileSync, statSync, readdirSync } from 'fs';
 import Database from 'better-sqlite3';
+import { resolveDatabasePath, resolveEnvPath } from '@conversation-engine/core-types';
 
-const DB_PATH = process.env.DB_PATH || join(__dirname, '..', 'data', 'saas.db');
-const BACKUP_DIR = process.env.DB_BACKUP_DIR || join(__dirname, '..', 'backups');
+const DB_PATH = resolveDatabasePath(process.env.DATABASE_PATH, process.env.DB_PATH, join(__dirname, '..', 'data', 'saas.db'));
+const BACKUP_DIR = resolveEnvPath(process.env.DB_BACKUP_DIR, join(__dirname, '..', 'backups'));
 const FORCE = process.argv.includes('--force');
 
 function log(msg: string) {

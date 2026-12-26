@@ -8,6 +8,7 @@ import { API_BASE } from '../../lib/api-client';
 import { orderFeedConnectMode, orderFeedEndpoint, orderFeedCurlExample } from '../../lib/order-feed-connect-core';
 import { useAuth } from '../../lib/auth-context';
 import { isAdmin } from '../../lib/rbac';
+import { canViewVisitorFunnel } from '../../lib/owner-powers-core';
 import { visitorSourceLabel, visitorPageLabel, visitorDwellLabel } from '../../lib/visitor-labels-core';
 import { visitorExitJourneyRows, orderFeedRevenueLabel, proactiveHelpSummary, recordedOutcomeRows, visitorTrendSummary, visitorFunnelRows, visitorStoreEventTotal } from '../../lib/visitor-insights-core';
 
@@ -114,8 +115,20 @@ export default function VisitorInsights({ kind, compact = false }: {
   const navigate = useNavigate();
   const { user } = useAuth();
   const canManageApiKeys = isAdmin(user);
-  const visitor = useVisitorFunnel(30, true);
+  // The funnel endpoint is staffOrAbove (revenue rides the payload);
+  // a viewer member gets an honest access note, never a load-error
+  // panel whose Retry always 403s (dash0353).
+  const canView = canViewVisitorFunnel(user?.role);
+  const visitor = useVisitorFunnel(30, true, canView);
   const v = visitor.data;
+
+  if (!canView) {
+    return (
+      <Panel>
+        <PanelHead title="Your visitors" sub="Visitor activity and sales totals are available to workspace members with staff access. Ask a workspace owner or admin if you need them." className="mb-0" />
+      </Panel>
+    );
+  }
 
   if (visitor.loading) {
     return <div className="h-64 animate-pulse rounded-3xl border border-hairline bg-surface" aria-label="Loading visitor activity" />;

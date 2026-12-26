@@ -39,7 +39,7 @@ test('recorded bought/visits with zero chats and zero docs is data', () => {
 });
 
 test('Executive fetches visitor activity and gates empty on it', () => {
-  assert.match(executive, /useVisitorFunnel\(30, true\)/);
+  assert.match(executive, /useVisitorFunnel\(30, true, canViewVisitor\)/);
   assert.match(executive, /visitorHasRecordedActivity\(visitor\.data\)/);
   // Loading/failed visitor load never claims the welcome empty state.
   assert.match(executive, /!visitor\.loading && !visitor\.error/);

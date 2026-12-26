@@ -56,7 +56,9 @@
  * Usage (production, ONLY with Burhan approval for that run):
  *   BURFLOW_LOAD_APPROVED=1 BURFLOW_LOAD_TENANT=burflow-1e3aad \
  *     node scripts/load-test-staged.mjs --base https://bur-flow.vercel.app \
- *       --stages 5,10 --i-have-approval
+ *       --stages 5,10 --expect-commit <shipped-SHA> --i-have-approval
+ *   (--expect-commit is mandatory non-localhost: the verdict binds to
+ *   the shipped build, never to whatever happens to be live.)
  *
  * A "stage" = that many concurrent in-flight chat turns. Each stage
  * sends min(stage*3, 18) turns (stage 5 = 15, matching the
@@ -2702,7 +2704,12 @@ async function main() {
   // Print the NORMALIZED base origin, never the raw --base: a
   // Cyrillic-homograph base printed verbatim in the plan/verdict
   // line while origin printed punycoded (team3 0232 dry-run).
-  console.log(`staged load test: base=${new URL(base).origin} stages=${stages.join(',')} tenant=${tenant || '(unset)'} origin=${origin} question=${JSON.stringify(question)}`);
+  // Plan line binds the expected build + settle too (ops0432): a
+  // dry-run/plan log pasted into a report must prove WHICH shipped
+  // commit the verdict binds to — base/tenant/stages alone did not.
+  const expectCommitShown = expectCommit.trim()
+    ? expectCommit.trim().toLowerCase() : '(unset)';
+  console.log(`staged load test: base=${new URL(base).origin} stages=${stages.join(',')} tenant=${tenant || '(unset)'} origin=${origin} expectCommit=${expectCommitShown} settle=${settleSeconds}s question=${JSON.stringify(question)}`);
   console.log(`abort criteria: ${JSON.stringify(ABORT)} + any 502 / 429 / CHAT_BUSY / fallback-200 / restart / commit change / auth failure`);
 
   if (!isLocalhost(base) && !(has('--i-have-approval') && process.env.BURFLOW_LOAD_APPROVED === '1')) {
@@ -2762,6 +2769,11 @@ async function main() {
       console.log(`  stage ${s}: ${s} concurrent, ${turnsForStage(s)} turns (cap ${MAX_TURNS_PER_STAGE} under ${CHAT_RATE_LIMIT_PER_MIN}/min/IP limiter), health sampled before/after`);
     }
     console.log(`  settle between stages: ${settleSeconds}s; auth: widget public-token mint + x-tenant-id/x-widget-token/Origin headers`);
+    if (!isLocalhost(base)) {
+      // Name the refusals the real run will hit before stage 5, so a
+      // clean dry-run never reads as "gate will pass" (ops0432).
+      console.log(`  preconditions (real run refuses otherwise): warmup /api/health 200 + detailed checks.ops.trustProxyTwoHops=true (TRUST_PROXY=2 live), uptime >= ${MIN_WARM_UPTIME_SECONDS}s (warm instance, not cold-wake), health commit matches expectCommit=${expectCommitShown}`);
+    }
     return;
   }
   if (!tenant) {

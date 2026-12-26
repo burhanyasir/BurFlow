@@ -124,5 +124,5 @@ test('both pages wire the shared gate (Home + Results)', () => {
     'utf8',
   );
   assert.match(home, /visitorHasRecordedActivity\(/);
-  assert.match(home, /useVisitorFunnel\(30, true\)/);
+  assert.match(home, /useVisitorFunnel\(30, true, canViewVisitor\)/);
 });

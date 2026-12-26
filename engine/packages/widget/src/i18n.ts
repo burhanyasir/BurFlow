@@ -5008,3 +5008,52 @@ export function isRtlLocale(locale?: string): boolean {
 export function dirForLocale(locale?: string): 'rtl' | 'ltr' {
   return isRtlLocale(locale) ? 'rtl' : 'ltr';
 }
+
+// Strong RTL scripts (Hebrew, Arabic + supplements/presentation forms).
+const RTL_STRONG = /[\u0590-\u05FF\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF]/;
+
+/**
+ * Direction of a piece of content by its first strong character — the
+ * same rule dir=auto uses (Team4 2026-12-26, visual-0753). The widget
+ * locale alone cannot decide: on an English homepage a visitor can
+ * type Arabic and get an Arabic reply + chips, which then rendered
+ * right-aligned text in a left bubble with LTR chip flow. Returns
+ * undefined when the text has no strong character (empty, emoji,
+ * price-only) so callers fall back to the widget locale.
+ */
+export function dirForText(text?: string | null): 'rtl' | 'ltr' | undefined {
+  if (!text) return undefined;
+  for (const ch of text) {
+    if (RTL_STRONG.test(ch)) return 'rtl';
+    if (/\p{L}/u.test(ch)) return 'ltr';
+  }
+  return undefined;
+}
+
+// Letters Arabic does not use but Urdu does (ٹ ڈ ڑ ے ھ ہ ں ی ک پ چ گ ژ):
+// their presence in Arabic-script text identifies it as Urdu, not Arabic.
+const URDU_SPECIFIC = /[\u0679\u0688\u0691\u06BA\u06BE\u06C1\u06CC\u06A9\u06D2\u067E\u0686\u06AF\u0698]/;
+const ARABIC_SCRIPT = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]/;
+
+/**
+ * Language of a piece of content when its script identifies it
+ * (WCAG 3.1.2 language of parts; Team4 2026-12-26, visual-0953).
+ * dirForText fixed direction, but lang stayed the widget locale, so an
+ * Urdu/Arabic reply on an English homepage inherited lang="en" and a
+ * screen reader pronounced it with an English voice. Only
+ * script-unambiguous cases return a language: Hebrew, Greek, and
+ * Arabic-script (Urdu when Urdu-only letters appear, else Arabic).
+ * Latin/Cyrillic text is shared by many locales — return undefined so
+ * callers keep the widget-locale fallback instead of guessing.
+ */
+export function langForText(text?: string | null): string | undefined {
+  if (!text) return undefined;
+  for (const ch of text) {
+    if (!/\p{L}/u.test(ch)) continue;
+    if (/[\u0590-\u05FF]/.test(ch)) return 'he';
+    if (/[\u0370-\u03FF]/.test(ch)) return 'el';
+    if (ARABIC_SCRIPT.test(ch)) return URDU_SPECIFIC.test(text) ? 'ur' : 'ar';
+    return undefined;
+  }
+  return undefined;
+}

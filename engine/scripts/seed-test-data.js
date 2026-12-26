@@ -24,7 +24,17 @@ const fs = require('fs');
 const { createDatabase, UserRepository, TenantRepository, ApiKeyRepository, WidgetConfigRepository, TopicResponseTemplateRepository } = require('@conversation-engine/saas-core');
 
 const ENGINE_ROOT = path.join(__dirname, '..');
-const DB_PATH = process.env.DATABASE_PATH || process.env.DB_PATH || path.join(ENGINE_ROOT, 'data', 'saas.db');
+// Mirror resolveDatabasePath (core-types env-values, ops0032):
+// blank = unset fall-through, padding/one quote pair stripped,
+// control-char junk ignored — a whitespace DATABASE_PATH must not
+// shadow DB_PATH into a fresh empty DB.
+const resolveEnvPath = (raw, fallback) => {
+  let v = (raw || '').trim();
+  if (v.length >= 2 && ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'")))) v = v.slice(1, -1).trim();
+  return !v || /[\0\r\n]/.test(v) ? fallback : v;
+};
+const DB_PATH = resolveEnvPath(process.env.DATABASE_PATH,
+  resolveEnvPath(process.env.DB_PATH, path.join(ENGINE_ROOT, 'data', 'saas.db')));
 const DEMO_EMAIL = process.env.SEED_EMAIL || 'demo@burflow.ai';
 const DEMO_PASSWORD = process.env.SEED_PASSWORD;
 const DEMO_COMPANY = process.env.SEED_COMPANY || 'Demo Company';

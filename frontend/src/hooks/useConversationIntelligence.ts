@@ -400,12 +400,15 @@ export interface VisitorFunnel {
   privacyNote: string;
 }
 
-export function useVisitorFunnel(days = 30, compare = false) {
+export function useVisitorFunnel(days = 30, compare = false, enabled = true) {
   const [data, setData] = useState<VisitorFunnel | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(enabled);
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
+    // Disabled (viewer role, staff-gated endpoint): never fetch, so
+    // no permanent 403 error state blocks the page's empty states.
+    if (!enabled) { setLoading(false); setError(null); return; }
     setLoading(true);
     setError(null);
     try {
@@ -416,7 +419,7 @@ export function useVisitorFunnel(days = 30, compare = false) {
     } finally {
       setLoading(false);
     }
-  }, [days, compare]);
+  }, [days, compare, enabled]);
 
   useEffect(() => { load(); }, [load]);
   return { data, loading, error, reload: load };

@@ -10,6 +10,7 @@ import { PageHead, DashButton, Panel, EmptyState } from '../../../components/das
 import { Palette, Code, Copy, Check, Mail, Send, Trash2, Globe, ShieldAlert } from 'lucide-react';
 import { buildWidgetSnippet } from '../../../lib/widget-snippet';
 import { safeHexColor } from '../../../lib/branding-safe';
+import { canManageWidgetConfig } from '../../../lib/owner-powers-core';
 
 const NAV_ITEMS: NavItem[] = [
   { label: 'Dashboard', href: '/dashboard' },
@@ -264,7 +265,14 @@ function AllowedDomainsPanel() {
 }
 
 export default function WidgetDashboard() {
-  const navigate = useNavigate(); const { user, tenant, logout } = useAuth(); const { addToast } = useToast();
+  const navigate = useNavigate(); const { user, tenant, logout, loading: authLoading } = useAuth(); const { addToast } = useToast();
+  // Every read and power on this page is owner/admin server-side
+  // (widget token, owner-config, config save, domains, pause), but
+  // the route opens for any role — mirror the gate so viewer/support
+  // members get an honest who-can panel, not dead buttons, a fake
+  // "set up your business" state, or Retry panels that can never
+  // succeed (dash0432, same class as dash0232/dash0353).
+  const canManage = canManageWidgetConfig(user?.role);
   const workspaceName = tenant?.name || 'Conversation Engine';
   const [primaryColor, setPrimaryColor] = useState('#006248');
   const [position, setPosition] = useState<'right' | 'left'>('right');
@@ -301,6 +309,7 @@ export default function WidgetDashboard() {
   )}`;
 
   const loadConfig = useCallback(async () => {
+    if (!canManage) return;
     setConfigLoaded(false);
     setLoadFailed(false);
     setSavedSnapshot(null);
@@ -338,7 +347,7 @@ export default function WidgetDashboard() {
       setLoadFailed(true);
       addToast('Failed to load your chat settings', 'error');
     } finally { setConfigLoaded(true); }
-  }, [addToast, tenant?.id, tenant?.slug]);
+  }, [addToast, tenant?.id, tenant?.slug, canManage]);
 
   useEffect(() => { loadConfig(); }, [loadConfig]);
 
@@ -371,6 +380,7 @@ export default function WidgetDashboard() {
   };
 
   const handleSave = async () => {
+    if (!canManage) return;
     if (!hexFieldsValid) {
       addToast('Fix the highlighted hex colour first — use #RGB or #RRGGBB (for example #006248)', 'error');
       return;
@@ -401,6 +411,28 @@ export default function WidgetDashboard() {
   };
 
   const addQuestion = () => { const q = questionInput.trim(); if (q && !suggestedQuestions.includes(q)) { setSuggestedQuestions([...suggestedQuestions, q]); setQuestionInput(''); } };
+
+  if (!authLoading && !canManage) {
+    return (
+      <DashboardLayout sidebarItems={NAV_ITEMS} onNavigate={(item) => item.href && navigate(item.href)} workspaceName={workspaceName} userName={user?.name} userEmail={user?.email} onLogout={logout} onSettings={() => navigate('/dashboard/settings')}>
+        <div className="space-y-6">
+          <PageHead
+            title="Chat on your website"
+            sub="Put BurFlow on your website first, then make the chat look and sound like your business."
+          />
+          <Panel>
+            <h2 className="text-lg font-bold tracking-tight">Owners and admins only</h2>
+            <p className="mt-1 text-sm text-muted-foreground">
+              Chat setup — the install code, appearance, allowed domains and
+              pausing the chat — is managed by workspace owners and admins,
+              so it is not shown for your role. Ask the workspace owner if
+              something here needs changing — nothing is broken or missing.
+            </p>
+          </Panel>
+        </div>
+      </DashboardLayout>
+    );
+  }
 
   return (
     <DashboardLayout sidebarItems={NAV_ITEMS} onNavigate={(item) => item.href && navigate(item.href)} workspaceName={workspaceName} userName={user?.name} userEmail={user?.email} onLogout={logout} onSettings={() => navigate('/dashboard/settings')}>

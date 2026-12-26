@@ -51,10 +51,15 @@ const PIPELINE_URL = `http://localhost:${ORCHESTRATOR_PORT}`;
  * fail fast with the actual cause instead.
  */
 function resolveSaasApiPort(rawPort) {
-  const port = rawPort || '3000';
-  const parsed = Number(port);
-  if (!Number.isInteger(parsed) || parsed < 1 || parsed > 65535) {
-    throw new Error(`PORT must be a valid port number (1-65535), got "${port}"`);
+  // Digits-only, trimmed — the same rule validate-env and saas-api
+  // index.ts (parseStrictEnvInt) apply. Number() also honoured
+  // 0x1F90/8e3/+8080/8080.0, so preflight errored on values boot
+  // accepted and a hex spelling of the orchestrator port reached
+  // the collision throw below (ops 0832). Never echo the raw value.
+  const port = (rawPort || '').trim() || '3000';
+  const parsed = /^\d+$/.test(port) ? Number(port) : NaN;
+  if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > 65535) {
+    throw new Error('PORT must be a valid port number (1-65535)');
   }
   if (String(parsed) === ORCHESTRATOR_PORT) {
     throw new Error(

@@ -492,8 +492,9 @@ export function shouldShowBoughtNote(kind: BusinessKind, recordedPurchases: numb
 /**
  * Owner (platform) per-business visitor funnel rows, at parity with
  * the tenant VisitorInsights funnel over the same summary payload:
- * product/add/checkout use the sequential in-order counts when the
- * summary carries them, the cart-view row sits between add and
+ * product/add/checkout use the sequential milestone counts (after
+ * a visit; quick-add/buy-now skips count) when the summary carries
+ * them, the cart-view row sits between add and
  * checkout, and a known store keeps its commerce rows visible at
  * zero. The summary API already gates server-side (booking/SaaS get
  * no commerce stages, no purchase stage, orderFeed=null; a store

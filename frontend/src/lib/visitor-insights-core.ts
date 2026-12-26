@@ -373,8 +373,10 @@ export function visitorStoreEventTotal(v: VisitorFunnelRowsSummary): number {
  * booking-row rescue. Known booking/saas kinds never show cart or
  * bought rows, even if a stray payload carried commerce/purchase
  * counts (defence in depth behind the server-side gate); a store
- * never shows the booking row. Sequential counts win for
- * product/cart/checkout; cart_view is not a sequential stage
+ * never shows the booking row. Sequential milestone counts win for
+ * product/cart/checkout (a milestone after a visit counts even when
+ * an earlier one was skipped — quick-add / buy-now); cart_view is
+ * not a sequential stage
  * (requiring a cart-page view before checkout would drop
  * direct-to-checkout sessions), so that row counts sessions that
  * viewed their cart, from the stage totals. Feed orders are named

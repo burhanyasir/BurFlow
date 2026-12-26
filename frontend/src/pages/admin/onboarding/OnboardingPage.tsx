@@ -13,6 +13,7 @@ import { Step7Verify } from './steps/Step7Verify';
 import { Step8FirstChat } from './steps/Step8FirstChat';
 import { Step9Success } from './steps/Step9Success';
 import { classifyBusinessType, firstChatQuestionPhrase } from '../../../lib/business-kind-core';
+import { canRunOnboarding } from '../../../lib/owner-powers-core';
 import { Button } from '../../../components/ui/Button';
 import { progressAttrs } from '../../../hooks/progressCore';
 import { ArrowLeft, ArrowRight, Check, HelpCircle } from 'lucide-react';
@@ -56,13 +57,21 @@ export function OnboardingPage() {
   const isLastStep = state.data.currentStep >= STEPS.length - 1;
   const isFirstStep = state.data.currentStep === 0;
 
-  const { isAuthenticated, loading: authLoading } = useAuth();
+  const { user, isAuthenticated, loading: authLoading } = useAuth();
+  // Every write in this wizard is owner/admin server-side (workspace
+  // save, knowledge import, widget config/verify, onboarding
+  // progress), but the route opens for any role — mirror the gate so
+  // viewer/support members get an honest who-can panel, not a wizard
+  // whose saves all 403 (or, tenant-less via the findByOwner list, a
+  // createWorkspace that mints them a separate workspace and swaps
+  // their session token). Same class as dash0232/dash0353/dash0432.
+  const canRun = canRunOnboarding(user?.role);
 
   useEffect(() => {
-    if (!authLoading && isAuthenticated) {
+    if (!authLoading && isAuthenticated && canRun) {
       state.restoreWorkspace().catch(() => {});
     }
-  }, [authLoading, isAuthenticated, state.restoreWorkspace]);
+  }, [authLoading, isAuthenticated, canRun, state.restoreWorkspace]);
 
   const renderStep = () => {
     switch (state.data.currentStep) {
@@ -167,6 +176,32 @@ export function OnboardingPage() {
       state.markStepComplete(state.data.currentStep);
     }
   };
+
+  if (!authLoading && !canRun) {
+    return (
+      <div className="dash-shell min-h-screen bg-background text-foreground">
+        <div className="sticky top-0 z-10 border-b border-hairline bg-surface">
+          <div className="max-w-5xl mx-auto px-4 py-3 flex items-center gap-3">
+            <span className="font-display text-lg font-bold tracking-tight text-foreground">BurFlow</span>
+            <span className="rounded-full bg-ember-soft px-2.5 py-1 text-xs font-semibold text-primary">Onboarding</span>
+          </div>
+        </div>
+        <div className="dash-main max-w-5xl mx-auto px-4 py-4 sm:py-6">
+          <div className="rounded-3xl border border-hairline bg-surface p-4 shadow-soft sm:p-6">
+            <h2 className="text-lg font-bold tracking-tight">Owners and admins only</h2>
+            <p className="mt-1 text-sm text-muted-foreground">
+              Setting up the workspace — business details, importing your
+              website and documents, the install code and verifying it —
+              is done by workspace owners and admins, so the setup steps
+              are not shown for your role. Ask the workspace owner if
+              setup still needs finishing — nothing is broken or missing,
+              and your access to the rest of the dashboard is unchanged.
+            </p>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="dash-shell min-h-screen bg-background text-foreground">

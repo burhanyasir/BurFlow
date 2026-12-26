@@ -7,15 +7,67 @@
  *   GET /conversations/export are adminOrOwner (bulk visitor PII).
  * - Team member removal: DELETE /team/members/:id is ownerOnly and
  *   refuses removing yourself or the workspace owner.
+ * - Workspace config (business info + connected records): knowledge
+ *   documents/monitoring/unanswered reads, document delete/retry,
+ *   website scan + schedule, gap convert, knowledge tester, and
+ *   data-source create/test/sync/delete are all adminOrOwner, while
+ *   /dashboard/knowledge and /dashboard/data-sources open for every
+ *   role. Kept separate from the export gate so the two powers can
+ *   diverge without silently changing each other.
  */
 
 import {
   visitorSourceLabel, visitorPageLabel, visitorJourneyLabel, visitorDwellLabel,
-} from './visitor-labels-core';
+} from './visitor-labels-core.ts';
 
 
 export function canExportDashboardData(role: string | null | undefined): boolean {
   return role === 'owner' || role === 'admin';
+}
+
+export function canManageWorkspaceConfig(role: string | null | undefined): boolean {
+  return role === 'owner' || role === 'admin';
+}
+
+/**
+ * Widget/chat setup: POST /widget/token, GET /widget/owner-config,
+ * PUT/PATCH /widget/config and POST /widget/verify-install all check
+ * ['admin','owner'] server-side (routes/widget.ts, DB role via
+ * effectiveRole), while /dashboard/widget opens for every role.
+ * Mirror the gate so a viewer/support_agent member never gets dead
+ * Save / Save domains / Pause buttons or Retry panels that always
+ * 403 (dash0432). Kept separate from the workspace-config gate so
+ * the two powers can diverge without silently changing each other.
+ */
+export function canManageWidgetConfig(role: string | null | undefined): boolean {
+  return role === 'owner' || role === 'admin';
+}
+
+/**
+ * Onboarding wizard: every write it makes is owner/admin server-side
+ * (PUT /tenants/:id DB-role owner/admin; knowledge upload/faq/crawl
+ * adminOrOwner; widget token/config/verify-install ['admin','owner'];
+ * PUT /onboarding/progress, complete/skip-step and seed-demo-data
+ * adminGate), while /dashboard/onboarding opens for every role.
+ * Mirror the gate so a viewer/support_agent member never walks the
+ * wizard into 403s — or, with the findByOwner tenants list empty for
+ * an invited member, into createWorkspace minting a new workspace
+ * and swapping their session token (dash0632). Kept separate from
+ * the widget/workspace-config gates so the powers can diverge.
+ */
+export function canRunOnboarding(role: string | null | undefined): boolean {
+  return role === 'owner' || role === 'admin';
+}
+
+/**
+ * Visitor funnel read: GET /api/analytics/visitor-funnel is
+ * staffOrAbove server-side (revenue totals ride the payload,
+ * security7), while Home/Results open for every role. Mirror the
+ * gate so a viewer member never gets a permanent load-error panel
+ * with a Retry button that always 403s (dash0353).
+ */
+export function canViewVisitorFunnel(role: string | null | undefined): boolean {
+  return role === 'owner' || role === 'admin' || role === 'support_agent';
 }
 
 export function canRemoveTeamMember(input: {
