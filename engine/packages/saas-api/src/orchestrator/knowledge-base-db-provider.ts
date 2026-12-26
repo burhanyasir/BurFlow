@@ -759,6 +759,10 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
       // they are marketing utilities, not product knowledge, and
       // crowded real chunks out of the dump budget live.
       if (isToolPageChunk(`${c.title} ${c.sourceUrl}`, c.content)) return 6;
+      // Typed sale policy is a decisive fact (live PR233: stale
+      // 22 Dec quoted beside 31 Dec record that fell out of the
+      // dump budget) — it ranks with shipping/returns.
+      if (/^sale policy:/im.test(c.content)) return 0;
       if (/ship|deliver|return|exchange|refund|faq/.test(t)) return 0;
       // Labelled records (feed/JSON-LD "Product:" lines) carry the
       // exact variant prices; PDP prose about the same product
@@ -974,7 +978,52 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
           : r.chunk.content,
       ),
     );
-    const text = this.assemble(parts);
+    let text = this.assemble(parts);
+    // Decisive-fact injection (live PR233 2026-12-26): ranked
+    // TOP_K can surface a stale sale chunk / single price while
+    // the newest Sale policy record and the pack form sit
+    // outside the ranked set — brain precedence/combo logic is
+    // correct but never sees them (22 Dec quoted, 3 vests
+    // totalled as singles). Scan the loaded corpus and prepend
+    // the latest sale-end record and pack-variant lines for
+    // the named product when the ranked text lacks them.
+    try {
+      const corpus = chunks.map((c) => c.content).join('\n');
+      const saleAsk = /\b(sale|discount|offer|promo|kab khatam|khatam hogi)\b/i.test(query);
+      if (saleAsk && !/sale policy:/i.test(text)) {
+        const months: Record<string, number> = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, sept: 9, oct: 10, nov: 11, dec: 12 };
+        const re = /[^.!?\n]{0,60}?\bsale ends?\s+(?:on\s+)?(\d{1,2})\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*[^.!?\n]{0,60}/gi;
+        let best: { score: number; sentence: string } | null = null;
+        let mm: RegExpExecArray | null;
+        while ((mm = re.exec(corpus)) !== null) {
+          let score = months[mm[2].toLowerCase()] * 100 + (+mm[1]);
+          if (score < 300 && /\bsale ends?\s+(?:on\s+)?\d{1,2}\s+(?:nov|dec)/i.test(corpus)) score += 10000;
+          const sentence = mm[0].trim().replace(/^[^A-Za-z]+/, '');
+          if (!best || score > best.score) best = { score, sentence };
+        }
+        if (best) text = `Sale policy: ${best.sentence.replace(/[.\s]+$/, '')}.\n\n${text}`;
+      }
+      const qtyAsk = /\b(\d+|two|three|four|five|six|do|teen|char|chaar|paanch)\b[^?]{0,40}\b(total|how much|kitna|kitne|price|cost)\b|\b(how much|total|kitna|kitne)\b[^?]{0,40}\b(\d+|two|three|four|five|six|do|teen|char|chaar|paanch)\b/i.test(query)
+        || /^how much for \d+/i.test(query.trim());
+      if (qtyAsk && !/\b\d[- ]?pack\b/i.test(text)) {
+        const terms = query.toLowerCase().replace(/[^a-z ]/g, ' ').split(/\s+/)
+          .filter((w) => w.length > 2 && !/^(how|much|for|the|total|price|cost|kitna|kitne|two|three|four|five|six|teen|char|chaar|paanch)$/.test(w))
+          .map((w) => w.replace(/s$/, ''));
+        const packLines = corpus.split('\n')
+          .filter((line) => /\b\d[- ]?pack\b/i.test(line) && /\d+\.\d{2}/.test(line)
+            && terms.some((term) => line.toLowerCase().includes(term)))
+          .slice(0, 4);
+        // Pack variant lines carry no product name; pair them
+        // with their record head from the same chunk.
+        const packChunks = chunks
+          .filter((c) => /variant:[^\n]*\d[- ]?pack[^\n]*price:/i.test(c.content)
+            && terms.some((term) => c.content.toLowerCase().includes(term)))
+          .slice(0, 2)
+          .map((c) => this.formatChunk(c, c.content.slice(0, 1200)));
+        const inject = [...packChunks, ...packLines].filter(Boolean);
+        if (inject.length) text = `${inject.join('\n\n')}\n\n${text}`;
+      }
+    } catch { /* decisive injection is best-effort */ }
     console.log(
       `[KnowledgeLookup] tenant=${tenantId} ranked ${ranked.length}/${chunks.length} chunks ` +
       `(mode=${queryEmbedding && hasVectors ? 'hybrid' : 'bm25-only'}): ` +
