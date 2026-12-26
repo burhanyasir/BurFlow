@@ -697,6 +697,17 @@ function validateEnv(env = process.env) {
       }
     }
   }
+  // Dead lead-alert webhook var (ops 1232, 2026-12-26):
+  // LEAD_ALERT_WEBHOOK_URL is read nowhere at runtime — lead alerts
+  // dispatch only to per-tenant config (Slack/custom webhook/alert
+  // emails), deliberately with no global env fallback because a
+  // global webhook would receive every tenant's lead PII. An
+  // operator setting it believed lead alerts were wired while none
+  // ever fired, and preflight stayed silent. Warn by name in every
+  // env; the value (a webhook URL is a secret) is never echoed.
+  if (get('LEAD_ALERT_WEBHOOK_URL')) {
+    warnings.push('LEAD_ALERT_WEBHOOK_URL: set but not read — there is no global lead-alert webhook (it would receive every tenant\'s lead PII); lead alerts go to per-tenant Slack/custom webhook/alert-email config only, so unset it and configure the tenant instead');
+  }
   // Scheduler off-switches + LOG_LEVEL (ops1432): runtime honours
   // trimmed case-folded "off" (reminder-dispatch, copilot-autopilot)
   // and normalizes LOG_LEVEL with an "info" fallback (logger
@@ -1031,6 +1042,29 @@ function validateEnv(env = process.env) {
   // runtime now canonicalises to url.origin; error here on what
   // throws at boot, warn in production on non-canonical entries so
   // the dashboard value gets fixed. Name + rule only, never the value.
+  // Dead/near-miss var (ops 1432, same class as LEAD_ALERT_WEBHOOK_URL):
+  // CORS_ALLOWED_ORIGINS is documented in the repo-root .env.example and
+  // read by the legacy root server.js, but neither engine child
+  // (saas-api, pipeline-orchestrator) reads it — the credentialed global
+  // CORS layer reads CORS_ORIGIN only. Setting it on the engine service
+  // silently allowlists nothing. Warn by name in every env, point at the
+  // real var, never echo the value; warning, not error (boot unblocked).
+  if (get('CORS_ALLOWED_ORIGINS')) {
+    warnings.push('CORS_ALLOWED_ORIGINS: set but not read by the engine services — the CORS allowlist is CORS_ORIGIN (comma-separated exact origins, or "false" to block cross-origin); move the value there and unset CORS_ALLOWED_ORIGINS');
+  }
+  // Dead/near-miss var (ops 1653, same class as above):
+  // SCANNER_ALLOW_PRIVATE_HOSTS is documented in the repo-root
+  // .env.example and read by the legacy root lib/ssrf-guard.js, but
+  // neither engine child reads it — the crawl SSRF escape hatch is
+  // ALLOW_LOCALHOST_CRAWL only. Setting it on the engine service
+  // silently allows nothing, and "false" there blocks nothing if
+  // ALLOW_LOCALHOST_CRAWL=true is left on. Warn by name in every env,
+  // point at the real var, never echo the value; warning, not error
+  // (boot unblocked). ALLOW_LOCALHOST_CRAWL is local-dev only and
+  // already refused as "true" in production above.
+  if (get('SCANNER_ALLOW_PRIVATE_HOSTS')) {
+    warnings.push('SCANNER_ALLOW_PRIVATE_HOSTS: set but not read by the engine services — the crawl private-host escape hatch is ALLOW_LOCALHOST_CRAWL (local-dev only, refused as "true" in production); unset SCANNER_ALLOW_PRIVATE_HOSTS and check ALLOW_LOCALHOST_CRAWL instead');
+  }
   const corsOrigin = get('CORS_ORIGIN');
   if (corsOrigin && corsOrigin.toLowerCase() !== 'false') {
     if (corsOrigin === '*') {
@@ -1141,6 +1175,20 @@ function validateEnv(env = process.env) {
   } else if (rateWindow !== undefined && rateWindow > 86400000) {
     warnings.push('RATE_LIMIT_WINDOW_MS: over 24h — visitors who hit RATE_LIMIT_MAX stay locked out for the whole window; set a window in ms (default 60000) unless a day-long lockout is intended');
   }
+  // Dead/near-miss var (ops 1832, same class as REQUEST_BODY_LIMIT):
+  // PUBLIC_WRITE_RATE_LIMIT_MAX is documented in the repo-root
+  // .env.example and read by the legacy root server.js as a stricter
+  // limiter for public write-only intake endpoints, but neither
+  // engine child (saas-api, pipeline-orchestrator) reads it — the
+  // only engine rate vars are RATE_LIMIT_MAX (general per-window
+  // cap, default 100) and RATE_LIMIT_WINDOW_MS (default 60000);
+  // there is no separate public-write limiter var. Setting it on
+  // the engine service silently tightens nothing. Warn by name in
+  // every env, point at the real vars, never echo the value;
+  // warning, not error (boot unblocked).
+  if (get('PUBLIC_WRITE_RATE_LIMIT_MAX')) {
+    warnings.push('PUBLIC_WRITE_RATE_LIMIT_MAX: set but not read by the engine services — there is no separate public-write limiter; the general rate cap is RATE_LIMIT_MAX (per RATE_LIMIT_WINDOW_MS window, defaults 100 per 60000ms); tune those and unset PUBLIC_WRITE_RATE_LIMIT_MAX');
+  }
   const rateMax = strictInt('RATE_LIMIT_MAX');
   if (rateMax === null || rateMax === 0) {
     errors.push('RATE_LIMIT_MAX: set but invalid — expected digits only, an integer >= 1; the API refuses to boot on this value');
@@ -1158,6 +1206,17 @@ function validateEnv(env = process.env) {
     // documents 3456 as the orchestrator's internal port, so this
     // is an easy dashboard copy-paste crash-loop.
     errors.push('PORT: 3456 collides with the pinned pipeline-orchestrator port — PORT is the SaaS API port; set PORT to a different value (or unset it for the default)');
+  }
+  // Dead/near-miss var (ops 1632, same class as CORS_ALLOWED_ORIGINS):
+  // REQUEST_BODY_LIMIT is documented in the repo-root .env.example and
+  // read by the legacy root server.js, but neither engine child
+  // (saas-api, pipeline-orchestrator) reads it — the saas-api global
+  // JSON body cap is MAX_BODY_SIZE (default 10mb). Setting it on the
+  // engine service silently tightens nothing. Warn by name in every
+  // env, point at the real var, never echo the value; warning, not
+  // error (boot unblocked).
+  if (get('REQUEST_BODY_LIMIT')) {
+    warnings.push('REQUEST_BODY_LIMIT: set but not read by the engine services — the request body cap is MAX_BODY_SIZE (a size like 512kb/10mb, 1kb-50mb, default 10mb); move the value there and unset REQUEST_BODY_LIMIT');
   }
   const maxBody = get('MAX_BODY_SIZE');
   if (maxBody) {

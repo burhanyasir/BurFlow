@@ -148,12 +148,18 @@ export function sanitizePath(raw: unknown): string {
 }
 
 export function classifyPageType(path: string): VisitorPageType {
-  const p = path.toLowerCase();
+  // Percent-encoded non-ASCII slugs (Arabic cart/checkout) decode
+  // before matching, same as the widget twin classifyBehaviorPath:
+  // this fallback page type feeds the per-kind commerce gate, so a
+  // localized store slug must classify identically on both sides.
+  let decoded = path;
+  try { decoded = decodeURIComponent(decoded); } catch { /* keep raw */ }
+  const p = decoded.toLowerCase();
   if (p === '/' || p === '') return 'home';
-  if (/(^|\/)(checkout|check-out)(\/|$)/.test(p)) return 'checkout';
-  if (/(^|\/)(cart|basket|bag)(\/|$)/.test(p)) return 'cart';
-  if (/(^|\/)(pricing|plans?)(\/|$)/.test(p)) return 'pricing';
-  if (/(^|\/)(products?|item|shop|store|collections?)(\/|$)/.test(p)) return 'product';
+  if (/(^|\/)(checkout|check-out|kasse|commande|afrekenen|finalizar-compra|cassa|zamowienie|zamówienie|إتمام-الشراء)(\/|$)/.test(p)) return 'checkout';
+  if (/(^|\/)(cart|basket|bag|warenkorb|panier|winkelwagen|winkelmand|carrito|carrello|carrinho|koszyk|السلة)(\/|$)/.test(p)) return 'cart';
+  if (/(^|\/)(pricing|plans?|preise|tarifs|prijzen|precios|prezzi|precos|preços|cennik)(\/|$)/.test(p)) return 'pricing';
+  if (/(^|\/)(products?|item|shop|store|collections?|produkte?|produits?|productos?|prodott[oi]|produtos?|منتج)(\/|$)/.test(p)) return 'product';
   return 'other';
 }
 
@@ -550,7 +556,8 @@ export interface VisitorFunnelSummary {
     minShownForLeader: number;
   };
   /** Distinct visitor sessions + page views per UTC day, oldest first,
-   *  zero-filled for every day in the window (visitors chart). */
+   *  zero-filled for every UTC date the rolling window touches —
+   *  days+1 dates, the first a partial day from `since` (visitors chart). */
   dailySessions: { date: string; sessions: number; pageViews: number }[];
   privacyNote: string;
 }
@@ -595,12 +602,19 @@ export function getVisitorFunnelSummary(
   // would see visitors no visible surface can explain, and every
   // conversion percentage would divide by commerce page views.
   // Neutral signals (widget_open, message_sent, proactive) count on
-  // any page, as they do in the engagement funnel. Legacy rows
-  // without a page type cannot be proven commerce and stay.
+  // any page, as they do in the engagement funnel — their own rows
+  // explain them. The trigger signals are not neutral on a commerce
+  // page (sup1232): hesitation fires only where a buying decision
+  // happens (product/cart/checkout/pricing) and exit_intent on the
+  // current page, and neither has a panel row, so a commerce-only
+  // session that hesitated on a stray /shop page still inflated
+  // totalSessions/daily/comparison while every page surface read
+  // zero. On the tenant's own pages (pricing, services) both stay.
+  // Legacy rows without a page type cannot be proven commerce and stay.
   const ownSignalFilter = mayRecordOrders
     ? ''
     : `AND event NOT IN ('visitor_product_view', 'visitor_cart_view', 'visitor_add_to_cart', 'visitor_checkout_view')
-       AND NOT (event IN ('visitor_page_view', 'visitor_page_exit')
+       AND NOT (event IN ('visitor_page_view', 'visitor_page_exit', 'visitor_hesitation', 'visitor_exit_intent')
          AND COALESCE(${pageTypeExpr}, 'other') IN ('product', 'cart', 'checkout'))`;
 
   const stageCounts = (from: string, to?: string) => {
@@ -1172,8 +1186,15 @@ export function getVisitorFunnelSummary(
       pageViews: Number(row.page_views) || 0,
     });
   }
-  const dailySessions = [...Array(windowDays)].map((_, i) => {
-    const date = new Date(now.getTime() - (windowDays - 1 - i) * 86_400_000)
+  // The rolling window (now - windowDays) touches windowDays+1 UTC
+  // calendar dates: the first date contributes only the hours after
+  // `since`. Building the chart from the last windowDays dates
+  // dropped that partial day, so its visitors inflated totalSessions
+  // and the page_view stage while appearing on no chart day and the
+  // chart page views never summed to the stage. Include every date
+  // the window touches, first partial day included.
+  const dailySessions = [...Array(windowDays + 1)].map((_, i) => {
+    const date = new Date(now.getTime() - (windowDays - i) * 86_400_000)
       .toISOString().slice(0, 10);
     const counts = dailyByDate.get(date) || { sessions: 0, pageViews: 0 };
     return { date, ...counts };

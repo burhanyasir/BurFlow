@@ -746,7 +746,12 @@ export function buildRoiReport(input: {
   const bookingRequested = leads.filter((l) => {
     const meta = (l.metadata || {}) as Record<string, any>;
     const requests = Array.isArray(meta.bookingRequests) ? meta.bookingRequests : meta.booking ? [meta.booking] : [];
-    return requests.some((b: any) => b?.status === 'requested' || b?.status === 'confirmed');
+    // Completed / no_show stood as confirmed bookings; counting only
+    // requested/confirmed dropped them from the ROI report when the
+    // owner closed them out, disagreeing with the visitor funnel
+    // booking stage (dash2232) and the bookings list. Declined /
+    // cancelled never count.
+    return requests.some((b: any) => ['requested', 'confirmed', 'completed', 'no_show'].includes(b?.status));
   });
   const handoffs = entries.filter((e) => e.conversation.sessionState === 'human_takeover' || e.conversation.takeoverAt);
   const sla = computeSla(entries, DEFAULT_AUTOPILOT_CONFIG.sla, now);

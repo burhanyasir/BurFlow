@@ -966,6 +966,120 @@ function isUserguideHelpcenterTrainingmaterialPerformNow(q: string): boolean {
   if (HOWTO_ASK.test(q) || !OWN_DOC_BENEFICIARY.test(q)) return false;
   return USERGUIDE_HELPCENTER_TRAININGMATERIAL_CREATE.test(q);
 }
+/** Webinar, course-material and knowledge-base forms join
+ *  the same absolute class (1432) at the same strict bar
+ *  as user-guide/help-center: these nouns are the
+ *  tenant's own service/asset itself (webinar hosting/
+ *  setup service, the tenant's own webinar/course
+ *  material/knowledge base, knowledge-base setup
+ *  service), so "mere liye webinar bana do, service
+ *  fee?", "apna course material bhej do, course price?"
+ *  and "mere liye knowledge base bana do, service fee?"
+ *  are tenant service/asset asks, owner-fixable gaps —
+ *  bana/likh do / mere liye alone is NOT perform-now
+ *  here. Absolute needs the visitor's own client/
+ *  customer, own staff/team, or own business/shop/
+ *  company as beneficiary ("webinar bana do mere
+ *  company ke liye", "course material bana do mere team
+ *  ke liye", "knowledge base bana do mere shop ke
+ *  liye") — content generation for the visitor's own
+ *  work, which no tenant KB can fix. Onboarding/demo-
+ *  video script (script/video-script nouns), onboarding/
+ *  demo video (creative video noun), help article
+ *  (article noun) and webinar presentation/slides
+ *  (creative nouns) already sit in earlier classes, so
+ *  their overlap is deliberately untouched. A how-to/
+ *  kaise ask is product help. Offering asks (hosting/
+ *  setup service, noun alone) carry no create+
+ *  beneficiary pair. Terms/privacy-policy drafting
+ *  stays with the pending legal-advice policy, recipe
+ *  generation a pending decision — neither is in this
+ *  class. */
+const WEBINAR_COURSEMATERIAL_KNOWLEDGEBASE_NOUN = String.raw`(?:webinars?|course materials?|knowledge[-\s]?base)`;
+const WEBINAR_COURSEMATERIAL_KNOWLEDGEBASE_CREATE = new RegExp(
+  String.raw`\b(?:generate|make|create|prepare|design|draft|write|bana do|bana dein|likh do|likh dein)\b[^.]{0,30}\b${WEBINAR_COURSEMATERIAL_KNOWLEDGEBASE_NOUN}\b` +
+    String.raw`|\b${WEBINAR_COURSEMATERIAL_KNOWLEDGEBASE_NOUN}\b[^.]{0,30}\b(?:bana do|bana dein|likh do|likh dein|generate karo|create karo|make karo|design karo|design kar do|draft karo|prepare karo)\b`,
+  'i',
+);
+function isWebinarCoursematerialKnowledgebasePerformNow(q: string): boolean {
+  if (HOWTO_ASK.test(q) || !OWN_DOC_BENEFICIARY.test(q)) return false;
+  return WEBINAR_COURSEMATERIAL_KNOWLEDGEBASE_CREATE.test(q);
+}
+/** Lesson-plan, workbook, tutorial and seminar forms join
+ *  the same absolute class (1632) at the same strict bar
+ *  as webinar/knowledge-base: these nouns are the
+ *  tenant's own service/asset itself (lesson-plan/
+ *  workbook/tutorial writing service, the tenant's own
+ *  lesson plan/workbook/tutorial/seminar, seminar ticket/
+ *  booking), so "mere liye workbook bana do, service
+ *  fee?", "apna tutorial bhej do, course price?" and
+ *  "mere liye seminar bana do, service fee?" are tenant
+ *  service/asset asks, owner-fixable gaps — bana/likh do
+ *  / mere liye alone is NOT perform-now here. Absolute
+ *  needs the visitor's own client/customer, own staff/
+ *  team, or own business/shop/company as beneficiary
+ *  ("lesson plan bana do mere team ke liye", "workbook
+ *  bana do mere company ke liye", "tutorial bana do mere
+ *  shop ke liye", "seminar bana do mere company ke
+ *  liye") — content generation for the visitor's own
+ *  work, which no tenant KB can fix. Tutorial video
+ *  (creative video noun), seminar presentation/slides
+ *  (creative nouns), workshop material (1232) and course
+ *  outline (article/curriculum noun) already sit in
+ *  earlier classes, so their overlap is deliberately
+ *  untouched. A how-to/kaise ask is product help.
+ *  Offering asks (writing service, ticket/price alone)
+ *  carry no create+beneficiary pair. Terms/privacy-
+ *  policy drafting stays with the pending legal-advice
+ *  policy, recipe generation a pending decision —
+ *  neither is in this class. */
+const LESSONPLAN_WORKBOOK_TUTORIAL_SEMINAR_NOUN = String.raw`(?:lesson plans?|workbooks?|tutorials?|seminars?)`;
+const LESSONPLAN_WORKBOOK_TUTORIAL_SEMINAR_CREATE = new RegExp(
+  String.raw`\b(?:generate|make|create|prepare|design|draft|write|bana do|bana dein|likh do|likh dein)\b[^.]{0,30}\b${LESSONPLAN_WORKBOOK_TUTORIAL_SEMINAR_NOUN}\b` +
+    String.raw`|\b${LESSONPLAN_WORKBOOK_TUTORIAL_SEMINAR_NOUN}\b[^.]{0,30}\b(?:bana do|bana dein|likh do|likh dein|generate karo|create karo|make karo|design karo|design kar do|draft karo|prepare karo)\b`,
+  'i',
+);
+function isLessonplanWorkbookTutorialSeminarPerformNow(q: string): boolean {
+  if (HOWTO_ASK.test(q) || !OWN_DOC_BENEFICIARY.test(q)) return false;
+  return LESSONPLAN_WORKBOOK_TUTORIAL_SEMINAR_CREATE.test(q);
+}
+/** Flashcard, quiz, question-paper (exam paper) and
+ *  assignment-brief forms join the same absolute class
+ *  (1832) at the same strict bar as lesson-plan/
+ *  workbook: these nouns are the tenant's own service/
+ *  asset itself (flashcard/quiz/question-paper/
+ *  assignment-brief writing service, the tenant's own
+ *  quiz/question paper/assignment brief, quiz entry/
+ *  price), so "mere liye quiz bana do, service fee?",
+ *  "apna question paper bhej do, price?" and "mere liye
+ *  assignment brief bana do, service fee?" are tenant
+ *  service/asset asks, owner-fixable gaps — bana/likh do
+ *  / mere liye alone is NOT perform-now here. Absolute
+ *  needs the visitor's own client/customer, own staff/
+ *  team, or own business/shop/company as beneficiary
+ *  ("flashcards bana do mere team ke liye", "quiz bana
+ *  do mere company ke liye", "question paper bana do
+ *  mere shop ke liye", "assignment brief bana do mere
+ *  company ke liye") — content generation for the
+ *  visitor's own work, which no tenant KB can fix.
+ *  Homework/essay already sit in the earlier task class,
+ *  so their overlap is deliberately untouched. A
+ *  how-to/kaise ask is product help. Offering asks
+ *  (writing service, entry/price alone) carry no
+ *  create+beneficiary pair. Terms/privacy-policy
+ *  drafting stays with the pending legal-advice policy,
+ *  recipe generation a pending decision — neither is in
+ *  this class. */
+const FLASHCARD_QUIZ_QUESTIONPAPER_ASSIGNMENTBRIEF_NOUN = String.raw`(?:flash ?cards?|quizz?es|quiz|question papers?|exam papers?|assignment briefs?)`;
+const FLASHCARD_QUIZ_QUESTIONPAPER_ASSIGNMENTBRIEF_CREATE = new RegExp(
+  String.raw`\b(?:generate|make|create|prepare|design|draft|write|bana do|bana dein|likh do|likh dein)\b[^.]{0,30}\b${FLASHCARD_QUIZ_QUESTIONPAPER_ASSIGNMENTBRIEF_NOUN}\b` +
+    String.raw`|\b${FLASHCARD_QUIZ_QUESTIONPAPER_ASSIGNMENTBRIEF_NOUN}\b[^.]{0,30}\b(?:bana do|bana dein|likh do|likh dein|generate karo|create karo|make karo|design karo|design kar do|draft karo|prepare karo)\b`,
+  'i',
+);
+function isFlashcardQuizQuestionpaperAssignmentbriefPerformNow(q: string): boolean {
+  if (HOWTO_ASK.test(q) || !OWN_DOC_BENEFICIARY.test(q)) return false;
+  return FLASHCARD_QUIZ_QUESTIONPAPER_ASSIGNMENTBRIEF_CREATE.test(q);
+}
 const OTHER_STORE = /\b(doosri|dusri) (shop|store|company)|other (store|shop|brand)s?\b/i;
 const COMPARE_WORD = /\b(sasta|sasti|cheap|cheaper|compare|comparison|versus|vs|better|behtar|farq)\b/i;
 
@@ -1156,6 +1270,9 @@ function isOutOfScope(question: string, topic: string): boolean {
   if (isHandbookManualChecklistWelcomeBrandPerformNow(q)) return true;
   if (isPresskitMediakitStyleguideSopPerformNow(q)) return true;
   if (isUserguideHelpcenterTrainingmaterialPerformNow(q)) return true;
+  if (isWebinarCoursematerialKnowledgebasePerformNow(q)) return true;
+  if (isLessonplanWorkbookTutorialSeminarPerformNow(q)) return true;
+  if (isFlashcardQuizQuestionpaperAssignmentbriefPerformNow(q)) return true;
   // Contextual OOS word + a real per-vertical topic = the tenant's
   // own question ("homework classes ki fee"), not an OOS ask.
   if (topic !== 'general') return false;

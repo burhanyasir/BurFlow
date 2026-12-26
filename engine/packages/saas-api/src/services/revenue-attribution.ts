@@ -140,9 +140,17 @@ export function buildRevenueAttribution(
 
   const qualified = periodLeads.filter((l) => l.qualificationStatus === 'sales_qualified').length;
   const visibleBookings = options.includeBookings === false ? [] : bookings;
+  // Completed / no_show are confirmed bookings that stood (the
+  // lifecycle closes confirmed -> completed/no_show): counting only
+  // status === 'confirmed' made a booking vanish from this funnel
+  // the moment the owner closed it out, while the visitor funnel's
+  // booking stage (dash2232) and the bookings list still showed it.
+  // Cancelled counts nowhere, matching that stage.
   const bookingCounts = {
     requested: visibleBookings.filter((b) => b.status === 'requested').length,
-    confirmed: visibleBookings.filter((b) => b.status === 'confirmed').length,
+    confirmed: visibleBookings.filter(
+      (b) => b.status === 'confirmed' || b.status === 'completed' || b.status === 'no_show',
+    ).length,
     declined: visibleBookings.filter((b) => b.status === 'declined').length,
   };
 

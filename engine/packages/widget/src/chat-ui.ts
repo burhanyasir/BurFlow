@@ -7,6 +7,40 @@ import { isSafeCustomCss } from './custom-css';
 import { localFallbackAnswer } from './local-fallback';
 
 /**
+ * IME composition Enter (Team4 2026-12-26 12:32): visitors type in any
+ * language; CJK visitors compose with an IME where Enter CONFIRMS the
+ * candidate — it is not "send". Enter-to-submit handlers must ignore
+ * it (and not preventDefault, which breaks the composition). Legacy
+ * keyCode 229 covers Safari/older IMEs that report it instead of
+ * isComposing on the confirming keydown.
+ */
+export function isCompositionEnter(e: KeyboardEvent): boolean {
+  return e.key === 'Enter' && (e.isComposing || e.keyCode === 229);
+}
+
+/**
+ * Message timestamp (Team4 2026-12-26 16:32): config.locale arrives
+ * raw from the embed (data-lang="ur_PK" POSIX spelling) and from
+ * remote config (explicit stored locale returned unchecked), while
+ * every other chrome string tolerates those spellings via
+ * t()/detectLocale(). Feeding the raw tag to toLocaleTimeString
+ * throws RangeError for underscore/garbage tags — inside
+ * renderMessage, before the row is appended, so the bubble never
+ * renders. Normalize underscores to BCP-47 hyphens (keeping the
+ * region, e.g. en-GB 24h), and fall back to the detected chrome
+ * locale for anything Intl still rejects.
+ */
+export function formatMessageTime(timestamp: number, locale?: string): string {
+  const raw = (locale || (typeof navigator !== 'undefined' ? navigator.language : '') || 'en')
+    .trim().replace(/_/g, '-');
+  try {
+    return new Date(timestamp).toLocaleTimeString(raw, { hour: '2-digit', minute: '2-digit' });
+  } catch {
+    return new Date(timestamp).toLocaleTimeString(detectLocale(locale), { hour: '2-digit', minute: '2-digit' });
+  }
+}
+
+/**
  * Host-font independence (Team4 2026-12-25): widget chrome icons must
  * never be emoji/font glyphs — an embed host or VM browser without an
  * emoji font renders them as tofu boxes (header Restart U+21BB and
@@ -1958,7 +1992,7 @@ export class ChatWidget {
       }
     }, 3000);
     textarea.addEventListener('keydown', (e: KeyboardEvent) => {
-      if (e.key === 'Enter' && !e.shiftKey) {
+      if (e.key === 'Enter' && !e.shiftKey && !isCompositionEnter(e)) {
         e.preventDefault();
         this.send();
       }
@@ -2199,14 +2233,16 @@ export class ChatWidget {
     this.handoffEl.querySelector('.cw-handoff-close')?.addEventListener('click', () => this.dismissHandoffForm());
     this.handoffEl.querySelector('.cw-handoff-dismiss')?.addEventListener('click', () => this.dismissHandoffForm());
     this.handoffEl.querySelector('.cw-handoff-email')?.addEventListener('keydown', (e) => {
-      if ((e as KeyboardEvent).key === 'Enter') this.submitHandoff();
+      const ke = e as KeyboardEvent;
+      if (ke.key === 'Enter' && !isCompositionEnter(ke)) this.submitHandoff();
     });
     this.handoffEl.querySelector('.cw-handoff-phone')?.addEventListener('keydown', (e) => {
-      if ((e as KeyboardEvent).key === 'Enter') this.submitHandoff();
+      const ke = e as KeyboardEvent;
+      if (ke.key === 'Enter' && !isCompositionEnter(ke)) this.submitHandoff();
     });
     this.handoffEl.querySelector('.cw-handoff-message')?.addEventListener('keydown', (e) => {
       const ke = e as KeyboardEvent;
-      if (ke.key === 'Enter' && !ke.shiftKey) { e.preventDefault(); this.submitHandoff(); }
+      if (ke.key === 'Enter' && !ke.shiftKey && !isCompositionEnter(ke)) { e.preventDefault(); this.submitHandoff(); }
     });
     this.restoreHandoffDraft();
   }
@@ -2581,6 +2617,18 @@ export class ChatWidget {
     this.quickReplies = [];
     this.suggestedOptions = [];
     this.cta = null;
+    // Chips are turn-scoped in the DOM too, not only in state: the
+    // previous answer's chips were removed only on a successful
+    // onComplete, so a follow-up turn that failed (error / empty /
+    // watchdog) left them rendered and clickable under the old
+    // bubble next to the unavailable bubble + Try again (fe1753).
+    // Clear them as the new turn starts; this turn's chips render
+    // on its own completion. Starter chips share the class and are
+    // likewise consumed by the first send.
+    const staleChipEls = [...(this.messagesEl?.querySelectorAll('.cw-message-chips') || [])];
+    const staleChipFocusLost = staleChipEls.some((el) => this.focusInside(el));
+    staleChipEls.forEach((el) => el.remove());
+    this.refocusComposerIfLost(staleChipFocusLost);
 
     const assistantMsg = this.addMessage({ role: 'assistant', content: '', streaming: true });
     this.scrollToBottom();
@@ -2875,8 +2923,7 @@ export class ChatWidget {
     el.appendChild(bubble);
 
     const ts = document.createElement('div');
-    const locale = this.config.locale || navigator.language || 'en';
-    const time = new Date(msg.timestamp).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' });
+    const time = formatMessageTime(msg.timestamp, this.config.locale);
     ts.textContent = time;
     ts.className = 'cw-msg-time';
     ts.style.cssText = `font-size:10px;color:#6B7280;margin-top:4px;opacity:0.9;transition:opacity 0.15s ease;${isUser ? 'text-align:end;padding-inline-end:4px;' : 'text-align:start;padding-inline-start:0;'}`;
@@ -4116,11 +4163,17 @@ export class ChatWidget {
     const logoUrl = sanitizeWidgetImageUrl(this.config.logoUrl || this.config.avatarUrl);
     if (logoUrl) {
       if (!this.headerLogoEl) {
-        const info = this.headerTitleEl?.parentElement;
+        // headerTitleEl sits in the text column; its parent is the
+        // header info flex row the initial-render logo lives in.
+        const info = this.headerTitleEl?.parentElement?.parentElement;
         if (info) {
           const logo = document.createElement('img');
           logo.className = 'cw-logo';
-          logo.alt = this.config.companyName || 'Logo';
+          // Decorative, like initial render: the adjacent header title
+          // (and panel aria-label) already names the business, so
+          // alt=companyName made screen readers announce it twice and
+          // the 'Logo' fallback was unlocalized chrome.
+          logo.alt = '';
           logo.style.cssText = 'width:30px;height:30px;border-radius:50%;object-fit:cover;flex-shrink:0;background:#fff;border:1px solid rgba(255,255,255,0.25);';
           info.insertBefore(logo, info.firstChild);
           this.headerLogoEl = logo;
@@ -4131,6 +4184,40 @@ export class ChatWidget {
       this.headerLogoEl.remove();
       this.headerLogoEl = null;
     }
+  }
+
+  /**
+   * Remote config can change the tenant locale after mount (embed mounts
+   * in English/default, the stored tenant locale lands with the config
+   * poll). Header subtitle and new messages already follow the new
+   * locale, but the rendered chrome kept the mount locale: container/
+   * bubble/pre-open lang+dir and the static aria-labels stayed English
+   * (LTR) for an Urdu/Arabic tenant, so screen readers announced RTL
+   * chrome as English and the layout never flipped. Re-apply the
+   * locale-owned attributes in place; message content keeps its own
+   * per-message lang/dir.
+   */
+  private applyLocaleChrome(): void {
+    const locale = this.config.locale;
+    const lang = detectLocale(locale);
+    const dir = dirForLocale(locale);
+    for (const el of [this.container, this.bubbleEl, this.preOpenPanelEl]) {
+      el?.setAttribute('lang', lang);
+      el?.setAttribute('dir', dir);
+    }
+    this.srAnnouncerEl?.setAttribute('lang', lang);
+    const relabel = (selector: string, key: Parameters<typeof t>[0]) => {
+      this.container?.querySelector(selector)?.setAttribute('aria-label', t(key, locale));
+    };
+    relabel('.cw-close', 'header.close');
+    relabel('.cw-restart', 'header.restart');
+    relabel('.cw-human', 'human.button');
+    this.preOpenPanelEl?.querySelector('.cw-preopen-close')
+      ?.setAttribute('aria-label', t('preopen.dismiss', locale));
+    this.messagesEl?.setAttribute('aria-label', t('chat.messages', locale));
+    this.inputEl?.setAttribute('aria-label', t('input.label', locale));
+    // Send button doubles as Stop mid-stream; keep the name truthful.
+    this.sendBtnEl?.setAttribute('aria-label', t(this.isStreaming ? 'input.stop' : 'input.send', locale));
   }
 
   private updateBubbleAndContainerStyles(): void {
@@ -4258,6 +4345,7 @@ export class ChatWidget {
     for (const key of ['sessionId', 'tenantId', 'apiUrl', 'apiKey', 'widgetToken'] as const) {
       delete (merged as Record<string, unknown>)[key];
     }
+    const prevLocale = detectLocale(this.config.locale);
     const prevTheme = this.config.theme;
     const prevPosition = this.config.position;
     const prevPrimaryColor = this.config.primaryColor;
@@ -4298,6 +4386,7 @@ export class ChatWidget {
       (this.config as any).accentColor = ensureWhiteTextContrast((this.config as any).accentColor);
     }
     this.businessProfile = this.deriveBusinessProfileFromConfig();
+    if (detectLocale(this.config.locale) !== prevLocale) this.applyLocaleChrome();
     // Composer preservation: never touch a draft or steal the placeholder
     // rotation while the visitor is typing/focused.
     if (this.inputEl && this.placeholders.length && !this.inputEl.value

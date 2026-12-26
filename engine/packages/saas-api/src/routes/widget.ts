@@ -68,6 +68,62 @@ export const widgetPublicTokenTenantLimiter = createRateLimit({
   message: 'Too many widget token requests. Please wait a moment.',
 });
 
+/**
+ * Token-authed widget read flood bound (security67). GET /config,
+ * GET /context, GET /snippet and POST /verify were bounded only by the
+ * global per-IP limiter, but a widget token is publicly mintable by
+ * anyone from the slug in the embed snippet, so rotating source IPs
+ * drove unbounded requests against one tenant. Accepted /config does
+ * the same synchronous tenant re-reads + knowledge-chunk derivation
+ * security66 capped on the /config/:tenantId twin; the other three
+ * each do synchronous tenant lookups. One shared 600/min-per-tenant
+ * bucket across all four (the widget calls /config once per page
+ * load), so switching endpoints does not reset the budget. Consumed
+ * inside each handler only AFTER the widget token / dashboard JWT
+ * authenticates: a pre-auth limiter keyed on the claimed tenant would
+ * let forged tokens burn a victim tenant's budget.
+ */
+export const WIDGET_TOKEN_TENANT_MAX_PER_MIN = 600;
+const widgetTokenTenantLimiter = createRateLimit({
+  windowMs: 60_000,
+  max: WIDGET_TOKEN_TENANT_MAX_PER_MIN,
+  keyFn: (req: Request) => {
+    const raw = (req as any).widgetBudgetTenantId || 'unknown';
+    const bounded = raw.length <= 64
+      ? raw
+      : `h:${createHash('sha256').update(raw).digest('hex')}`;
+    return `widget-token-tenant:${bounded}`;
+  },
+  message: 'Too many widget requests. Please wait a moment.',
+});
+/** Returns false when the tenant budget is exhausted (429 already sent). */
+function consumeWidgetTokenTenantBudget(req: Request, res: Response, tenantId: string): boolean {
+  (req as any).widgetBudgetTenantId = tenantId;
+  let allowed = false;
+  widgetTokenTenantLimiter(req, res, () => { allowed = true; });
+  return allowed;
+}
+
+/**
+ * Homepage-tenant flood bound (security69). GET /homepage-tenant was
+ * the last unauthenticated bootstrap endpoint bounded only by the
+ * global per-IP limiter — guardPublicWidgetRoutes passes it straight
+ * through — so rotating source IPs drove unbounded requests, each
+ * re-resolving the env-configured tenant with synchronous tenantRepo
+ * lookups. The homepage tenant is one env-fixed workspace, so the
+ * ceiling is a single constant bucket (no attacker-controlled key
+ * material) at the same generous bootstrap size as the security66
+ * twins: 600/min, one call per homepage page load. Rejected requests
+ * run zero tenant lookups.
+ */
+export const HOMEPAGE_TENANT_MAX_PER_MIN = 600;
+export const homepageTenantLimiter = createRateLimit({
+  windowMs: 60_000,
+  max: HOMEPAGE_TENANT_MAX_PER_MIN,
+  keyFn: () => 'homepage-tenant',
+  message: 'Too many homepage tenant requests. Please wait a moment.',
+});
+
 
 const HEX_COLOR_RE = /^#([A-Fa-f0-9]{6}|[A-Fa-f0-9]{3})$/;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -1132,7 +1188,7 @@ export function createWidgetRoutes(
    * with 404 — the resolver never guesses an operator workspace, so
    * the homepage can never silently run as the wrong tenant.
    */
-  router.get('/homepage-tenant', (_req: Request, res: Response) => {
+  router.get('/homepage-tenant', homepageTenantLimiter, (_req: Request, res: Response) => {
     try {
       const resolution = resolveHomepageTenant(process.env.HOMEPAGE_WIDGET_TENANT_ID, tenantRepo);
       if (!resolution.ok) {
@@ -1216,6 +1272,7 @@ export function createWidgetRoutes(
       if (!payload) {
         return res.status(401).json({ error: 'Invalid or expired widget token' });
       }
+      if (!consumeWidgetTokenTenantBudget(req, res, payload.tenantId)) return;
       const config = getConfigCached(payload.tenantId);
       res.json({ valid: true, config: publicWidgetConfig(config, hideBrandingFor(payload.tenantId), brandingFallbackFor(payload.tenantId)) });
     } catch (err: any) {
@@ -1284,6 +1341,7 @@ export function createWidgetRoutes(
         }
         tenantId = payload.tenantId;
       }
+      if (!consumeWidgetTokenTenantBudget(req, res, tenantId)) return;
       const resolved = await configForTenant(tenantId);
       tenantId = resolved.tenantId;
       const config = resolved.config;
@@ -1670,6 +1728,7 @@ export function createWidgetRoutes(
         }
         tenantId = payload.tenantId;
       }
+      if (!consumeWidgetTokenTenantBudget(req, res, tenantId)) return;
       // The snippet carries the public tenant identifier only; the widget
       // exchanges it for a fresh token at runtime via /api/widget/public-token,
       // so an expiring JWT is never hardcoded into the customer's site.
@@ -1735,6 +1794,7 @@ export function createWidgetRoutes(
         tenantId = payload.tenantId;
       }
 
+      if (!consumeWidgetTokenTenantBudget(req, res, tenantId)) return;
       // Load the widget config for greeting/company branding
       const config = getConfigCached(tenantId);
       const businessProfile = config?.businessProfile || {};

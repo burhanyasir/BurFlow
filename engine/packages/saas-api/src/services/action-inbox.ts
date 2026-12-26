@@ -10,7 +10,11 @@
  *
  * Counts are the real queue sizes; `items` is the newest slice, sorted by
  * priority then recency. Completed or still-snoozed follow-ups and
- * disqualified leads never appear (same exclusion as the follow-up queue).
+ * disqualified leads never appear as follow-ups (same exclusion as the
+ * follow-up queue) — but a pending booking request on such a lead still
+ * appears: it is a recorded booking awaiting a team decision (the
+ * bookings list and visitor funnel count it regardless of CRM state),
+ * so hiding it here left the owner unaware a visitor had booked.
  */
 
 import { UNANSWERED_QUESTION_MAX } from '@conversation-engine/saas-core';
@@ -70,11 +74,11 @@ function followUpExcluded(metadata: Record<string, any>, now: Date): boolean {
   return false;
 }
 
-function pendingBooking(metadata: Record<string, any>): Record<string, any> | null {
+function pendingBookings(metadata: Record<string, any>): Record<string, any>[] {
   const requests: any[] = Array.isArray(metadata.bookingRequests) && metadata.bookingRequests.length
     ? metadata.bookingRequests
     : (metadata.booking ? [metadata.booking] : []);
-  return requests.find((b) => b && b.status === 'requested') || null;
+  return requests.filter((b) => b && b.status === 'requested');
 }
 
 function bookingDetail(booking: Record<string, any>): string {
@@ -168,13 +172,22 @@ export function getActionInbox(
      LIMIT ${LEAD_SCAN_LIMIT}`,
   ).all(tenantId) as any[];
   for (const lead of leads) {
-    if (lead.qualification_status === 'disqualified') continue;
     const metadata = parseMetadata(lead.metadata);
-    if (followUpExcluded(metadata, now)) continue;
     const who = String(lead.name || lead.email || 'New lead');
-    const booking = bookingAllowed ? pendingBooking(metadata) : null;
-    if (booking) {
-      counts.booking += 1;
+    // A pending booking request needs a team decision whatever the
+    // lead's CRM state: a visitor who books after the follow-up was
+    // completed/snoozed (or the lead disqualified) is still waiting
+    // on confirmation, and the bookings list shows the request.
+    // The follow-up exclusions below gate only the follow-up item.
+    const pending = bookingAllowed ? pendingBookings(metadata) : [];
+    if (pending.length > 0) {
+      // Count requests, as every surface labels it ("booking
+      // requests waiting", bookings-list total): one lead can hold
+      // two pending requests for different slots. The item stays
+      // one per lead — the oldest pending request is the decision
+      // that has waited longest.
+      counts.booking += pending.length;
+      const booking = pending[0];
       items.push({
         id: `booking:${lead.id}:${booking.id || 'request'}`,
         kind: 'booking',
@@ -182,10 +195,12 @@ export function getActionInbox(
         title: `${bookingCardLabel(booking.kind)} — ${who}`,
         detail: bookingDetail(booking),
         href: '/dashboard/followups',
-        createdAt: String(booking.createdAt || lead.created_at),
+        createdAt: String(booking.requestedAt || booking.createdAt || lead.created_at),
       });
       continue; // one action per lead; the booking is the urgent one
     }
+    if (lead.qualification_status === 'disqualified') continue;
+    if (followUpExcluded(metadata, now)) continue;
     const hot = lead.buying_intent === 'high' || Number(lead.lead_score) >= 60
       || lead.qualification_status === 'sales_qualified';
     if (hot) {

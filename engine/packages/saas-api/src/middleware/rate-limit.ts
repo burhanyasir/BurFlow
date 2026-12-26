@@ -172,6 +172,26 @@ export function createRateLimit(options: RateLimitOptions) {
  * switching endpoints or IPs does not reset the budget. Must be
  * mounted after authentication so req.user.sub is present.
  */
+/**
+ * Shared ceiling for the unauthenticated DB-probing health endpoints
+ * (security70): /health/detailed (SELECT 1 + schema_migrations query)
+ * and /ready (SELECT 1), at both the root and /api mounts. Bounded
+ * only by the global per-IP limiter before, so rotating IPs drove
+ * unbounded database probes. One constant bucket shared across paths
+ * and router instances (index.ts mounts the factory twice — a
+ * per-instance limiter would double the ceiling by alternating
+ * mounts). 600/min = 10/s is far above any monitor/load-harness poll
+ * cadence. Liveness (/live, /health) is deliberately not capped: a
+ * 429 there can restart-loop the process.
+ */
+export const HEALTH_PROBE_MAX_PER_MIN = 600;
+export const healthProbeRateLimit = createRateLimit({
+  windowMs: 60_000,
+  max: HEALTH_PROBE_MAX_PER_MIN,
+  keyFn: () => 'health-probe',
+  message: 'Too many health probe requests. Please try again later.',
+});
+
 export const reauthRateLimit = createRateLimit({
   windowMs: 900000,
   max: 10,

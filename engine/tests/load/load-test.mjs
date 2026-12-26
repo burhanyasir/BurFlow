@@ -1,22 +1,93 @@
-// ─── Load Test: Pipeline Orchestrator ───────────────────────────
+// ─── Load Test: Pipeline Orchestrator (LOCAL ONLY) ───────────────
 // Usage: node tests/load/load-test.mjs [options]
+//
+// This script is for a locally running pipeline only. It refuses any
+// non-localhost target before making a network request. Production load
+// goes through the staged gate harness (engine/scripts/load-test-staged.mjs)
+// with its approval rails — never through this script.
 //
 // Options:
 //   --target     Pipeline URL (default: http://localhost:3456)
-//   --concurrent Concurrency level (default: 10)
-//   --duration   Test duration in seconds (default: 30)
-//   --api-key    API key for auth (default: sk-e2e-test-key-b)
+//                Host must be localhost, 127.0.0.1, or ::1.
+//   --concurrent Concurrency level (default: 10, allowed 1-20)
+//   --duration   Test duration in seconds (default: 30, allowed 1-120)
+//   --api-key    API key for auth (or set BURFLOW_LOAD_API_KEY).
+//                No default: the run refuses to start without one.
 //   --tenant     Tenant ID (default: e2e-tenant-b)
-//   --sessions   Number of sessions to use (default: concurrent)
+//   --sessions   Number of sessions to use (default: concurrent, allowed 1-100)
+//   --dry-run    Validate options and print the plan; send nothing.
+//   --help       Print this usage and exit.
 //
-// Returns exit code 0 if all checks pass, 1 if any threshold exceeded.
+// Returns exit code 0 if all checks pass, 1 if any threshold exceeded,
+// 2 for invalid/refused options.
 
-const TARGET = process.argv.find(a => a.startsWith('--target='))?.split('=')[1] || 'http://localhost:3456';
-const CONCURRENT = parseInt(process.argv.find(a => a.startsWith('--concurrent='))?.split('=')[1] || '10', 10);
-const DURATION = parseInt(process.argv.find(a => a.startsWith('--duration='))?.split('=')[1] || '30', 10);
-const API_KEY = process.argv.find(a => a.startsWith('--api-key='))?.split('=')[1] || 'sk-e2e-test-key-b';
-const TENANT = process.argv.find(a => a.startsWith('--tenant='))?.split('=')[1] || 'e2e-tenant-b';
-const SESSION_COUNT = parseInt(process.argv.find(a => a.startsWith('--sessions='))?.split('=')[1] || String(CONCURRENT), 10);
+const MAX_CONCURRENT = 20;
+const MAX_DURATION_SECONDS = 120;
+const MAX_SESSIONS = 100;
+const MAX_REQUESTS = 10000;
+const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
+
+function fail(message) {
+  console.error(`load-test: ${message}`);
+  process.exit(2);
+}
+
+function argValue(name) {
+  const prefix = `--${name}=`;
+  const arg = process.argv.find((a) => a.startsWith(prefix));
+  return arg === undefined ? undefined : arg.slice(prefix.length);
+}
+
+function intOption(name, fallback, min, max) {
+  const raw = argValue(name);
+  if (raw === undefined) return fallback;
+  if (!/^\d+$/.test(raw)) fail(`--${name} must be a whole number between ${min} and ${max} (got "${raw}")`);
+  const value = parseInt(raw, 10);
+  if (value < min || value > max) fail(`--${name} must be between ${min} and ${max} (got ${value})`);
+  return value;
+}
+
+if (process.argv.includes('--help') || process.argv.includes('-h')) {
+  console.log('Usage: node tests/load/load-test.mjs [--target=http://localhost:3456]');
+  console.log('  [--concurrent=10] [--duration=30] [--sessions=N] [--tenant=e2e-tenant-b]');
+  console.log('  [--api-key=KEY | BURFLOW_LOAD_API_KEY=KEY] [--dry-run]');
+  console.log('Localhost only (localhost / 127.0.0.1 / ::1). Bounds: concurrent 1-20,');
+  console.log('duration 1-120s, sessions 1-100. No default API key.');
+  console.log('Production load: use engine/scripts/load-test-staged.mjs with approval.');
+  process.exit(0);
+}
+
+const TARGET = (argValue('target') || 'http://localhost:3456').replace(/\/+$/, '');
+let targetUrl;
+try {
+  targetUrl = new URL(TARGET);
+} catch {
+  fail(`--target is not a valid URL: "${TARGET}"`);
+}
+if (targetUrl.protocol !== 'http:' && targetUrl.protocol !== 'https:') {
+  fail(`--target must use http or https (got "${targetUrl.protocol}")`);
+}
+if (targetUrl.username || targetUrl.password) {
+  fail('--target must not embed credentials');
+}
+if (!LOCAL_HOSTS.has(targetUrl.hostname.toLowerCase())) {
+  fail(
+    `refusing non-localhost target "${targetUrl.hostname}". This script is local-only; ` +
+    'production load must use engine/scripts/load-test-staged.mjs with approval.',
+  );
+}
+
+const CONCURRENT = intOption('concurrent', 10, 1, MAX_CONCURRENT);
+const DURATION = intOption('duration', 30, 1, MAX_DURATION_SECONDS);
+const SESSION_COUNT = intOption('sessions', CONCURRENT, 1, MAX_SESSIONS);
+const API_KEY = argValue('api-key') || process.env.BURFLOW_LOAD_API_KEY || '';
+const TENANT = argValue('tenant') || 'e2e-tenant-b';
+const DRY_RUN = process.argv.includes('--dry-run');
+
+if (!TENANT.trim()) fail('--tenant must not be empty');
+if (!API_KEY && !DRY_RUN) {
+  fail('no API key: pass --api-key=<local key> or set BURFLOW_LOAD_API_KEY (there is no default key)');
+}
 
 const TARGETS = {
   p50Ms: 1000,
@@ -79,14 +150,14 @@ function printProgress(stats) {
 async function run() {
   console.log('');
   console.log('═'.repeat(60));
-  console.log('  LOAD TEST');
+  console.log('  LOAD TEST (local only)');
   console.log('═'.repeat(60));
   console.log('');
   console.log(`  Target:     ${TARGET}/api/chat`);
   console.log(`  Concurrency: ${CONCURRENT}`);
   console.log(`  Duration:    ${DURATION}s`);
   console.log(`  Sessions:    ${SESSION_COUNT}`);
-  console.log(`  API Key:     ${API_KEY.slice(0, 8)}...`);
+  console.log(`  API Key:     ${API_KEY ? 'provided (not printed)' : 'not provided'}`);
   console.log(`  Tenant:      ${TENANT}`);
   console.log('');
   console.log('  Latency Targets (per request):');
@@ -97,16 +168,21 @@ async function run() {
   console.log(`    Throughput > ${TARGETS.minThroughputRps} rps`);
   console.log('');
 
+  if (DRY_RUN) {
+    console.log('  Dry run: options valid, no requests sent.');
+    return;
+  }
+
   const latencies = [];
   const errors = [];
   let completed = 0;
   const total = CONCURRENT * DURATION;
   const startTime = Date.now();
 
-  const results = await Promise.allSettled(
+  await Promise.allSettled(
     Array.from({ length: CONCURRENT }, (_, i) => i).map(async (workerIdx) => {
       const sessionIdx = workerIdx % SESSION_COUNT;
-      while (Date.now() - startTime < DURATION * 1000) {
+      while (Date.now() - startTime < DURATION * 1000 && completed < MAX_REQUESTS) {
         const result = await sendRequest(sessionIdx);
         completed++;
         if (result.ok) {
