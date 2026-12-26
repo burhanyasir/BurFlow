@@ -2,6 +2,7 @@ import { Router, Request, Response } from 'express';
 import Database from 'better-sqlite3';
 import { createLogger } from '@conversation-engine/logger';
 import { isExplicitDevOrTestEnv, resolveAppVersion } from '../utils/env-config';
+import { healthProbeRateLimit } from '../middleware/rate-limit';
 
 const logger = createLogger('saas-api:hardening');
 
@@ -24,7 +25,7 @@ export function createHardeningRoutes(getDependencies: () => HealthCheckDependen
   // GET /health/detailed (shadowed by health.ts in index.ts; kept at
   // parity so a mount-order change cannot reintroduce cacheable or
   // sync-bridge health answers unnoticed — ops 0232)
-  router.get('/health/detailed', (_req: Request, res: Response) => {
+  router.get('/health/detailed', healthProbeRateLimit, (_req: Request, res: Response) => {
     res.setHeader('Cache-Control', 'no-store');
     try {
       const dependencies = getDependencies();
@@ -79,7 +80,7 @@ export function createHardeningRoutes(getDependencies: () => HealthCheckDependen
   });
 
   // GET /health/ready
-  router.get('/health/ready', (_req: Request, res: Response) => {
+  router.get('/health/ready', healthProbeRateLimit, (_req: Request, res: Response) => {
     res.setHeader('Cache-Control', 'no-store');
     try {
       const dependencies = getDependencies();

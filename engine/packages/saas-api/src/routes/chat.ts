@@ -98,6 +98,21 @@ const chatHistoryLimiter = createRateLimit({
   message: RATE_LIMIT_MESSAGE,
 });
 
+// Security68: the IP+tenant cap above is bypassed by rotating source IPs
+// (widget token is publicly mintable from the embed slug), leaving history
+// polls — each a synchronous listOperatorAfter DB query — unbounded per
+// tenant. Per-tenant ceiling sized to the events-SSE twin: 200 concurrent
+// streams/tenant = 200 visitors x 15 polls/min (4s poll) = 3000/min.
+// Keyed on server-resolved req.tenantId; this router mounts after
+// publicChatAuth + requireTenant, so forged tokens burn no budget.
+export const CHAT_HISTORY_TENANT_MAX_PER_MIN = 3000;
+const chatHistoryTenantLimiter = createRateLimit({
+  windowMs: RATE_LIMIT_WINDOW_MS,
+  max: CHAT_HISTORY_TENANT_MAX_PER_MIN,
+  keyFn: (req) => `history-tenant:${req.tenantId || 'unknown'}`,
+  message: RATE_LIMIT_MESSAGE,
+});
+
 /**
  * Session ids are bearer capabilities within a tenant: whoever presents
  * one can read that visitor's operator messages, subscribe to takeover
@@ -1773,7 +1788,7 @@ export function createChatRoutes(
   // Only agent-sent messages are returned; AI responses arrive synchronously
   // through the POST /stream SSE channel, so nothing is duplicated client-side.
   // `after` is the highest sequence number the client has already rendered.
-  router.get('/history', chatHistoryLimiter, async (req: Request, res: Response) => {
+  router.get('/history', chatHistoryLimiter, chatHistoryTenantLimiter, async (req: Request, res: Response) => {
     const sessionId = sessionIdFromRequest(req);
     if (!sessionId) {
       return res.status(400).json({ error: 'sessionId is required' });

@@ -14,7 +14,9 @@
  * - Opt-out is honored before anything is recorded or sent: Do Not Track,
  *   a site-set denied flag (`window.BurFlowConsent = 'denied'` or
  *   data-consent="denied"), or data-behavior="off" disables collection and
- *   behavior-based proactive prompts entirely.
+ *   behavior-based proactive prompts entirely. A site flag flipped to
+ *   'granted' later in the page load (banner acceptance) starts
+ *   collection from that moment — nothing before it is measured.
  * - Hard caps: at most 30 events per tab session, page views de-duplicated
  *   per path, proactive help at most once per tab session.
  */
@@ -200,12 +202,21 @@ export function assignProactiveVariant(seed: string): ProactiveVariant {
 export type ConsentState = 'granted' | 'not_denied' | 'denied';
 
 export function classifyBehaviorPath(pathname: string): BehaviorPageType {
-  const p = (pathname || '/').toLowerCase();
+  // location.pathname percent-encodes non-ASCII slugs (Arabic cart /
+  // checkout), so decode before matching; malformed escapes keep raw.
+  let decoded = pathname || '/';
+  try { decoded = decodeURIComponent(decoded); } catch { /* keep raw */ }
+  const p = decoded.toLowerCase();
   if (p === '/' || p === '') return 'home';
-  if (/(^|\/)(checkout|check-out)(\/|$)/.test(p)) return 'checkout';
-  if (/(^|\/)(cart|basket|bag)(\/|$)/.test(p)) return 'cart';
-  if (/(^|\/)(pricing|plans?)(\/|$)/.test(p)) return 'pricing';
-  if (/(^|\/)(products?|item|shop|store|collections?)(\/|$)/.test(p)) return 'product';
+  // Localized slugs for the European/RTL stores BurFlow targets:
+  // an English-only list emitted no cart/checkout/product signal
+  // for a store in its own language, so its dashboard funnel read
+  // zero. Segment-bounded, so /warenkorb-tipps is not a cart.
+  // Server twin: saas-api visitor-behavior classifyPageType.
+  if (/(^|\/)(checkout|check-out|kasse|commande|afrekenen|finalizar-compra|cassa|zamowienie|zamówienie|إتمام-الشراء)(\/|$)/.test(p)) return 'checkout';
+  if (/(^|\/)(cart|basket|bag|warenkorb|panier|winkelwagen|winkelmand|carrito|carrello|carrinho|koszyk|السلة)(\/|$)/.test(p)) return 'cart';
+  if (/(^|\/)(pricing|plans?|preise|tarifs|prijzen|precios|prezzi|precos|preços|cennik)(\/|$)/.test(p)) return 'pricing';
+  if (/(^|\/)(products?|item|shop|store|collections?|produkte?|produits?|productos?|prodott[oi]|produtos?|منتج)(\/|$)/.test(p)) return 'product';
   return 'other';
 }
 
@@ -319,6 +330,14 @@ const MAX_EVENTS_PER_BATCH = 20;
  *  so a permanently failing endpoint cannot poison the queue and
  *  block fresh events behind the MAX_EVENTS cap. */
 const MAX_FLUSH_FAILURES = 3;
+/** Hard bound on one ingest POST. A cold-wake socket can hang
+ *  without ever answering (no 502 yet): without a timeout the
+ *  await never settles, the `flushing` latch stays set, and
+ *  every later flush only sets flushAgain — the session's
+ *  page_view / add_to_cart signals never reach the dashboard.
+ *  Aborting takes the existing transient-requeue path below;
+ *  the server dedupes the replay by session+type+seq. */
+const FLUSH_TIMEOUT_MS = 15_000;
 const DEFAULT_HESITATION_MS = 25_000;
 
 function storageGet(key: string): string | null {
@@ -367,6 +386,7 @@ export class BehaviorTracker {
   private maxScrollPct = 0;
   private hesitationTimer: ReturnType<typeof setTimeout> | null = null;
   private routeTimer: ReturnType<typeof setInterval> | null = null;
+  private consentTimer: ReturnType<typeof setInterval> | null = null;
   private proactiveFired = false;
   private exitFired = false;
   private pageExitSent = false;
@@ -449,8 +469,44 @@ export class BehaviorTracker {
     return typeof window !== 'undefined' && this.consentState() !== 'denied';
   }
 
+  /**
+   * Denied only by the site's consent flag — the deny-by-default
+   * banner pattern, where the site sets BurFlowConsent='denied'
+   * before load and flips it to 'granted' when the visitor
+   * accepts. Static denials (behavior off, config consent denied,
+   * Do Not Track) never flip, so they never wait.
+   */
+  private consentMayGrant(): boolean {
+    if (this.opts.behaviorEnabled === false) return false;
+    if (this.opts.consent === 'denied') return false;
+    if (typeof navigator !== 'undefined' && (navigator as any).doNotTrack === '1') {
+      return false;
+    }
+    return (window as any).BurFlowConsent === 'denied';
+  }
+
   start(): void {
-    if (this.started || !this.allowed()) return;
+    if (this.started || this.consentTimer) return;
+    if (!this.allowed()) {
+      // Nothing is measured while denied — no listeners, no dwell
+      // clock, no page marked seen. But a banner acceptance later
+      // in this page load must start tracking from the page the
+      // visitor is then on: returning early here left the whole
+      // load with no page_view/product/cart/dwell/journey even
+      // after consent, so the owner funnel read zero visits for a
+      // consenting visitor (only a later widget_open could emit,
+      // with no page_view before it). Poll the flag cheaply, like
+      // the SPA route poll below; stop() cancels the wait.
+      if (typeof window !== 'undefined' && this.consentMayGrant()) {
+        this.consentTimer = setInterval(() => {
+          if (!this.allowed()) return;
+          if (this.consentTimer) clearInterval(this.consentTimer);
+          this.consentTimer = null;
+          this.start();
+        }, 1000);
+      }
+      return;
+    }
     this.started = true;
     this.enterPage();
     document.addEventListener('click', this.onClick, { capture: true, passive: true });
@@ -465,6 +521,11 @@ export class BehaviorTracker {
   }
 
   stop(): void {
+    // Cancel a pending consent wait too: a tracker stopped (widget
+    // unmounted) while the banner was still denied must not start
+    // itself when the visitor later accepts.
+    if (this.consentTimer) clearInterval(this.consentTimer);
+    this.consentTimer = null;
     if (!this.started) return;
     this.started = false;
     document.removeEventListener('click', this.onClick, { capture: true } as any);
@@ -598,8 +659,16 @@ export class BehaviorTracker {
     const href = el.getAttribute('href') || '';
     const isCartAddTarget = /(^|\/)cart\/add(\/|\?|#|$)/.test(formAction)
       || /(^|\/)cart\/add(\/|\?|#|$)/.test(href);
+    // Localized add/buy-now verb phrases for the European/RTL
+    // stores BurFlow targets — English-only matching recorded no
+    // add_to_cart there, so the dashboard cart row read zero.
+    // Verb forms only: a view-cart label ("Warenkorb ansehen",
+    // "Voir le panier", "عرض السلة") must never count as an add.
+    // Arabic diacritics are stripped so اشترِ الآن matches.
+    const labelText = label.replace(/[\u064B-\u0652]/g, '');
     if (
-      /add[\s_-]*to[\s_-]*(cart|bag|basket)|buy[\s_-]*now/.test(label)
+      /add[\s_-]*to[\s_-]*(cart|bag|basket)|buy[\s_-]*now/.test(labelText)
+      || /in den warenkorb|zum warenkorb hinzuf|jetzt kaufen|in winkelwagen|in winkelmand|voeg toe aan winkelwagen|nu kopen|ajouter au panier|acheter maintenant|a[ñn]adir al carrito|comprar ahora|aggiungi al carrello|acquista ora|adicionar ao carrinho|comprar agora|dodaj do koszyka|kup teraz|أضف إلى السلة|اضف الى السلة|اشتر الآن|کارٹ میں شامل کریں|ابھی خریدیں/.test(labelText)
       || el.hasAttribute('data-add-to-cart')
       || isCartAddTarget
     ) {
@@ -651,9 +720,17 @@ export class BehaviorTracker {
   private recordEngagementOnce(type: 'widget_open' | 'message_sent'): void {
     const key = `burflow_behavior_${type}_${this.opts.tenantId || 'site'}`;
     if (storageGet(key) === '1') return;
-    storageSet(key, '1');
     const path = this.currentPath || window.location.pathname || '/';
-    this.emit({ type, path, pageType: classifyBehaviorPath(path) });
+    // Spend the once-flag only on an event that actually emitted:
+    // chat still works while behavior consent is denied or the
+    // 30-event cap is full, and emit() drops the event in both
+    // states — flagging first lost widget_open/message_sent for
+    // the whole tab session even after consent was granted or a
+    // fresh page load reset the cap, so the owner funnel read
+    // "Opened the chat 0" for a visitor who demonstrably chatted.
+    if (this.emit({ type, path, pageType: classifyBehaviorPath(path) })) {
+      storageSet(key, '1');
+    }
   }
 
   /** Called by the widget UI when the visitor acts on the prompt. */
@@ -667,13 +744,15 @@ export class BehaviorTracker {
     });
   }
 
-  emit(event: BehaviorEvent): void {
-    if (!this.allowed()) return;
-    if (this.sentCount + this.queue.length >= MAX_EVENTS) return;
+  /** True when the event was queued; false when consent/cap dropped it. */
+  emit(event: BehaviorEvent): boolean {
+    if (!this.allowed()) return false;
+    if (this.sentCount + this.queue.length >= MAX_EVENTS) return false;
     this.seq += 1;
     storageSet(this.seqKey(), String(this.seq));
     this.queue.push({ ...event, seq: this.seq, ts: this.now() });
     this.scheduleFlush();
+    return true;
   }
 
   /**
@@ -716,6 +795,12 @@ export class BehaviorTracker {
         if (!token) return;
         const events = this.queue.splice(0, MAX_EVENTS_PER_BATCH);
         let status = 0;
+        const controller = typeof AbortController !== 'undefined'
+          ? new AbortController()
+          : undefined;
+        const timer = controller
+          ? setTimeout(() => controller.abort(), FLUSH_TIMEOUT_MS)
+          : undefined;
         try {
           const res = await fetch(`${this.opts.apiUrl}/api/widget/behavior`, {
             method: 'POST',
@@ -726,6 +811,7 @@ export class BehaviorTracker {
               events,
             }),
             keepalive: true,
+            signal: controller?.signal,
           });
           status = res?.status || 0;
           if (res?.ok) {
@@ -734,7 +820,9 @@ export class BehaviorTracker {
             continue;
           }
         } catch {
-          status = 0; // network throw: transient, same handling below
+          status = 0; // network throw / flush timeout: transient, same handling below
+        } finally {
+          if (timer) clearTimeout(timer);
         }
         const transient = status === 0 || status === 401 || status === 403
           || status === 429 || status >= 500;

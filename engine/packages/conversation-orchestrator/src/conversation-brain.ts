@@ -2730,6 +2730,13 @@ async function processConversationBrainInner(input: BrainInput): Promise<BrainOu
     // Price shape guards: quantity/bundle/currency/compound/
     // negation words mean another flow owns the turn.
     const priceShapeOk = !!priceAsk
+      // Brain1753: a periodic-fee ask ("weekly cleaning fee",
+      // "monthly retainer") is the recurring-fee facet's turn
+      // in the full chain — the fast named-price binder quoted
+      // the sibling one-off card (Deep Clean A$180 for the
+      // AUD 90 weekly fee) and exited before the compound
+      // verifier could bind the recurring line.
+      && !/\b(monthly|mahana|annual|annually|yearly|salana|weekly|daily)\b/i.test(priceAsk[1])
       && !/\b(two|three|four|five|six|seven|eight|nine|ten|\d+|2-pack|bundle|combo|pack|dollars?|aud|usd|eur|gbp|rupees?|currency|total|each|per|and|or|not|never|discount|sale|cheapest|best|size|shipping|delivery|exchange|return)\b/i.test(priceAsk[1]);
     if (isPlansAsk || isFeaturesAsk || isCatalogueAskCanon || priceShapeOk || shipAsk || isSizeAsk) {
       let dump = '';
@@ -4065,7 +4072,8 @@ buyingIntentDetected: memory.buyingIntentDetected,
         `${(businessProfile as any)?.companyName || ''} ${(businessProfile as any)?.domain || ''} ${(businessProfile as any)?.websiteUrl || ''}`)
       : '';
     const kbAll = `${groundingKnowledge}\n${dump}${supplement ? `\n${supplement}` : ''}`;
-    const salesReply = bookingHowToReply(routingMessage, capability, visitorLanguage)
+    const howToReply = bookingHowToReply(routingMessage, capability, visitorLanguage);
+    const salesReply = howToReply
       || verticalCapabilityReply(routingMessage, capability, kbAll, visitorLanguage)
       // Follow-up feature ask ("aur usme leads wala feature
       // hai?" after Pro price, brain20): resolve the feature
@@ -4090,7 +4098,17 @@ buyingIntentDetected: memory.buyingIntentDetected,
       // substantive answer, never a dump the capture may replace.
       && !/not taken here|book nahi hoti|booking nahi hoti/i.test(declineReply)
       && !/\$\d|A\$\d/.test(declineReply);
-    if (salesReply && (!declineReply || genericCanned || demoDecline || demoDump)) {
+    // Brain1853c: a booking how-to whose decline is only a KB-line
+    // quote / listed-feature line ("Yahan ye listed hai:
+    // Appointments available Monday to Saturday" for "appointment
+    // kaise loon?") never entered booking — the capture replaces
+    // that dump, never a capture, a priced answer or a substantive
+    // decline, and never a price compound's grounded half.
+    const howToDump = !!howToReply && !!declineReply
+      && /listed hai:|this is listed:|ye listed hai|listed features|feature yahan listed/i.test(declineReply)
+      && !/request (note|start)|naam bata|your name|имя/i.test(declineReply)
+      && !/\b(price|kitna|kitne|kitni|qeemat|fees|how much)\b/i.test(routingMessage);
+    if (salesReply && (!declineReply || genericCanned || demoDecline || demoDump || howToDump)) {
       declineReply = salesReply;
       groundingKnowledge = kbAll;
     }
@@ -5554,7 +5572,32 @@ buyingIntentDetected: memory.buyingIntentDetected,
         allCards.some((c) => new RegExp(`\\b${t}`, 'i').test(c.title)));
       const packBelongs = (text: string) => distinctiveTerms.length > 0
         && distinctiveTerms.every((t) => new RegExp(`\\b${t}`, 'i').test(text));
-      if (retry && packBelongs(retry) && /\d+\.\d{2}/.test(retry)
+      // Sup1232: the rescue must never replace a correct singles
+      // total with a PRICIER pack ("2 ceramic mugs" singles
+      // US$24.00 rescued into the US$30.00 2-Pack) — a rescued
+      // pack replaces an existing priced total only when cheaper
+      // in the same currency; no existing total keeps the rescue.
+      const moneyOf1232 = (text: string | null) => {
+        const hit = (text || '').match(
+          /(A\$|US\$|NZ\$|CA\$|\$|€|£)\s?(\d[\d,]*(?:\.\d{2})?)/);
+        return hit ? { cur: hit[1], value: parseFloat(hit[2].replace(/,/g, '')) } : null;
+      };
+      const existingTotal1232 = moneyOf1232(advancedAnswer);
+      // An ambiguity/sibling-contaminated answer is not a clean
+      // total to defend — the rescue replaces it at any price
+      // (brain163: vest+harness ambiguity rescued to vest pack).
+      const existingContaminated1232 = !!advancedAnswer
+        && ['harness', 'bandana', 'hammock', 'fountain', 'bottle',
+          'cleaner', 'sprinkler', 'mat'].some((f) =>
+          new RegExp(`\\b${f}\\b`, 'i').test(advancedAnswer!)
+          && !new RegExp(`\\b${f}(?:e?s)?\\b`, 'i').test(message));
+      const rescueCheaper1232 = (candidate: string | null) => {
+        if (!existingTotal1232 || existingContaminated1232) return true;
+        const cand = moneyOf1232(candidate);
+        if (!cand || cand.cur !== existingTotal1232.cur) return true;
+        return cand.value <= existingTotal1232.value + 0.001;
+      };
+      if (retry && rescueCheaper1232(retry) && packBelongs(retry) && /\d+\.\d{2}/.test(retry)
         && new RegExp(`\\b${quantityAsk}[- ]?pack\\b`, 'i').test(retry)
         && !/\b(bundle|combo)\b/i.test(retry)
         && (namedTerms.length === 0
@@ -5619,7 +5662,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
             .sort((a, b) => b[1].count - a[1].count)[0];
           found = { price: `${info.currency}${amount}`, currency: info.currency };
         }
-        if (found) {
+        if (found && rescueCheaper1232(found.price)) {
           const qtyNamesEn = ['', '', 'Two', 'Three', 'Four', 'Five',
             'Six', 'Seven', 'Eight', 'Nine', 'Ten'];
           const qtyNamesRu = ['', '', 'Do', 'Teen', 'Char', 'Paanch',

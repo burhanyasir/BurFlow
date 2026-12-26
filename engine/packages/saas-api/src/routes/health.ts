@@ -5,6 +5,9 @@ import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { installedEmailFrom, isCustomerDeliverableSender, isEmailConfigured, isMalformedMailKey, isPlaceholderMailKey } from '../services/email';
 import { encryptionKeyStatus } from '../services/db-connector';
 import { parseTrustProxy, resolveAppVersion, resolveBuildCommit } from '../utils/env-config';
+import { healthProbeRateLimit, HEALTH_PROBE_MAX_PER_MIN } from '../middleware/rate-limit';
+
+export { HEALTH_PROBE_MAX_PER_MIN };
 
 const logger = createLogger('saas-api:health');
 
@@ -266,7 +269,7 @@ export function createHealthRoutes(db: SqlDatabase, opts: HealthRouteOptions = {
   });
 
   // GET /ready — Readiness probe (database connectivity + process uptime)
-  router.get(['/ready', '/health/ready'], async (_req: Request, res: Response) => {
+  router.get(['/ready', '/health/ready'], healthProbeRateLimit, async (_req: Request, res: Response) => {
     const dbResult = await probe();
     if (dbResult.connected) {
       res.status(200).json({
@@ -292,7 +295,7 @@ export function createHealthRoutes(db: SqlDatabase, opts: HealthRouteOptions = {
   });
 
   // GET /health/detailed — full dependency report (registered for parity with hardening routes)
-  router.get('/health/detailed', async (_req: Request, res: Response) => {
+  router.get('/health/detailed', healthProbeRateLimit, async (_req: Request, res: Response) => {
     const dbResult = await probe();
     if (!dbResult.connected) {
       logger.error({ error: dbResult.error }, 'Detailed health check: database unreachable');
