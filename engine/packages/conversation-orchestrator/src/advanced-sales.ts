@@ -8028,6 +8028,188 @@ export function ageSuitabilityReply(
     : 'Age suitability is not listed here, so I cannot confirm it is safe or suitable for that age — please confirm the age guidance on the product page or with the team.';
 }
 
+/**
+ * Sup2232 typed assembly-NEED vs assembly-CHARGE facet
+ * (sup2032 probe candidate): "does the oak table need
+ * assembly?" unlisted shipped an order push + "assembly
+ * charge is not listed", listed in its own record ("Assembly
+ * required.") shipped an absent-offering decline + charge
+ * honest, beside a priced assembly service it quoted the
+ * charge and dropped the need fact, a sibling's assembly line
+ * bound to the asked product, and "come assembled?" / RU
+ * "khud jorna parega?" dropped to price. The charge ask
+ * itself answered the product price only. Need and charge
+ * are different facets: a need ask binds the asked record's
+ * own need/pre-assembled line (sibling and priced-service
+ * lines never bind), unpublished need declines facet-named;
+ * a charge ask quotes the listed service charge or declines
+ * charge-named — never the product price, never order push.
+ */
+export const ASSEMBLY_NEED_KB_RE = /\bassembly (?:is )?(?:required|needed)\b|\b(?:requires?|needs?) assembly\b|\bself[- ]assembly\b|\bno assembly (?:needed|required)\b|\b(?:arrives|comes|delivered|supplied|shipped) (?:fully |pre[- ]?)?assembled\b|\bfully assembled\b|\bpre[- ]?assembled\b|\bflat[- ]?pack(?:ed)?\b[^.]{0,40}\bassembly\b|\bassembly\b[^.]{0,40}\b(?:instructions|tools|allen key) included\b/i;
+export function isAssemblyNeedAsk(message: string): boolean {
+  const m = (message || '').toLowerCase();
+  // Negated assembly ("assembly nahi chahiye, sirf price")
+  // is a product/price turn, never a need ask.
+  if (/\b(don'?t|do not|no|not|nahi|nahin)\b[^?.]{0,24}\bassembly\b/.test(m)
+    || /\bassembly\b[^?.]{0,16}\b(nahi|nahin)\b/.test(m)) return false;
+  return /\b(?:need|needs|require|requires|required)\b[^?]{0,24}\bassembly\b/.test(m)
+    || /\bassembly\b[^?]{0,16}\b(?:required|needed)\b/.test(m)
+    || /\b(?:come|comes|arrive|arrives|delivered|supplied|shipped)\b[^?]{0,16}\bassembled\b/.test(m)
+    || /\b(?:pre[- ]?assembled|fully assembled|self[- ]assembly|flat[- ]?pack(?:ed)?)\b/.test(m)
+    || /\bassemble\b[^?]{0,20}\b(?:myself|yourself|ourselves)\b/.test(m)
+    || /\bput\b[^?]{0,16}\btogether\b[^?]{0,16}\b(?:myself|yourself)\b/.test(m)
+    || /\bneed(?:s)? to be (?:assembled|built)\b/.test(m)
+    // Roman Urdu: khud jorna parega / assembly karni paregi.
+    || /\b(?:jorna|jodni|jodna|jorni|assemble)\b[^?]{0,20}\b(?:parega|paregi|parein|hoga|hogi)\b/.test(m)
+    || /\bassembly\b[^?]{0,20}\b(?:karni|karna)\b[^?]{0,16}\b(?:paregi|parega)\b/.test(m)
+    || /\bkhud\b[^?]{0,16}\b(?:jorna|jodni|assemble)\b/.test(m);
+}
+export function isAssemblyChargeAsk(message: string): boolean {
+  const m = (message || '').toLowerCase();
+  if (/\b(don'?t|do not|no|not|nahi|nahin)\b[^?.]{0,24}\bassembly\b/.test(m)
+    || /\bassembly\b[^?.]{0,16}\b(nahi|nahin)\b/.test(m)) return false;
+  return /\b(?:assembly|installation)\b[^?]{0,40}\b(?:charge|charges|cost|costs|fee|fees|price|kitne|kitna|kitni|kharcha|kharch)\b/.test(m)
+    || /\b(?:how much|kitne|kitna|kitni|charge|cost|fee|price|kharcha)\b[^?]{0,32}\b(?:assembly|installation)\b/.test(m);
+}
+
+export function assemblyNeedReply(
+  message: string,
+  capability: { ordering?: boolean; booking?: boolean; trialDemo?: boolean },
+  knowledge: string,
+  language?: VisitorLanguage,
+): string | null {
+  if (capability.trialDemo) return null;
+  if (!capability.ordering && !capability.booking) return null;
+  const m = (message || '').toLowerCase();
+  if (!isAssemblyNeedAsk(m)) return null;
+  // A compound price ask keeps both halves via the compound
+  // completer's assemblyNeed attribute segment; the lone
+  // facet here would drop the price half if it claimed it.
+  if (/\b(price|cost|how much|kitne ka|kitne ki|qeemat|keemat)\b/.test(m)) return null;
+  const ru = language === 'roman-urdu'
+    || /\b(jorna|jodni|parega|paregi|khud|karni)\b/.test(m);
+  const msgTerms = new Set(m.replace(/[^a-z0-9 ]/g, ' ').split(/\s+/)
+    .filter((w) => w.length > 2).map(stemTerm));
+  const scoredAsked = extractProductCards(knowledge || '', 96)
+    .map((c) => ({
+      c,
+      hits: titleTerms(c.title).map(stemTerm)
+        .filter((t) => msgTerms.has(t)).length,
+    }))
+    .filter((x) => x.hits >= 1);
+  const maxAskedHits = scoredAsked.length
+    ? Math.max(...scoredAsked.map((x) => x.hits)) : 0;
+  const askedCards = scoredAsked
+    .filter((x) => x.hits === maxAskedHits).map((x) => x.c);
+  const askedTerms = new Set(askedCards
+    .flatMap((c) => titleTerms(c.title).map(stemTerm)));
+  const askedMsgTerms = [...askedTerms].filter((t) => msgTerms.has(t));
+  const namesAsked = (terms: Set<string>) => askedMsgTerms.length > 0
+    && askedMsgTerms.every((t) => terms.has(t));
+  const allCards = extractProductCards(knowledge || '', 96);
+  const needLines: string[] = [];
+  let heading = '';
+  let currentProduct = '';
+  for (const rawLine of kbLines((knowledge || ''))) {
+    const label = rawLine.match(/^\s*\[([^\]]{1,120})\]\s*/);
+    if (label) { heading = label[1]; currentProduct = ''; }
+    const productTitle = rawLine
+      .replace(/^\s*\[[^\]]{1,120}\]\s*/, '')
+      .match(/^(?:product|service|dish)\s*:\s*(.+)$/i)?.[1]?.trim();
+    if (productTitle) currentProduct = productTitle;
+    const recordTerms = new Set(titleTerms(currentProduct).map(stemTerm));
+    const ownRecord = !!currentProduct && namesAsked(recordTerms);
+    const foreignRecord = !!currentProduct && askedCards.length > 0 && !ownRecord;
+    const soleRecord = !!currentProduct && askedCards.length === 0
+      && allCards.length === 1
+      && titleTerms(allCards[0].title).map(stemTerm)
+        .every((t) => recordTerms.has(t));
+    const genericHeading = /\b(faq|policy|policies|assembly|delivery)\b/i
+      .test(heading);
+    const headingTerms = new Set(heading.split(/\s+[—–|]\s+|\s+-\s+/)[0]
+      .toLowerCase().replace(/[^a-z0-9 ]/g, ' ').split(/\s+/)
+      .filter((w) => w.length > 2).map(stemTerm));
+    const headingIsAsked = namesAsked(headingTerms);
+    for (const sentence of rawLine
+      .replace(/^\s*\[[^\]]{1,120}\]\s*/, '')
+      .split(/(?<=[.!])\s+/)) {
+      const line = sentence.replace(/^[\s\-*#>]+/, '')
+        .replace(/\s+/g, ' ').trim();
+      if (line.length < 10 || line.length > 260) continue;
+      if (!ASSEMBLY_NEED_KB_RE.test(line)) continue;
+      if (/\b(price|order now|add to cart|sale ends)\b/i.test(line)) continue;
+      // A priced service line is charge evidence, never need.
+      if (/(?:A\$|US\$|\$|€|£|AUD|USD|EUR|GBP)\s?\d/.test(line)
+        && /\b(service|available|offered|per item|charge|fee)\b/i.test(line)) continue;
+      const lineTerms = new Set(line.toLowerCase()
+        .replace(/[^a-z0-9 ]/g, ' ').split(/\s+/)
+        .filter((w) => w.length > 2).map(stemTerm));
+      const lineNamesAsked = namesAsked(lineTerms);
+      if (foreignRecord) continue;
+      if (askedCards.length > 0
+        && !genericHeading && !headingIsAsked && !lineNamesAsked
+        && !ownRecord) continue;
+      if (askedCards.length === 0 && !genericHeading && heading
+        && !soleRecord && !currentProduct) continue;
+      if (askedCards.length === 0 && currentProduct && !soleRecord
+        && !genericHeading) continue;
+      if (!needLines.includes(line)) needLines.push(line);
+      if (needLines.length >= 2) break;
+    }
+    if (needLines.length >= 2) break;
+  }
+  if (needLines.length) {
+    return ru
+      ? `Assembly karni paregi ya nahi, is ke baray mein yahan ye listed hai: ${needLines.join(' ')}`
+      : `On whether assembly is needed, here is what is listed: ${needLines.join(' ')}`;
+  }
+  return ru
+    ? 'Assembly karni paregi ya nahi, ye tafseel yahan listed nahi hai, is liye main andaza nahi lagaunga — product page ya team se assembly ki tafseel confirm kar lein.'
+    : 'Whether assembly is needed is not listed here, so I will not guess — please confirm the assembly details on the product page or with the team.';
+}
+
+/**
+ * Sup2232 assembly-CHARGE half: "how much is assembly for
+ * the oak table?" answered the table price only. Quote the
+ * tenant's listed priced/included assembly-service sentence,
+ * else decline charge-named. A separate product-price clause
+ * keeps the compound completer (both halves there).
+ */
+export function assemblyChargeReply(
+  message: string,
+  capability: { ordering?: boolean; booking?: boolean; trialDemo?: boolean },
+  knowledge: string,
+  language?: VisitorLanguage,
+): string | null {
+  if (capability.trialDemo) return null;
+  if (!capability.ordering && !capability.booking) return null;
+  const m = (message || '').toLowerCase();
+  if (!isAssemblyChargeAsk(m)) return null;
+  const clauses = m.split(/\b(?:aur|and|also)\b|[,;+?]/i);
+  if (clauses.some((c) => /\b(price|cost|how much|kitne|qeemat|keemat)\b/.test(c)
+    && !/\b(assembly|installation)\b/.test(c))) return null;
+  const ru = language === 'roman-urdu'
+    || /\b(kitne|kitna|kharcha|charge kitna)\b/.test(m);
+  const sentences = kbSentencesLines(knowledge || '')
+    .map((x) => x.replace(/^\[[^\]]{1,120}\]\s*/, '').replace(/\s+/g, ' ').trim())
+    .filter((x) => x.length >= 12 && x.length <= 260 && !/\?$/.test(x)
+      && /\b(assembly|installation)\b/i.test(x)
+      && !/^product:|^price:|^variant:/i.test(x)
+      && (/(?:A\$|US\$|\$|€|£|AUD|USD|EUR|GBP)\s?\d/.test(x)
+        || /\b(free|included|no charge|no extra charge)\b/i.test(x)));
+  if (sentences.length) {
+    const sentence = sentences.find((x) =>
+      /(?:A\$|US\$|\$|€|£|AUD|USD|EUR|GBP)\s?\d/.test(x)) || sentences[0];
+    const body = sentence.replace(/[.:]+$/, '');
+    return ru
+      ? `Assembly charge ke baray mein yahan ye listed hai: ${body}.`
+      : `On the assembly charge, here is what is listed: ${body}.`;
+  }
+  return ru
+    ? 'Assembly charge yahan listed nahi hai, is liye main andaza nahi lagaunga — team se assembly charge confirm kar lein.'
+    : 'The assembly charge is not listed here, so I will not guess — please confirm the assembly charge with the team.';
+}
+
 /** City -> country for gift/direct-ship derivation. Geography,
  *  not tenant facts: the tenant's listed shipping scope decides. */
 const CITY_COUNTRY: Record<string, string> = {
@@ -28126,7 +28308,10 @@ export function categoryMissCompletion(
   // "X chahiye".
   const nounMatch =
     msg.match(/\b(?:mujhe|mujhay|mujhko|humein|humain)\s+(?:ek|aik|koi\s+ek|koi)?\s*([a-z][a-z-]{2,})/i)
-    || msg.match(/\b(?:need|want|buy|purchase|sell|selling|looking for|get)\s+(?:a|an|the|some)?\s*([a-z][a-z-]{2,})/i)
+    // Sup2232: the optional article needs its own boundary —
+    // "need assembly" parsed noun "ssembly" (article "a" ate
+    // the first letter), dodging every noun guard.
+    || msg.match(/\b(?:need|want|buy|purchase|sell|selling|looking for|get)\s+(?:(?:a|an|the|some)\s+)?([a-z][a-z-]{2,})/i)
     || msg.match(/\b([a-z][a-z-]{2,})\s+(?:chahiye|chahye)\b/i);
   if (!nounMatch) return null;
   const noun = nounMatch[1].toLowerCase();
@@ -28138,6 +28323,10 @@ export function categoryMissCompletion(
     'information', 'details', 'price', 'qeemat', 'appointment',
     'booking', 'reservation', 'table', 'slot', 'demo', 'call',
     'meeting', 'email', 'address', 'number', 'discount', 'offer',
+    // Sup2232: "need assembly" is the assembly-need facet,
+    // never a product category — this rescue replaced the
+    // facet honest with an absent-offering catalogue list.
+    'assembly', 'installation',
     'kuch', 'koi', 'something', 'anything', 'one', 'good', 'best',
     'new', 'your', 'yours', 'this', 'that', 'with', 'from',
   ]);
@@ -28323,7 +28512,7 @@ const specAttrRe = /\b(ram|storage|ssd|hdd|processor|cpu|gpu|graphics|display|re
   // silently ("price + does it contain peanuts" shipped price
   // only) and a vegan half could bind a gluten line.
   const allergenFacet2053 = allergenFacetOf(msg);
-  const attrKind: 'battery' | 'sideEffect' | 'efficacy' | 'age' | 'allergen' | 'care' | 'spec' | null =
+  const attrKind: 'battery' | 'sideEffect' | 'efficacy' | 'age' | 'allergen' | 'assemblyNeed' | 'care' | 'spec' | null =
     (/\bbattery\b/i.test(msg)
       && /\b(kitne|kitna|how long|life|chalti|chalta|last|backup|ghante|hours?|charge)\b/i.test(msg))
       ? 'battery'
@@ -28344,11 +28533,17 @@ const specAttrRe = /\b(ram|storage|ssd|hdd|processor|cpu|gpu|graphics|display|re
             ? 'age'
             : (allergenFacet2053
               ? 'allergen'
+              // Sup2232: assembly-need beside price is its own
+              // typed attribute — the need half shipped a
+              // charge honest ("assembly charge is not
+              // listed") beside the price answer.
+              : (isAssemblyNeedAsk(msg)
+                ? 'assemblyNeed'
               : (careMethod1832
                 ? 'care'
                 : ((/\b(specs?|specifications?|waterproof|washable|material kya|kis material)\b/i.test(msg)
                     || !!specClause)
-                  ? 'spec' : null))))));
+                  ? 'spec' : null)))))));
   const attrClause = attrKind === 'spec' && specClause
     ? specClause
     : attrKind === 'age'
@@ -28357,6 +28552,9 @@ const specAttrRe = /\b(ram|storage|ssd|hdd|processor|cpu|gpu|graphics|display|re
     : attrKind === 'allergen' && allergenFacet2053
       ? msg.split(/\b(?:aur|and|also)\b|[,;+?]/i)
         .find((c) => allergenFacet2053.askRe.test(c))
+    : attrKind === 'assemblyNeed'
+      ? msg.split(/\b(?:aur|and|also)\b|[,;+?]/i)
+        .find((c) => isAssemblyNeedAsk(c))
     : attrKind === 'care' && careMethod1832
       ? msg.split(/\b(?:aur|and|also)\b|[,;+?]/i)
         .find((c) => careMethod1832.askRe.test(c))
@@ -28365,7 +28563,7 @@ const specAttrRe = /\b(ram|storage|ssd|hdd|processor|cpu|gpu|graphics|display|re
           .find((c) => /\b(battery|dard|pain|hurt|sensitivity|discomfort|side effects?|thanda|thandi|cool|kaam karega|effective|specs?|specifications?|waterproof|washable|material)\b/i.test(c))
         : undefined;
   const attrWord = attrClause?.match(specAttrRe)?.[1]?.toLowerCase();
-  const attrStop = new Set(['battery', 'dard', 'pain', 'hurt', 'hurts', 'sensitivity', 'discomfort', 'side', 'effect', 'effects', 'thanda', 'thandi', 'cool', 'garmi', 'garam', 'warm', 'kitne', 'kitna', 'kitni', 'ghante', 'hours', 'hour', 'chalti', 'chalta', 'chalega', 'rakhega', 'rakhta', 'rakhti', 'hota', 'hoti', 'hoga', 'hogi', 'hai', 'hain', 'kya', 'ke', 'ki', 'ka', 'ko', 'mein', 'baad', 'kutte', 'kutta', 'dog', 'my', 'the', 'a', 'an', 'does', 'do', 'will', 'it', 'is', 'are', 'how', 'long', 'last', 'life', 'charge', 'backup', 'after', 'afterwards', 'price', 'qeemat', 'bhi', 'bata', 'dein', 'kaam', 'karega', 'karta', 'effective', 'asar', 'faida', 'spec', 'specs', 'specifications', 'waterproof', 'washable', 'material', 'kis', 'heat', 'in', 'for', 'your', 'konsa', 'konsi', 'konsay', 'which', 'what', 'have', 'has', 'much', 'version', 'they', 'them', 'their', 'support', 'supports', 'supported', 'machine', 'tumble', 'dryer', 'iron', 'istri', 'bleach', 'dishwasher', 'microwave', 'oven', 'dry', 'clean', 'hand', 'safe', 'put', 'use', 'only', 'run', 'runs', 'par', 'chalte', 'operate', 'operates', 'rated', 'input', 'age', 'umar', 'suitable', 'appropriate', 'old', 'year', 'years', 'saal', 'bachay', 'bacha', 'bache', 'child', 'children', 'kid', 'kids', 'baby', 'newborn', 'toddler', 'theek', 'liye', 'treat', 'contain', 'contains', 'containing', 'allergen', 'allergens', 'allergy', 'allergic', 'peanut', 'peanuts', 'moongphali', 'gluten', 'vegan', 'vegetarian', 'dairy', 'lactose', 'egg', 'eggs', 'soy', 'soya', 'sesame', 'shellfish', 'prawn', 'prawns', 'shrimp', 'nut', 'nuts', 'free', 'anda', 'anday', 'til', 'jheenga', 'shakahari']);
+  const attrStop = new Set(['battery', 'dard', 'pain', 'hurt', 'hurts', 'sensitivity', 'discomfort', 'side', 'effect', 'effects', 'thanda', 'thandi', 'cool', 'garmi', 'garam', 'warm', 'kitne', 'kitna', 'kitni', 'ghante', 'hours', 'hour', 'chalti', 'chalta', 'chalega', 'rakhega', 'rakhta', 'rakhti', 'hota', 'hoti', 'hoga', 'hogi', 'hai', 'hain', 'kya', 'ke', 'ki', 'ka', 'ko', 'mein', 'baad', 'kutte', 'kutta', 'dog', 'my', 'the', 'a', 'an', 'does', 'do', 'will', 'it', 'is', 'are', 'how', 'long', 'last', 'life', 'charge', 'backup', 'after', 'afterwards', 'price', 'qeemat', 'bhi', 'bata', 'dein', 'kaam', 'karega', 'karta', 'effective', 'asar', 'faida', 'spec', 'specs', 'specifications', 'waterproof', 'washable', 'material', 'kis', 'heat', 'in', 'for', 'your', 'konsa', 'konsi', 'konsay', 'which', 'what', 'have', 'has', 'much', 'version', 'they', 'them', 'their', 'support', 'supports', 'supported', 'machine', 'tumble', 'dryer', 'iron', 'istri', 'bleach', 'dishwasher', 'microwave', 'oven', 'dry', 'clean', 'hand', 'safe', 'put', 'use', 'only', 'run', 'runs', 'par', 'chalte', 'operate', 'operates', 'rated', 'input', 'age', 'umar', 'suitable', 'appropriate', 'old', 'year', 'years', 'saal', 'bachay', 'bacha', 'bache', 'child', 'children', 'kid', 'kids', 'baby', 'newborn', 'toddler', 'theek', 'liye', 'treat', 'contain', 'contains', 'containing', 'allergen', 'allergens', 'allergy', 'allergic', 'peanut', 'peanuts', 'moongphali', 'gluten', 'vegan', 'vegetarian', 'dairy', 'lactose', 'egg', 'eggs', 'soy', 'soya', 'sesame', 'shellfish', 'prawn', 'prawns', 'shrimp', 'nut', 'nuts', 'free', 'anda', 'anday', 'til', 'jheenga', 'shakahari', 'assembly', 'assembled', 'need', 'needs', 'required', 'jorna', 'jodni', 'parega', 'paregi', 'karni', 'khud', 'come', 'comes', 'arrive', 'arrives', 'myself', 'yourself']);
   const attrNamedWords = attrClause
     ? [...new Set(attrClause.toLowerCase().replace(/[^a-z ]/g, ' ').split(/\s+/)
       .filter((w) => w.length > 2 && !attrStop.has(w)))].slice(0, 3)
@@ -29393,6 +29591,8 @@ const specAttrRe = /\b(ram|storage|ssd|hdd|processor|cpu|gpu|graphics|display|re
             ? AGE_SUITABILITY_KB_RE
           : attrKind === 'allergen' && allergenFacet2053
             ? allergenFacet2053.kbRe
+          : attrKind === 'assemblyNeed'
+            ? ASSEMBLY_NEED_KB_RE
           : attrKind === 'care' && careMethod1832
             ? careMethod1832.kbRe
           : attrWord && /^(bluetooth|wi-?fi)$/i.test(attrWord)
@@ -29420,6 +29620,8 @@ const specAttrRe = /\b(ram|storage|ssd|hdd|processor|cpu|gpu|graphics|display|re
             ? 'Umar (age suitability) ki tafseel'
           : attrKind === 'allergen' && allergenFacet2053
             ? `${allergenFacet2053.labelRu} ki tafseel`
+          : attrKind === 'assemblyNeed'
+            ? 'Assembly karni paregi ya nahi (assembly need) ki tafseel'
           : attrKind === 'care' && careMethod1832
             ? `${careMethod1832.labelRu} ki tafseel`
             : specLabel ? `${specLabel} ki tafseel` : 'Specifications ki tafseel';
@@ -29433,6 +29635,8 @@ const specAttrRe = /\b(ram|storage|ssd|hdd|processor|cpu|gpu|graphics|display|re
             ? 'Age suitability'
           : attrKind === 'allergen' && allergenFacet2053
             ? allergenFacet2053.labelEn
+          : attrKind === 'assemblyNeed'
+            ? 'Whether assembly is needed'
           : attrKind === 'care' && careMethod1832
             ? careMethod1832.labelEn
             : specLabel ? `The ${specLabel} details` : 'Specification details';
@@ -29446,7 +29650,7 @@ const specAttrRe = /\b(ram|storage|ssd|hdd|processor|cpu|gpu|graphics|display|re
     // bluetooth" binds the speaker record, sibling version
     // never quoted). Scanner KBs head blocks [Products] with
     // the thing on the Product: line, so that title binds too.
-    const thingWords1653 = attrKind === 'allergen'
+    const thingWords1653 = (attrKind === 'allergen' || attrKind === 'assemblyNeed')
       // Brain2053: the price clause names the dish ("how much
       // is the satay noodles and does it contain peanuts") —
       // thing words come from the whole ask minus facet/price
@@ -29456,7 +29660,7 @@ const specAttrRe = /\b(ram|storage|ssd|hdd|processor|cpu|gpu|graphics|display|re
           .split(/\s+/)
           .filter((w) => w.length > 2 && !attrStop.has(w)))].slice(0, 3)
       : attrNamedWords.filter((w) => w !== attrWord);
-    for (const block of ((attrKind === 'care' || attrKind === 'age' || attrKind === 'allergen') ? kbBlocksHeadedProduct(kb) : kbBlocksHeaded(kb))) {
+    for (const block of ((attrKind === 'care' || attrKind === 'age' || attrKind === 'allergen' || attrKind === 'assemblyNeed') ? kbBlocksHeadedProduct(kb) : kbBlocksHeaded(kb))) {
       const label = block.match(/^\s*\[([^\]]+)\]/)?.[1]?.trim() || '';
       const titleLine1653 = block.match(/^\s*(?:\[[^\]]*\]\s*)?(?:product|service|dish)\s*:\s*(.+)$/im)?.[1] || '';
       if (thingWords1653.length
@@ -29471,7 +29675,7 @@ const specAttrRe = /\b(ram|storage|ssd|hdd|processor|cpu|gpu|graphics|display|re
       if (line) { substance = /[.!?]$/.test(line) ? line : `${line}.`; break; }
     }
     if (!substance && attrNamedWords.length
-      && !((attrKind === 'care' || attrKind === 'age' || attrKind === 'allergen') && thingWords1653.length)) {
+      && !((attrKind === 'care' || attrKind === 'age' || attrKind === 'allergen' || attrKind === 'assemblyNeed') && thingWords1653.length)) {
       substance = quote(new RegExp(
         `\\b(?:${attrNamedWords.join('|')})\\b[^.]{0,120}(?:${substanceRe.source})|(?:${substanceRe.source})[^.]{0,120}\\b(?:${attrNamedWords.join('|')})\\b`, 'i'));
     }
@@ -29518,6 +29722,15 @@ const specAttrRe = /\b(ram|storage|ssd|hdd|processor|cpu|gpu|graphics|display|re
               || (!substance
                 && new RegExp(allergenFacet2053.labelEn.split(' ')[0], 'i').test(answer)
                 && /\b(not listed|listed nahi)\b/i.test(answer)))
+          : attrKind === 'assemblyNeed'
+            // Covered only by listed need substance quoted, or
+            // the facet-named honest when truly unpublished —
+            // a charge honest never covers a need half.
+            ? ((!!substance && ASSEMBLY_NEED_KB_RE.test(answer)
+                && !/\b(not listed|listed nahi)\b/i.test(answer))
+              || (!substance && /\bassembly\b/i.test(answer)
+                && /\b(not listed|listed nahi)\b/i.test(answer)
+                && !/\bassembly charge\b/i.test(answer)))
           : attrKind === 'care' && careMethod1832
             // Covered only by the method's own listed substance
             // quoted, or its facet-named honest when truly
@@ -30234,7 +30447,11 @@ const specAttrRe = /\b(ram|storage|ssd|hdd|processor|cpu|gpu|graphics|display|re
     const assemblyWord = /\binstallation\b/i.test(ask) && !/\bassembly\b/i.test(ask)
       ? 'Installation' : 'Assembly';
     add('assembly',
-      /\b(assembly|assemble|installation)\b/i.test(ask),
+      // Sup2232: a need-only ask is the assemblyNeed facet
+      // above — this charge topic appended a charge honest
+      // beside the need answer. Need+charge keeps both.
+      /\b(assembly|assemble|installation)\b/i.test(ask)
+        && !(isAssemblyNeedAsk(msg) && !isAssemblyChargeAsk(msg)),
       /\b(assembly|installation)\b/i.test(answer)
         && /(?:A\$|US\$|\$|\u20ac|\u00a3|AUD|USD|EUR|GBP)\s?\d|\b(listed nahi|not listed|included|free)\b/i.test(answer),
       quoted(`${assemblyWord} ke baray mein`, `On ${assemblyWord.toLowerCase()}`,
