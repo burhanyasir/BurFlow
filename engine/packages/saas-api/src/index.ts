@@ -35,7 +35,7 @@ import {
 } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger, metrics } from '@conversation-engine/logger';
 import { authMiddleware, publicChatAuth, serverToServerAuth, requireAllowedOrigin, guardPublicWidgetRoutes, isDemoSeedAllowed, isQuotaExemptDemoTenant } from './middleware/auth';
-import { createRateLimit, loginIpEmailKey, loginEmailKey, hasEmailBody } from './middleware/rate-limit';
+import { createRateLimit, loginIpEmailKey, loginEmailKey, hasEmailBody, signupGlobalRateLimit } from './middleware/rate-limit';
 import { requireTenant, enforceTenantAccess } from './middleware/tenant';
 import { staffOrAbove, adminOrOwner } from './middleware/roles';
 import { requireVerifiedForPersistence } from './middleware/verified-persistence';
@@ -668,6 +668,11 @@ app.use('/api/owner/auth/login', createRateLimit({
 }));
 app.use('/api/auth/register', createRateLimit({ windowMs: 900000, max: 10 }));
 app.use('/api/auth/signup', createRateLimit({ windowMs: 900000, max: 10 }));
+// Shared global ceiling across both signup aliases (security71):
+// per-IP alone let rotating IPs create unbounded accounts, each
+// burning bcrypt + a verification email + a website crawl job.
+app.use('/api/auth/signup', signupGlobalRateLimit);
+app.use('/api/auth/register', signupGlobalRateLimit);
 app.use('/api/auth/forgot-password', createRateLimit({ windowMs: 900000, max: 5 }));
 app.use('/api/auth/resend-verification', createRateLimit({ windowMs: 900000, max: 5 }));
 app.use('/api/auth/resend-verification-by-email', createRateLimit({ windowMs: 900000, max: 5 }));

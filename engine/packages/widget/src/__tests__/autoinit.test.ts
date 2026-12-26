@@ -89,6 +89,8 @@ describe('widget autoInit (tokenless bootstrap)', () => {
 
     expect((globalThis as any).fetch).toHaveBeenCalledWith(
       expect.stringContaining('/api/widget/public-token?tenantId=demo-tenant'),
+      // lat2032: the exchange is timeout-bounded via AbortSignal.
+      expect.objectContaining({ signal: expect.anything() }),
     );
     const widget = (window as any).__CURRENT_WIDGET;
     expect(widget).toBeTruthy();

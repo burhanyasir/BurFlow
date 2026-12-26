@@ -17,6 +17,17 @@ const _scriptEl = typeof document !== 'undefined' ? document.currentScript as HT
  *  async token-fetch → initChatWidget chains before the first one resolves. */
 let _autoInitRunning = false;
 
+/** Bound for one public-token exchange attempt (lat2032). A failed
+ *  exchange already surfaces a visible error state and retries in
+ *  60s, but a cold-wake socket that never answers left the fetch
+ *  unsettled forever: no token, no error state, no retry — a
+ *  silent dead bubble for the whole session (and on the
+ *  pre-expiry refresh, an expired token with no retry). 30s is
+ *  generous for a cold wake to start answering while still
+ *  bounding a truly hung socket; abort takes the existing
+ *  error + retry path. */
+const TOKEN_EXCHANGE_TIMEOUT_MS = 30_000;
+
 /**
  * Best-effort resolution of the widget's script element. Prefers the script
  * that is currently executing (document.currentScript); when that is null
@@ -136,10 +147,18 @@ if (typeof window !== 'undefined') {
           // the page origin. Guard against a fetch that throws synchronously
           // or resolves with no response so the retry path below runs
           // instead of an unhandled throw (also on refresh-timer calls).
+          const controller = typeof AbortController !== 'undefined'
+            ? new AbortController()
+            : undefined;
+          const timer = controller
+            ? setTimeout(() => controller.abort(), TOKEN_EXCHANGE_TIMEOUT_MS)
+            : undefined;
           let pending: Promise<Response>;
           try {
             pending = Promise.resolve(
-              fetch(`${apiUrl}/api/widget/public-token?tenantId=${encodeURIComponent(tenantId)}`),
+              fetch(`${apiUrl}/api/widget/public-token?tenantId=${encodeURIComponent(tenantId)}`, {
+                signal: controller?.signal,
+              }),
             );
           } catch (err) {
             pending = Promise.reject(err);
@@ -159,10 +178,18 @@ if (typeof window !== 'undefined') {
               schedule(Math.max(30_000, ttlSeconds * 1000 - 120_000));
             })
             .catch(() => {
+              // Includes the lat2032 timeout abort (hung socket or
+              // hung response body): same visible error + retry.
               (widget as any).setConnectionError?.(
                 'Our sales agent is temporarily unavailable. Please try again shortly.',
               );
               schedule(60_000);
+            })
+            .finally(() => {
+              // Cleared only once the whole chain settles, so the
+              // bound also covers a body that never finishes; a
+              // fast success is never aborted afterwards.
+              if (timer) clearTimeout(timer);
             });
         };
         exchangeToken();

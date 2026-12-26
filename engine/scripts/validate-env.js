@@ -1189,6 +1189,20 @@ function validateEnv(env = process.env) {
   if (get('PUBLIC_WRITE_RATE_LIMIT_MAX')) {
     warnings.push('PUBLIC_WRITE_RATE_LIMIT_MAX: set but not read by the engine services — there is no separate public-write limiter; the general rate cap is RATE_LIMIT_MAX (per RATE_LIMIT_WINDOW_MS window, defaults 100 per 60000ms); tune those and unset PUBLIC_WRITE_RATE_LIMIT_MAX');
   }
+  // Dead/near-miss var (ops 2032, same class as above):
+  // LEGACY_ADMIN_TOKEN is documented in the repo-root .env.example
+  // as the shared secret required on every protected route and read
+  // only by the legacy root server.js (lib/admin-auth.js), but
+  // neither engine child (saas-api, pipeline-orchestrator) reads it
+  // — engine admin/owner auth is JWT_SECRET (signing) plus
+  // OWNER_EMAIL / OWNER_PASSWORD (owner login). Setting it on the
+  // engine service silently gates nothing while looking like admin
+  // protection. Warn by name in every env, point at the real vars,
+  // never echo the value (it is a secret); warning, not error
+  // (boot unblocked).
+  if (get('LEGACY_ADMIN_TOKEN')) {
+    warnings.push('LEGACY_ADMIN_TOKEN: set but not read by the engine services — it only gates the legacy root server and protects nothing here; engine admin/owner auth is JWT_SECRET plus OWNER_EMAIL / OWNER_PASSWORD; verify those and unset LEGACY_ADMIN_TOKEN');
+  }
   const rateMax = strictInt('RATE_LIMIT_MAX');
   if (rateMax === null || rateMax === 0) {
     errors.push('RATE_LIMIT_MAX: set but invalid — expected digits only, an integer >= 1; the API refuses to boot on this value');

@@ -35,6 +35,10 @@ export interface AttributionLead {
 export interface AttributionBooking {
   status: string;
   kind?: string | null;
+  /** When the booking was requested (serializeBooking falls back to
+   *  the lead's createdAt); period attribution keys off this. */
+  requestedAt?: string | null;
+  createdAt?: string | null;
 }
 
 const MAX_AMOUNT = 1_000_000_000;
@@ -139,7 +143,17 @@ export function buildRevenueAttribution(
     .sort((a, b) => b.leads - a.leads);
 
   const qualified = periodLeads.filter((l) => l.qualificationStatus === 'sales_qualified').length;
-  const visibleBookings = options.includeBookings === false ? [] : bookings;
+  // A booking belongs to the period it was requested in (sup2032),
+  // same attribution as the visitor funnel's booking stage: leads
+  // were period-filtered but bookings counted all-time, so a period
+  // report showed another period's confirmed/declined bookings and
+  // confirm %. No period set = all-time, dateless legacy rows
+  // included; with a period, a booking with no timestamp cannot be
+  // claimed for it. The route always supplies requestedAt (falling
+  // back to lead creation), so real bookings are never dateless.
+  const visibleBookings = options.includeBookings === false
+    ? []
+    : bookings.filter((b) => inPeriod(b.requestedAt || b.createdAt || ''));
   // Completed / no_show are confirmed bookings that stood (the
   // lifecycle closes confirmed -> completed/no_show): counting only
   // status === 'confirmed' made a booking vanish from this funnel
