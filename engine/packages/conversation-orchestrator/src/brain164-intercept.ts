@@ -1711,7 +1711,15 @@ const FUZZY_STOP = new Set(['started', 'advance', 'best', 'rest', 'west',
   'price', 'pricing', 'plan', 'month', 'monthly', 'much', 'cost',
   'qeemat', 'kitna', 'kitni', 'kitne', 'kya', 'hai', 'hain', 'aur',
   'batao', 'what', 'when', 'where', 'which', 'shipping', 'delivery',
-  'charge', 'charges', 'muft', 'chahiye', 'bata', 'theek']);
+  'charge', 'charges', 'muft', 'chahiye', 'bata', 'theek',
+  // Vertical1953: material-value words are attribute asks,
+  // never typo price intent — "cotton" skeleton-matches
+  // "kitna" (ktn), so "dress ka kapra cotton hai?" read as a
+  // typo price ask and quoted only the price, dropping the
+  // material facet entirely.
+  'cotton', 'linen', 'polyester', 'nylon', 'wool', 'silk',
+  'denim', 'velvet', 'satin', 'chiffon', 'rayon', 'viscose',
+  'leather', 'mesh', 'fabric', 'kapra', 'kapde']);
 function fuzzyTokenMatch(token: string, word: string): boolean {
   if (token === word || FUZZY_STOP.has(token)) return false;
   // Brain0353 (live probe #16): "oak dining table" on the

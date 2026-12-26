@@ -192,6 +192,28 @@ export const healthProbeRateLimit = createRateLimit({
   message: 'Too many health probe requests. Please try again later.',
 });
 
+/**
+ * Shared ceiling for unauthenticated account creation (security71):
+ * /api/auth/signup and its /api/auth/register alias were bounded only
+ * per source IP (10/15min), so rotating IPs drove unbounded signups.
+ * Each accepted signup burns a bcrypt-12 hash, writes user + tenant +
+ * widget-config + signup-event rows, sends a verification email from
+ * the shared sender, and enqueues a 20-page crawl of an
+ * attacker-chosen websiteUrl. One constant bucket shared across both
+ * aliases (alternating paths must not double the ceiling), mounted
+ * beside the per-IP limiters in index.ts. 120/15min = 480/hour is far
+ * above legitimate signup cadence while bounding hash/email/crawl
+ * burn to 8/min sustained. Login is deliberately not in this bucket:
+ * a signup flood must not lock existing users out.
+ */
+export const SIGNUP_GLOBAL_MAX_PER_15MIN = 120;
+export const signupGlobalRateLimit = createRateLimit({
+  windowMs: 900000,
+  max: SIGNUP_GLOBAL_MAX_PER_15MIN,
+  keyFn: () => 'signup-global',
+  message: 'Too many signups right now. Please try again later.',
+});
+
 export const reauthRateLimit = createRateLimit({
   windowMs: 900000,
   max: 10,

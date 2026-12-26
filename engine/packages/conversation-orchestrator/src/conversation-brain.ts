@@ -90,7 +90,7 @@ import {
   buildComparisonAnswer, buildTotalsAnswer, buildSizeAnswer, buildObjectionAnswer, bindNamedCards,
   qualificationPrompt, detectSalesIntent, ProductCard, Citation,
   isComboBundle, isWrongSizeAsk, isReturnPolicyAsk, parseRequestedQuantity, buildQuantityAnswer,
-  ensureQuantityTotal, correctNamedPriceHeadline, buildWrongSizeExchangeAnswer, buildReturnPolicyAnswer, returnPolicyNotListedReply, vagueBestProductReply, barePriceAskReply, featuresReply, catalogueListReply, isCatalogueListAsk, absentOfferingExistenceReply, assemblyServiceReply, installSetupReply, bookingHowToReply, planDetailReply, planLimitReply, planComparisonReply, productPriceSizeReply, deliveryEstimateReply, sizedProductPriceReply, shippingHalfReply, verticalCapabilityReply, followUpFeatureReply, namedSinglePriceReply, warrantyReply, paymentMethodReply, saasRefundReply, planChangeReply, leadCaptureReply, clientCountReply, singlePlanPriceReply, postOrderAddressChangeReply, mechanismSuitabilityReply, sizeChartReply, orderTrackingReply, productCareReply, giftShippingReply, storeScopeReply, saasStoreScopeReply, dealsReply, brain0553TypedReply, composePlanPricingReply, planRatesRecommendReply, saasCapabilityReply, burflowProductKnowledge, aiIdentityReply, competitorComparisonReply, freePlanDurationReply, subscriptionCancelReply, languageSupportReply, unlistedSizeReply, normalizeUrduScript, isMultiItemTotalAsk,
+  ensureQuantityTotal, correctNamedPriceHeadline, buildWrongSizeExchangeAnswer, buildReturnPolicyAnswer, returnPolicyNotListedReply, vagueBestProductReply, barePriceAskReply, featuresReply, catalogueListReply, isCatalogueListAsk, absentOfferingExistenceReply, assemblyServiceReply, installSetupReply, bookingHowToReply, planDetailReply, planLimitReply, planComparisonReply, productPriceSizeReply, deliveryEstimateReply, sizedProductPriceReply, shippingHalfReply, verticalCapabilityReply, followUpFeatureReply, namedSinglePriceReply, warrantyReply, paymentMethodReply, saasRefundReply, planChangeReply, leadCaptureReply, clientCountReply, singlePlanPriceReply, postOrderAddressChangeReply, mechanismSuitabilityReply, sizeChartReply, orderTrackingReply, productCareReply, ageSuitabilityReply, giftShippingReply, storeScopeReply, saasStoreScopeReply, dealsReply, brain0553TypedReply, composePlanPricingReply, planRatesRecommendReply, saasCapabilityReply, burflowProductKnowledge, aiIdentityReply, competitorComparisonReply, freePlanDurationReply, subscriptionCancelReply, languageSupportReply, unlistedSizeReply, normalizeUrduScript, isMultiItemTotalAsk,
   termInText, kbLines, cleanDisplayTitle, decodeHtmlEntities, buildProductOrderFlow, isProductOrderIntent, ProductOrderFlow, OrderContext,
   buildPackDisambiguationAnswer, buildStatedFactsRecall, extractStatedFacts,
   singleVariantPrice, mergeProductCard, packSizeOfCard, parseNegatedIntent, buildPetHeatReply, parseShippingScope, negatedProductSwitchReply, petAgeSpeciesSafetyReply, medicalClaimReply, haggleReply, originReply, bundlePriceReply, privacyDataReply, sellForMeReply,
@@ -3967,6 +3967,12 @@ buyingIntentDetected: memory.buyingIntentDetected,
       || productCareReply(routingMessage, capability,
         `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
         visitorLanguage)
+      // Sup2032: child age-suitability asks canned even when
+      // listed in the asked record — typed facet, sibling
+      // age lines never bind, unpublished facet-named honest.
+      || ageSuitabilityReply(routingMessage, capability,
+        `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        visitorLanguage)
       || giftShippingReply(routingMessage, capability,
         `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
         visitorLanguage)
@@ -5086,12 +5092,21 @@ buyingIntentDetected: memory.buyingIntentDetected,
   if (tenantOwnKnowledge && quantityAsk && !advancedAnswer
     && kbProvider?.getRelevantKnowledge) {
     try {
+      // Brain1953 (live 19:48 PKT): Roman-Urdu function words in
+      // the retrieval query ("cooling vest lun kitna hoga 2-pack
+      // price") ranked the listed 2-pack record out, so the
+      // quantity total fell back to 3 singles A$179.85 beside
+      // the A$99.95 pack. The query names the product only, and
+      // asks for the pack form generically — the cheapest
+      // combination may use any listed pack size, not only the
+      // exact quantity's pack.
       const naming = `${message} ${historyTexts.join(' ')}`.toLowerCase()
         .replace(/[^a-z ]/g, ' ').split(/\s+/)
-        .filter((w) => w.length > 2 && !/^(what|buy|two|three|dogs|dog|for|and|the|how|much|price|cost|want|need|total|please|get|pack)$/.test(w))
-        .map((w) => w.replace(/s$/, ''));
+        .filter((w) => w.length > 2 && !/^(what|whats|buy|two|three|four|five|six|seven|eight|nine|ten|dogs|dog|cat|cats|for|and|the|how|much|price|cost|want|need|total|please|get|pack|altogether|combined|are|is|kitne|kitna|kitni|qeemat|keemat|hai|hain|chahiye|mujhe|liye|do|teen|char|chaar|paanch|panch|lun|lunga|loonga|loon|lena|hoga|hogi|honge|bhai|karte|karta|rate|kia|kya|aur|tak|shipping|shiping|free|charges|charge|delivery|parega|padega|banega|bill|adad|hisaab|hisab|sasta|cheapest|cheaper|dono|mila|milakar|kar|mein|par|se|ka|ki|ke|ko|to|bhi|wala|wali|walay|sirf|only|just|not|never|plus|once|together)$/.test(w))
+        .map((w) => /(?:sses|shes|ches|xes|zes)$/.test(w) ? w.slice(0, -2)
+          : /ss$/.test(w) ? w : w.replace(/s$/, ''));
       const packQuery = naming.length
-        ? `${Array.from(new Set(naming)).join(' ')} 2-pack price` : '2-pack price';
+        ? `${Array.from(new Set(naming)).join(' ')} pack price` : 'pack price';
       const packKnowledge = await Promise.race([
         kbProvider.getRelevantKnowledge(packQuery, tenantId || 'default'),
         new Promise<string>((resolve) => setTimeout(() => resolve(''), 1_400)),
@@ -6432,9 +6447,13 @@ buyingIntentDetected: memory.buyingIntentDetected,
           && !/^(what|buy|two|three|four|five|six|seven|eight|nine|ten|dogs|dog|cat|cats|for|and|the|how|much|price|cost|want|need|total|please|get|pack|altogether|combined|are|is|kitne|kitna|kitni|qeemat|keemat|hai|hain|chahiye|mujhe|liye|do|teen|char|paanch|panch|lun|lunga|loonga|hoga|hogi|bhai|karte|karta|rate|kia|kya|aur|tak|shipping|shiping|free|charges|charge|delivery)$/.test(w))
         .map((w) => /(?:sses|shes|ches|xes|zes)$/.test(w) ? w.slice(0, -2)
           : /ss$/.test(w) ? w : w.replace(/s$/, ''));
+      // Brain1953: generic pack form — a 3-unit ask composes
+      // from a listed 2-pack + single, so retrieving only the
+      // exact-quantity pack ("3-pack") ranks the real pack
+      // record out.
       const packQuery = naming.length
-        ? `${Array.from(new Set(naming)).join(' ')} ${quantityAsk}-pack price`
-        : `${quantityAsk}-pack price`;
+        ? `${Array.from(new Set(naming)).join(' ')} pack price`
+        : 'pack price';
       const packKnowledge = await Promise.race([
         kbProvider.getRelevantKnowledge(packQuery, tenantId || 'default'),
         new Promise<string>((resolve) => setTimeout(() => resolve(''), 3_500)),

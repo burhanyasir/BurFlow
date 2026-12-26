@@ -1080,6 +1080,43 @@ function isFlashcardQuizQuestionpaperAssignmentbriefPerformNow(q: string): boole
   if (HOWTO_ASK.test(q) || !OWN_DOC_BENEFICIARY.test(q)) return false;
   return FLASHCARD_QUIZ_QUESTIONPAPER_ASSIGNMENTBRIEF_CREATE.test(q);
 }
+/** Study-guide, revision-notes, marking-rubric, answer-key
+ *  and scheme-of-work forms join the same absolute class
+ *  (2032) at the same strict bar as flashcard/quiz: these
+ *  nouns are the tenant's own service/asset itself (study-
+ *  guide/revision-notes/rubric/answer-key/scheme-of-work
+ *  writing service, the tenant's own study guide/revision
+ *  notes/rubric/answer key/scheme of work, their price),
+ *  so "mere liye study guide bana do, service fee?", "apni
+ *  answer key bhej do, price?" and "mere liye scheme of
+ *  work bana do, service fee?" are tenant service/asset
+ *  asks, owner-fixable gaps — bana/likh do / mere liye
+ *  alone is NOT perform-now here. Absolute needs the
+ *  visitor's own client/customer, own staff/team, or own
+ *  business/shop/company as beneficiary ("study guide
+ *  bana do mere team ke liye", "revision notes bana do
+ *  mere company ke liye", "marking rubric bana do mere
+ *  shop ke liye", "answer key bana do mere team ke liye",
+ *  "scheme of work bana do mere company ke liye") —
+ *  content generation for the visitor's own work, which
+ *  no tenant KB can fix. Syllabus already sits in the
+ *  article/curriculum class, so its overlap is deliberately
+ *  untouched. A how-to/kaise ask is product help. Offering
+ *  asks (writing service, price alone) carry no
+ *  create+beneficiary pair. Terms/privacy-policy drafting
+ *  stays with the pending legal-advice policy, recipe
+ *  generation a pending decision — neither is in this
+ *  class. */
+const STUDYGUIDE_REVISIONNOTES_RUBRIC_ANSWERKEY_SCHEMEOFWORK_NOUN = String.raw`(?:study[-\s]guides?|revision notes?|marking rubrics?|rubrics?|answer keys?|schemes? of work)`;
+const STUDYGUIDE_REVISIONNOTES_RUBRIC_ANSWERKEY_SCHEMEOFWORK_CREATE = new RegExp(
+  String.raw`\b(?:generate|make|create|prepare|design|draft|write|bana do|bana dein|likh do|likh dein)\b[^.]{0,30}\b${STUDYGUIDE_REVISIONNOTES_RUBRIC_ANSWERKEY_SCHEMEOFWORK_NOUN}\b` +
+    String.raw`|\b${STUDYGUIDE_REVISIONNOTES_RUBRIC_ANSWERKEY_SCHEMEOFWORK_NOUN}\b[^.]{0,30}\b(?:bana do|bana dein|likh do|likh dein|generate karo|create karo|make karo|design karo|design kar do|draft karo|prepare karo)\b`,
+  'i',
+);
+function isStudyguideRevisionnotesRubricAnswerkeySchemeofworkPerformNow(q: string): boolean {
+  if (HOWTO_ASK.test(q) || !OWN_DOC_BENEFICIARY.test(q)) return false;
+  return STUDYGUIDE_REVISIONNOTES_RUBRIC_ANSWERKEY_SCHEMEOFWORK_CREATE.test(q);
+}
 const OTHER_STORE = /\b(doosri|dusri) (shop|store|company)|other (store|shop|brand)s?\b/i;
 const COMPARE_WORD = /\b(sasta|sasti|cheap|cheaper|compare|comparison|versus|vs|better|behtar|farq)\b/i;
 
@@ -1273,6 +1310,7 @@ function isOutOfScope(question: string, topic: string): boolean {
   if (isWebinarCoursematerialKnowledgebasePerformNow(q)) return true;
   if (isLessonplanWorkbookTutorialSeminarPerformNow(q)) return true;
   if (isFlashcardQuizQuestionpaperAssignmentbriefPerformNow(q)) return true;
+  if (isStudyguideRevisionnotesRubricAnswerkeySchemeofworkPerformNow(q)) return true;
   // Contextual OOS word + a real per-vertical topic = the tenant's
   // own question ("homework classes ki fee"), not an OOS ask.
   if (topic !== 'general') return false;

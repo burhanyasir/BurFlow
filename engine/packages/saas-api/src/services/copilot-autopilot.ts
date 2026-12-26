@@ -743,7 +743,16 @@ export function buildRoiReport(input: {
   const entries = input.entries.filter((e) => new Date(e.conversation.startedAt).getTime() >= cutoff);
   const leads = input.leads.filter((l) => new Date(l.createdAt).getTime() >= cutoff);
   const qualified = leads.filter((l) => l.qualificationStatus === 'sales_qualified');
-  const bookingRequested = leads.filter((l) => {
+  // A booking belongs to the period it was requested in (sup2032),
+  // same attribution as the visitor funnel's booking stage — not
+  // the period its lead was created in. Filtering by lead creation
+  // dropped a returning visitor (old lead) who booked this period
+  // from the "Last N days" report, and counted a pre-period booking
+  // sitting on a fresh/imported lead as this period's. A request
+  // with no timestamp falls back to the lead's creation, matching
+  // serializeBooking and the visitor funnel. Lead/qualified counts
+  // above stay period-cohort counts.
+  const bookingRequested = input.leads.filter((l) => {
     const meta = (l.metadata || {}) as Record<string, any>;
     const requests = Array.isArray(meta.bookingRequests) ? meta.bookingRequests : meta.booking ? [meta.booking] : [];
     // Completed / no_show stood as confirmed bookings; counting only
@@ -751,7 +760,11 @@ export function buildRoiReport(input: {
     // owner closed them out, disagreeing with the visitor funnel
     // booking stage (dash2232) and the bookings list. Declined /
     // cancelled never count.
-    return requests.some((b: any) => ['requested', 'confirmed', 'completed', 'no_show'].includes(b?.status));
+    return requests.some((b: any) => {
+      if (!['requested', 'confirmed', 'completed', 'no_show'].includes(b?.status)) return false;
+      const at = typeof b.requestedAt === 'string' && b.requestedAt ? b.requestedAt : l.createdAt;
+      return new Date(at).getTime() >= cutoff;
+    });
   });
   const handoffs = entries.filter((e) => e.conversation.sessionState === 'human_takeover' || e.conversation.takeoverAt);
   const sla = computeSla(entries, DEFAULT_AUTOPILOT_CONFIG.sla, now);
