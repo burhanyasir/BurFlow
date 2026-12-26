@@ -19,7 +19,7 @@ import { enrichWithConversationIntelligence } from './conversation-intelligence'
 import { createChatStreamHandler } from './chat-stream';
 import { createInternalAuth } from './internal-auth';
 import { ResponseGenerator } from '@conversation-engine/response-generator';
-import { resolveLlmBaseUrl } from '@conversation-engine/core-types';
+import { resolveLlmBaseUrl, resolveEnvPath } from '@conversation-engine/core-types';
 import { createAdminRouter } from './admin-api';
 import { AdminStore } from './admin-store';
 import {
@@ -40,7 +40,7 @@ const PORT = parseInt(process.env.PORT || '3456', 10);
 if (isNaN(PORT) || PORT < 1 || PORT > 65535) {
   throw new Error('PORT must be a valid port number (1-65535)');
 }
-const DATA_DIR = process.env.DATA_DIR || join(__dirname, '..', '..', '..', 'data');
+const DATA_DIR = resolveEnvPath(process.env.DATA_DIR, join(__dirname, '..', '..', '..', 'data'));
 
 // Production guard: reject development-only configurations. Keyed off
 // "not explicit development/test" (raw env, not the display default

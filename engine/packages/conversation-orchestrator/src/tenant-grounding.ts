@@ -1,4 +1,4 @@
-import { analyzeFreeShipping, freeShippingSentence, kbLines, kbLinesCrLf, kbSentencesCrLf, kbSentencesLinesNoQ, parseShippingScope, stemWord, termInText } from './advanced-sales';
+import { analyzeFreeShipping, conditionalFreeReturnRecord, conditionalFreeReturnReply, freeShippingSentence, kbLines, kbLinesCrLf, kbSentencesCrLf, kbSentencesLinesNoQ, parseShippingScope, stemWord, termInText } from './advanced-sales';
 
 export { stemWord, termInText } from './advanced-sales';
 import { INSTRUCTION_HIERARCHY, quarantineUntrusted, sanitizeProfileField, hasInstructionInjection } from './prompt-guard';
@@ -2530,7 +2530,68 @@ function scrubbedCorpusPrefix(knowledge: string): string {
   return scrubbed;
 }
 
+// Lat0053 (Team 3, 2026-12-26): resolveCapabilityProfile with
+// knowledge re-scanned the 30k scrubbed prefix (~50 vertical
+// signal regexes + store/region/sizing/returns gates) at every
+// call site of every turn — measured 2.2-2.9ms/call on the
+// 47,235-char corpus, the largest remaining per-turn CPU slice
+// after lat2232. The result is a pure function of the domain /
+// type fields below and the exact knowledge, so it is memoised
+// on exact content (=== entry-array LRU, like scrubbedPrefixCache
+// above; no concatenated corpus key). A hit requires
+// byte-identical knowledge and identical type fields, so tenants
+// never share and an edited KB/profile never serves stale.
+// Copy-on-return: starters/allowedCtas arrays and the result
+// object itself are fresh per call, exactly as a fresh resolve.
+// Small knowledge resolves directly (cheap, avoids cache churn).
+const capabilityProfileCache: {
+  fields: string; knowledge: string; value: CapabilityProfile;
+}[] = [];
+const CAPABILITY_PROFILE_CACHE_MAX = 32;
+const CAPABILITY_PROFILE_CACHE_MIN_CHARS = 1000;
+
 export function resolveCapabilityProfile(
+  profile?: TenantGroundingProfile | Record<string, unknown> | null,
+  knowledge = '',
+): CapabilityProfile {
+  const kbText = knowledge || '';
+  if (kbText.length < CAPABILITY_PROFILE_CACHE_MIN_CHARS) {
+    return resolveCapabilityProfileFresh(profile, kbText);
+  }
+  const rec = (profile || {}) as Record<string, unknown>;
+  // Every profile input the fresh resolve reads, and nothing
+  // else: the picked domain plus the five type fields, as the
+  // exact strings it judges. JSON keeps field boundaries exact.
+  const fields = JSON.stringify([
+    pickString(rec, ['domain', 'website', 'websiteUrl', 'website_url']).toLowerCase(),
+    String(rec.vertical || ''), String(rec.business_type || ''),
+    String(rec.businessType || ''), String(rec.industry || ''),
+    String(rec.category || ''),
+  ]);
+  const idx = capabilityProfileCache.findIndex(
+    (e) => e.fields === fields && e.knowledge === kbText);
+  if (idx >= 0) {
+    const [hit] = capabilityProfileCache.splice(idx, 1);
+    capabilityProfileCache.push(hit);
+    return {
+      ...hit.value,
+      starters: [...hit.value.starters],
+      allowedCtas: [...hit.value.allowedCtas],
+    };
+  }
+  const value = resolveCapabilityProfileFresh(profile, kbText);
+  capabilityProfileCache.push({ fields, knowledge: kbText, value });
+  while (capabilityProfileCache.length > CAPABILITY_PROFILE_CACHE_MAX) {
+    capabilityProfileCache.shift();
+  }
+  return {
+    ...value,
+    starters: [...value.starters],
+    allowedCtas: [...value.allowedCtas],
+  };
+}
+
+function resolveCapabilityProfileFresh(
   profile?: TenantGroundingProfile | Record<string, unknown> | null,
   knowledge = '',
 ): CapabilityProfile {
@@ -4370,10 +4431,22 @@ function buildGroundedExtractiveAnswerInner(
   // size?" must never be answered with a free-shipping pitch, and
   // customer-pays return postage is preserved, never dropped.
   if (/\b(return|exchange|refund|wrong size|swap|send (it |this |them )?back|faulty|damaged|warranty)\b/i.test(message)) {
+    // Brain0353: a conditional free return ("free return label
+    // for EU orders") asserted bare after its condition failed
+    // ("EU se bahar... label free hoga?" -> "Return postage
+    // store ki taraf se hai"). Scoped answer first; a free
+    // LABEL is never upgraded to free postage (brain181 rule,
+    // this composer still did it via the free-returns match).
+    if (!/\b(faulty|damaged|warranty|refund)\b/i.test(message)) {
+      const scopedFree = conditionalFreeReturnReply(
+        knowledge, message,
+        language === 'roman-urdu' ? 'roman-urdu' : 'en');
+      if (scopedFree) return scopedFree;
+    }
     const paysUnit = cleanUnits.find((t) =>
       /\b(customer|buyer|you)\b[^.]{0,60}\b(pays?|pay|cover|responsible)\b[^.]{0,40}\b(return|postage|shipping)\b/i.test(t)
       || /\breturn postage\b[^.]{0,40}\b(at your (own )?cost|your responsibility|customer)/i.test(t)
-      || /\bfree returns?\b|\bwe (?:cover|pay) (?:the )?return (?:postage|shipping)\b/i.test(t));
+      || /\bfree returns?\b(?!\s+label)|\bwe (?:cover|pay) (?:the )?return (?:postage|shipping)\b/i.test(t));
     const whoPays = /\bwho pays\b|\bpay\b[^?]{0,30}\b(postage|return|shipping)\b|\b(postage|return shipping)\b[^?]{0,20}\b(cost|charge|free)\b/i.test(message);
     if (whoPays && !paysUnit) return null;
     if (/\bwarranty\b/i.test(message)) {
@@ -4462,8 +4535,13 @@ function buildGroundedExtractiveAnswerInner(
         return parts.join(' ');
       }
       if (exchangeDays) parts.push(`Size ghalat ho jaye to ${exchangeDays[1] || exchangeDays[2]} din ke andar exchange ho jata hai.`);
-      if (paysUnit && /\bfree returns?\b|\bwe (?:cover|pay)/i.test(paysUnit)) {
-        parts.push('Return postage store ki taraf se hai.');
+      if (paysUnit && /\bfree returns?\b(?!\s+label)|\bwe (?:cover|pay)/i.test(paysUnit)) {
+        // Brain0353: conditional free return quoted with its
+        // condition, never asserted bare.
+        const condFree = conditionalFreeReturnRecord(knowledge);
+        parts.push(condFree
+          ? `Free return sirf ${condFree.condition} ke liye listed hai. Listed ye hai: ${condFree.sentence}.`
+          : 'Return postage store ki taraf se hai.');
       } else if (paysUnit) {
         parts.push('Return postage aap ko khud dena hota hai.');
       }
@@ -4880,8 +4958,14 @@ function buildGroundedExtractiveAnswerInner(
     // A bundle is a different product (vest+bandana) and must never
     // headline a plain bandana price; a 2-pack of the named product
     // often IS the product, so it is only mildly demoted.
-    if (priceQuestion && !asksBundle && /\b(bundle|kit|combo)\b/i.test(haystack)) score -= 18;
-    if (priceQuestion && !asksPack && !asksBundle && /\b(2[- ]?pack|two[- ]?pack)\b/i.test(haystack)) score -= 4;
+    // Brain0032 (live PR #230): form is title identity — a pack/
+    // bundle mention in the record BODY (the single vest page
+    // listing its 2-Pack variant) must not demote the single
+    // record below a sibling whose chunk lacks the mention;
+    // that bound the harness A$79.95/109.95 for a plain vest ask.
+    const formTitle = `${unit.context} ${unit.variant || ''}`;
+    if (priceQuestion && !asksBundle && /\b(bundle|kit|combo)\b/i.test(formTitle)) score -= 18;
+    if (priceQuestion && !asksPack && !asksBundle && /\b(2[- ]?pack|two[- ]?pack)\b/i.test(formTitle)) score -= 4;
     if (!priceQuestion && !asksBundle && /\bbundle\b/i.test(unit.context)) score -= 6;
     // Topic mismatch guards: payment questions never quote return
     // postage; availability/variant feed lines never answer prose
@@ -5019,9 +5103,27 @@ function buildGroundedExtractiveAnswerInner(
       // SEO page title ("Dog Cooling Vest Australia | Wet, Wring &
       // Wear | WagBreeze") is a page, not a product record: its
       // amount (A$139.95 live) is some other listing's price. Skip
-      // it while any real priced unit remains.
+      // it while a real priced record OF THE SAME named product
+      // remains. Brain0032 (live PR #230): skipping it for ANY
+      // other priced unit bound the harness sibling A$109.95 for
+      // a plain vest ask — a sibling form the visitor never
+      // named is not the same product's record.
+      const headTokenOf = (t: string) => t
+        .split(/\s+[\u2014\u2013-]\s+|\s*\|\s*/)[0]
+        .toLowerCase().replace(/[^a-z0-9 ]/g, ' ').split(/\s+/)
+        .filter((w) => w.length > 1
+          && !/^(australia|store|shop|collection|official|online|the|a|an)$/.test(w))
+        .pop() || '';
       if (title.includes('|')
-        && scored.some((x) => x !== s && x.priced && !x.unit.context.includes('|'))) {
+        && scored.some((x) => x !== s && x.priced
+          && !x.unit.context.includes('|')
+          && distinctive.every((t) => termInText(t, x.unit.context))
+          // Same product: the other record's head noun is a
+          // named term (or the SEO title's own head). A
+          // different head noun is a sibling product
+          // (vest harness, shirt jacket), never this record.
+          && (distinctive.some((t) => termInText(t, headTokenOf(x.unit.context)))
+            || headTokenOf(x.unit.context) === headTokenOf(title)))) {
         continue;
       }
       const haystack = `${s.unit.context} ${s.unit.variant || ''} ${s.unit.text}`;
@@ -5044,7 +5146,34 @@ function buildGroundedExtractiveAnswerInner(
       // amounts are another variant's does not answer — try the next.
       const quote = quoteFromUnit(s.unit, quoteTerms, knowledge);
       if (!quote) continue;
-      const name = (s.unit.context || '').replace(/&amp;/gi, '&');
+      let name = (s.unit.context || '').replace(/&amp;/gi, '&');
+      // Sup1032 Team1: scanned chunk carrying several products
+      // inline ("[Fountains] Cat Water Fountain + ... Bundle
+      // A$109.95.") — the unit context is the chunk HEADING, not
+      // the product, so the quote read "Fountains ki price
+      // A$109.95" (bundle price presented as the single's) and
+      // "Cooling range ki price A$79.95" for the harness. When
+      // the heading misses named terms, the inline priced
+      // mention at the quoted amount whose title carries more
+      // of them is the product name.
+      const contextHits = distinctive
+        .filter((t) => termInText(t, name)).length;
+      if (contextHits < distinctive.length) {
+        const quoteAmount = (quote.text.match(/\d[\d,]*(?:\.\d{1,2})?/) || [])[0];
+        let bestMention = '';
+        let bestHits = contextHits;
+        for (const mm of s.unit.text.matchAll(
+          /([A-Z][A-Za-z0-9&'’+,\-— ]{2,70}?)\s+(?:A\$|US\$|NZ\$|CA\$|HK\$|€|£|\$|AUD|USD|EUR|GBP|NZD|CAD)\s?(\d[\d,]*(?:\.\d{1,2})?)/g)) {
+          if (quoteAmount && mm[2].replace(/,/g, '') !== quoteAmount.replace(/,/g, '')) continue;
+          const mention = mm[1].split(/\.\s+/).pop()!
+            .replace(/^(the|our)\s+/i, '').replace(/[\s\-—:,]+$/, '').trim();
+          if (!mention || mention.split(/\s+/).length > 9) continue;
+          const hits = distinctive
+            .filter((t) => termInText(t, mention)).length;
+          if (hits > bestHits) { bestHits = hits; bestMention = mention; }
+        }
+        if (bestMention) name = bestMention.replace(/&amp;/gi, '&');
+      }
       const composed = name
         ? (language === 'roman-urdu' ? `${name} ki price ${quote.text} hai.`
           : language === 'urdu' ? `${name} کی قیمت ${quote.text} ہے۔`

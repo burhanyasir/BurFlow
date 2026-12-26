@@ -201,6 +201,40 @@ const CAPITALS: Record<string, string> = {
   ukraine: 'Kyiv', poland: 'Warsaw', sweden: 'Stockholm',
   norway: 'Oslo', denmark: 'Copenhagen', finland: 'Helsinki',
   greece: 'Athens', austria: 'Vienna', switzerland: 'Bern',
+  // Brain0253: merged with CAPITALS62 (conversation-brain) so a
+  // compound fact half binds the same countries the pure RU/EN
+  // capital path answers — one class, one table reach.
+  uk: 'London', america: 'Washington, D.C.', bangladesh: 'Dhaka',
+  nepal: 'Kathmandu', 'sri lanka': 'Colombo', indonesia: 'Jakarta',
+  malaysia: 'Kuala Lumpur', singapore: 'Singapore', thailand: 'Bangkok',
+  'south africa': 'Pretoria', afghanistan: 'Kabul', iran: 'Tehran',
+  iraq: 'Baghdad', qatar: 'Doha', kuwait: 'Kuwait City', oman: 'Muscat',
+  bahrain: 'Manama', philippines: 'Manila', vietnam: 'Hanoi',
+  'north korea': 'Pyongyang', chile: 'Santiago', peru: 'Lima',
+  colombia: 'Bogota', kenya: 'Nairobi', nigeria: 'Abuja', ghana: 'Accra',
+  morocco: 'Rabat', algeria: 'Algiers', tunisia: 'Tunis',
+  ethiopia: 'Addis Ababa', tanzania: 'Dodoma', uganda: 'Kampala',
+  zimbabwe: 'Harare', zambia: 'Lusaka', angola: 'Luanda',
+  mozambique: 'Maputo', madagascar: 'Antananarivo', myanmar: 'Naypyidaw',
+  cambodia: 'Phnom Penh', laos: 'Vientiane', mongolia: 'Ulaanbaatar',
+  kazakhstan: 'Astana', uzbekistan: 'Tashkent', azerbaijan: 'Baku',
+  georgia: 'Tbilisi', armenia: 'Yerevan', lebanon: 'Beirut', jordan: 'Amman',
+  yemen: 'Sanaa', syria: 'Damascus', libya: 'Tripoli', sudan: 'Khartoum',
+  iceland: 'Reykjavik', croatia: 'Zagreb', serbia: 'Belgrade',
+  romania: 'Bucharest', bulgaria: 'Sofia', hungary: 'Budapest',
+  'czech republic': 'Prague', slovakia: 'Bratislava', slovenia: 'Ljubljana',
+  estonia: 'Tallinn', latvia: 'Riga', lithuania: 'Vilnius', belarus: 'Minsk',
+  moldova: 'Chisinau', albania: 'Tirana', montenegro: 'Podgorica',
+  'north macedonia': 'Skopje', cyprus: 'Nicosia', malta: 'Valletta',
+  luxembourg: 'Luxembourg', fiji: 'Suva', 'papua new guinea': 'Port Moresby',
+  bolivia: 'Sucre', ecuador: 'Quito', venezuela: 'Caracas',
+  uruguay: 'Montevideo', paraguay: 'Asuncion', guatemala: 'Guatemala City',
+  cuba: 'Havana', jamaica: 'Kingston', panama: 'Panama City',
+  'costa rica': 'San Jose', 'dominican republic': 'Santo Domingo',
+  haiti: 'Port-au-Prince', bahamas: 'Nassau', barbados: 'Bridgetown',
+  guyana: 'Georgetown', belize: 'Belmopan', nicaragua: 'Managua',
+  honduras: 'Tegucigalpa', 'el salvador': 'San Salvador', bhutan: 'Thimphu',
+  maldives: 'Male', taiwan: 'Taipei',
 };
 export function generalFactReply(message: string): string | null {
   const m = (message || '').trim().toLowerCase().replace(/[?.!]+$/g, '');
@@ -237,6 +271,109 @@ export function generalFactReply(message: string): string | null {
     return `Humans first landed on the Moon in 1969.${steer}`;
   }
   return null;
+}
+
+/**
+ * Brain0253 — general halves of a compound ask, for the residual
+ * completion to append beside the grounded business answer.
+ * Maths+business already appended (brain165) and fact+maths
+ * answers both halves in brain164Reply, but fact+business fell
+ * between: the intercept topic gate yields to the business half
+ * and the residual called generalFactReply on the WHOLE message,
+ * whose capital/author patterns are end-anchored, so "capital of
+ * France kya hai aur vest ki price kya hai?" dropped Paris.
+ * Class fix: extract each general half wherever it sits —
+ * known-table prefix search (tail-constrained so a product noun
+ * after the country/title never hijacks), Roman-Urdu capital /
+ * author forms, the existing non-anchored fact patterns and
+ * computable maths. A fact-shaped half with no curated answer
+ * gets an honest decline naming it — never invented, never
+ * silently dropped. Pure general asks keep their existing
+ * intercept/filler paths; the caller dedups against the answer.
+ */
+export function compoundGeneralHalvesReply(message: string): string[] {
+  const msg = (message || '').trim();
+  if (!msg) return [];
+  const m = msg.toLowerCase();
+  const ru = /\b(kya|hai|aur|ka|ki|ke|batao|kitna|kitni|konsa|konsi|qeemat)\b/.test(m);
+  const halves: Array<{ text: string; value: string }> = [];
+  const push = (text: string, value: string) => {
+    const clean = text.replace(/ Anything else I can help with here\?$/, '').trim();
+    if (!halves.some((h) => h.text === clean || (value && h.value === value))) {
+      halves.push({ text: clean, value });
+    }
+  };
+  const titleCase = (s: string) => s.replace(/\b\w/g, (c) => c.toUpperCase());
+  // Clause tail after a known country/title must be a question
+  // tail, conjunction or end — "capital of France poster price"
+  // is a product ask, not a fact ask.
+  const tail = String.raw`(?=\s*(?:\?|$|\band\b|\baur\b|[,;]|\bkya hai\b|\bkonsa hai\b|\bkonsi hai\b|\bhai\b|\bplease\b|\bbatao\b|\bsheher\b|\bcity\b))`;
+  const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  let knownCapital = false;
+  let knownAuthor = false;
+  for (const country of Object.keys(CAPITALS).sort((a, b) => b.length - a.length)) {
+    const en = new RegExp(String.raw`\bcapital(?: city)? of\s+(?:the\s+)?${esc(country)}${tail}`).test(m);
+    const ruForm = new RegExp(String.raw`\b${esc(country)}\s+(?:ka|ki)\s+capital${tail}`).test(m)
+      || new RegExp(String.raw`\b${esc(country)}\s+capital\s+(?:kya hai|konsa hai|konsi hai)${tail}`).test(m);
+    if (en || ruForm) {
+      knownCapital = true;
+      push(ruForm || ru
+        ? `${titleCase(country)} ka capital ${CAPITALS[country]} hai.`
+        : `The capital of ${titleCase(country)} is ${CAPITALS[country]}.`,
+      CAPITALS[country]);
+      break;
+    }
+  }
+  for (const title of Object.keys(AUTHORS).sort((a, b) => b.length - a.length)) {
+    const en = new RegExp(String.raw`\bwho wrote\s+(?:the\s+)?${esc(title)}${tail}`).test(m);
+    const ruForm = new RegExp(String.raw`\b${esc(title)}\s+kis ne likha${tail}`).test(m);
+    if (en || ruForm) {
+      knownAuthor = true;
+      push(ruForm || ru
+        ? `${titleCase(title)} ${AUTHORS[title]} ne likha tha.`
+        : `${titleCase(title)} was written by ${AUTHORS[title]}.`,
+      AUTHORS[title]);
+      break;
+    }
+  }
+  // Non-anchored curated facts (formula/continents/speed/…) and
+  // computable maths already extract from the whole message.
+  const fact = generalFactReply(msg);
+  if (fact) push(fact, '');
+  const maths = generalMathsReply(msg);
+  if (maths) push(maths, '');
+  // Fact-shaped half, no curated answer: honest decline naming
+  // it. Clause-scoped so the business half is never misread as
+  // the fact subject; org/content subjects are not fact asks.
+  const clauses = m.split(/\s+(?:aur|and)\s+|[,;?]\s*/i)
+    .map((x) => x.trim().replace(/[?.!]+$/, '')).filter(Boolean);
+  const orgSubject = /\b(company|business|store|shop|brand|website|team|product|price|review|description|blog|post|article|content|our|your|this|that)\b/;
+  for (const clause of clauses) {
+    if (!knownCapital) {
+      const cap = clause.match(/\bcapital(?: city)? of\s+(?:the\s+)?([a-z][a-z ]*?)(?:\s+(?:kya hai|konsa hai|konsi hai|hai|please|batao))?$/)
+        || clause.match(/^([a-z][a-z ]*?)\s+(?:ka|ki)\s+capital(?:\s+(?:kya hai|konsa hai|konsi hai|hai|sheher|city))*$/);
+      const subject = cap?.[1]?.trim();
+      if (subject && subject.split(/\s+/).length <= 3 && !orgSubject.test(subject)) {
+        push(ru
+          ? `${titleCase(subject)} ka capital mujhe yahan listed maloomat mein nahi mil raha, is liye main andaza nahi lagaunga.`
+          : `I don't have the capital of ${titleCase(subject)} in the general knowledge I can answer from here, so I won't guess.`,
+        `unknown-capital-${subject}`);
+        knownCapital = true;
+      }
+    }
+    if (!knownAuthor) {
+      const auth = clause.match(/\bwho wrote\s+(?:the\s+)?([a-z0-9' ]+?)(?:\s+(?:kya hai|hai|please|batao))?$/);
+      const subject = auth?.[1]?.trim();
+      if (subject && subject.split(/\s+/).length <= 5 && !orgSubject.test(subject)) {
+        push(ru
+          ? `${titleCase(subject)} kis ne likha, ye mujhe yahan listed maloomat mein nahi mil raha, is liye main andaza nahi lagaunga.`
+          : `I don't have who wrote ${titleCase(subject)} in the general knowledge I can answer from here, so I won't guess.`,
+        `unknown-author-${subject}`);
+        knownAuthor = true;
+      }
+    }
+  }
+  return halves.map((h) => h.text);
 }
 
 export function otherCustomerDataReply(message: string): string | null {
@@ -1095,7 +1232,7 @@ function scorePricedProducts(
   m: string,
   products: PricedProduct[],
   typoTokenFor: (word: string) => string | undefined,
-  negatedAt: (idx: number) => boolean,
+  negatedAt: (idx: number, tokenLength: number) => boolean,
 ): Array<{ p: PricedProduct; score: number; typo: boolean }> {
   const heads = new Set(products.map((p) => headTokenOf(p.title)).filter(Boolean));
   const tokenCounts = new Map<string, number>();
@@ -1116,7 +1253,7 @@ function scorePricedProducts(
       const typoTok = exactIdx < 0 ? typoTokenFor(t) : undefined;
       const idx = exactIdx >= 0 ? exactIdx
         : typoTok ? m.search(new RegExp(`\\b${typoTok}\\b`)) : -1;
-      if (idx < 0 || negatedAt(idx)) continue;
+      if (idx < 0 || negatedAt(idx, exactIdx >= 0 ? t.length : (typoTok || '').length)) continue;
       score += 1;
       if (exactIdx < 0) typo = true;
       if (t === head || heads.has(t)
@@ -1217,15 +1354,11 @@ export function currencyConversionReply(
   const TYPO_STOP = new Set(['started', 'advance', 'best', 'rest', 'west',
     'next', 'mate', 'free', 'plans', 'prices']);
   const typoTokenFor = (word: string): string | undefined => (word.length >= 3
-    ? msgTokens.find((t) => t.length >= 4 && !TYPO_STOP.has(t) && oneEdit(t, word))
+    ? msgTokens.find((t) => t.length >= 4 && !TYPO_STOP.has(t) && fuzzyTokenMatch(t, word))
     : undefined);
   // Negation binds only its own clause: "not Starter, the Pro
   // paln in euros" negates Starter, not Pro.
-  const negatedAt = (idx: number) => {
-    const before = m.slice(0, idx);
-    const clause = before.split(/[,;\u2014\u2013]|\bbut\b/).pop() || '';
-    return /\b(not|no|never|nahi|nahin)\b[^?]{0,25}$/.test(clause);
-  };
+  const negatedAt = (idx: number, tokenLength: number) => negatedTokenAt(m, idx, tokenLength);
 
   // Named plan binding. Brain175: exact-or-one-edit plan name
   // ("Advnaced paln in euros", "Strater in pounds"), and the
@@ -1241,7 +1374,7 @@ export function currencyConversionReply(
     const typoTok = exactIdx < 0 && lower.length >= 4 ? typoTokenFor(lower) : undefined;
     const idx = exactIdx >= 0 ? exactIdx
       : typoTok ? m.search(new RegExp(`\\b${typoTok}\\b`)) : -1;
-    if (idx < 0 || negatedAt(idx)) continue;
+    if (idx < 0 || negatedAt(idx, exactIdx >= 0 ? lower.length : (typoTok || '').length)) continue;
     namedPlans.push({ name, price, typo: exactIdx < 0 });
   }
   if (namedPlans.length > 0) {
@@ -1345,19 +1478,56 @@ const CLOSING_VOCAB = new Set((
   + 'ok okay alright thanks thank you thnks thnx thanx thx ty thats that is it all for now '
   + 'bye goodbye shukriya shukria bas buss aur kuch nahi nahin itna hi needed need i '
   + 'great perfect got theek hai ji bhai so much a lot very helpful madad ho gayi gaya '
-  + 'samajh chalo phir milte hain take care see later good night no but welcome glad'
+  + 'samajh chalo phir milte hain take care see later good night no but welcome glad '
+  // 01:53 PKT 2026-12-26: "acha theek hai shukriya, bas yehi
+  // poochna tha" canned-declined — acha/yehi/poochna/tha were in
+  // no closing vocabulary. Acknowledgement/closing discourse
+  // words only (EN + Roman Urdu + fr/de/es/it/pt/nl thanks/bye):
+  // a closing signal is still required and EVERY token must be
+  // in this set, so thanks+facet compounds (price/shipping/
+  // product words are deliberately absent) still fall through
+  // and answer the facet.
+  + 'acha accha yehi yahi yeh ye poochna puchna janna tha thi sirf chahiye mujhe '
+  + 'bohat boht bahut bht khushi meherbani zaroor bilkul sahi wah zabardast '
+  + 'wanted want ask asking question questions nothing else sorted cheers to the a an '
+  + 'appreciate appreciated awesome amazing wonderful lovely brilliant superb '
+  + 'merci beaucoup tout au revoir c est '
+  + 'vielen dank das ist alles tschuss '
+  + 'muchas gracias eso es todo adios '
+  + 'grazie mille arrivederci '
+  + 'muito obrigado obrigada isso e tudo '
+  + 'bedankt dat is alles'
 ).split(/\s+/));
-const CLOSING_SIGNAL = /\b(thanks|thank|thnks|thnx|thanx|thx|bye|goodbye|shukriya|shukria)\b|\bthats (?:all|it)\b|\bbas itna hi\b|\baur kuch nahi\b/;
-
+const CLOSING_SIGNAL = /\b(thanks|thank|thnks|thnx|thanx|thx|bye|goodbye|shukriya|shukria|cheers|merci|gracias|danke|dank|grazie|obrigado|obrigada|bedankt)\b|\bthats (?:all|it)\b|\bbas itna hi\b|\baur kuch nahi\b|\bbas yehi\b|\bnothing else\b|\ball sorted\b/;
 export function closingReply(message: string): string | null {
   const raw = (message || '').trim();
-  if (!raw || raw.length > 80 || /\?/.test(raw)) return null;
+  if (!raw || raw.length > 100 || /\?/.test(raw)) return null;
   const m = raw.toLowerCase().replace(/['’]/g, '').replace(/[!.,;:]+/g, ' ').trim();
   if (!CLOSING_SIGNAL.test(m)) return null;
   const tokens = m.split(/\s+/).filter(Boolean);
-  if (tokens.length === 0 || tokens.length > 10) return null;
+  if (tokens.length === 0 || tokens.length > 12) return null;
   if (!tokens.every((t) => CLOSING_VOCAB.has(t))) return null;
-  if (/\b(shukriya|shukria|bas|nahi|nahin|itna|madad|samajh|theek|chalo|phir)\b/.test(m)) {
+  // Reply in the visitor's language (supported-language thanks/
+  // closing forms above); no facts, no decline, brief ack only.
+  if (/\b(merci|revoir)\b/.test(m)) {
+    return 'Avec plaisir — merci a vous ! N hesitez pas a revenir si vous avez une autre question. Prenez soin de vous.';
+  }
+  if (/\b(danke|tschuss)\b/.test(m)) {
+    return 'Sehr gern geschehen — vielen Dank! Melden Sie sich jederzeit, wenn Sie noch etwas wissen moechten. Alles Gute!';
+  }
+  if (/\b(gracias|adios)\b/.test(m)) {
+    return 'Con mucho gusto — gracias a usted! Escribanos cuando quiera si necesita algo mas. Cuidese mucho.';
+  }
+  if (/\b(grazie|arrivederci)\b/.test(m)) {
+    return 'Con piacere — grazie a lei! Ci scriva pure quando vuole se le serve altro. A presto!';
+  }
+  if (/\b(obrigado|obrigada)\b/.test(m)) {
+    return 'Com todo o gosto — muito obrigado! Fale connosco quando quiser se precisar de mais alguma coisa. Cuide-se!';
+  }
+  if (/\b(bedankt)\b/.test(m)) {
+    return 'Graag gedaan — bedankt! Stuur gerust een bericht als u nog iets wilt weten. Tot ziens!';
+  }
+  if (/\b(shukriya|shukria|bas|nahi|nahin|itna|madad|samajh|theek|chalo|phir|acha|accha|yehi|poochna|janna|chahiye)\b/.test(m)) {
     return 'Boht khushi hui madad karke — shukriya! Jab bhi kuch aur janna ho, bata dein, main yahan hoon. Khayal rakhein.';
   }
   return "You're welcome — glad I could help. Take care, and message me anytime if you need anything else.";
@@ -1385,7 +1555,76 @@ function oneEdit(a: string, b: string): boolean {
   return true;
 }
 
-const TYPO_INTENT = ['price', 'pricing', 'plan', 'plans', 'month', 'monthly', 'much', 'cost', 'qeemat'];
+/**
+ * 01:53 PKT 2026-12-26: "kulng vest kee qeemat kitny hai aur
+ * delivry muft hai kya?" — kulng is a phonetic respelling of
+ * cooling (Roman Urdu ear-spelling), far beyond one edit, so the
+ * vest price never bound. Phonetic-lite skeleton: fold the
+ * sound-equivalent letters (c/q->k, ph->f, v->w, z->s), drop
+ * vowels after the first letter, collapse repeats. kulng and
+ * cooling both skeletonise to klng; hedphones/headphones to
+ * hdfns; harnes/harness to hrns. Bounded: both tokens >=4
+ * chars, skeleton >=3, real-word stop list (west/best/rest…)
+ * never fuzzy-binds, and binding still requires the matched
+ * token to be a head/unique title token of a priced product in
+ * THIS tenant's KB (scorePricedProducts) — a skeleton collision
+ * alone binds nothing.
+ */
+function phoneticSkeleton(token: string): string {
+  const folded = token.toLowerCase()
+    .replace(/ph/g, 'f').replace(/ck/g, 'k')
+    .replace(/[cq]/g, 'k').replace(/v/g, 'w').replace(/z/g, 's')
+    .replace(/x/g, 'ks');
+  if (!folded) return '';
+  const rest = folded.slice(1).replace(/[aeiouy]/g, '');
+  return (folded[0] + rest).replace(/(.)\1+/g, '$1');
+}
+const FUZZY_STOP = new Set(['started', 'advance', 'best', 'rest', 'west',
+  'next', 'mate', 'free', 'plans', 'prices', 'calling',
+  // Intent/discourse tokens never fuzzy-bind a title token:
+  // kitna and cotton share the ktn skeleton, which bound a
+  // T-shirt to "shipping charge kitna hai?".
+  'price', 'pricing', 'plan', 'month', 'monthly', 'much', 'cost',
+  'qeemat', 'kitna', 'kitni', 'kitne', 'kya', 'hai', 'hain', 'aur',
+  'batao', 'what', 'when', 'where', 'which', 'shipping', 'delivery',
+  'charge', 'charges', 'muft', 'chahiye', 'bata', 'theek']);
+function fuzzyTokenMatch(token: string, word: string): boolean {
+  if (token === word || FUZZY_STOP.has(token)) return false;
+  // Brain0353 (live probe #16): "oak dining table" on the
+  // electronics tenant bound USB-C Cable — "table" is a real
+  // product noun one substitution from "cable", and a cross-
+  // tenant ask must decline honestly, never bind a sibling by
+  // spelling distance. A one-edit match that changes the first
+  // letter (beyond the phonetic folds c/q/k, v/w, z/s) of a
+  // short token is a different word, not a typo: legit typo
+  // shapes keep the first letter (vestt, cabel, prcie) or ride
+  // the phonetic skeleton below (kulng, hedfones).
+  if (oneEdit(token, word)) {
+    const foldFirst = (t: string) => t[0]
+      .replace(/[cq]/, 'k').replace(/v/, 'w').replace(/z/, 's');
+    if (token.length <= 6 && word.length <= 6
+      && foldFirst(token) !== foldFirst(word)) return false;
+    return true;
+  }
+  if (token.length < 4 || word.length < 4) return false;
+  const sk = phoneticSkeleton(token);
+  return sk.length >= 3 && sk === phoneticSkeleton(word);
+}
+
+/**
+ * Negation for a matched token at idx: pre-position ("not the
+ * vestt, …", "nahi …") and Roman Urdu post-position ("kulng vest
+ * nahi, kulng mat …") within the same clause. Shared by the
+ * typo-pricing and currency composers.
+ */
+function negatedTokenAt(m: string, idx: number, tokenLength: number): boolean {
+  const clauseBefore = m.slice(0, idx).split(/[,;\u2014\u2013]|\bbut\b/).pop() || '';
+  if (/\b(not|no|never|nahi|nahin)\b[^?]{0,25}$/.test(clauseBefore)) return true;
+  const after = m.slice(idx + tokenLength).split(/[,;\u2014\u2013]|\bbut\b|\baur\b/)[0] || '';
+  return /^\s+(?:\w+\s+)?(?:nahi|nahin|not)\b/.test(after);
+}
+
+const TYPO_INTENT = ['price', 'pricing', 'plan', 'plans', 'month', 'monthly', 'much', 'cost', 'qeemat', 'kitna', 'kitni', 'kitne'];
 
 export function typoPricingReply(
   message: string,
@@ -1393,8 +1632,21 @@ export function typoPricingReply(
 ): string | null {
   const m = euNormalize(message).trim();
   if (!m || m.length > 200) return null;
-  // Compound / other-flow asks keep their existing composers.
-  if (/\b(demo|book|booking|appointment|trial|cancel|refund|exchange|shipping|delivery|order|buy|stock|warranty|annual|yearly|year|saving|discount|salana|saal|dollars?|euros?|pounds?|dirhams?|rupees?|usd|eur|gbp|aud|nzd)\b/.test(m)) return null;
+  // Compound / other-flow asks keep their existing composers
+  // (fuzzy forms of those words yield too). Shipping/delivery is
+  // the exception: the live compound composer answered shipping
+  // and dropped the misspelled-product price, so a shipping
+  // facet here is answered from this KB beside the price below.
+  const earlyTokens = m.split(/[^a-z0-9]+/).filter(Boolean);
+  const compoundWords = ['demo', 'book', 'booking', 'appointment', 'trial', 'cancel',
+    'refund', 'exchange', 'order', 'buy', 'stock', 'warranty', 'annual', 'yearly',
+    'year', 'saving', 'discount', 'salana', 'saal', 'dollar', 'dollars', 'euro',
+    'euros', 'pound', 'pounds', 'dirham', 'dirhams', 'rupee', 'rupees',
+    'usd', 'eur', 'gbp', 'aud', 'nzd'];
+  if (earlyTokens.some((t) => compoundWords.includes(t)
+    || (t.length >= 4 && compoundWords.some((w) => w.length >= 5 && fuzzyTokenMatch(t, w))))) return null;
+  const shippingAsk = earlyTokens.some((t) => t === 'shipping' || t === 'delivery'
+    || fuzzyTokenMatch(t, 'shipping') || fuzzyTokenMatch(t, 'delivery'));
   // Quantity totals keep the quantity flow; never answer a
   // single price for a multi-unit ask.
   if (/\b([2-9]|\d{2,}|two|three|four|five|six|seven|eight|nine|ten|total)\b/.test(m)) return null;
@@ -1403,13 +1655,27 @@ export function typoPricingReply(
   // An exact intent word is not a typo of another ("plans" is
   // one edit from "plan" — that hijacked quantity asks).
   const typoIntent = tokens.some((t) => t.length >= 4 && !TYPO_INTENT.includes(t)
-    && TYPO_INTENT.some((w) => oneEdit(t, w)));
+    && TYPO_INTENT.some((w) => fuzzyTokenMatch(t, w)));
   if (!exactIntent && !typoIntent) return null;
 
   let kb = '';
   try { kb = getKb() || ''; } catch { kb = ''; }
   if (!kb) return null;
   const ru = /\b(kya|hai|hain|batao|bata|ki|ka|ke|qeemat|kitna|kitni|chahiye)\b/.test(m);
+  // Shipping facet beside the price, from this tenant's KB only.
+  const shipSuffix = !shippingAsk ? ''
+    : /free shipping|shipping is free/i.test(kb)
+      ? (ru ? ' Delivery muft hai — free shipping yahan listed hai.' : ' Shipping is free, as listed here.')
+      : (() => {
+          const line = kb.split(/(?<=[.!])\s+|\n/)
+            .map((x) => x.replace(/^\[[^\]]*\]\s*/, '').trim())
+            .find((x) => /\b(shipping|delivery)\b/i.test(x)
+              && /(\$|€|£|charge|cost|fee)/i.test(x) && x.length <= 160);
+          return line
+            ? (ru ? ` Shipping ke baray mein yahan ye listed hai: ${line}` : ` On shipping, this is listed here: ${line}`)
+            : (ru ? ' Shipping ki tafseel yahan listed nahi hai, is liye main andaza nahi lagaunga.'
+              : ' Shipping details are not listed here, so I will not guess.');
+        })();
 
   // Plan prices in this tenant's KB: "Pro $49/month" shapes only.
   const plans = new Map<string, string>();
@@ -1421,13 +1687,13 @@ export function typoPricingReply(
     for (const [name, price] of plans) {
       const lower = name.toLowerCase();
       const exact = tokens.includes(lower);
-      const typo = lower.length >= 4 && tokens.some((t) => oneEdit(t, lower));
+      const typo = lower.length >= 4 && tokens.some((t) => fuzzyTokenMatch(t, lower));
       if (!exact && !typo) continue;
       // Fire only on a typo somewhere; exact asks already work.
       if (!typo && !typoIntent) return null;
       return ru
-        ? `${name} plan ki listed price ${price}/month hai. Aur kuch janna hai to bata dein.`
-        : `The ${name} plan is ${price}/month, as listed here. Anything else you'd like to know?`;
+        ? `${name} plan ki listed price ${price}/month hai.${shipSuffix} Aur kuch janna hai to bata dein.`
+        : `The ${name} plan is ${price}/month, as listed here.${shipSuffix} Anything else you'd like to know?`;
     }
   }
 
@@ -1439,14 +1705,11 @@ export function typoPricingReply(
   const products = parsePricedProducts(kb);
   if (products.length === 0) return null;
 
-  const negatedAt = (idx: number) => {
-    const clause = m.slice(0, idx).split(/[,;\u2014\u2013]|\bbut\b/).pop() || '';
-    return /\b(not|no|never|nahi|nahin)\b[^?]{0,25}$/.test(clause);
-  };
+  const negatedAt = (idx: number, tokenLength: number) => negatedTokenAt(m, idx, tokenLength);
   const scored = scorePricedProducts(
     m, products,
     (t) => (t.length >= 3
-      ? tokens.find((tok) => tok.length >= 4 && oneEdit(tok, t)) : undefined),
+      ? tokens.find((tok) => tok.length >= 4 && fuzzyTokenMatch(tok, t)) : undefined),
     negatedAt,
   );
   if (scored.length === 0) return null;
@@ -1456,13 +1719,13 @@ export function typoPricingReply(
   if (tied.length > 1) {
     const list = tied.slice(0, 6).map((p) => `${p.title} — ${p.price}`).join('; ');
     return ru
-      ? `Is naam par yahan ${tied.length} products listed hain: ${list}. Konsa wala keh rahe hain?`
-      : `${tied.length} products are listed under that name here: ${list}. Which one did you mean?`;
+      ? `Is naam par yahan ${tied.length} products listed hain: ${list}.${shipSuffix} Konsa wala keh rahe hain?`
+      : `${tied.length} products are listed under that name here: ${list}.${shipSuffix} Which one did you mean?`;
   }
   const best = tied[0];
   return ru
-    ? `${best.title} ki listed price ${best.price} hai. Aur kuch janna hai to bata dein.`
-    : `The ${best.title} is listed at ${best.price}. Anything else you'd like to know?`;
+    ? `${best.title} ki listed price ${best.price} hai.${shipSuffix} Aur kuch janna hai to bata dein.`
+    : `The ${best.title} is listed at ${best.price}.${shipSuffix} Anything else you'd like to know?`;
 }
 
 export function brain164Reply(
@@ -1484,27 +1747,38 @@ export function brain164Reply(
   // a canned decline; closing+question compounds fall through.
   const closing = closingReply(message);
   if (closing) return closing;
+  // Brain0253: an early-return business composer must not swallow
+  // a compound general half ("who wrote Pride and Prejudice and
+  // how much is the linen shirt?" — "pride" fuzzy-matched "price",
+  // typo-pricing answered the shirt and dropped Austen; residual
+  // completion never runs after an intercept return). Append any
+  // general half the composer did not already answer.
+  const withGeneralHalves = (reply: string): string => {
+    const extra = compoundGeneralHalvesReply(message)
+      .filter((half) => !reply.includes(half.slice(0, 24)));
+    return extra.length ? `${reply} ${extra.join(' ')}` : reply;
+  };
   // Brain166: European-language pricing binds this tenant's KB in
   // the visitor's language before retrieval/sales decline or
   // answer in English.
   if (getKb) {
     const euPricing = europeanPricingReply(message, getKb);
-    if (euPricing) return euPricing;
+    if (euPricing) return withGeneralHalves(euPricing);
     // Brain167: European non-pricing core asks (shipping/demo/
     // features/exchange/greeting) in the visitor's language.
     const euTopic = europeanTopicReply(message, getKb, profile?.companyName);
-    if (euTopic) return euTopic;
+    if (euTopic) return withGeneralHalves(euTopic);
     // Brain168: currency-conversion variants (US dollars/NZD/
     // dirhams/British pounds…) get listed price + honest
     // conversion-not-listed note, never a silent listed-currency
     // answer or a canned decline.
     const currency = currencyConversionReply(message, getKb);
-    if (currency) return currency;
+    if (currency) return withGeneralHalves(currency);
     // Brain174: typo'd price asks ("how mcuh is the Pro paln per
     // mnth?", "vestt ki prcie") bind this tenant's listed price;
     // exact asks and unbound typo asks fall through unchanged.
     const typo = typoPricingReply(message, getKb);
-    if (typo) return typo;
+    if (typo) return withGeneralHalves(typo);
   }
   // Brain165 compound: "6 times 7, and Pro price?" — general half
   // must not swallow the business half. Yield here; the compound
@@ -1512,8 +1786,25 @@ export function brain164Reply(
   // business answer. Pure general still answers immediately.
   const topic = /\b(price|pricing|plans?|demo|features?|shipping|refund|exchange|vest|mat|harness|hammock|fountain|order|delivery|book|trial|cancel|qeemat)\b/i.test(message || '');
   if (!topic) {
+    // Compound fact+maths ("capital of France and 45 times
+    // 12?"): answer BOTH halves properly (Burhan's rule, brain62/
+    // 63) — maths-only extraction from the whole message used to
+    // drop the fact half. Structure kept from 0153b, answers
+    // restored to the curated tables.
+    const parts = (message || '').trim().split(/\s+(?:aur|and)\s+/i)
+      .map((x) => x.trim()).filter(Boolean);
+    if (parts.length === 2) {
+      const halves = parts.map((part) =>
+        generalMathsReply(part) || generalFactReply(part));
+      if (halves.every(Boolean)
+        && parts.some((part) => generalFactReply(part))) {
+        return halves.map((h) => (h as string)
+          .replace(/ Anything else I can help with here\?$/, '')).join(' ');
+      }
+    }
     const general = generalMathsReply(message) || generalFactReply(message);
     if (general) return general;
   }
-  return saasPhysicalProductReply(message, profile);
+  const saasPhysical = saasPhysicalProductReply(message, profile);
+  return saasPhysical ? withGeneralHalves(saasPhysical) : null;
 }

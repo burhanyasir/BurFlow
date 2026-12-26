@@ -159,7 +159,7 @@ describe('unified action inbox', () => {
 });
 
 describe('analytics ranges: sequential funnel + previous-period compare', () => {
-  it('counts only in-order sessions in the sequential funnel', () => {
+  it('counts commerce milestones after a visit, even when a step was skipped (dash0032)', () => {
     const now = new Date();
     const at = (minutesAgo: number) => new Date(now.getTime() - minutesAgo * 60_000);
     // Session 1: full in-order journey.
@@ -167,7 +167,8 @@ describe('analytics ranges: sequential funnel + previous-period compare', () => 
     insertVisitorEvent(tenantA, 'product_view', 'seq-full', 2, at(49));
     insertVisitorEvent(tenantA, 'add_to_cart', 'seq-full', 3, at(48));
     insertVisitorEvent(tenantA, 'checkout_view', 'seq-full', 4, at(47));
-    // Session 2: skips product_view — stops after page_view sequentially.
+    // Session 2: quick-add skips product_view — its add/checkout
+    // milestones after the visit still count (dash0032).
     insertVisitorEvent(tenantA, 'page_view', 'seq-skip', 1, at(46));
     insertVisitorEvent(tenantA, 'add_to_cart', 'seq-skip', 2, at(45));
     insertVisitorEvent(tenantA, 'checkout_view', 'seq-skip', 3, at(44));
@@ -179,8 +180,10 @@ describe('analytics ranges: sequential funnel + previous-period compare', () => 
     expect(summary.sequentialFunnel).toEqual([
       { type: 'page_view', sessions: 3, conversionFromPreviousPct: null, conversionFromFirstPct: 100 },
       { type: 'product_view', sessions: 1, conversionFromPreviousPct: 33.3, conversionFromFirstPct: 33.3 },
-      { type: 'add_to_cart', sessions: 1, conversionFromPreviousPct: 100, conversionFromFirstPct: 33.3 },
-      { type: 'checkout_view', sessions: 1, conversionFromPreviousPct: 100, conversionFromFirstPct: 33.3 },
+      // Add has more sessions than product view (quick-add skip):
+      // no >100% conversion-from-previous is presented.
+      { type: 'add_to_cart', sessions: 2, conversionFromPreviousPct: null, conversionFromFirstPct: 66.7 },
+      { type: 'checkout_view', sessions: 2, conversionFromPreviousPct: 100, conversionFromFirstPct: 66.7 },
     ]);
     // Raw stage counts stay independent of order.
     expect(summary.stages.find((s) => s.type === 'add_to_cart')?.sessions).toBe(2);
