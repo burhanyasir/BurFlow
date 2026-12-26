@@ -948,6 +948,56 @@ export function kbSentencesNoQ(kb: string): string[] {
 }
 
 /**
+ * Current sale end with stale-record precedence (live PR232
+ * 2026-12-26: rescan updated 20 pages, KB held BOTH stale
+ * "ends 22 December" copy and the new banner record
+ * "Sale policy: Christmas Sale ends 31 Dec"; first-match
+ * extraction quoted the stale date). A rescan appends/updates
+ * chunks, it does not purge every old copy, so precedence is:
+ * 1. typed "Sale policy:" records (newest scan's banner) win;
+ * 2. otherwise the LATEST listed end date wins (an extended
+ *    sale supersedes the earlier date; expired earlier dates
+ *    never beat a later one), order-independent.
+ * Returns the date text + the time/timezone from the SAME
+ * record, never a time borrowed from a stale record.
+ */
+export function pickCurrentSaleEnd(kb: string): { date: string; time: string | null; raw: string } | null {
+  const MONTHS: Record<string, number> = {
+    jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7,
+    aug: 8, sep: 9, sept: 9, oct: 10, nov: 11, dec: 12,
+  };
+  const re = /\bsale ends?\s+(?:on\s+)?(\d{1,2})\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*(?:\s+((?:19|20)\d{2}))?|\bsale ends?\s+(?:on\s+)?(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\s+(\d{1,2})(?:,?\s+((?:19|20)\d{2}))?|\bsale ends?\s+(?:on\s+)?((?:19|20)\d{2})-(\d{1,2})-(\d{1,2})/gi;
+  type Cand = { date: string; time: string | null; raw: string; score: number; typed: boolean };
+  const cands: Cand[] = [];
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(kb)) !== null) {
+    let day = 0; let month = 0; let year = 0;
+    if (m[1]) { day = +m[1]; month = MONTHS[m[2].toLowerCase()]; year = m[3] ? +m[3] : 0; }
+    else if (m[4]) { month = MONTHS[m[4].toLowerCase()]; day = +m[5]; year = m[6] ? +m[6] : 0; }
+    else { year = +m[7]; month = +m[8]; day = +m[9]; }
+    if (!day || !month) continue;
+    const dateText = m[0].replace(/^\s*sale ends?\s+(?:on\s+)?/i, '').trim();
+    // Time/timezone only from the same sentence/record.
+    const tail = kb.slice(m.index, m.index + 160).split(/[.\n]/)[0];
+    const time = tail.match(/\b(\d{1,2}:\d{2}\s*(?:am|pm)\s*(?:AEDT|AEST|ACDT|ACST|AWST|UTC|GMT|EST|EDT|PST|PDT)?)\b/i)?.[1]?.trim() || null;
+    const before = kb.slice(Math.max(0, m.index - 80), m.index);
+    const typed = /sale policy\s*:[^.\n]*$/i.test(before);
+    cands.push({ date: dateText, time, raw: m[0], score: (year || 0) * 10000 + month * 100 + day, typed });
+  }
+  if (!cands.length) return null;
+  // Dec->Jan extension: a Jan/Feb end beside a Nov/Dec end is
+  // next year's, i.e. later, when neither carries a year.
+  const hasLateYear = cands.some((c) => !/\b(?:19|20)\d{2}\b/.test(c.date) && (c.score % 10000) >= 1100);
+  for (const c of cands) {
+    if (hasLateYear && !/\b(?:19|20)\d{2}\b/.test(c.date) && (c.score % 10000) < 300) c.score += 10000;
+  }
+  const pool = cands.some((c) => c.typed) ? cands.filter((c) => c.typed) : cands;
+  pool.sort((a, b) => b.score - a.score);
+  const best = pool[0];
+  return { date: best.date, time: best.time, raw: best.raw };
+}
+
+/**
  * Cleaned sentence list shared by the Brain151/152/156 residual
  * completers (latency 2026-12-24 20:32, Team 3). Measured on a
  * 35,470-char corpus over 60 warm deterministic turns (6 typed
@@ -8476,11 +8526,11 @@ export function dealsReply(
   // Chunk text runs sale copy straight into the next page (live:
   // "...11:59pm AEDT Privacy polic"), so cut the sale-end phrase at
   // a timezone / time, or before policy-page wording.
-  const saleEndRaw = kb.match(/\bsale ends?\b[^.\n]{0,60}/i)?.[0]?.trim();
-  const saleEnd = saleEndRaw
-    ?.replace(/\s+(privacy|terms|policy|policies|shipping policy|returns?)\b.*$/i, '')
-    .replace(/(\b(?:AEDT|AEST|ACDT|ACST|AWST|UTC|GMT|EST|EDT|PST|PDT)\b).*$/i, '$1')
-    .trim();
+  // Stale precedence (PR232): typed Sale policy / latest date.
+  const salePick = pickCurrentSaleEnd(kb);
+  const saleEnd = salePick
+    ? `last day ${salePick.date}${salePick.time ? `, ${salePick.time}` : ''}`
+    : undefined;
   // Brain186: sale bit states this tenant's own shipping fact
   // (conditional charge+threshold), never plain "shipping is
   // free" from any free-shipping mention.
@@ -22901,8 +22951,11 @@ function everydayParaphraseReplyInner(
         && !/\b(end|ends|khatam|expire)\b/.test(m);
       const endAsk49 = /\b(end|ends|khatam|expire)\b/.test(m)
         || (/\b(when|kab)\b/.test(m) && !nextAsk49);
-      const saleEnd49 = kb.match(/\bsale ends?\s+(?:on\s+)?(\d{1,2}\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*(?:\s+(?:19|20)\d{2})?|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\s+\d{1,2}(?:,?\s+(?:19|20)\d{2})?|\d{4}-\d{2}-\d{2})/i)?.[1];
-      const saleTime49 = kb.match(/\b(\d{1,2}:\d{2}\s*(?:am|pm)\s*(?:AEDT|AEST|ACDT|ACST|AWST|UTC|GMT|EST|EDT|PST|PDT)?)\b/i)?.[1];
+      // Stale precedence: typed Sale policy record / latest
+      // date wins, never first match (PR232 stale 22 Dec).
+      const salePick49 = pickCurrentSaleEnd(kb);
+      const saleEnd49 = salePick49?.date;
+      const saleTime49 = salePick49?.time || undefined;
       if (endAsk49 && saleEnd49) {
         const when49 = `${saleEnd49}${saleTime49 ? `, ${saleTime49.trim()}` : ''}`;
         const price49 = namedPrice49 && /\b(price|rate|kitna|kitne|cost)\b/.test(m)
@@ -22910,7 +22963,7 @@ function everydayParaphraseReplyInner(
           : '';
         return ru
           ? `${saleName49 ? `${saleName49} ` : 'Sale '}ki aakhri tareekh yahan listed hai: ${when49}.${price49}`
-          : `The ${saleName49 ? `${saleName49} ` : 'sale '}ends ${when49}, as listed here.${price49}`;
+          : `The ${saleName49 ? `${saleName49} ` : 'sale '}last day listed here is ${when49}.${price49}`;
       }
       if (saleName49 && !nextAsk49) {
         return ru
@@ -47457,6 +47510,7 @@ export function brain156ResidualCompletion(
 
   const parts: string[] = [];
   let stripMisframe = false;
+  let stripStaleSale = false;
 
   // 2. Future/stale rate facet.
   const futureRateAsk = (/\b(sale|discount)\b[^?]{0,30}\b(kab|when|khatam|end|ends|expire|tak)\b/i.test(msg)
@@ -47466,23 +47520,17 @@ export function brain156ResidualCompletion(
       || /\b(yehi|same)\s+(rate|price)\b[^?]{0,20}\b(milega|tomorrow|kal)\b/i.test(msg))
     && !/\b(delivery|dispatch|shipping time)\b[^?]{0,20}\b(kab|when|tak)\b/i.test(msg);
   if (futureRateAsk) {
-    const listedLine = sentences.find((s) =>
-      /\b(sale|discount|offer)\b[^.]*\b(ends?|until|valid|khatam|expire)/i.test(s)
-      && /\b\d{1,2}\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\b|\b(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\s+\d{1,2}\b|\d{4}-\d{2}-\d{2}|\d{1,2}\/\d{1,2}\/\d{2,4}\b/i.test(s)) || null;
-    const alreadyHonest = listedLine
-      ? answer.includes(listedLine.slice(0, 36))
+    // Stale precedence (PR232): typed Sale policy record /
+    // latest date wins; an answer already quoting a STALE
+    // date is not "already honest" and gets corrected.
+    const salePick = pickCurrentSaleEnd(kb);
+    const listedLine = salePick ? salePick.raw : null;
+    const alreadyHonest = salePick
+      ? answer.toLowerCase().includes(salePick.date.toLowerCase())
       : /future rate|aanay walay rate|rate ka wada|guarantee nahi|no guarantee|cannot promise|can't promise|sale (kab )?khatam hogi, ye|when the sale ends is not listed/i.test(answer);
     if (!alreadyHonest) {
-      if (listedLine) {
-        // Quote the listed date, not the banner copy verbatim:
-        // stripPageBoilerplate removes "Christmas Sale ends
-        // ... AEDT" banner text from composed answers, which
-        // mangled this to "listed hai:." live-shape.
-        const dateM = listedLine.match(/\b\d{1,2}\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*(?:\s+(?:19|20)\d{2})?\b/i)
-          || listedLine.match(/\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\s+\d{1,2}(?:,?\s+(?:19|20)\d{2})?\b/i)
-          || listedLine.match(/\b(?:19|20)\d{2}-\d{1,2}-\d{1,2}\b/);
-        const timeM = listedLine.match(/\b\d{1,2}:\d{2}\s*(?:am|pm)\s*(?:AEDT|AEST|ACDT|ACST|AWST|UTC|GMT|EST|EDT|PST|PDT)?\b/i);
-        const when = dateM ? `${dateM[0]}${timeM ? `, ${timeM[0].trim()}` : ''}` : cleanQuote(listedLine);
+      if (listedLine && salePick) {
+        const when = `${salePick.date}${salePick.time ? `, ${salePick.time}` : ''}`;
         parts.push(ru
           ? `Sale ki aakhri tareekh yahan listed hai: ${when}.`
           : `The sale's last date listed here is ${when}.`);
@@ -47494,6 +47542,12 @@ export function brain156ResidualCompletion(
       // Stock/restock misframe + unasked exchange dump beside
       // a sale-end ask never rides along.
       if (/\bstock\b|restock/i.test(answer) && !/\bstock\b|restock|available hai/i.test(msg)) {
+        stripMisframe = true;
+      }
+      // Answer quoting a stale sale date: drop that sentence,
+      // the corrected date above replaces it (never both).
+      if (salePick && /\bsale\b[^.]*\b\d{1,2}\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)/i.test(answer)) {
+        stripStaleSale = true;
         stripMisframe = true;
       }
     }
@@ -47529,6 +47583,8 @@ export function brain156ResidualCompletion(
   if (stripMisframe) {
     base = base.split(/(?<=[.!?])\s+/)
       .filter((s) => !/\bstock\b|restock/i.test(s)
+        && !(stripStaleSale && /\bsale\b/i.test(s)
+          && /\b\d{1,2}\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)/i.test(s))
         && !(/\bexchange\b/i.test(s) && !/\bexchange|return|badal doge|badal dein|size badal\b/i.test(msg)))
       .join(' ').trim();
     if (base && !/(A\$|\$)\s?\d/.test(base)) base = '';

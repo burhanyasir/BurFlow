@@ -174,7 +174,22 @@ function stripHtmlLinear(html: string): string {
         .trim();
       if (sentence && !saleRecords.includes(sentence)) saleRecords.push(sentence);
     }
-    if (saleRecords.length >= 2) break;
+  }
+  // Deduplicate: one page can carry a stale banner copy beside
+  // the current one (PR232 rescan: 22 Dec + 31 Dec both in KB,
+  // stale won). Keep only the latest end date record.
+  if (saleRecords.length > 1) {
+    const MONTHS: Record<string, number> = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, sept: 9, oct: 10, nov: 11, dec: 12 };
+    const score = (s: string) => {
+      const a = s.match(/\b(\d{1,2})\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)/i);
+      const b = s.match(/\b(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\s+(\d{1,2})/i);
+      const y = s.match(/\b((?:19|20)\d{2})\b/);
+      const month = a ? MONTHS[a[2].toLowerCase()] : b ? MONTHS[b[1].toLowerCase()] : 0;
+      const day = a ? +a[1] : b ? +b[2] : 0;
+      return (y ? +y[1] : 0) * 10000 + month * 100 + day;
+    };
+    saleRecords.sort((x, y2) => score(y2) - score(x));
+    saleRecords.length = 1;
   }
   const body = parts.join('')
     .replace(/&nbsp;/g, ' ')
