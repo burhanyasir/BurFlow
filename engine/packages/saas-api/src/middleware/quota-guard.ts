@@ -13,6 +13,14 @@ export interface QuotaGuardOptions {
   getConversationLimit?: (plan: string) => number;
   fallbackMessage?: string;
   /**
+   * Server-side quota exemption (BurFlow's own demo tenants — see
+   * isQuotaExemptDemoTenant). Receives the server-resolved tenant id
+   * and request so wiring can check the resolved tenant row; visitor
+   * input must never feed this. Exempt tenants skip the subscription
+   * + count reads entirely. Unset = nobody exempt (old behaviour).
+   */
+  isQuotaExemptTenant?: (tenantId: string, req: Request) => boolean;
+  /**
    * TTL for the per-tenant monthly-count cache. Default 45s (the
    * 30-60s band from the 2026-12-20 load hunt, mirroring the 30s
    * tenant-row cache). 0 disables caching (every POST re-reads).
@@ -35,8 +43,10 @@ export type QuotaGuardHandler = RequestHandler & {
  */
 export function createQuotaGuard(opts: QuotaGuardOptions): QuotaGuardHandler {
   const getLimit = opts.getConversationLimit || ((plan: string) => getPlanConfig(plan).conversationLimit);
+  // Visitor-facing: the person reading this is on the business's
+  // site, not the account owner — no billing/upgrade instruction.
   const fallbackMessage = opts.fallbackMessage
-    || 'We have reached the conversation limit for this workspace this month. Please try again after the reset, or ask your account owner to upgrade the plan.';
+    || 'This chat has reached its monthly conversation limit, so I can\'t reply right now. Please contact the business directly, or try again next month.';
   const countCacheTtlMs = opts.countCacheTtlMs ?? DEFAULT_QUOTA_COUNT_CACHE_TTL_MS;
 
   // Monthly-count cache, mirroring the tenant-row cache pattern
@@ -63,6 +73,7 @@ export function createQuotaGuard(opts: QuotaGuardOptions): QuotaGuardHandler {
     // count sync DB ops — at a 4-20s poll per visitor they were the
     // dominant blocking load (load P1-1/P1-2, 2026-12-19 hunt).
     if (req.method === 'GET' || req.method === 'HEAD') return next();
+    if (opts.isQuotaExemptTenant?.(tenantId, req)) return next();
 
     const failClosed = (err: unknown) => {
       // Fail closed — reject if we can't verify quota
@@ -84,6 +95,10 @@ export function createQuotaGuard(opts: QuotaGuardOptions): QuotaGuardHandler {
           plan,
           upgradeUrl: '/dashboard/billing',
           message: fallbackMessage,
+          // Same graceful copy under the chat `response` key so any
+          // widget/client rendering response shows the limit message
+          // instead of a raw error/unavailable bubble.
+          response: fallbackMessage,
         });
       }
       return next();

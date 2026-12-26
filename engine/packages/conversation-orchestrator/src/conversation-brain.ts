@@ -3919,7 +3919,8 @@ buyingIntentDetected: memory.buyingIntentDetected,
         visitorLanguage, historyTexts, { suppressBookingCta: suppressDemoOffer })
       || everydayParaphraseReply(routingMessage, capability,
         capabilityKnowledge || `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
-        visitorLanguage, (businessProfile as any)?.companyName || '', anchorHistoryTexts)
+        visitorLanguage, (businessProfile as any)?.companyName || '', anchorHistoryTexts,
+        { suppressDemoCta: suppressDemoOffer })
       || saasRefundReply(routingMessage, capability,
         capabilityKnowledge || `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
         visitorLanguage)
@@ -4874,7 +4875,22 @@ buyingIntentDetected: memory.buyingIntentDetected,
     totalsReply2153 = buildTotalsAnswer(
       routingMessage, allCards, visitorLanguage,
       `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`);
-    if (totalsReply2153) {
+    // Brain1153: a delivery-samet totals answer must not
+    // override a quantity answer that already totals the
+    // basket with its equation ("1 cooling vest aur 1 dog
+    // car hammock delivery samet total" — the single-item
+    // totals branch quoted the vest alone as grand total;
+    // the equivalent basket totals answer also lacks the
+    // shipping-charge/days facets the decline-side compound
+    // completion appends, which re-based the reply on a
+    // canned decline). Totals still wins when the quantity
+    // builder produced no basket total.
+    const basketAlreadyTotalled1153 = !!advancedAnswer
+      && /\btotal\b/i.test(advancedAnswer)
+      && /=\s*(?:A\$|US\$|NZ\$|CA\$|\$|€|£|AUD|USD|EUR|GBP)\s?\d/i.test(advancedAnswer)
+      && !!totalsReply2153
+      && /delivery samet grand total|grand total including delivery/i.test(totalsReply2153);
+    if (totalsReply2153 && !basketAlreadyTotalled1153) {
       advancedAnswer = totalsReply2153;
       declineReply = null;
       scopeProtectedReply = null;
@@ -5571,7 +5587,10 @@ buyingIntentDetected: memory.buyingIntentDetected,
             at + m[0].length);
           const headNl = windowText.indexOf('\n');
           const head = headNl >= 0 ? windowText.slice(0, headNl) : windowText;
-          if (!packBelongs(head)) continue;
+          const recStart = Math.max(
+            corpus.lastIndexOf('[', at), corpus.lastIndexOf('Product:', at));
+          const recHead = recStart >= 0 ? corpus.slice(recStart, at) : head;
+          if (!packBelongs(recHead)) continue;
           // A named sibling form ("two vest harnesses") must be in
           // the record — the plain vest pack is not its total.
           if (namedTerms.some((t) => siblingForms.includes(t)
@@ -5614,10 +5633,20 @@ buyingIntentDetected: memory.buyingIntentDetected,
           // sydney tak 2-pack hai", brain19) — bound card title
           // cleaned, or no name at all.
           const productName = boundCard ? cleanDisplayTitle(boundCard.title) : '';
+          const rescueSingle = boundCard ? singleVariantPrice(boundCard) : null;
+          const rescueSingleVal = rescueSingle
+            ? parseFloat(rescueSingle.replace(/[^\d.]/g, '')) : null;
+          const rescuePackVal = parseFloat(found.price.replace(/[^\d.]/g, ''));
+          if (rescueSingleVal !== null && Number.isFinite(rescueSingleVal)
+            && Number.isFinite(rescuePackVal)
+            && rescuePackVal >= rescueSingleVal * quantityAsk - 0.001) {
+            // Not cheaper: keep the existing (singles) answer.
+          } else {
           advancedAnswer = visitorLanguage === 'roman-urdu'
             ? `${qtyNamesRu[quantityAsk] || quantityAsk} ka total ${found.price} hai — ye ${productName ? `${productName} ` : ''}${quantityAsk}-pack hai.`
             : `${qtyNamesEn[quantityAsk] || quantityAsk} would be ${found.price} in total — that's the ${productName ? `${productName} ` : ''}${quantityAsk}-pack.`;
           groundingKnowledge = corpus;
+          }
         }
       }
     } catch {}

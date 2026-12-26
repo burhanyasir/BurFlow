@@ -156,6 +156,31 @@ export function parsePlanTable(knowledge: string): PlanRecord[] {
   explicit(new RegExp(
     `\\b(${PLAN_NAMES})\\b(?:\\s+plan)?\\s+(\\d[\\d,]*)\\s+(?:team members?|seats?)\\b`, 'gi'),
   'teamMembers');
+  // Brain1153: per-plan feature lists ("Starter features:
+  // 3,000 conversations / mo, 50 documents, 5 knowledge
+  // bases, 5 team members. Pro features: … 20 knowledge
+  // bases, 20 team members") carry the limits the price
+  // anchors never state — plan-fit read team as unlisted and
+  // dropped the visitor's 15-person team facet. Each list is
+  // bounded by the next plan's name, so limits never bleed.
+  for (const hit of kb.matchAll(new RegExp(
+    `\\b(${PLAN_NAMES})\\b\\s+(?:features|plan features)\\s*:\\s*([^.\\n]+)`, 'gi'))) {
+    const rec = byName.get(canonicalPlanName(hit[1]));
+    if (!rec) continue;
+    const list = hit[2];
+    const read = (re: RegExp) => {
+      const mm = list.match(re);
+      return mm ? num(mm[1]) : undefined;
+    };
+    rec.conversations = read(/(\d[\d,]*)\s*(?:conversations?|chats?)\b/i)
+      ?? rec.conversations;
+    rec.teamMembers = read(/(\d[\d,]*)\s*(?:team members?|seats?|users?)\b/i)
+      ?? rec.teamMembers;
+    rec.knowledgeBases = read(/(\d[\d,]*)\s*knowledge bases?\b/i)
+      ?? rec.knowledgeBases;
+    rec.documents = read(/(\d[\d,]*)\s*documents?\b/i)
+      ?? rec.documents;
+  }
   const kbList = kb.match(/knowledge bases per plan:([^.\n]+)/i)?.[1] || '';
   for (const hit of kbList.matchAll(new RegExp(`\\b(${PLAN_NAMES})\\s+(\\d[\\d,]*)`, 'gi'))) {
     const rec = byName.get(canonicalPlanName(hit[1]));
@@ -253,11 +278,19 @@ function parseVolumeNeed(message: string): { conversations?: number; team?: numb
   const vis = m.match(/(\d+(?:\.\d+)?)\s*(k)?\s*(?:visitors?|visits?|traffic)\b/);
   const team = m.match(/\bteam of\s+(\d+)\b/)
     || m.match(/(\d+)\s*(?:team members?|seats?|users?|staff|people on (?:the|our|my) team)\b/)
-    || m.match(/\bteam\b[^?]{0,20}\b(\d+)\s*(?:banday|bande|log|members?)\b/);
+    // Brain1153: "team 15 logon ki hai" / "15 logon ki team" /
+    // "team mein 15 bande hain" — the logon/bandon forms and
+    // the number-first shape never parsed, so the team facet
+    // dropped from the constraint-fit answer.
+    || m.match(/\bteam\b[^?]{0,20}\b(\d+)\s*(?:banday|bande|bandon|log|logon|members?|people|persons?)\b/)
+    || m.match(/\b(\d+)\s*(?:banday|bande|bandon|log|logon|people|persons?)\b[^?]{0,16}\bteam\b/)
+    || m.match(/\bteam\b[^?]{0,12}\b(\d+)\b/);
   return {
     conversations: conv ? scaled(conv[1], conv[2]) : undefined,
     visitors: vis ? scaled(vis[1], vis[2]) : undefined,
-    team: team ? Number(team[1]) : undefined,
+    // A four-figure "team" number is a volume figure the
+    // loose team+number shape caught, never a headcount.
+    team: team && Number(team[1]) <= 1000 ? Number(team[1]) : undefined,
   };
 }
 

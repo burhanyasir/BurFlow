@@ -42,6 +42,28 @@ export function isDemoTenantId(idOrSlug: string | undefined | null): boolean {
   return !!idOrSlug && DEMO_TENANT_IDS.has(idOrSlug);
 }
 
+/**
+ * Conversation-quota exemption for demo tenants (quota1153,
+ * 2026-12-26): the hardcoded DEMO_TENANT_IDS are BurFlow's own demo
+ * workspaces, not paying customers — hourly probing exhausted their
+ * free-plan 100/mo and every visitor got a raw 429. Exemption is
+ * keyed ONLY to that server-side constant (id or slug of the
+ * server-resolved tenant row) and only while demo tenants may serve
+ * at all (isDemoSeedAllowed — in production without ALLOW_DEMO_SEED
+ * they 404 upstream, so the exemption is unreachable there). A
+ * demo-shaped slug (demo-*-test-*) confers nothing: slugs are
+ * slugify(business name) + id suffix, so any customer could mint
+ * one. Visitor/widget input is never consulted.
+ */
+export function isQuotaExemptDemoTenant(
+  tenantId: string | undefined | null,
+  tenant?: { id?: string; slug?: string } | null,
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  if (!isDemoSeedAllowed(env)) return false;
+  return isDemoTenantId(tenantId) || isDemoTenantId(tenant?.id) || isDemoTenantId(tenant?.slug);
+}
+
 type TenantLike = {
   id: string;
   slug?: string;

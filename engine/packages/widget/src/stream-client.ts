@@ -17,6 +17,17 @@ export const CHAT_BUSY_MESSAGE =
 // so the visitor never has to tap Try again to collect it.
 export const CHAT_TURN_IN_PROGRESS_CODE = 'CHAT_TURN_IN_PROGRESS';
 
+// Monthly conversation quota exhausted (saas-api quota-guard): HTTP
+// 429 like a rate limit, but terminal until the month resets —
+// retrying only burns three more doomed POSTs and ends in generic
+// "temporarily unavailable" (quota-dead demo tenants, live
+// 2026-12-26). Surface honest limit copy immediately; chat-ui maps
+// this sentinel to its localized error.quota bubble. Generic 429
+// (no code) keeps the retry ladder.
+export const CONVERSATION_QUOTA_CODE = 'CONVERSATION_QUOTA_EXCEEDED';
+export const CONVERSATION_QUOTA_MESSAGE =
+  "This chat has reached its monthly conversation limit, so I can't reply right now. Please contact the business directly, or try again next month.";
+
 // Typed free-text turns run the slow LLM path (live median ~9s, tail
 // past 25s under cold-wake/load) while chips answer deterministically
 // fast. A fixed total timer killed slow-but-alive typed turns at 25s
@@ -154,6 +165,11 @@ export async function streamChat(options: StreamClientOptions): Promise<void> {
   const fail = async (errorMsg: string, status?: number, code?: string): Promise<void> => {
     if (code) lastErrorCode = code;
     if (completeCalled) return;
+    // Quota 429 is terminal for the month — never enter the ladder.
+    if (lastErrorCode === CONVERSATION_QUOTA_CODE) {
+      if (!signal?.aborted) onError(CONVERSATION_QUOTA_MESSAGE);
+      return;
+    }
     if (fallbackTried || signal?.aborted) { onError(errorMsg); return; }
     fallbackTried = true;
     if (code === CHAT_TURN_IN_PROGRESS_CODE) {
@@ -177,6 +193,7 @@ export async function streamChat(options: StreamClientOptions): Promise<void> {
       if (signal?.aborted) return;
       let attempt = await jsonAttempt();
       if (attempt.ok || signal?.aborted) return;
+      if (attempt.code === CONVERSATION_QUOTA_CODE) { onError(CONVERSATION_QUOTA_MESSAGE); return; }
       lastStatus = attempt.status;
       if (lastStatus === 401 || lastStatus === 403) {
         if (await refreshToken()) {
@@ -186,7 +203,8 @@ export async function streamChat(options: StreamClientOptions): Promise<void> {
         }
       }
     }
-    const retryable = lastStatus === undefined || lastStatus === 429 || lastStatus >= 500;
+    const retryable = lastErrorCode !== CONVERSATION_QUOTA_CODE
+      && (lastStatus === undefined || lastStatus === 429 || lastStatus >= 500);
     if (retryable && !signal?.aborted) {
       await sleep(4_000);
       if (signal?.aborted) return;
@@ -199,7 +217,8 @@ export async function streamChat(options: StreamClientOptions): Promise<void> {
       // but only when attempts failed fast: if they already burned
       // most of the 90s UI watchdog on timeouts, settle honestly
       // instead of starting an attempt the watchdog will cut off.
-      const stillRetryable = lastStatus === undefined || lastStatus === 429 || lastStatus >= 500;
+      const stillRetryable = lastErrorCode !== CONVERSATION_QUOTA_CODE
+        && (lastStatus === undefined || lastStatus === 429 || lastStatus >= 500);
       if (stillRetryable && Date.now() - ladderStartedAt < 45_000 && !signal?.aborted) {
         await sleep(8_000);
         if (signal?.aborted) return;
@@ -211,7 +230,9 @@ export async function streamChat(options: StreamClientOptions): Promise<void> {
       if (await pollInProgress()) return;
     }
     if (!signal?.aborted) {
-      onError(lastErrorCode === CHAT_BUSY_CODE ? CHAT_BUSY_MESSAGE : errorMsg);
+      onError(lastErrorCode === CHAT_BUSY_CODE ? CHAT_BUSY_MESSAGE
+        : lastErrorCode === CONVERSATION_QUOTA_CODE ? CONVERSATION_QUOTA_MESSAGE
+        : errorMsg);
     }
   };
 

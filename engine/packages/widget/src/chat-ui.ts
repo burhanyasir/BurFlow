@@ -1,5 +1,5 @@
 import { WidgetConfig, ChatMessage, ConversationUIState, SmartButton } from './types';
-import { streamChat, CHAT_BUSY_MESSAGE } from './stream-client';
+import { streamChat, CHAT_BUSY_MESSAGE, CONVERSATION_QUOTA_MESSAGE } from './stream-client';
 import { t, detectLocale, dirForLocale, dirForText, langForText, LOCALES } from './i18n';
 import { BehaviorTracker, ProactivePrompt } from './behavior';
 import { nextHistoryPollDelayMs, nextConfigPollDelayMs } from './poll-schedule';
@@ -2684,12 +2684,16 @@ export class ChatWidget {
       onError: (error) => {
         // Over-cap busy (503 CHAT_BUSY after the retry ladder) gets
         // honest busy copy, not the generic unavailable bubble.
+        // Monthly quota exhausted gets honest limit copy (quota1153);
+        // no Try-again button — it cannot succeed until reset.
         this.showUnavailable(
           assistantMsg,
           userMessage,
           error === CHAT_BUSY_MESSAGE
             ? t('error.busy', this.config.locale)
-            : undefined,
+            : error === CONVERSATION_QUOTA_MESSAGE
+              ? t('error.quota', this.config.locale)
+              : undefined,
           turnKey,
         );
       },

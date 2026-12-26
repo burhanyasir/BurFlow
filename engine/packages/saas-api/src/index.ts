@@ -34,7 +34,7 @@ import {
   SignupEventRepository, effectivePlanId, getPlanConfig, isUnlimited,
 } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger, metrics } from '@conversation-engine/logger';
-import { authMiddleware, publicChatAuth, serverToServerAuth, requireAllowedOrigin, guardPublicWidgetRoutes, isDemoSeedAllowed } from './middleware/auth';
+import { authMiddleware, publicChatAuth, serverToServerAuth, requireAllowedOrigin, guardPublicWidgetRoutes, isDemoSeedAllowed, isQuotaExemptDemoTenant } from './middleware/auth';
 import { createRateLimit, loginIpEmailKey, loginEmailKey, hasEmailBody } from './middleware/rate-limit';
 import { requireTenant, enforceTenantAccess } from './middleware/tenant';
 import { staffOrAbove, adminOrOwner } from './middleware/roles';
@@ -715,6 +715,9 @@ const chatQuotaGuard = createQuotaGuard({
   getSubscription: (tenantId) => asyncDb
     ? subRepo.findByTenantAsync(asyncDb, tenantId)
     : subRepo.findByTenant(tenantId),
+  // BurFlow's own hardcoded demo tenants never quota-die (quota1153);
+  // every customer tenant — including demo-shaped slugs — still does.
+  isQuotaExemptTenant: (tenantId, req) => isQuotaExemptDemoTenant(tenantId, (req as any).tenant),
 });
 
 // Visitor behavior ingest: same widget-token auth + tenant + origin checks
@@ -1013,6 +1016,7 @@ app.use('/api/webhooks/whatsapp', createWhatsAppRoutes({
   // Same conversation quota as the widget chat guard; WhatsApp turns
   // previously bypassed the plan limit entirely.
   checkConversationQuota: (tenantId: string) => {
+    if (isQuotaExemptDemoTenant(tenantId)) return true;
     const plan = effectivePlanId(subRepo.findByTenant(tenantId));
     const limit = getPlanConfig(plan).conversationLimit;
     return isUnlimited(limit) || usageRepo.getCurrentMonthConversations(tenantId) < limit;

@@ -154,7 +154,29 @@ function stripHtmlLinear(html: string): string {
     parts.push(NEWLINE_TAGS.has(tag.name) ? '\n' : ' ');
     i = end;
   }
-  return parts.join('')
+  // Sale announcement bars live inside <header> (Shopify utility
+  // bar), which boilerplate removal drops — the tenant's sale end
+  // date then never reaches the KB and the widget honestly says
+  // "not listed" beside a banner the visitor can see (live
+  // 2026-12-26, rescan 50/108, banner 31 Dec AEDT). Preserve the
+  // sale-end sentence from removed blocks as a typed record,
+  // generic for any tenant; nav/footer text itself stays dropped.
+  const saleRecords: string[] = [];
+  for (const block of scanTagBlocks(html, new Set(['header', 'nav', 'footer', 'aside']))) {
+    const text = stripTags(block.inner, ' ')
+      .replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&')
+      .replace(/\s+/g, ' ').trim();
+    const m = text.match(/[^.!?\n]{0,60}?\bsale ends?\b[^.!?\n]{0,90}/i);
+    if (m && /\b\d{1,2}\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\b|\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\s+\d{1,2}\b|\b\d{4}-\d{2}-\d{2}\b/i.test(m[0])) {
+      const sentence = m[0].replace(/^[^A-Za-z]+/, '')
+        .replace(/(\b(?:AEDT|AEST|ACDT|ACST|AWST|UTC|GMT|EST|EDT|PST|PDT)\b).*$/i, '$1')
+        .replace(/\s+\b(?:Home|Shop|About|Contact|Search|Account|Cart|Menu)\b.*$/, '')
+        .trim();
+      if (sentence && !saleRecords.includes(sentence)) saleRecords.push(sentence);
+    }
+    if (saleRecords.length >= 2) break;
+  }
+  const body = parts.join('')
     .replace(/&nbsp;/g, ' ')
     .replace(/&amp;/g, '&')
     .replace(/&lt;/g, '<')
@@ -166,6 +188,10 @@ function stripHtmlLinear(html: string): string {
     .replace(/\n /g, '\n')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
+  const fresh = saleRecords.filter((s) => !body.includes(s));
+  return fresh.length
+    ? `${fresh.map((s) => `Sale policy: ${s.replace(/[.\s]+$/, '')}.`).join('\n')}\n\n${body}`
+    : body;
 }
 
 export class TextParser implements DocumentParser {
