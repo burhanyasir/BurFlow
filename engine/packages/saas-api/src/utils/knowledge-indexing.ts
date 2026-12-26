@@ -820,6 +820,71 @@ function ensurePageDocument(
   return id;
 }
 
+const SALE_MONTHS: Record<string, number> = {
+  jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7,
+  aug: 8, sep: 9, sept: 9, oct: 10, nov: 11, dec: 12,
+};
+const SALE_END_RE = /\bsale ends?\s+(?:on\s+)?(\d{1,2})\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*(?:\s+((?:19|20)\d{2}))?|\bsale ends?\s+(?:on\s+)?(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\s+(\d{1,2})(?:,?\s+((?:19|20)\d{2}))?/gi;
+
+function saleEndScores(text: string): number[] {
+  const scores: number[] = [];
+  let m: RegExpExecArray | null;
+  SALE_END_RE.lastIndex = 0;
+  while ((m = SALE_END_RE.exec(text)) !== null) {
+    const day = m[1] ? +m[1] : +m[5];
+    const month = SALE_MONTHS[(m[2] || m[4]).toLowerCase()];
+    const year = m[3] ? +m[3] : m[6] ? +m[6] : 0;
+    if (day && month) scores.push(year * 10000 + month * 100 + day);
+  }
+  return scores;
+}
+
+/**
+ * Stale sale-end purge (live PR233 2026-12-26): a rescan whose
+ * pages are all unchanged short-circuits, so an old "sale ends
+ * 22 December" chunk from a superseded page/banner survived
+ * forever beside the new 31 Dec record and the widget quoted
+ * the stale date. When the incoming crawl evidences a later
+ * sale end, strip every older sale-end sentence from stored
+ * chunks (the rest of the chunk — prices, policies — stays);
+ * a chunk left with nothing meaningful is deleted. Generic
+ * for any tenant/sale; no later date evidenced, no purge.
+ */
+function purgeStaleSaleChunks(db: SqlDatabase, tenantId: string, incomingMax: number): void {
+  if (!incomingMax) return;
+  try {
+    const rows = db.prepare(
+      `SELECT id, content FROM kb_chunks WHERE tenant_id = ? AND LOWER(content) LIKE '%sale end%'`,
+    ).all(tenantId) as Array<{ id: string; content: string }>;
+    // Dec->Jan extension: a Jan end beside a Dec end is next
+    // year's, so the Dec copy is the stale one.
+    const isStale = (s: number) => (incomingMax < 300 && s >= 1100 && s < 10000)
+      ? true
+      : (s < 300 && incomingMax >= 1100 && incomingMax < 10000) ? false : s < incomingMax;
+    for (const row of rows) {
+      const scores = saleEndScores(row.content);
+      if (!scores.some(isStale)) continue;
+      const cleaned = row.content
+        .split(/(?<=[.!?])\s+|\n+/)
+        .filter((sentence) => {
+          const s = saleEndScores(sentence);
+          return !(s.length && s.every(isStale));
+        })
+        .join('\n')
+        .trim();
+      if (cleaned === row.content.trim()) continue;
+      if (cleaned.length < 20) {
+        db.prepare('DELETE FROM kb_chunks WHERE id = ? AND tenant_id = ?').run(row.id, tenantId);
+      } else {
+        db.prepare('UPDATE kb_chunks SET content = ? WHERE id = ? AND tenant_id = ?')
+          .run(cleaned, row.id, tenantId);
+      }
+    }
+  } catch {
+    // Best-effort: purge failure must not lose the crawl persist.
+  }
+}
+
 /**
  * Persist crawled pages to kb_chunks on the primary database (PostgreSQL
  * in production, SQLite locally): ~1200-char chunks, embeddings when a
@@ -866,6 +931,7 @@ export async function persistCrawledPages(
   }
   if (bySource.size === 0) return { chunksStored: 0, pagesStored: 0, embeddedChunks: 0, chunksTruncated };
 
+  const incomingSaleMax = Math.max(0, ...opts.pages.flatMap((p) => saleEndScores(p.content || '')));
   // Unchanged-content short-circuit (security8): a duplicate upload
   // (content-hash dedupe returns no pipeline chunks, so the fallback
   // text re-persists) and an unchanged rescan page both re-embedded
@@ -909,6 +975,7 @@ export async function persistCrawledPages(
     chunksSkippedUnchanged += info.chunks;
   }
   if (bySource.size === 0) {
+    purgeStaleSaleChunks(db, tenantId, incomingSaleMax);
     return {
       chunksStored: chunksSkippedUnchanged,
       pagesStored: unchanged.size,
@@ -991,6 +1058,7 @@ export async function persistCrawledPages(
       `beyond the per-crawl budget (${MAX_PERSIST_CHUNKS_PER_CRAWL}) were not indexed.`,
     );
   }
+  purgeStaleSaleChunks(db, tenantId, incomingSaleMax);
   return {
     chunksStored: chunksStored + chunksSkippedUnchanged,
     pagesStored: bySource.size + unchanged.size,
