@@ -43,11 +43,39 @@ export const VISITOR_INTENT_CATEGORIES = ['pricing', 'features', 'support', 'boo
 export type VisitorIntentCategory = typeof VISITOR_INTENT_CATEGORIES[number];
 
 const TOPIC_KEYWORDS: Record<Exclude<VisitorIntentCategory, 'general'>, string[]> = {
-  pricing: ['price', 'pricing', 'cost', 'plan', 'billing', 'subscription', 'invoice', 'refund', 'fee', 'cheap', 'expensive', 'pay', 'trial', 'discount', 'quote'],
+  pricing: ['price', 'pricing', 'cost', 'plan', 'billing', 'subscription', 'invoice', 'refund', 'fee', 'cheap', 'cheaper', 'cheapest', 'expensive', 'pay', 'paid', 'trial', 'discount', 'quote'],
   features: ['feature', 'capabilities', 'what can', 'does it support', 'integration', 'api', 'sdk', 'functionality', 'roadmap', 'compare'],
   support: ['help', 'support', 'issue', 'error', 'problem', 'bug', 'broken', 'troubleshooting', 'not working', 'stuck', 'can\'t', 'cannot'],
-  booking: ['book', 'booking', 'schedule', 'demo', 'consultation', 'appointment', 'meeting', 'call', 'sign up', 'talk to sales'],
+  booking: ['book', 'booking', 'schedule', 'demo', 'consultation', 'appointment', 'meeting', 'call', 'sign up', 'signing up', 'signed up', 'talk to sales'],
 };
+
+/**
+ * Keywords match as words, never as substrings of other words
+ * (dash2153): raw `includes` classified "coffee" as pricing
+ * ("fee"), "plants" as pricing ("plan"), "costumes" as pricing
+ * ("cost"), "therapist" as features ("api"), "tissues" as support
+ * ("issue"), "Facebook" as booking ("book"), "locally" as booking
+ * ("call"), "buggies" as support ("bug") and "demolition" as
+ * booking ("demo") in the owner topic aggregate. Common
+ * inflections still count — prices, booked, scheduling (dropped
+ * e), planned/bugged (doubled consonant), costly — and phrase
+ * keywords accept hyphenation ("sign-up").
+ */
+function topicKeywordPattern(keyword: string): RegExp {
+  const escaped = keyword.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/ /g, '[\\s-]+');
+  const last = keyword.slice(-1);
+  const doubled = /[bcdfghjklmnpqrstvwxz]/.test(last) ? `|${last}(?:ed|ing)` : '';
+  const droppedE = last === 'e' ? `|${keyword.slice(0, -1).replace(/ /g, '[\\s-]+')}ing` : '';
+  return new RegExp(`\\b(?:${escaped}(?:s|es|d|ed|ing|ly${doubled})?${droppedE})\\b`);
+}
+
+const TOPIC_PATTERNS: Record<Exclude<VisitorIntentCategory, 'general'>, RegExp[]> =
+  Object.fromEntries(
+    Object.entries(TOPIC_KEYWORDS).map(([category, keywords]) => [
+      category,
+      keywords.map(topicKeywordPattern),
+    ]),
+  ) as Record<Exclude<VisitorIntentCategory, 'general'>, RegExp[]>;
 
 const QUALIFIED_STATUSES = ['marketing_qualified', 'sales_qualified'];
 
@@ -62,13 +90,15 @@ export function normalizeEndDate(value?: string): string | undefined {
 }
 
 export function classifyMessageIntent(message: string): VisitorIntentCategory {
-  const lower = message.toLowerCase();
+  // Mobile keyboards type a curly apostrophe: "can’t" is the same
+  // support signal as "can't".
+  const lower = message.toLowerCase().replace(/[‘’]/g, "'");
   let best: Exclude<VisitorIntentCategory, 'general'> | null = null;
   let bestScore = 0;
   for (const category of VISITOR_INTENT_CATEGORIES) {
     if (category === 'general') continue;
-    const keywords = TOPIC_KEYWORDS[category];
-    const score = keywords.reduce((acc, kw) => acc + (lower.includes(kw) ? 1 : 0), 0);
+    const patterns = TOPIC_PATTERNS[category];
+    const score = patterns.reduce((acc, pattern) => acc + (pattern.test(lower) ? 1 : 0), 0);
     if (score > bestScore) {
       bestScore = score;
       best = category;

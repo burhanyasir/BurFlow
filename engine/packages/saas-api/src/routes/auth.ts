@@ -14,7 +14,7 @@ import type { KbJobQueue } from '../workers/kb-job-queue';
 import { purgePrehijackPersistence, type PrehijackPurgeDeps } from '../services/prehijack-purge';
 import { isExplicitDevOrTestEnv } from '../utils/env-config';
 import { normalizeWebsiteUrl } from '../utils/website-url';
-import { reauthRateLimit } from '../middleware/rate-limit';
+import { reauthRateLimit, tryConsumeAccountCreation } from '../middleware/rate-limit';
 
 const baseLogger = createLogger('saas-api:auth');
 const PIPELINE_URL = (process.env.PIPELINE_URL || '').replace(/\/+$/, '');
@@ -837,6 +837,14 @@ export function createAuthRoutes(userRepo: UserRepository, tenantRepo: TenantRep
         tenant = tenantRepo.findByOwner(user.id)[0] || tenantRepo.findByMember(user.id)[0];
         if (!tenant) tenant = provisionWorkspace(user);
       } else {
+        // Shared global account-creation ceiling (security72): the
+        // per-IP cap on /api/auth/google alone let rotating IPs with
+        // many real Google accounts create unbounded accounts. Consume
+        // the same bucket as email signup, but only here — after the
+        // profile is Google-verified and no existing account matched —
+        // so junk callbacks cannot burn it and existing Google users
+        // are never locked out by a creation flood.
+        if (!tryConsumeAccountCreation()) return fail('google_signup_rate_limited');
         // New account: no usable password (Google is the login method;
         // password reset can set one later if wanted). The sentinel hash
         // records that explicitly so destructive-action re-auth can tell

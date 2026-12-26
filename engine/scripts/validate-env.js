@@ -1203,6 +1203,22 @@ function validateEnv(env = process.env) {
   if (get('LEGACY_ADMIN_TOKEN')) {
     warnings.push('LEGACY_ADMIN_TOKEN: set but not read by the engine services — it only gates the legacy root server and protects nothing here; engine admin/owner auth is JWT_SECRET plus OWNER_EMAIL / OWNER_PASSWORD; verify those and unset LEGACY_ADMIN_TOKEN');
   }
+  // Dead/near-miss var (ops 2232, same class as above):
+  // LEGACY_ADMIN_ALLOW_INSECURE is documented in the repo-root
+  // .env.example as a local-demo escape hatch and read only by the
+  // legacy root server.js (lib/admin-auth.js), where the exact value
+  // "true" leaves admin routes OPEN when no legacy admin token is
+  // set, but neither engine child (saas-api, pipeline-orchestrator)
+  // reads it — engine admin/owner auth is JWT_SECRET (signing) plus
+  // OWNER_EMAIL / OWNER_PASSWORD (owner login). Setting it on the
+  // engine service silently does nothing either way: "true" does not
+  // open the engine for a local demo and "false" does not harden it,
+  // while the same value in a shared env would open the legacy
+  // server. Warn by name in every env, point at the real vars,
+  // never echo the value; warning, not error (boot unblocked).
+  if (get('LEGACY_ADMIN_ALLOW_INSECURE')) {
+    warnings.push('LEGACY_ADMIN_ALLOW_INSECURE: set but not read by the engine services — it neither opens nor hardens engine admin/owner auth (JWT_SECRET plus OWNER_EMAIL / OWNER_PASSWORD); it only affects the legacy root server, where "true" leaves admin routes open when no legacy admin token is set; unset it here and never set it on a reachable host');
+  }
   const rateMax = strictInt('RATE_LIMIT_MAX');
   if (rateMax === null || rateMax === 0) {
     errors.push('RATE_LIMIT_MAX: set but invalid — expected digits only, an integer >= 1; the API refuses to boot on this value');

@@ -333,6 +333,80 @@ export function createOwnerAdminRoutes(
     }
   });
 
+  // ─── PLAN OVERRIDE (owner-set plan + explicit expiry) ───────────────
+  // The mechanism behind the homepage tenant's hand-set Advanced
+  // override, exposed: demo tenants are real rows whose period ended,
+  // so quota meters them as free and chat 429s. Plan-change alone
+  // defaults to 30 days and extend-days never reactivates a
+  // cancelled/expired status, so neither could revive them in one
+  // action. Override sets plan + status active + a validated future
+  // expiry in one owner-only call, addressable by slug (how demo
+  // tenants are known) or UUID. Same-plan re-apply is the point.
+  const MAX_OVERRIDE_MS = 2 * 365 * 24 * 60 * 60 * 1000;
+  function parseOverrideExpiry(raw: unknown): { iso: string } | { error: string } {
+    if (typeof raw !== 'string' || !raw.trim()) {
+      return { error: 'expiresAt is required (ISO date the override runs until)' };
+    }
+    const ms = new Date(raw).getTime();
+    if (!Number.isFinite(ms)) return { error: 'expiresAt must be a valid date' };
+    if (ms <= Date.now()) return { error: 'expiresAt must be in the future — a past expiry would leave the tenant quota-dead' };
+    if (ms - Date.now() > MAX_OVERRIDE_MS) return { error: 'expiresAt must be within 2 years' };
+    return { iso: new Date(ms).toISOString() };
+  }
+
+  router.post('/tenants/:tenantId/plan-override', ownerOnly, (req: Request, res: Response) => {
+    try {
+      const { plan } = req.body || {};
+      if (!plan || !VALID_PLANS.includes(plan)) {
+        return res.status(400).json({ error: `Invalid plan. Must be one of: ${VALID_PLANS.join(', ')}` });
+      }
+      const expiry = parseOverrideExpiry(req.body?.expiresAt ?? req.body?.periodEnd);
+      if ('error' in expiry) return res.status(400).json({ error: expiry.error });
+
+      const tenant = tenantRepo.findById(req.params.tenantId) || tenantRepo.findBySlug(req.params.tenantId);
+      if (!tenant) return res.status(404).json({ error: 'Tenant not found' });
+      if (!requireTenant(tenant.id, res)) return;
+
+      const normalizedPlan = normalizePlanId(plan);
+      const now = new Date().toISOString();
+      subRepo.update(tenant.id, {
+        plan: normalizedPlan as any,
+        status: 'active',
+        currentPeriodStart: now,
+        currentPeriodEnd: expiry.iso,
+        trialEnd: null,
+        cancelledAt: null,
+        scheduledChangeAction: null,
+        scheduledChangeAt: null,
+      } as any);
+      tenantRepo.update(tenant.id, {
+        plan: normalizedPlan as any,
+        subscriptionStatus: 'active',
+        subscriptionPeriodEnd: expiry.iso,
+      });
+      invalidateTenantCaches(tenant.id);
+
+      const sub = subRepo.findByTenant(tenant.id);
+      createContextLogger(logger).info(
+        { tenantId: tenant.id, slug: tenant.slug, plan: normalizedPlan, periodEnd: expiry.iso, by: (req as any).user?.email },
+        'Owner applied plan override',
+      );
+      res.json({
+        ok: true,
+        tenantId: tenant.id,
+        slug: tenant.slug,
+        plan: normalizedPlan,
+        status: 'active',
+        periodEnd: expiry.iso,
+        effectivePlan: effectivePlanId(sub),
+        conversationLimit: getPlanLimits(effectivePlanId(sub)).conversations,
+      });
+    } catch (err: any) {
+      createContextLogger(logger).error({ err }, 'Owner plan override failed');
+      res.status(500).json({ error: 'Failed to apply plan override' });
+    }
+  });
+
   // ─── UPDATE PLAN ─────────────────────────────────────────────────────
   router.post('/tenants/:tenantId/plan', ownerOnly, (req: Request, res: Response) => {
     try {
@@ -350,10 +424,19 @@ export function createOwnerAdminRoutes(
       if (!billingPeriod) {
         return res.status(400).json({ error: 'Invalid billingPeriod. Must be month or year' });
       }
+      // An explicit periodEnd used to be stored unvalidated: a past or
+      // garbage value returned ok:true while entitlement stayed free.
+      let end: string;
+      if (periodEnd !== undefined && periodEnd !== null && periodEnd !== '') {
+        const expiry = parseOverrideExpiry(periodEnd);
+        if ('error' in expiry) return res.status(400).json({ error: expiry.error.replace('expiresAt', 'periodEnd') });
+        end = expiry.iso;
+      } else {
+        end = approvalPeriodEnd(billingPeriod);
+      }
       if (!requireTenant(tenantId, res)) return;
       const normalizedPlan = normalizePlanId(plan);
       const now = new Date().toISOString();
-      const end = periodEnd || approvalPeriodEnd(billingPeriod);
 
       subRepo.update(tenantId, {
         plan: normalizedPlan as any,
@@ -368,6 +451,7 @@ export function createOwnerAdminRoutes(
         subscriptionStatus: 'active',
         subscriptionPeriodEnd: end,
       });
+      invalidateTenantCaches(tenantId);
 
       createContextLogger(logger).info({ tenantId, plan: normalizedPlan, periodEnd: end }, 'Owner updated plan');
       res.json({ ok: true, plan: normalizedPlan, status: 'active', periodEnd: end });
@@ -428,6 +512,7 @@ export function createOwnerAdminRoutes(
 
       subRepo.update(tenantId, { currentPeriodEnd: newEnd });
       tenantRepo.update(tenantId, { subscriptionPeriodEnd: newEnd });
+      invalidateTenantCaches(tenantId);
 
       createContextLogger(logger).info({ tenantId, days: addDays, newEnd }, 'Owner extended period');
       res.json({ ok: true, newPeriodEnd: newEnd, daysAdded: addDays });

@@ -7,6 +7,18 @@ import { isSafeCustomCss } from './custom-css';
 import { localFallbackAnswer } from './local-fallback';
 
 /**
+ * lat2232: request-human bound. The click claims the cross-tab
+ * send lock and sets humanRequestInFlight, both released only in
+ * the fetch's finally — a cold-wake socket that never answers
+ * left both latched (retry blocked all session, other tabs'
+ * sends blocked until the lock TTL) with a streaming bubble that
+ * never settled. 30s gives a waking backend generous time to
+ * answer while keeping the wait bounded; the abort takes the
+ * existing network-error path.
+ */
+const HUMAN_REQUEST_TIMEOUT_MS = 30_000;
+
+/**
  * IME composition Enter (Team4 2026-12-26 12:32): visitors type in any
  * language; CJK visitors compose with an IME where Enter CONFIRMS the
  * candidate — it is not "send". Enter-to-submit handlers must ignore
@@ -600,8 +612,17 @@ export class ChatWidget {
   private preOpenBrandTextEl: HTMLSpanElement | null = null;
   /** Id of the welcome/greeting message, so late-arriving config can refresh it. */
   private welcomeMessageId: string | null = null;
-  /** Visitor messages sent before the widget token resolved; flushed in order. */
-  private pendingSends: string[] = [];
+  /** Visitor messages sent before the widget token resolved; flushed
+   *  in order. Each entry owns its assistant placeholder + watchdog so
+   *  the wait is visible and bounded (chip-no-reply 2026-12-26: a chip
+   *  clicked pre-token queued silently for up to ~2min — 30s exchange
+   *  bound + 60s retry + exchange — while typed afterwards worked). */
+  private pendingSends: Array<{
+    text: string;
+    assistantMsg: ChatMessage;
+    queuedAt: number;
+    timer: ReturnType<typeof setTimeout> | null;
+  }> = [];
   private flushingPendingSends = false;
   private headerTitleEl: HTMLDivElement | null = null;
   private headerSubtitleEl: HTMLDivElement | null = null;
@@ -719,8 +740,25 @@ export class ChatWidget {
   private humanTakeoverRequested = false;
   private humanRequestInFlight = false;
   private lastAgentSeq = 0;
-  /** Per-tab identity for the cross-tab send lock (P1-5). */
-  private tabId = `tab-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+  /** Per-tab identity for the cross-tab send lock (P1-5). Persisted in
+   *  sessionStorage so a hard refresh mid-turn reclaims its OWN lock
+   *  instead of treating it as another tab's and silently dropping
+   *  sends for the lock's 95s TTL (chip-no-reply 2026-12-26: chip
+   *  click after refresh got no reply, typed ~2min later worked).
+   *  sessionStorage is per-tab, so distinct tabs still contend; only
+   *  a duplicated tab (which copies sessionStorage) shares the id. */
+  private tabId = ChatWidget.resolveTabId();
+  private static resolveTabId(): string {
+    try {
+      const existing = window.sessionStorage.getItem('cw_tab_id');
+      if (existing) return existing;
+      const minted = `tab-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+      window.sessionStorage.setItem('cw_tab_id', minted);
+      return minted;
+    } catch {
+      return `tab-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+    }
+  }
   /** Idempotency key claimed with the send lock for the in-flight turn. */
   private activeIdempotencyKey: string | null = null;
   /** Message ids removed locally (try-again error bubble) — merge-before-
@@ -1102,10 +1140,56 @@ export class ChatWidget {
     }
   }
 
-  /** Queue a visitor message until the token resolves, then send in order. */
+  /** Queue a visitor message until the token resolves, then send in
+   *  order. The wait is visible (assistant placeholder + typing
+   *  indicator) and bounded by a watchdog: a chip is the fastest
+   *  possible first action, so it is the send most likely to land
+   *  pre-token — previously it queued with no placeholder and no
+   *  watchdog, and a failed token exchange (30s bound, retry in 60s)
+   *  left it silent for up to ~2min while a later typed send worked
+   *  (live 2026-12-26). */
   private queueSend(text: string, opts?: { skipUserBubble?: boolean }): void {
-    this.pendingSends.push(text);
     if (!opts?.skipUserBubble) this.addMessage({ role: 'user', content: text });
+    const assistantMsg = this.addMessage({ role: 'assistant', content: '', streaming: true });
+    this.scrollToBottom();
+    this.renderTypingIndicator();
+    const entry: (typeof this.pendingSends)[number] = {
+      text, assistantMsg, queuedAt: Date.now(), timer: null,
+    };
+    this.pendingSends.push(entry);
+    this.armQueueWatchdog(entry);
+  }
+
+  private armQueueWatchdog(entry: (typeof this.pendingSends)[number]): void {
+    if (entry.timer) clearTimeout(entry.timer);
+    entry.timer = setTimeout(() => {
+      entry.timer = null;
+      if (!this.pendingSends.includes(entry)) return;
+      // Token still missing after the bound: the exchange failed or
+      // is wedged and its retry is up to 60s away. Settle honestly
+      // with Try again (which re-queues or sends once the token
+      // lands) and drop the entry so a late token cannot auto-send
+      // behind the unavailable bubble.
+      // Absolute cap also covers a flush wedged behind a perpetually
+      // renewed other-tab lock.
+      if (this.isAwaitingToken() || Date.now() - entry.queuedAt > 120_000) {
+        this.pendingSends = this.pendingSends.filter((e) => e !== entry);
+        this.showUnavailable(entry.assistantMsg, entry.text);
+        return;
+      }
+      // Token landed but this entry is still queued (flush missed, or
+      // waiting behind an earlier turn / other-tab lock): nudge the
+      // flush and keep waiting with the typing indicator visible.
+      if (!this.flushingPendingSends) void this.flushPendingSends();
+      this.armQueueWatchdog(entry);
+    }, 25_000);
+  }
+
+  private clearPendingSends(): void {
+    for (const entry of this.pendingSends) {
+      if (entry.timer) clearTimeout(entry.timer);
+    }
+    this.pendingSends = [];
   }
 
   private async flushPendingSends(): Promise<void> {
@@ -1113,16 +1197,18 @@ export class ChatWidget {
     this.flushingPendingSends = true;
     try {
       while (this.pendingSends.length > 0 && !this.isAwaitingToken()) {
-        const next = this.pendingSends[0];
-        const key = this.claimSendLock(next);
+        const entry = this.pendingSends[0];
+        const key = this.claimSendLock(entry.text);
         if (key === null) {
           // Another tab is mid-turn; retry the flush shortly instead
-          // of double-sending or dropping the queued message.
+          // of double-sending or dropping the queued message. The
+          // placeholder + typing indicator stay visible meanwhile.
           setTimeout(() => { this.flushPendingSends(); }, 3000);
           return;
         }
         this.pendingSends.shift();
-        await this.streamResponse(next, key || undefined);
+        if (entry.timer) { clearTimeout(entry.timer); entry.timer = null; }
+        await this.streamResponse(entry.text, key || undefined, entry.assistantMsg);
       }
     } finally {
       this.flushingPendingSends = false;
@@ -1150,7 +1236,7 @@ export class ChatWidget {
     this.releaseSendLock();
     this.behaviorTracker?.stop();
     this.behaviorTracker = null;
-    this.pendingSends = [];
+    this.clearPendingSends();
     this.abort();
     this.takeoverEventsController?.abort();
     this.takeoverEventsController = null;
@@ -2442,8 +2528,14 @@ export class ChatWidget {
     if (!text || this.isStreaming) return;
     // Cross-tab double-send guard (P1-5): another tab is mid-turn on
     // this session — keep the typed text instead of sending a duplicate.
+    // Never swallow silently (chip-no-reply 2026-12-26): a chip click
+    // dropped here showed no bubble and no reply, while typed after
+    // the lock expired worked. Tell the visitor; text stays put.
     const idempotencyKey = this.isAwaitingToken() ? '' : this.claimSendLock(text);
-    if (idempotencyKey === null) return;
+    if (idempotencyKey === null) {
+      this.announceStatus(t('error.busy', this.config.locale));
+      return;
+    }
 
     this.inputEl!.value = '';
     this.inputEl!.style.height = 'auto';
@@ -2476,7 +2568,10 @@ export class ChatWidget {
   private sendStarterPrompt(text: string): void {
     if (!text || this.isStreaming) return;
     const idempotencyKey = this.isAwaitingToken() ? '' : this.claimSendLock(text);
-    if (idempotencyKey === null) return;
+    if (idempotencyKey === null) {
+      this.announceStatus(t('error.busy', this.config.locale));
+      return;
+    }
     this.fadeOutStarterChips();
     this.clearUiState();
     if (this.isAwaitingToken()) {
@@ -2501,6 +2596,12 @@ export class ChatWidget {
     this.addMessage({ role: 'user', content: msg });
     const assistantMsg = this.addMessage({ role: 'assistant', content: '', streaming: true });
     this.scrollToBottom();
+    const controller = typeof AbortController !== 'undefined'
+      ? new AbortController()
+      : undefined;
+    const timer = controller
+      ? setTimeout(() => controller.abort(), HUMAN_REQUEST_TIMEOUT_MS)
+      : undefined;
     try {
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
       if (this.config.tenantId) headers['x-tenant-id'] = this.config.tenantId;
@@ -2509,6 +2610,7 @@ export class ChatWidget {
       const res = await fetch(`${this.config.apiUrl}/api/support/request-human`, {
         method: 'POST', headers,
         body: JSON.stringify({ sessionId: this.config.sessionId, tenantId: this.config.tenantId, message: summary }),
+        signal: controller?.signal,
       });
       // Honest confirmation: the request is recorded and the team is
       // notified via the existing alert path; nobody has "joined" yet.
@@ -2521,6 +2623,9 @@ export class ChatWidget {
       console.warn('[BurFlow Widget] Talk to Human error:', err?.message || err);
       assistantMsg.content = t('human.network_error', this.config.locale);
     } finally {
+      // lat2232: cleared only once the request settles, so a fast
+      // answer is never aborted afterwards.
+      if (timer) clearTimeout(timer);
       // Previously isStreaming was set here and never cleared, so one
       // click permanently blocked send()/chips for the session.
       assistantMsg.streaming = false;
@@ -2595,7 +2700,11 @@ export class ChatWidget {
     this.scrollToBottom();
   }
 
-  private async streamResponse(userMessage: string, idempotencyKey?: string): Promise<void> {
+  private async streamResponse(
+    userMessage: string,
+    idempotencyKey?: string,
+    existingMsg?: ChatMessage,
+  ): Promise<void> {
     const turnKey = idempotencyKey || this.activeIdempotencyKey || undefined;
     this.isStreaming = true;
     this.updateSendButton();
@@ -2630,7 +2739,12 @@ export class ChatWidget {
     staleChipEls.forEach((el) => el.remove());
     this.refocusComposerIfLost(staleChipFocusLost);
 
-    const assistantMsg = this.addMessage({ role: 'assistant', content: '', streaming: true });
+    // A queued pre-token send already rendered its placeholder while
+    // waiting for the token; reuse it instead of stacking a second
+    // empty bubble next to the streamed reply.
+    const assistantMsg = existingMsg
+      ?? this.addMessage({ role: 'assistant', content: '', streaming: true });
+    assistantMsg.streaming = true;
     this.scrollToBottom();
     this.renderTypingIndicator();
 
@@ -2645,11 +2759,27 @@ export class ChatWidget {
     // answers) kept working — the exact failure seen live 2026-12-18.
     // Ladder worst case is ~71s (25 stream + 1.5 + 20 + 4 + 20 JSON
     // retries); 90s outlasts it even when mobile timers throttle.
+    // It must ALSO fire on a partial reply (chip-no-reply 2026-12-26):
+    // heartbeat pings re-arm the stream idle timer to the 75s hard cap,
+    // then hanging JSON retries stretch the ladder past 120s; with
+    // content present the old watchdog no-opped, leaving
+    // isStreaming stuck and chips silently dead. At 90s, finalize
+    // whatever real text streamed (never replace it with unavailable)
+    // and abort the ladder — Try again / a re-ask replays the same
+    // idempotency key and collects the stored answer if it lands.
     const watchdog = setTimeout(() => {
-      if (assistantMsg.streaming && !assistantMsg.content.replace(/[✨\s]/g, '')) {
+      if (!assistantMsg.streaming) return;
+      if (!assistantMsg.content.replace(/[✨\s]/g, '')) {
         this.showUnavailable(assistantMsg, userMessage, undefined, turnKey);
-        this.abortController?.abort();
+      } else {
+        assistantMsg.streaming = false;
+        this.updateMessageContent(assistantMsg);
+        this.hideTypingIndicator();
+        this.isStreaming = false;
+        this.updateSendButton();
+        this.scrollToBottom();
       }
+      this.abortController?.abort();
     }, 90_000);
 
     try {
@@ -2790,7 +2920,7 @@ export class ChatWidget {
     this.releaseSendLock();
     const oldMsgKey = this.getMessageStorageKey();
     this.abort();
-    this.pendingSends = [];
+    this.clearPendingSends();
     this.welcomeMessageId = null;
     this.messages = [];
     this.uiState = null;
