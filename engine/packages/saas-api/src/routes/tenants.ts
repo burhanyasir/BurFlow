@@ -1,5 +1,5 @@
 import { Router, Request, Response } from 'express';
-import { TenantRepository, UserRepository, WidgetConfigRepository, generateToken } from '@conversation-engine/saas-core';
+import { TenantRepository, UserRepository, WidgetConfigRepository, generateToken, ResourceLimitError } from '@conversation-engine/saas-core';
 import type { SqlDatabase } from '@conversation-engine/saas-core';
 import { canonicalBusinessType } from '@conversation-engine/conversation-orchestrator';
 import { purgeTenantKnowledgePipeline } from '../utils/knowledge-indexing';
@@ -199,6 +199,10 @@ export function createTenantRoutes(tenantRepo: TenantRepository, userRepo: UserR
         ...(token ? { token } : {}),
       });
     } catch (err: any) {
+      // Owned-workspace cap (security79): an honest 400, not a 500.
+      if (err instanceof ResourceLimitError) {
+        return res.status(400).json({ error: err.message, code: err.code });
+      }
       createContextLogger(baseLogger).error({ err }, 'Create tenant failed');
       res.status(500).json({ error: 'Failed to create tenant' });
     }

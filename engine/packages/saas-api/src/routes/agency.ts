@@ -1,5 +1,5 @@
 import { Router, Request, Response } from 'express';
-import { TenantRepository, TeamMemberRepository, WidgetConfigRepository, UserRepository, generateToken } from '@conversation-engine/saas-core';
+import { TenantRepository, TeamMemberRepository, WidgetConfigRepository, UserRepository, generateToken, ResourceLimitError } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { adminOrOwner } from '../middleware/roles';
 import { isSafeImageUrl, isHexColor, customCssError } from '../utils/branding-validation';
@@ -140,6 +140,11 @@ export function createAgencyRoutes({ tenantRepo, jwtSecret, widgetConfigRepo, te
       }
       res.status(201).json({ workspace: serializeWorkspace(workspace) });
     } catch (err: any) {
+      // Owned-workspace cap (security79): children count toward the
+      // agency owner; an honest 400, not a 500.
+      if (err instanceof ResourceLimitError) {
+        return res.status(400).json({ error: err.message, code: err.code });
+      }
       createContextLogger(logger).error({ err }, 'Failed to create agency workspace');
       res.status(500).json({ error: 'Failed to create agency workspace' });
     }

@@ -110,7 +110,7 @@ export function buildVisitorNotification(
 
 export interface NotificationOutcome {
   channel: 'email' | 'none';
-  status: 'sent' | 'failed' | 'no_email' | 'not_configured';
+  status: 'sent' | 'failed' | 'no_email' | 'not_configured' | 'rate_limited';
   at: string;
   forStatus: string;
 }

@@ -13,7 +13,7 @@ import { isBoundedJsonObject } from '../utils/bounded-json';
 import { adminOrOwner, staffOrAbove } from '../middleware/roles';
 import {
   crmOf, validateCrmPatch, hasCrmPatch, applyCrmPatch,
-  parseCrmFilter, hasCrmFilter, matchesCrmFilter, CRM_STAGES,
+  parseCrmFilter, hasCrmFilter, matchesCrmFilter, scanLeadsForCrmFilter, scanAllLeadsPaged, CRM_STAGES,
 } from '../services/lead-crm';
 import {
   buildIcsCalendar, buildReminders, isValidTimezone, zonedTimeToUtc, REMINDER_DELIVERY_NOTE,
@@ -24,9 +24,13 @@ import { resolveTenantBusinessKind, type BusinessKind } from '../services/order-
 import { bookingCardLabel, bookingCtaLabel } from '../services/booking';
 import { validateDateRange } from '../services/date-range';
 import { explainLeadScore } from '../services/lead-scoring';
-import { BOOKING_STATUSES, notifyVisitor } from '../services/booking-lifecycle';
-import { getEmailService, isEmailConfigured } from '../services/email';
-import { runReminderDispatchForTenant, searchAllLeads } from '../services/reminder-dispatch';
+import { BOOKING_STATUSES, buildVisitorNotification, notifyVisitor } from '../services/booking-lifecycle';
+import { getEmailService, isEmailConfigured, tryConsumeBookingVisitorEmail } from '../services/email';
+import {
+  claimBulkExport, tryConsumeExport, EXPORT_PER_TENANT_MAX_PER_WINDOW,
+} from '../services/export-budget';
+import { runReminderDispatchForTenant } from '../services/reminder-dispatch';
+import { claimHeavyScan } from '../services/heavy-scan-budget';
 import {
   mergeLeadMetadata, recordVisitorNotification, findBookingCopy, patchBookingCopies,
 } from '../services/lead-metadata-merge';
@@ -113,24 +117,40 @@ export function createLeadRoutes(
       if (crmError) return res.status(400).json({ error: crmError });
 
       let result: { leads: Lead[]; total: number };
+      // CRM-filtered totals cover the bounded scan only; past the
+      // bound truncated/scannedLeads/totalLeads say so instead of
+      // `total` posing as the exact filtered count (hunt0553).
+      let scanCoverage = { truncated: false, scannedLeads: 0, totalLeads: 0 };
       if (hasCrmFilter(crmFilter)) {
-        // CRM fields live in metadata, so filter before paginating over a
-        // bounded scan (same pattern as the follow-up queue).
-        const scanned = leadRepo.searchLeads(tenantId, {
-          status, search, minScore, startDate, endDate, page: 1, limit: 1000, maxLimit: 1000,
+        // CRM fields live in metadata, so filter before paginating —
+        // over every lead, paged (dash0153): a newest-1000 scan dropped
+        // older stage/overdue matches from both list and total.
+        // Heavy-scan budget (security82): claimed after validation,
+        // before the 50k scan; the plain paginated list stays free.
+        if (!claimHeavyScan(req, res)) return;
+        const scan = scanLeadsForCrmFilter(leadRepo, tenantId, {
+          status, search, minScore, startDate, endDate,
         });
-        const matched = scanned.leads.filter(l => matchesCrmFilter(l, crmFilter, (req.user as any)?.sub));
+        const matched = scan.leads
+          .filter(l => matchesCrmFilter(l, crmFilter, (req.user as any)?.sub));
         result = { leads: matched.slice((page - 1) * limit, page * limit), total: matched.length };
+        scanCoverage = {
+          truncated: scan.truncated,
+          scannedLeads: scan.leads.length,
+          totalLeads: scan.total,
+        };
       } else if (email) {
         const byEmail = leadRepo.findByEmail(tenantId, email);
         result = {
           leads: byEmail ? [byEmail] : [],
           total: byEmail ? 1 : 0,
         };
+        scanCoverage = { truncated: false, scannedLeads: result.total, totalLeads: result.total };
       } else {
         result = leadRepo.searchLeads(tenantId, {
           status, search, minScore, startDate, endDate, page, limit,
         });
+        scanCoverage = { truncated: false, scannedLeads: result.total, totalLeads: result.total };
       }
 
       res.json({
@@ -138,6 +158,7 @@ export function createLeadRoutes(
         total: result.total,
         page,
         limit,
+        ...scanCoverage,
       });
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'List leads failed');
@@ -152,7 +173,12 @@ export function createLeadRoutes(
   // revenue-attribution routes (viewer must not read money totals).
   router.get('/pipeline', staffOrAbove(), (req: Request, res: Response) => {
     try {
-      const { leads, total } = leadRepo.searchLeads(req.tenantId!, { page: 1, limit: 1000, maxLimit: 1000 });
+      // Paged scan to the shared 50k bound (hunt0453): the newest-1000
+      // read capped stage/overdue/unassigned/value counts as exact
+      // past 1000 leads — its truncated flag reached no dashboard
+      // surface. Past the bound, truncated still says so honestly.
+      if (!claimHeavyScan(req, res)) return;
+      const { leads, total } = scanAllLeadsPaged(leadRepo, req.tenantId!);
       const stages: Record<string, number> = Object.fromEntries(CRM_STAGES.map(s => [s, 0]));
       let overdue = 0;
       let unassignedOpen = 0;
@@ -246,7 +272,16 @@ export function createLeadRoutes(
   }
 
   function collectBookings(tenantId: string) {
-    const leads = searchAllLeads(leadRepo, tenantId);
+    return collectBookingsWithScan(tenantId).bookings;
+  }
+
+  // Bookings live on leads, scanned paged to the shared 50k bound.
+  // Past the bound the oldest requests are absent — scannedLeads /
+  // totalLeads / truncated say so instead of `total` posing as the
+  // whole queue (hunt0453; the list/reminders had no flag at all).
+  function collectBookingsWithScan(tenantId: string) {
+    const scan = scanAllLeadsPaged(leadRepo, tenantId);
+    const leads = scan.leads;
     const bookings: ReturnType<typeof serializeBooking>[] = [];
     for (const lead of leads) {
       for (const booking of bookingCopies(lead)) {
@@ -260,7 +295,64 @@ export function createLeadRoutes(
       rank(a) - rank(b) ||
       `${a.date || ''} ${a.time || ''}`.localeCompare(`${b.date || ''} ${b.time || ''}`) ||
       String(a.requestedAt).localeCompare(String(b.requestedAt)));
-    return bookings;
+    return {
+      bookings,
+      scannedLeads: leads.length,
+      totalLeads: scan.total,
+      truncated: scan.truncated,
+    };
+  }
+
+  // Single-booking lookup (PATCH decision, calendar export) must be
+  // exact, not scan-bounded (hunt0553): the newest-50k scan 404'd
+  // the oldest recorded booking, so the owner could never confirm,
+  // decline or export it. But paging the whole tenant into JS on
+  // every lookup is the scan-bound class security80 deferred
+  // (security81): a staff token looping a nonexistent id forced a
+  // full-tenant paging per request, bypassing the bulk-export
+  // budget the whole-list calendar pays for the same scan.
+  // Order: legacy lead-id hit, then tenant-scoped metadata-needle
+  // candidates verified exactly (legit recent AND ancient bookings
+  // resolve with no paging and no budget), and only a candidate
+  // miss — nonexistent id, or legacy metadata whose JSON spacing
+  // differs — may page until found/exhausted, claiming the SAME
+  // security80 bulk-export budget first so alternating bulk
+  // exports and deep misses cannot multiply the allowance. Past
+  // the budget the deep scan stops (429) while candidate-hit
+  // downloads/decisions keep working.
+  class BookingDeepScanBudgetError extends Error {
+    constructor(public retryAfterSec: number) {
+      super('booking deep-scan budget exhausted');
+    }
+  }
+  function findLeadWithBooking(tenantId: string, bookingId: string): Lead | null {
+    const matches = (lead: Lead) => bookingCopies(lead).some(
+      (b: any) => b && (b.id || lead.id) === bookingId
+        && BOOKING_STATUSES.includes(b.status),
+    );
+    // Legacy bookings carry the lead id as their id.
+    const byId = leadRepo.findById(bookingId);
+    if (byId && byId.tenantId === tenantId && matches(byId)) return byId;
+    const candidate = leadRepo.findBookingCandidates(tenantId, bookingId).find(matches);
+    if (candidate) return candidate;
+    const claim = tryConsumeExport(tenantId);
+    if (!claim.allowed) throw new BookingDeepScanBudgetError(claim.retryAfterSec);
+    for (let page = 1; ; page += 1) {
+      const { leads, total } = leadRepo.searchLeads(tenantId, { page, limit: 1000, maxLimit: 1000 });
+      const hit = leads.find(matches);
+      if (hit) return hit;
+      if (!leads.length || page * 1000 >= total) return null;
+    }
+  }
+  // 429 writer for the deep-scan budget, mirroring claimBulkExport.
+  function sendDeepScan429(res: Response, err: BookingDeepScanBudgetError) {
+    res.setHeader('RateLimit-Limit', String(EXPORT_PER_TENANT_MAX_PER_WINDOW));
+    res.setHeader('RateLimit-Remaining', '0');
+    res.setHeader('Retry-After', String(err.retryAfterSec));
+    res.setHeader('RateLimit-Reset', String(err.retryAfterSec));
+    return res.status(429).json({
+      error: 'Too many booking lookups right now. Please wait a few minutes and try again.',
+    });
   }
 
   router.get('/bookings', staffOrAbove(), (req: Request, res: Response) => {
@@ -270,9 +362,18 @@ export function createLeadRoutes(
       if (status && !BOOKING_STATUSES.includes(status as BookingStatus)) {
         return res.status(400).json({ error: `status must be one of: ${BOOKING_STATUSES.join(', ')}` });
       }
-      const bookings = collectBookings(req.tenantId!)
+      // Heavy-scan budget (security82): same 50k scan the whole-list
+      // calendar .ics pays the security80 export budget for; claimed
+      // after validation so junk status consumes nothing.
+      if (!claimHeavyScan(req, res)) return;
+      const scan = collectBookingsWithScan(req.tenantId!);
+      const bookings = scan.bookings
         .filter(b => (!kind || b.kind === kind) && (!status || b.status === status));
-      res.json({ bookings, total: bookings.length });
+      res.json({
+        bookings, total: bookings.length,
+        scannedLeads: scan.scannedLeads, totalLeads: scan.totalLeads,
+        truncated: scan.truncated,
+      });
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'List booking requests failed');
       res.status(500).json({ error: 'Failed to list booking requests' });
@@ -298,8 +399,13 @@ export function createLeadRoutes(
       if (status !== 'all' && !BOOKING_STATUSES.includes(status as BookingStatus)) {
         return res.status(400).json({ error: `status must be one of: ${BOOKING_STATUSES.join(', ')}, all` });
       }
-      const bookings = collectBookings(req.tenantId!)
+      // Bulk export budget (security80): claimed after validation,
+      // before the 50k-lead scan; junk status consumes nothing.
+      if (!claimBulkExport(req, res)) return;
+      const scan = collectBookingsWithScan(req.tenantId!);
+      const bookings = scan.bookings
         .filter(b => status === 'all' || b.status === status);
+      res.setHeader('X-Scan-Truncated', String(scan.truncated));
       return sendIcs(res, bookings, 'burflow-bookings.ics');
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'Booking calendar export failed');
@@ -309,13 +415,18 @@ export function createLeadRoutes(
 
   router.get('/bookings/:id/calendar.ics', staffOrAbove(), (req: Request, res: Response) => {
     try {
-      const booking = collectBookings(req.tenantId!).find(b => b.id === String(req.params.id));
+      const bookingLead = findLeadWithBooking(req.tenantId!, String(req.params.id));
+      const bookingCopy = bookingLead
+        ? bookingCopies(bookingLead).find((b: any) => b && (b.id || bookingLead.id) === String(req.params.id))
+        : null;
+      const booking = bookingLead && bookingCopy ? serializeBooking(bookingLead, bookingCopy) : null;
       if (!booking) return res.status(404).json({ error: 'Booking request not found' });
       if (!booking.date || !booking.time) {
         return res.status(422).json({ error: 'Booking has no preferred date/time to put on a calendar' });
       }
       return sendIcs(res, [booking], `burflow-booking-${booking.id}.ics`);
     } catch (err: any) {
+      if (err instanceof BookingDeepScanBudgetError) return sendDeepScan429(res, err);
       createContextLogger(logger).error({ err }, 'Booking calendar export failed');
       return res.status(500).json({ error: 'Failed to export booking calendar' });
     }
@@ -325,11 +436,17 @@ export function createLeadRoutes(
   // status (queued/sent/failed/expired/cancelled) from the scheduler.
   router.get('/bookings/reminders', staffOrAbove(), (req: Request, res: Response) => {
     try {
-      const reminders = collectBookings(req.tenantId!)
+      if (!claimHeavyScan(req, res)) return;
+      const scan = collectBookingsWithScan(req.tenantId!);
+      const reminders = scan.bookings
         .flatMap(b => (Array.isArray(b.reminders) ? b.reminders : []))
         .filter((r: any) => r && r.status !== 'cancelled')
         .sort((a: any, b: any) => String(a.dueAtUtc || a.dueLocal).localeCompare(String(b.dueAtUtc || b.dueLocal)));
-      res.json({ reminders, total: reminders.length, deliveryNote: REMINDER_DELIVERY_NOTE });
+      res.json({
+        reminders, total: reminders.length, deliveryNote: REMINDER_DELIVERY_NOTE,
+        scannedLeads: scan.scannedLeads, totalLeads: scan.totalLeads,
+        truncated: scan.truncated,
+      });
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'List booking reminders failed');
       res.status(500).json({ error: 'Failed to list booking reminders' });
@@ -342,6 +459,11 @@ export function createLeadRoutes(
   // claim-before-send idempotency, email-not-configured skip).
   router.post('/bookings/reminders/run', staffOrAbove(), async (req: Request, res: Response) => {
     try {
+      // Heavy-scan budget (security82): manual run only — the
+      // scheduler tick calls dispatch directly and is untouched, so
+      // a looping staff token can no longer queue 50k scans ahead
+      // of other tenants' ticks on the serialised reminder chain.
+      if (!claimHeavyScan(req, res)) return;
       const result = await runReminderDispatchForTenant({
         leadRepo,
         send: (payload) => getEmailService().send(payload),
@@ -363,6 +485,8 @@ export function createLeadRoutes(
       const endDate = typeof req.query.endDate === 'string' ? req.query.endDate : undefined;
       const invalid = validateDateRange(startDate, endDate);
       if (invalid) return res.status(400).json(invalid);
+      // Heavy-scan budget (security82): 10k read + 50k booking scan.
+      if (!claimHeavyScan(req, res)) return;
       const CAP = 10000;
       const { leads, total } = leadRepo.searchLeads(req.tenantId!, { page: 1, limit: CAP, maxLimit: CAP });
       res.json(buildRevenueAttribution(leads, collectBookings(req.tenantId!), {
@@ -385,13 +509,12 @@ export function createLeadRoutes(
         return res.status(400).json({ error: `status must be one of: ${BOOKING_STATUSES.join(', ')}` });
       }
       const bookingId = String(req.params.id);
-      const leads = searchAllLeads(leadRepo, req.tenantId!);
       // Only a submitted request can be decided. A collecting draft or
       // a cancelled tombstone was confirmable here, resurrecting a
       // booking the visitor never finished / explicitly dropped.
-      const lead = leads.find(l =>
-        bookingCopies(l).some((b: any) => b && (b.id || l.id) === bookingId
-          && BOOKING_STATUSES.includes(b.status)));
+      // Exact lookup (hunt0553): a 50k-bounded scan 404'd the oldest
+      // recorded booking past the bound.
+      const lead = findLeadWithBooking(req.tenantId!, bookingId);
       if (!lead) return res.status(404).json({ error: 'Booking request not found' });
       const current = bookingCopies(lead).find((b: any) => b && (b.id || lead.id) === bookingId);
 
@@ -540,18 +663,34 @@ export function createLeadRoutes(
           // Visitor replies land in the tenant inbox, not BurFlow's.
           replyTo = tenant?.notificationEmail || null;
         } catch { /* generic */ }
-        const outcome = await notifyVisitor(
-          {
-            ...updatedBooking,
-            email: updatedBooking.email || lead.email || null,
-            rescheduledFrom: slotChanged ? { date: current.date, time: current.time } : null,
-          },
-          (payload) => getEmailService().send(payload),
-          businessName,
-          new Date(),
-          isEmailConfigured(),
-          { replyTo },
-        );
+        const notifyBooking = {
+          ...updatedBooking,
+          email: updatedBooking.email || lead.email || null,
+          rescheduledFrom: slotChanged ? { date: current.date, time: current.time } : null,
+        };
+        // Flood ceiling (security76): decision flip-flops / decline-
+        // reason churn email the visitor-supplied address every flip.
+        // Claim per-recipient + global slots only when a real send is
+        // about to happen (no-email / not-configured consume nothing);
+        // past the ceiling the decision above still persists and the
+        // outcome records rate_limited honestly.
+        const pendingPayload = buildVisitorNotification(notifyBooking, businessName, { replyTo });
+        const outcome = pendingPayload && isEmailConfigured()
+          && !tryConsumeBookingVisitorEmail(pendingPayload.to)
+          ? {
+            channel: 'email' as const,
+            status: 'rate_limited' as const,
+            at: new Date().toISOString(),
+            forStatus: notifyBooking.status,
+          }
+          : await notifyVisitor(
+            notifyBooking,
+            (payload) => getEmailService().send(payload),
+            businessName,
+            new Date(),
+            isEmailConfigured(),
+            { replyTo },
+          );
         // Merge ONLY the outcome into the fresh booking, and only if
         // this exact decision is still current. The email await is a
         // window where another staff member can cancel/reschedule or
@@ -573,6 +712,7 @@ export function createLeadRoutes(
       }
       res.json({ booking: serializeBooking(persisted, updatedBooking) });
     } catch (err: any) {
+      if (err instanceof BookingDeepScanBudgetError) return sendDeepScan429(res, err);
       createContextLogger(logger).error({ err }, 'Update booking request failed');
       res.status(500).json({ error: 'Failed to update booking request' });
     }
@@ -588,6 +728,10 @@ export function createLeadRoutes(
       const minScore = req.query.minScore !== undefined ? parseInt(req.query.minScore as string, 10) : undefined;
       const startDate = req.query.startDate as string | undefined;
       const endDate = req.query.endDate as string | undefined;
+
+      // Bulk export budget (security80), shared with the other
+      // bulk-download routes; claimed before the 10k-row scan.
+      if (!claimBulkExport(req, res)) return;
 
       // searchLeads caps page size at 100 by default, which silently
       // truncated every export to the newest 100 leads. Export raises

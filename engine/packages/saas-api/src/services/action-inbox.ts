@@ -8,8 +8,12 @@
  *   - booking requests awaiting team confirmation -> /dashboard/followups
  *   - hot / qualified leads with an open follow-up -> /dashboard/followups
  *
- * Counts are the real queue sizes; `items` is the newest slice, sorted by
- * priority then recency. Completed or still-snoozed follow-ups,
+ * Counts are the real queue sizes over a bounded lead window (50k,
+ * `truncated` flags anything past it); `items` is the newest slice, sorted by
+ * priority then recency. Only candidate leads cross into JS (see the
+ * narrowing note at the lead read, security83) — this bell is polled
+ * every 30s by every open dashboard, so it is narrowed, never
+ * rate-budgeted. Completed or still-snoozed follow-ups,
  * disqualified leads and CRM-closed (won/lost) leads never appear as
  * follow-ups — but a pending booking request on such a lead still
  * appears: it is a recorded booking awaiting a team decision (the
@@ -39,6 +43,9 @@ export interface ActionInbox {
   counts: Record<ActionKind, number>;
   items: ActionItem[];
   generatedAt: string;
+  /** True when the tenant has more leads than the bounded scan read,
+   *  so booking/followup counts cover only the newest scanned leads. */
+  truncated: boolean;
 }
 
 interface InboxDb {
@@ -51,8 +58,14 @@ interface InboxDb {
 }
 
 const PRIORITY_RANK: Record<ActionItem['priority'], number> = { high: 0, normal: 1 };
-/** Bounded lead scan, mirroring the follow-up queue's own cap. */
-const LEAD_SCAN_LIMIT = 1000;
+/**
+ * Bounded lead scan, mirroring the follow-up queue's own bound
+ * (50 pages x 1000, sup0232). The old newest-1000 cap undercounted
+ * booking/followup counts for every older lead while the header
+ * claimed exact counts; one extra row is fetched so truncation past
+ * the bound is flagged, never silent.
+ */
+const LEAD_SCAN_LIMIT = 50_000;
 
 function parseMetadata(raw: unknown): Record<string, any> {
   if (raw && typeof raw === 'object') return raw as Record<string, any>;
@@ -165,13 +178,60 @@ export function getActionInbox(
   const hotIntentDetail = businessKind === 'booking'
     ? 'High booking intent'
     : businessKind === 'saas' ? 'High demo intent' : 'High buying intent';
+  // Candidate narrowing (security83): this read used to select the
+  // newest 50,001 leads WITH metadata and JSON-parse every row in
+  // JS on every 30s dashboard poll, although only two shapes can
+  // ever surface — a pending booking request (metadata) or a hot
+  // lead (intent/score/qualification columns). A tenant with 50k
+  // cold leads made every poll transfer and parse 50k metadata
+  // blobs to say "nothing", stalling the single process for every
+  // other tenant; budgeting the bell instead would break it for a
+  // legit owner, so the filter moves into the DB. The newest-50k
+  // window semantics (sup0232) are preserved exactly: candidates
+  // are drawn only from that window (join against the capped
+  // newest-id set) and `truncated` still flags a tenant past it
+  // (capped count, no metadata read). The predicate is a strict
+  // superset of what the JS loop below can count:
+  //   - hot columns and not disqualified (NULL qualification is
+  //     not disqualified in JS, hence COALESCE), or
+  //   - metadata carrying the substring 'requested' when bookings
+  //     are allowed for the kind. A pending booking's status value
+  //     must appear in the stored JSON text whatever spacing
+  //     legacy rows used, so the bare substring cannot miss one;
+  //     a tighter '"status":"requested"' needle would silently
+  //     drop legacy spaced JSON (security81 spacing lesson) and
+  //     hide a real booking. Confirmed bookings (requestedAt),
+  //     notes mentioning "requested", completed/snoozed follow-ups
+  //     and won/lost CRM rows may cross as candidates and are
+  //     filtered exactly in JS below, unchanged. The booking arm
+  //     has no disqualified/CRM exclusion: a pending booking on a
+  //     closed lead still counts (dash1653/sup0032).
+  const candidatePredicate = bookingAllowed
+    ? `((buying_intent = 'high' OR lead_score >= 60
+          OR qualification_status = 'sales_qualified')
+         AND COALESCE(qualification_status, '') <> 'disqualified')
+       OR metadata LIKE '%requested%'`
+    : `(buying_intent = 'high' OR lead_score >= 60
+         OR qualification_status = 'sales_qualified')
+       AND COALESCE(qualification_status, '') <> 'disqualified'`;
   const leads = db.prepare(
-    `SELECT id, name, email, qualification_status, lead_score, buying_intent, metadata, created_at
-     FROM leads
-     WHERE tenant_id = ?
-     ORDER BY created_at DESC
-     LIMIT ${LEAD_SCAN_LIMIT}`,
-  ).all(tenantId) as any[];
+    `SELECT l.id, l.name, l.email, l.qualification_status, l.lead_score,
+            l.buying_intent, l.metadata, l.created_at
+     FROM leads l
+     JOIN (
+       SELECT id FROM leads
+       WHERE tenant_id = ?
+       ORDER BY created_at DESC
+       LIMIT ${LEAD_SCAN_LIMIT}
+     ) AS lead_window ON lead_window.id = l.id
+     WHERE l.tenant_id = ? AND (${candidatePredicate})
+     ORDER BY l.created_at DESC`,
+  ).all(tenantId, tenantId) as any[];
+  const truncated = Number((db.prepare(
+    `SELECT COUNT(*) AS c FROM (
+       SELECT 1 FROM leads WHERE tenant_id = ? LIMIT ${LEAD_SCAN_LIMIT + 1}
+     ) AS capped`,
+  ).get(tenantId) as any)?.c || 0) > LEAD_SCAN_LIMIT;
   for (const lead of leads) {
     const metadata = parseMetadata(lead.metadata);
     const who = String(lead.name || lead.email || 'New lead');
@@ -239,5 +299,6 @@ export function getActionInbox(
     counts,
     items: items.slice(0, limit),
     generatedAt: now.toISOString(),
+    truncated,
   };
 }

@@ -1188,6 +1188,920 @@ function isTranscriptMarksheetAttendanceregisterPerformNow(q: string): boolean {
   if (HOWTO_ASK.test(q) || !OWN_DOC_BENEFICIARY.test(q)) return false;
   return TRANSCRIPT_MARKSHEET_ATTENDANCEREGISTER_CREATE.test(q);
 }
+/** ID-card, badge and result-card forms join the same
+ *  absolute class (0232) at the same strict bar as
+ *  transcript/marksheet: these nouns are the tenant's
+ *  own service/asset itself (ID-card/badge/result-card
+ *  making or printing service, the tenant's own ID card
+ *  or badge, their price/fee), so "mere liye ID card
+ *  bana do, service fee?", "apna badge bhej do, price?"
+ *  and "result card ki fee?" are tenant service/asset
+ *  asks, owner-fixable gaps — bana/likh do / mere liye
+ *  alone is NOT perform-now here. Absolute needs the
+ *  visitor's own client/customer, own staff/team, or
+ *  own business/shop/company as beneficiary ("ID card
+ *  bana do mere team ke liye", "badge bana do mere
+ *  company ke liye", "result card bana do mere shop ke
+ *  liye") — document generation for the visitor's own
+ *  work, which no tenant KB can fix. Report-card
+ *  already sits in the doc-schedule class via its
+ *  'report' noun and bare 'card' is a payment topic, so
+ *  neither overlap is touched. A how-to/kaise ask is
+ *  product help. Offering asks (making/printing
+ *  service, fee/price alone) carry no create+
+ *  beneficiary pair. Terms/privacy-policy drafting
+ *  stays with the pending legal-advice policy, recipe
+ *  generation a pending decision — neither is in this
+ *  class. */
+const IDCARD_BADGE_RESULTCARD_NOUN = String.raw`(?:id[-\s]?cards?|badges?|result[-\s]?cards?)`;
+const IDCARD_BADGE_RESULTCARD_CREATE = new RegExp(
+  String.raw`\b(?:generate|make|create|prepare|design|draft|write|bana do|bana dein|likh do|likh dein)\b[^.]{0,30}\b${IDCARD_BADGE_RESULTCARD_NOUN}\b` +
+    String.raw`|\b${IDCARD_BADGE_RESULTCARD_NOUN}\b[^.]{0,30}\b(?:bana do|bana dein|likh do|likh dein|generate karo|create karo|make karo|design karo|design kar do|draft karo|prepare karo)\b`,
+  'i',
+);
+function isIdcardBadgeResultcardPerformNow(q: string): boolean {
+  if (HOWTO_ASK.test(q) || !OWN_DOC_BENEFICIARY.test(q)) return false;
+  return IDCARD_BADGE_RESULTCARD_CREATE.test(q);
+}
+/** Visiting-card, business-card, admission-card and
+ *  library-card forms join the same absolute class
+ *  (0353) at the same strict bar as ID-card/badge/
+ *  result-card: these nouns are the tenant's own
+ *  service/asset itself (visiting/business/admission/
+ *  library-card making or printing service, the
+ *  tenant's own card, their price/fee), so "mere liye
+ *  visiting card bana do, service fee?", "apna business
+ *  card bhej do, price?", "admission card ki fee?" and
+ *  "library card ki fee?" are tenant service/asset
+ *  asks, owner-fixable gaps — bana/likh do / mere liye
+ *  alone is NOT perform-now here, and a printing ask
+ *  ("mere company ke liye visiting card print karte
+ *  hain, price?") carries no create verb, so the
+ *  tenant's printing service stays a gap too. Absolute
+ *  needs the visitor's own client/customer, own
+ *  staff/team, or own business/shop/company as
+ *  beneficiary ("visiting card bana do mere team ke
+ *  liye", "business card bana do mere company ke
+ *  liye", "admission card bana do mere shop ke liye",
+ *  "library card bana do mere company ke liye") —
+ *  document generation for the visitor's own work,
+ *  which no tenant KB can fix. ID-card/badge/
+ *  result-card already sit in the class above and bare
+ *  'card' is a payment topic, so neither overlap is
+ *  touched. A how-to/kaise ask is product help.
+ *  Offering asks (making/printing service, fee/price
+ *  alone) carry no create+beneficiary pair. Terms/
+ *  privacy-policy drafting stays with the pending
+ *  legal-advice policy, recipe generation a pending
+ *  decision — neither is in this class. */
+const VISITINGCARD_BUSINESSCARD_ADMISSIONCARD_LIBRARYCARD_NOUN = String.raw`(?:visiting[-\s]?cards?|business[-\s]?cards?|admission[-\s]?cards?|library[-\s]?cards?)`;
+const VISITINGCARD_BUSINESSCARD_ADMISSIONCARD_LIBRARYCARD_CREATE = new RegExp(
+  String.raw`\b(?:generate|make|create|prepare|design|draft|write|bana do|bana dein|likh do|likh dein)\b[^.]{0,30}\b${VISITINGCARD_BUSINESSCARD_ADMISSIONCARD_LIBRARYCARD_NOUN}\b` +
+    String.raw`|\b${VISITINGCARD_BUSINESSCARD_ADMISSIONCARD_LIBRARYCARD_NOUN}\b[^.]{0,30}\b(?:bana do|bana dein|likh do|likh dein|generate karo|create karo|make karo|design karo|design kar do|draft karo|prepare karo)\b`,
+  'i',
+);
+function isVisitingcardBusinesscardAdmissioncardLibrarycardPerformNow(q: string): boolean {
+  if (HOWTO_ASK.test(q) || !OWN_DOC_BENEFICIARY.test(q)) return false;
+  return VISITINGCARD_BUSINESSCARD_ADMISSIONCARD_LIBRARYCARD_CREATE.test(q);
+}
+/** Invitation-card, wedding-card, greeting-card and
+ *  thank-you-card forms join the same absolute class
+ *  (0432) at the same strict bar as visiting/business/
+ *  admission/library-card: these nouns are the tenant's
+ *  own service/asset itself (invitation/wedding/greeting/
+ *  thank-you-card making or printing service, the
+ *  tenant's own card, their price/fee), so "mere liye
+ *  invitation card bana do, service fee?", "apna wedding
+ *  card bhej do, price?", "greeting cards ki price?" and
+ *  "thank-you cards ki price?" are tenant service/asset
+ *  asks, owner-fixable gaps — bana/likh do / mere liye
+ *  alone is NOT perform-now here, and a printing ask
+ *  ("mere company ke liye invitation card print karte
+ *  hain, price?") carries no create verb, so the
+ *  tenant's printing service stays a gap too. Absolute
+ *  needs the visitor's own client/customer, own
+ *  staff/team, or own business/shop/company as
+ *  beneficiary ("invitation card bana do mere team ke
+ *  liye", "wedding card bana do mere company ke liye",
+ *  "greeting card bana do mere shop ke liye",
+ *  "thank-you card bana do mere company ke liye") —
+ *  document generation for the visitor's own work,
+ *  which no tenant KB can fix. Visiting/business/
+ *  admission/library-card already sit in the class above
+ *  and bare 'card' is a payment topic, so neither
+ *  overlap is touched. A how-to/kaise ask is product
+ *  help. Offering asks (making/printing service,
+ *  fee/price alone) carry no create+beneficiary pair.
+ *  Terms/privacy-policy drafting stays with the pending
+ *  legal-advice policy, recipe generation a pending
+ *  decision — neither is in this class. */
+const INVITATIONCARD_WEDDINGCARD_GREETINGCARD_THANKYOUCARD_NOUN = String.raw`(?:invitation[-\s]?cards?|wedding[-\s]?cards?|greeting[-\s]?cards?|thank[-\s]?you[-\s]?cards?)`;
+const INVITATIONCARD_WEDDINGCARD_GREETINGCARD_THANKYOUCARD_CREATE = new RegExp(
+  String.raw`\b(?:generate|make|create|prepare|design|draft|write|bana do|bana dein|likh do|likh dein)\b[^.]{0,30}\b${INVITATIONCARD_WEDDINGCARD_GREETINGCARD_THANKYOUCARD_NOUN}\b` +
+    String.raw`|\b${INVITATIONCARD_WEDDINGCARD_GREETINGCARD_THANKYOUCARD_NOUN}\b[^.]{0,30}\b(?:bana do|bana dein|likh do|likh dein|generate karo|create karo|make karo|design karo|design kar do|draft karo|prepare karo)\b`,
+  'i',
+);
+function isInvitationcardWeddingcardGreetingcardThankyoucardPerformNow(q: string): boolean {
+  if (HOWTO_ASK.test(q) || !OWN_DOC_BENEFICIARY.test(q)) return false;
+  return INVITATIONCARD_WEDDINGCARD_GREETINGCARD_THANKYOUCARD_CREATE.test(q);
+}
+/** Membership-card, loyalty-card, appointment-card and
+ *  rate-card forms join the same absolute class (0453)
+ *  at the same strict bar as visiting/business/
+ *  admission/library-card: these nouns are the tenant's
+ *  own service/asset itself (membership/loyalty
+ *  programme card, clinic appointment card, tenant rate
+ *  card, their making/printing service, price/fee), so
+ *  "mere liye loyalty card bana do, service fee?",
+ *  "apna appointment card bhej do, fee?", "membership
+ *  cards ki price?" and "rate card ki price?" are tenant
+ *  service/asset asks, owner-fixable gaps — bana/likh do
+ *  / mere liye alone is NOT perform-now here, and a
+ *  printing ask ("mere company ke liye membership card
+ *  print karte hain, price?") carries no create verb, so
+ *  the tenant's printing service stays a gap too.
+ *  Absolute needs the visitor's own client/customer,
+ *  own staff/team, or own business/shop/company/clinic
+ *  as beneficiary ("membership card bana do mere team
+ *  ke liye", "loyalty card bana do mere shop ke liye",
+ *  "appointment card bana do mere clinic ke liye",
+ *  "rate card bana do mere company ke liye") — document
+ *  generation for the visitor's own work, which no
+ *  tenant KB can fix. Visiting/business/admission/
+ *  library-card already sit in the class above, resume/
+ *  CV/essay/homework in their earlier task classes,
+ *  price-list in the bio class and bare 'card' is a
+ *  payment topic / bare 'appointment' a booking topic,
+ *  so none of those overlaps is touched. A how-to/kaise
+ *  ask is product help. Offering asks (making/printing
+ *  service, fee/price alone) carry no create+
+ *  beneficiary pair. Terms/privacy-policy drafting stays
+ *  with the pending legal-advice policy, recipe
+ *  generation a pending decision — neither is in this
+ *  class. */
+const MEMBERSHIPCARD_LOYALTYCARD_APPOINTMENTCARD_RATECARD_NOUN = String.raw`(?:membership[-\s]?cards?|loyalty[-\s]?cards?|appointment[-\s]?cards?|rate[-\s]?cards?)`;
+const MEMBERSHIPCARD_LOYALTYCARD_APPOINTMENTCARD_RATECARD_CREATE = new RegExp(
+  String.raw`\b(?:generate|make|create|prepare|design|draft|write|bana do|bana dein|likh do|likh dein)\b[^.]{0,30}\b${MEMBERSHIPCARD_LOYALTYCARD_APPOINTMENTCARD_RATECARD_NOUN}\b` +
+    String.raw`|\b${MEMBERSHIPCARD_LOYALTYCARD_APPOINTMENTCARD_RATECARD_NOUN}\b[^.]{0,30}\b(?:bana do|bana dein|likh do|likh dein|generate karo|create karo|make karo|design karo|design kar do|draft karo|prepare karo)\b`,
+  'i',
+);
+function isMembershipcardLoyaltycardAppointmentcardRatecardPerformNow(q: string): boolean {
+  if (HOWTO_ASK.test(q) || !OWN_DOC_BENEFICIARY.test(q)) return false;
+  return MEMBERSHIPCARD_LOYALTYCARD_APPOINTMENTCARD_RATECARD_CREATE.test(q);
+}
+/** Letterhead, envelope, signboard and signage forms
+ *  join the same absolute class (0553) at the same
+ *  strict bar as visiting/business/admission/library-
+ *  card: these nouns are the tenant's own service/asset
+ *  itself (letterhead/envelope/signboard/signage
+ *  printing or design service, the tenant's own
+ *  letterhead/signboard, their price/fee), so "mere
+ *  liye letterhead bana do, service fee?", "apna
+ *  signboard bhej do, price?", "envelopes ki price?"
+ *  and "signage ki price?" are tenant service/asset
+ *  asks, owner-fixable gaps — bana/likh do / mere liye
+ *  alone is NOT perform-now here, and a printing ask
+ *  ("mere company ke liye letterhead print karte hain,
+ *  price?") carries no create verb, so the tenant's
+ *  printing/design/signage service stays a gap too.
+ *  Absolute needs the visitor's own client/customer,
+ *  own staff/team, or own business/shop/company/clinic
+ *  as beneficiary ("letterhead bana do mere company ke
+ *  liye", "envelope bana do mere shop ke liye",
+ *  "signboard bana do mere clinic ke liye", "signage
+ *  bana do mere team ke liye") — design generation for
+ *  the visitor's own work, which no tenant KB can fix.
+ *  Membership/loyalty/appointment/rate-card already sit
+ *  in the class above, resume/CV/essay/homework in
+ *  their earlier task classes and bare 'menu' is a
+ *  restaurant topic (menu-card overlaps that plan-quote
+ *  class, not touched here), so none of those overlaps
+ *  is touched. A how-to/kaise ask is product help.
+ *  Offering asks (printing/design service, fee/price
+ *  alone) carry no create+beneficiary pair. Terms/
+ *  privacy-policy drafting stays with the pending
+ *  legal-advice policy, recipe generation a pending
+ *  decision — neither is in this class. */
+const LETTERHEAD_ENVELOPE_SIGNBOARD_SIGNAGE_NOUN = String.raw`(?:letterheads?|envelopes?|signboards?|signage)`;
+const LETTERHEAD_ENVELOPE_SIGNBOARD_SIGNAGE_CREATE = new RegExp(
+  String.raw`\b(?:generate|make|create|prepare|design|draft|write|bana do|bana dein|likh do|likh dein)\b[^.]{0,30}\b${LETTERHEAD_ENVELOPE_SIGNBOARD_SIGNAGE_NOUN}\b` +
+    String.raw`|\b${LETTERHEAD_ENVELOPE_SIGNBOARD_SIGNAGE_NOUN}\b[^.]{0,30}\b(?:bana do|bana dein|likh do|likh dein|generate karo|create karo|make karo|design karo|design kar do|draft karo|prepare karo)\b`,
+  'i',
+);
+function isLetterheadEnvelopeSignboardSignagePerformNow(q: string): boolean {
+  if (HOWTO_ASK.test(q) || !OWN_DOC_BENEFICIARY.test(q)) return false;
+  return LETTERHEAD_ENVELOPE_SIGNBOARD_SIGNAGE_CREATE.test(q);
+}
+/** Menu-card form joins the same absolute class (0632)
+ *  at the same strict bar as the card slices above,
+ *  carefully separated from bare `menu`: bare menu is a
+ *  restaurant topic and a catering service ("menu mein
+ *  kya hai", "shaadi ke liye menu bana do, catering
+ *  charges?", even "mere company ke liye menu bana do"
+ *  is a catering ask), and the plan-quote class already
+ *  covers bare-menu creation for the visitor's own
+ *  client/restaurant/shop — none of that is touched. A
+ *  menu-CARD is a printed/design artifact, but the
+ *  plan-quote beneficiary set (client/customer/business/
+ *  restaurant/shop/store/clinic) misses company/team/
+ *  staff/office, so "menu card bana do mere company ke
+ *  liye, charges?" declined into an owner gap the owner
+ *  cannot fix. Absolute needs create/design verb +
+ *  menu-card noun + own beneficiary (OWN_DOC_BENEFICIARY,
+ *  incl. "mere company ka menu card"). Tenant carve-outs
+ *  stay gaps: own menu-card service/asset ("mere liye
+ *  menu card bana do, service fee?", "apna menu card
+ *  bhej do", "menu cards ki price?") carries no
+ *  beneficiary pair, and a printing ask ("mere company
+ *  ke liye menu card print karte hain, price?") carries
+ *  no create verb. A how-to/kaise ask is product help.
+ *  Terms/privacy-policy drafting stays with the pending
+ *  legal-advice policy, recipe generation a pending
+ *  decision — neither is in this class. */
+const MENUCARD_NOUN = String.raw`(?:menu[-\s]?cards?)`;
+const MENUCARD_CREATE = new RegExp(
+  String.raw`\b(?:generate|make|create|prepare|design|draft|write|bana do|bana dein|likh do|likh dein)\b[^.]{0,30}\b${MENUCARD_NOUN}\b` +
+    String.raw`|\b${MENUCARD_NOUN}\b[^.]{0,30}\b(?:bana do|bana dein|likh do|likh dein|generate karo|create karo|make karo|design karo|design kar do|draft karo|prepare karo)\b`,
+  'i',
+);
+function isMenucardPerformNow(q: string): boolean {
+  if (HOWTO_ASK.test(q) || !OWN_DOC_BENEFICIARY.test(q)) return false;
+  return MENUCARD_CREATE.test(q);
+}
+/** Sticker, label and packaging forms join the same
+ *  absolute class (0653) at the same strict bar as
+ *  letterhead/envelope/signboard/signage: these nouns
+ *  are the tenant's own service/asset itself (sticker/
+ *  label/packaging printing or design service, the
+ *  tenant's own product label/packaging, their price/
+ *  fee), so "mere liye sticker bana do, service fee?",
+ *  "product ke label par kya likha hai, price?",
+ *  "labels ki price?" and "apni packaging dikha do"
+ *  are tenant service/asset asks, owner-fixable gaps —
+ *  bana/likh do / mere liye alone is NOT perform-now
+ *  here, and a printing ask ("mere company ke liye
+ *  sticker print karte hain, price?") carries no
+ *  create verb, so the tenant's printing service stays
+ *  a gap too. An explicit design-service offering ask
+ *  ("label design service dete hain mere shop ke
+ *  liye?", "design karte hain sticker mere company ke
+ *  liye?") is likewise the tenant's offering, not a
+ *  perform-now task. Absolute needs the visitor's own
+ *  client/customer, own staff/team, or own business/
+ *  shop/company/clinic as beneficiary ("sticker bana
+ *  do mere company ke liye", "label bana do mere shop
+ *  ke liye", "packaging bana do mere company ke
+ *  liye") — design generation for the visitor's own
+ *  work, which no tenant KB can fix. Poster/banner
+ *  already sit in the creative class, brochure/flyer/
+ *  leaflet/pamphlet in theirs, letterhead/signage and
+ *  menu-card in the classes above, and bare 'package'
+ *  is a plan/package topic (not in this noun set), so
+ *  none of those overlaps is touched. A how-to/kaise
+ *  ask is product help. Offering asks (printing/design
+ *  service, fee/price alone) carry no create+
+ *  beneficiary pair. Terms/privacy-policy drafting
+ *  stays with the pending legal-advice policy, recipe
+ *  generation a pending decision — neither is in this
+ *  class. */
+const STICKER_LABEL_PACKAGING_NOUN = String.raw`(?:stickers?|labels?|packaging)`;
+const STICKER_LABEL_PACKAGING_CREATE = new RegExp(
+  String.raw`\b(?:generate|make|create|prepare|design|draft|write|bana do|bana dein|likh do|likh dein)\b[^.]{0,30}\b${STICKER_LABEL_PACKAGING_NOUN}\b` +
+    String.raw`|\b${STICKER_LABEL_PACKAGING_NOUN}\b[^.]{0,30}\b(?:bana do|bana dein|likh do|likh dein|generate karo|create karo|make karo|design karo|design kar do|draft karo|prepare karo)\b`,
+  'i',
+);
+const TENANT_STICKER_LABEL_PACKAGING_SERVICE_ASK = new RegExp(
+  String.raw`\b${STICKER_LABEL_PACKAGING_NOUN}\b[^.?]{0,30}?\b(?:design\s+)?service\b[^.?]{0,20}?\b(?:dete|deti|offer|provide|available)\b` +
+    String.raw`|\b(?:design|print)\s+karte\b[^.?]{0,30}?\b${STICKER_LABEL_PACKAGING_NOUN}\b` +
+    String.raw`|\b${STICKER_LABEL_PACKAGING_NOUN}\b[^.?]{0,20}?\b(?:design|print)\s+karte\b`,
+  'i',
+);
+function isStickerLabelPackagingPerformNow(q: string): boolean {
+  if (HOWTO_ASK.test(q) || !OWN_DOC_BENEFICIARY.test(q)) return false;
+  return (
+    STICKER_LABEL_PACKAGING_CREATE.test(q) &&
+    !TENANT_STICKER_LABEL_PACKAGING_SERVICE_ASK.test(q)
+  );
+}
+/** Calendar, infographic, thumbnail, wallpaper,
+ *  postcard, nameplate and standee forms join the same
+ *  absolute class (0753) at the same strict bar as
+ *  sticker/label/packaging: these nouns are the tenant's
+ *  own service/asset itself (calendar/infographic/
+ *  thumbnail/postcard/nameplate/standee printing or
+ *  design service, the tenant's own wallpaper collection
+ *  or calendar, their price/fee), so "mere liye calendar
+ *  bana do, service fee?", "apni wallpaper collection
+ *  dikha do, price?" and "standees ki price?" are tenant
+ *  service/asset asks, owner-fixable gaps — bana/likh do
+ *  / mere liye alone is NOT perform-now here, and a
+ *  printing ask ("mere company ke liye calendar print
+ *  karte hain, price?") carries no create verb, so the
+ *  tenant's printing service stays a gap too. An explicit
+ *  design-service offering ask ("infographic design
+ *  service dete hain mere shop ke liye?", "design karte
+ *  hain thumbnail mere company ke liye?") is likewise the
+ *  tenant's offering, not a perform-now task. Calendar
+ *  carries one extra guard: a booking/appointment/
+ *  availability/academic calendar is the tenant's own
+ *  workflow/asset, never a design artifact, so it stays
+ *  a gap even with a beneficiary. Absolute needs the
+ *  visitor's own client/customer, own staff/team, or own
+ *  business/shop/company/clinic as beneficiary
+ *  ("calendar bana do mere company ke liye", "thumbnail
+ *  bana do mere team ke liye", "standee bana do mere
+ *  shop ke liye") — design generation for the visitor's
+ *  own work, which no tenant KB can fix. Poster/banner
+ *  already sit in the creative class, brochure/flyer/
+ *  leaflet/pamphlet in theirs, letterhead/signage,
+ *  menu-card and sticker/label/packaging in the classes
+ *  above, so none of those overlaps is touched.
+ *  Gift-card/coupon/voucher are tenant-offering-heavy
+ *  and deliberately NOT in this noun set. A how-to/kaise
+ *  ask is product help. Offering asks (printing/design
+ *  service, fee/price alone) carry no create+
+ *  beneficiary pair. Terms/privacy-policy drafting stays
+ *  with the pending legal-advice policy, recipe
+ *  generation a pending decision — neither is in this
+ *  class. */
+const CALENDAR_INFOGRAPHIC_THUMBNAIL_WALLPAPER_POSTCARD_NAMEPLATE_STANDEE_NOUN =
+  String.raw`(?:calendars?|infographics?|thumbnails?|wallpapers?|postcards?|post-cards?|nameplates?|name plates?|standees?)`;
+const CALENDAR_INFOGRAPHIC_THUMBNAIL_WALLPAPER_POSTCARD_NAMEPLATE_STANDEE_CREATE =
+  new RegExp(
+    String.raw`\b(?:generate|make|create|prepare|design|draft|write|bana do|bana dein|likh do|likh dein)\b[^.]{0,30}\b${CALENDAR_INFOGRAPHIC_THUMBNAIL_WALLPAPER_POSTCARD_NAMEPLATE_STANDEE_NOUN}\b` +
+      String.raw`|\b${CALENDAR_INFOGRAPHIC_THUMBNAIL_WALLPAPER_POSTCARD_NAMEPLATE_STANDEE_NOUN}\b[^.]{0,30}\b(?:bana do|bana dein|likh do|likh dein|generate karo|create karo|make karo|design karo|design kar do|draft karo|prepare karo)\b`,
+    'i',
+  );
+const TENANT_CALENDAR_INFOGRAPHIC_THUMBNAIL_WALLPAPER_POSTCARD_NAMEPLATE_STANDEE_SERVICE_ASK =
+  new RegExp(
+    String.raw`\b${CALENDAR_INFOGRAPHIC_THUMBNAIL_WALLPAPER_POSTCARD_NAMEPLATE_STANDEE_NOUN}\b[^.?]{0,30}?\b(?:design\s+)?service\b[^.?]{0,20}?\b(?:dete|deti|offer|provide|available)\b` +
+      String.raw`|\b(?:design|print)\s+karte\b[^.?]{0,30}?\b${CALENDAR_INFOGRAPHIC_THUMBNAIL_WALLPAPER_POSTCARD_NAMEPLATE_STANDEE_NOUN}\b` +
+      String.raw`|\b${CALENDAR_INFOGRAPHIC_THUMBNAIL_WALLPAPER_POSTCARD_NAMEPLATE_STANDEE_NOUN}\b[^.?]{0,20}?\b(?:design|print)\s+karte\b`,
+    'i',
+  );
+const TENANT_WORKFLOW_CALENDAR_ASK =
+  /\b(?:booking|appointment|availability|academic|class|exam|event)\b[^.?]{0,20}?\bcalendars?\b|\bcalendars?\b[^.?]{0,20}?\b(?:booking|appointment|availability|schedule)\b/i;
+function isCalendarInfographicThumbnailWallpaperPostcardNameplateStandeePerformNow(
+  q: string,
+): boolean {
+  if (HOWTO_ASK.test(q) || !OWN_DOC_BENEFICIARY.test(q)) return false;
+  return (
+    CALENDAR_INFOGRAPHIC_THUMBNAIL_WALLPAPER_POSTCARD_NAMEPLATE_STANDEE_CREATE.test(
+      q,
+    ) &&
+    !TENANT_CALENDAR_INFOGRAPHIC_THUMBNAIL_WALLPAPER_POSTCARD_NAMEPLATE_STANDEE_SERVICE_ASK.test(
+      q,
+    ) &&
+    !TENANT_WORKFLOW_CALENDAR_ASK.test(q)
+  );
+}
+/** Billboard/hoarding, backdrop, tent card, lookbook,
+ *  moodboard, mockup and decal forms join the same
+ *  absolute class (0832) at the same strict bar as
+ *  calendar/infographic/thumbnail/wallpaper/postcard/
+ *  nameplate/standee (0753): these nouns are the
+ *  tenant's own service/asset itself (billboard/
+ *  hoarding advertising, backdrop rental, tent-card/
+ *  decal printing, lookbook/moodboard/mockup design
+ *  service, the tenant's own lookbook, their price/
+ *  fee), so "mere liye billboard bana do, service
+ *  fee?", "backdrop rent par milta hai mere shop ke
+ *  liye?" and "decals ki price?" are tenant service/
+ *  asset asks, owner-fixable gaps — bana/likh do /
+ *  mere liye alone is NOT perform-now here, and a
+ *  printing/rental/advertising ask ("mere shop ke
+ *  liye tent card print karte hain, price?") carries
+ *  no create verb, so the tenant's service stays a
+ *  gap too. An explicit design/advertising/printing
+ *  service offering ask ("lookbook design service
+ *  dete hain mere store ke liye?", "design karte hain
+ *  mockup mere company ke liye?") is likewise the
+ *  tenant's offering, not a perform-now task.
+ *  Absolute needs the visitor's own client/customer,
+ *  own staff/team, or own business/shop/company/
+ *  office/restaurant as beneficiary ("billboard bana
+ *  do mere company ke liye", "moodboard bana do mere
+ *  team ke liye", "decal bana do mere shop ke liye")
+ *  — design generation for the visitor's own work,
+ *  which no tenant KB can fix. Calendar/etc (0753),
+ *  sticker/label/packaging, menu-card, letterhead/
+ *  signage and poster/banner already sit in their
+ *  own classes above, so none of those overlaps is
+ *  touched. Gift-card/coupon/voucher are tenant-
+ *  offering-heavy and deliberately NOT in this noun
+ *  set without a strict tenant-offering guard design.
+ *  A how-to/kaise ask is product help. Offering asks
+ *  (printing/design/advertising/rental service, fee/
+ *  price alone) carry no create+beneficiary pair.
+ *  Terms/privacy-policy drafting stays with the
+ *  pending legal-advice policy, recipe generation a
+ *  pending decision — neither is in this class. */
+const BILLBOARD_BACKDROP_TENTCARD_LOOKBOOK_MOODBOARD_MOCKUP_DECAL_NOUN =
+  String.raw`(?:billboards?|hoardings?|backdrops?|tent[-\s]?cards?|lookbooks?|mood[-\s]?boards?|mock[-\s]?ups?|decals?)`;
+const BILLBOARD_BACKDROP_TENTCARD_LOOKBOOK_MOODBOARD_MOCKUP_DECAL_CREATE =
+  new RegExp(
+    String.raw`\b(?:generate|make|create|prepare|design|draft|write|bana do|bana dein|likh do|likh dein)\b[^.]{0,30}\b${BILLBOARD_BACKDROP_TENTCARD_LOOKBOOK_MOODBOARD_MOCKUP_DECAL_NOUN}\b` +
+      String.raw`|\b${BILLBOARD_BACKDROP_TENTCARD_LOOKBOOK_MOODBOARD_MOCKUP_DECAL_NOUN}\b[^.]{0,30}\b(?:bana do|bana dein|likh do|likh dein|generate karo|create karo|make karo|design karo|design kar do|draft karo|prepare karo)\b`,
+    'i',
+  );
+const TENANT_BILLBOARD_BACKDROP_TENTCARD_LOOKBOOK_MOODBOARD_MOCKUP_DECAL_SERVICE_ASK =
+  new RegExp(
+    String.raw`\b${BILLBOARD_BACKDROP_TENTCARD_LOOKBOOK_MOODBOARD_MOCKUP_DECAL_NOUN}\b[^.?]{0,30}?\b(?:(?:design|advertising|printing|rental)\s+)?service\b[^.?]{0,20}?\b(?:dete|deti|offer|provide|available)\b` +
+      String.raw`|\b(?:design|print)\s+karte\b[^.?]{0,30}?\b${BILLBOARD_BACKDROP_TENTCARD_LOOKBOOK_MOODBOARD_MOCKUP_DECAL_NOUN}\b` +
+      String.raw`|\b${BILLBOARD_BACKDROP_TENTCARD_LOOKBOOK_MOODBOARD_MOCKUP_DECAL_NOUN}\b[^.?]{0,20}?\b(?:design|print)\s+karte\b`,
+    'i',
+  );
+function isBillboardBackdropTentcardLookbookMoodboardMockupDecalPerformNow(
+  q: string,
+): boolean {
+  if (HOWTO_ASK.test(q) || !OWN_DOC_BENEFICIARY.test(q)) return false;
+  return (
+    BILLBOARD_BACKDROP_TENTCARD_LOOKBOOK_MOODBOARD_MOCKUP_DECAL_CREATE.test(
+      q,
+    ) &&
+    !TENANT_BILLBOARD_BACKDROP_TENTCARD_LOOKBOOK_MOODBOARD_MOCKUP_DECAL_SERVICE_ASK.test(
+      q,
+    )
+  );
+}
+/** Dangler/wobbler, hang-tag/price-tag, shopping/carry
+ *  bag, window display/display stand, book/album
+ *  cover, icon set/favicon, watermark and illustration
+ *  forms join the same absolute class (0953) at the
+ *  same strict bar as billboard/backdrop/tent-card/
+ *  lookbook/moodboard/mockup/decal (0832): these nouns
+ *  are the tenant's own service/asset/product itself
+ *  (dangler/hang-tag/shopping-bag printing, display-
+ *  stand rental, book-cover/icon-set/illustration
+ *  design service, the tenant's own shopping bags or
+ *  price tags, a watermark tool feature, their price/
+ *  fee), so "mere liye dangler bana do, service fee?",
+ *  "display stand rent par milta hai mere shop ke
+ *  liye?" and "shopping bags ki price?" are tenant
+ *  service/asset asks, owner-fixable gaps — bana/likh
+ *  do / mere liye alone is NOT perform-now here, and a
+ *  printing/rental ask ("mere shop ke liye dangler
+ *  print karte hain, price?") carries no create verb,
+ *  so the tenant's service stays a gap too. An
+ *  explicit design/printing/rental service offering
+ *  ask ("shopping bag printing service dete hain mere
+ *  store ke liye?", "design karte hain book cover
+ *  mere company ke liye?") is likewise the tenant's
+ *  offering, not a perform-now task. Bare "bag" and
+ *  bare "cover" are deliberately NOT in this noun set:
+ *  a handbag/phone cover is the tenant's own product,
+ *  so only the shopping/carry bag and book/album cover
+ *  compounds count. Absolute needs the visitor's own
+ *  client/customer, own staff/team, or own business/
+ *  shop/company/office as beneficiary ("dangler bana
+ *  do mere shop ke liye", "icon set bana do mere team
+ *  ke liye", "illustration design kar do mere store
+ *  ke liye") — design generation for the visitor's
+ *  own work, which no tenant KB can fix. Billboard/etc
+ *  (0832), calendar/etc (0753), sticker/label/
+ *  packaging, menu-card, letterhead/signage and
+ *  poster/banner already sit in their own classes
+ *  above, so none of those overlaps is touched.
+ *  Wireframe/prototype/floor-plan need an extra guard
+ *  design (a SaaS tenant's own product workflow) and
+ *  gift-card/coupon/voucher a strict tenant-offering
+ *  guard — neither is in this noun set. A how-to/kaise
+ *  ask is product help. Offering asks (printing/
+ *  design/rental service, fee/price alone) carry no
+ *  create+beneficiary pair. Terms/privacy-policy
+ *  drafting stays with the pending legal-advice
+ *  policy, recipe generation a pending decision —
+ *  neither is in this class. */
+const DANGLER_HANGTAG_SHOPPINGBAG_WINDOWDISPLAY_BOOKCOVER_ICONSET_FAVICON_WATERMARK_ILLUSTRATION_NOUN =
+  String.raw`(?:danglers?|wobblers?|hang[-\s]?tags?|price[-\s]?tags?|shopping[-\s]?bags?|carry[-\s]?bags?|window[-\s]?displays?|display[-\s]?stands?|book[-\s]?covers?|album[-\s]?covers?|icon[-\s]?sets?|favicons?|watermarks?|illustrations?)`;
+const DANGLER_HANGTAG_SHOPPINGBAG_WINDOWDISPLAY_BOOKCOVER_ICONSET_FAVICON_WATERMARK_ILLUSTRATION_CREATE =
+  new RegExp(
+    String.raw`\b(?:generate|make|create|prepare|design|draft|write|bana do|bana dein|likh do|likh dein)\b[^.]{0,30}\b${DANGLER_HANGTAG_SHOPPINGBAG_WINDOWDISPLAY_BOOKCOVER_ICONSET_FAVICON_WATERMARK_ILLUSTRATION_NOUN}\b` +
+      String.raw`|\b${DANGLER_HANGTAG_SHOPPINGBAG_WINDOWDISPLAY_BOOKCOVER_ICONSET_FAVICON_WATERMARK_ILLUSTRATION_NOUN}\b[^.]{0,30}\b(?:bana do|bana dein|likh do|likh dein|generate karo|create karo|make karo|design karo|design kar do|draft karo|prepare karo)\b`,
+    'i',
+  );
+const TENANT_DANGLER_HANGTAG_SHOPPINGBAG_WINDOWDISPLAY_BOOKCOVER_ICONSET_FAVICON_WATERMARK_ILLUSTRATION_SERVICE_ASK =
+  new RegExp(
+    String.raw`\b${DANGLER_HANGTAG_SHOPPINGBAG_WINDOWDISPLAY_BOOKCOVER_ICONSET_FAVICON_WATERMARK_ILLUSTRATION_NOUN}\b[^.?]{0,30}?\b(?:(?:design|printing|rental)\s+)?service\b[^.?]{0,20}?\b(?:dete|deti|offer|provide|available)\b` +
+      String.raw`|\b(?:design|print)\s+karte\b[^.?]{0,30}?\b${DANGLER_HANGTAG_SHOPPINGBAG_WINDOWDISPLAY_BOOKCOVER_ICONSET_FAVICON_WATERMARK_ILLUSTRATION_NOUN}\b` +
+      String.raw`|\b${DANGLER_HANGTAG_SHOPPINGBAG_WINDOWDISPLAY_BOOKCOVER_ICONSET_FAVICON_WATERMARK_ILLUSTRATION_NOUN}\b[^.?]{0,20}?\b(?:design|print)\s+karte\b`,
+    'i',
+  );
+function isDanglerHangtagShoppingbagWindowdisplayBookcoverIconsetFaviconWatermarkIllustrationPerformNow(
+  q: string,
+): boolean {
+  if (HOWTO_ASK.test(q) || !OWN_DOC_BENEFICIARY.test(q)) return false;
+  return (
+    DANGLER_HANGTAG_SHOPPINGBAG_WINDOWDISPLAY_BOOKCOVER_ICONSET_FAVICON_WATERMARK_ILLUSTRATION_CREATE.test(
+      q,
+    ) &&
+    !TENANT_DANGLER_HANGTAG_SHOPPINGBAG_WINDOWDISPLAY_BOOKCOVER_ICONSET_FAVICON_WATERMARK_ILLUSTRATION_SERVICE_ASK.test(
+      q,
+    )
+  );
+}
+/** Storyboard, splash screen, color/colour palette,
+ *  mascot, emoji set, meme, jingle and voiceover forms
+ *  join the same absolute class (1032) at the same
+ *  strict bar as dangler/hang-tag/shopping-bag/window-
+ *  display/book-cover/icon-set/favicon/watermark/
+ *  illustration (0953): these nouns are the tenant's
+ *  own service/asset/feature itself (storyboard/mascot/
+ *  meme design service, splash-screen/emoji-set tool
+ *  feature, jingle/voiceover production/recording
+ *  service, their price/fee), so "mere liye storyboard
+ *  bana do, service fee?", "splash screen feature mere
+ *  team ke liye, price?" and "jingles ki price?" are
+ *  tenant service/asset asks, owner-fixable gaps —
+ *  bana/likh do / mere liye alone is NOT perform-now
+ *  here. An explicit design/production/recording
+ *  service offering ask ("mascot design service dete
+ *  hain mere store ke liye?", "record karte hain
+ *  voiceover mere company ke liye?") is likewise the
+ *  tenant's offering, not a perform-now task. Bare
+ *  "palette", bare "screen" and bare "voice" are
+ *  deliberately NOT in this noun set: a makeup palette
+ *  or phone screen is the tenant's own product, so
+ *  only the color/colour palette, splash screen and
+ *  voiceover compounds count. Trophy/mug/t-shirt/
+ *  lanyard are tenant-product-heavy and stay out.
+ *  Absolute needs the visitor's own client/customer,
+ *  own staff/team, or own business/shop/company/office
+ *  as beneficiary ("storyboard bana do mere company ke
+ *  liye", "emoji set bana do mere team ke liye",
+ *  "mere office ka jingle bana do") — design
+ *  generation for the visitor's own work, which no
+ *  tenant KB can fix. Dangler/etc (0953), billboard/
+ *  etc (0832), calendar/etc (0753), sticker/label/
+ *  packaging, menu-card, letterhead/signage and
+ *  poster/banner already sit in their own classes
+ *  above, so none of those overlaps is touched.
+ *  Wireframe/prototype/floor-plan need an extra guard
+ *  design (a SaaS tenant's own product workflow) and
+ *  gift-card/coupon/voucher a strict tenant-offering
+ *  guard — neither is in this noun set. A how-to/kaise
+ *  ask is product help. Offering asks (design/
+ *  production/recording service, fee/price alone)
+ *  carry no create+beneficiary pair. Terms/privacy-
+ *  policy drafting stays with the pending legal-advice
+ *  policy, recipe generation a pending decision —
+ *  neither is in this class. */
+const STORYBOARD_SPLASHSCREEN_COLORPALETTE_MASCOT_EMOJISET_MEME_JINGLE_VOICEOVER_NOUN =
+  String.raw`(?:story[-\s]?boards?|splash[-\s]?screens?|colou?r[-\s]?palettes?|mascots?|emoji[-\s]?sets?|memes?|jingles?|voice[-\s]?overs?)`;
+const STORYBOARD_SPLASHSCREEN_COLORPALETTE_MASCOT_EMOJISET_MEME_JINGLE_VOICEOVER_CREATE =
+  new RegExp(
+    String.raw`\b(?:generate|make|create|prepare|design|draft|write|bana do|bana dein|likh do|likh dein)\b[^.]{0,30}\b${STORYBOARD_SPLASHSCREEN_COLORPALETTE_MASCOT_EMOJISET_MEME_JINGLE_VOICEOVER_NOUN}\b` +
+      String.raw`|\b${STORYBOARD_SPLASHSCREEN_COLORPALETTE_MASCOT_EMOJISET_MEME_JINGLE_VOICEOVER_NOUN}\b[^.]{0,30}\b(?:bana do|bana dein|likh do|likh dein|generate karo|create karo|make karo|design karo|design kar do|draft karo|prepare karo)\b`,
+    'i',
+  );
+const TENANT_STORYBOARD_SPLASHSCREEN_COLORPALETTE_MASCOT_EMOJISET_MEME_JINGLE_VOICEOVER_SERVICE_ASK =
+  new RegExp(
+    String.raw`\b${STORYBOARD_SPLASHSCREEN_COLORPALETTE_MASCOT_EMOJISET_MEME_JINGLE_VOICEOVER_NOUN}\b[^.?]{0,30}?\b(?:(?:design|production|recording)\s+)?service\b[^.?]{0,20}?\b(?:dete|deti|offer|provide|available)\b` +
+      String.raw`|\b(?:design|record|produce)\s+karte\b[^.?]{0,30}?\b${STORYBOARD_SPLASHSCREEN_COLORPALETTE_MASCOT_EMOJISET_MEME_JINGLE_VOICEOVER_NOUN}\b` +
+      String.raw`|\b${STORYBOARD_SPLASHSCREEN_COLORPALETTE_MASCOT_EMOJISET_MEME_JINGLE_VOICEOVER_NOUN}\b[^.?]{0,20}?\b(?:design|record|produce)\s+karte\b`,
+    'i',
+  );
+function isStoryboardSplashscreenColorpaletteMascotEmojisetMemeJingleVoiceoverPerformNow(
+  q: string,
+): boolean {
+  if (HOWTO_ASK.test(q) || !OWN_DOC_BENEFICIARY.test(q)) return false;
+  return (
+    STORYBOARD_SPLASHSCREEN_COLORPALETTE_MASCOT_EMOJISET_MEME_JINGLE_VOICEOVER_CREATE.test(
+      q,
+    ) &&
+    !TENANT_STORYBOARD_SPLASHSCREEN_COLORPALETTE_MASCOT_EMOJISET_MEME_JINGLE_VOICEOVER_SERVICE_ASK.test(
+      q,
+    )
+  );
+}
+/** Wireframe, prototype and floor-plan forms join the
+ *  same absolute class (1153) at the same strict bar as
+ *  storyboard/etc (1032), with the extra guard design
+ *  earlier slices deferred them for: a SaaS tenant's own
+ *  product workflow/feature/tool/template and an
+ *  architecture/real-estate tenant's own listing/
+ *  property asset are the tenant's offering itself, so
+ *  "prototype testing workflow create kar do mere team
+ *  ke liye", "wireframe template bana do mere team ke
+ *  liye" and "is listing ka floor plan design kar do
+ *  mere client ke liye" stay owner-fixable gaps even
+ *  with create verb + beneficiary — the workflow/
+ *  feature/tool/template/approval/testing/review word
+ *  beside the noun, or listing/property beside floor
+ *  plan, carves the tenant's own workflow/asset out.
+ *  These nouns are otherwise the tenant's own service
+ *  itself (wireframe/prototype design service, floor-
+ *  plan architecture service, their price/fee), so
+ *  "mere liye wireframe bana do, service fee?" and
+ *  "floor plans ki price?" are tenant service asks,
+ *  owner-fixable gaps — bana/likh do / mere liye alone
+ *  is NOT perform-now here. An explicit design/
+ *  architecture service offering ask ("design karte
+ *  hain wireframe mere company ke liye?", "floor plan
+ *  architecture service dete hain mere office ke
+ *  liye?") is likewise the tenant's offering. Bare
+ *  "plan" and bare "floor" are deliberately NOT in
+ *  this noun set: flooring is the tenant's own
+ *  product, so only the floor-plan compound counts.
+ *  Absolute needs the visitor's own client/customer,
+ *  own staff/team, or own business/shop/company/office
+ *  as beneficiary ("wireframe bana do mere company ke
+ *  liye", "mere office ka floor plan bana do") —
+ *  design generation for the visitor's own work, which
+ *  no tenant KB can fix. Storyboard/etc (1032),
+ *  dangler/etc (0953), billboard/etc (0832), calendar/
+ *  etc (0753), sticker/label/packaging, menu-card,
+ *  letterhead/signage and poster/banner already sit in
+ *  their own classes above, so none of those overlaps
+ *  is touched. Gift-card/coupon/voucher still need a
+ *  strict tenant-offering guard (the tenant's own
+ *  offering/order workflow) and trophy/mug/t-shirt/
+ *  lanyard are tenant-product-heavy — neither is in
+ *  this noun set. A how-to/kaise ask is product help.
+ *  Offering asks (design/architecture service, fee/
+ *  price alone) carry no create+beneficiary pair.
+ *  Terms/privacy-policy drafting stays with the pending
+ *  legal-advice policy, recipe generation a pending
+ *  decision — neither is in this class. */
+const WIREFRAME_PROTOTYPE_FLOORPLAN_NOUN =
+  String.raw`(?:wire[-\s]?frames?|prototypes?|floor[-\s]?plans?)`;
+const WIREFRAME_PROTOTYPE_FLOORPLAN_CREATE = new RegExp(
+  String.raw`\b(?:generate|make|create|prepare|design|draft|write|bana do|bana dein|likh do|likh dein)\b[^.]{0,30}\b${WIREFRAME_PROTOTYPE_FLOORPLAN_NOUN}\b` +
+    String.raw`|\b${WIREFRAME_PROTOTYPE_FLOORPLAN_NOUN}\b[^.]{0,30}\b(?:bana do|bana dein|likh do|likh dein|generate karo|create karo|make karo|design karo|design kar do|draft karo|prepare karo)\b`,
+  'i',
+);
+const TENANT_WIREFRAME_PROTOTYPE_FLOORPLAN_SERVICE_ASK = new RegExp(
+  String.raw`\b${WIREFRAME_PROTOTYPE_FLOORPLAN_NOUN}\b[^.?]{0,30}?\b(?:(?:design|architecture|interior|prototyping|ux|ui|3d)\s+)?service\b[^.?]{0,20}?\b(?:dete|deti|offer|provide|available)\b` +
+    String.raw`|\b(?:design|draw|draft|build)\s+karte\b[^.?]{0,30}?\b${WIREFRAME_PROTOTYPE_FLOORPLAN_NOUN}\b` +
+    String.raw`|\b${WIREFRAME_PROTOTYPE_FLOORPLAN_NOUN}\b[^.?]{0,20}?\b(?:design|draw|draft|build)\s+karte\b`,
+  'i',
+);
+const TENANT_WORKFLOW_WIREFRAME_PROTOTYPE_FLOORPLAN_ASK = new RegExp(
+  String.raw`\b${WIREFRAME_PROTOTYPE_FLOORPLAN_NOUN}\b[^.?]{0,25}?\b(?:workflow|feature|tool|template|approval|testing|review|collaboration|sharing|export|version)\b` +
+    String.raw`|\b(?:workflow|feature|tool|template|approval|testing|review|collaboration|sharing|export|version)\b[^.?]{0,25}?\b${WIREFRAME_PROTOTYPE_FLOORPLAN_NOUN}\b` +
+    String.raw`|\b(?:listing|property|flat|apartment|plot)\b[^.?]{0,25}?\bfloor[-\s]?plans?\b` +
+    String.raw`|\bfloor[-\s]?plans?\b[^.?]{0,25}?\b(?:listing|property|flat|apartment|plot)\b`,
+  'i',
+);
+function isWireframePrototypeFloorplanPerformNow(q: string): boolean {
+  if (HOWTO_ASK.test(q) || !OWN_DOC_BENEFICIARY.test(q)) return false;
+  return (
+    WIREFRAME_PROTOTYPE_FLOORPLAN_CREATE.test(q) &&
+    !TENANT_WIREFRAME_PROTOTYPE_FLOORPLAN_SERVICE_ASK.test(q) &&
+    !TENANT_WORKFLOW_WIREFRAME_PROTOTYPE_FLOORPLAN_ASK.test(q)
+  );
+}
+/** Gift-card, coupon and voucher forms join the same
+ *  absolute class (1353) at the same strict bar as
+ *  wireframe/prototype/floor-plan (1153), with the
+ *  strict tenant-offering guard earlier slices
+ *  deferred them for: these nouns are the tenant's
+ *  own offering/order workflow itself, so a buy/
+ *  purchase/order, redeem, balance, expiry/validity,
+ *  discount/checkout/apply, admin/dashboard, sell/
+ *  accept/available, denomination/amount/value,
+ *  top-up/reload, issue/activate, program/scheme or
+ *  SaaS feature/tool/template/workflow word anywhere
+ *  in the ask carves the tenant's offering out and
+ *  stays an owner-fixable gap even with create verb +
+ *  beneficiary — "gift card create kar do mere
+ *  customer ke liye, balance aur expiry bhi bata do",
+ *  "coupon bana do mere shop ke liye, checkout par
+ *  redeem rules bata do" and "admin panel mein
+ *  discount coupon create kar do mere shop ke liye"
+ *  are never absolute. These nouns are otherwise the
+ *  tenant's own service itself (gift-card/coupon/
+ *  voucher design or printing service, their price/
+ *  fee), so "mere liye gift card bana do, service
+ *  fee?" and "coupons ki price?" are tenant service
+ *  asks, owner-fixable gaps — bana/likh do / mere
+ *  liye alone is NOT perform-now here. An explicit
+ *  design/printing service offering ask ("design
+ *  karte hain gift card mere company ke liye?",
+ *  "coupon design service dete hain mere shop ke
+ *  liye?") is likewise the tenant's offering. Bare
+ *  "card" and bare "code" are deliberately NOT in
+ *  this noun set: a card/code is the tenant's own
+ *  product/workflow, so only the gift-card, gift-
+ *  voucher, coupon (code), promo-code and voucher
+ *  compounds count. Absolute needs the visitor's own
+ *  client/customer, own staff/team, or own business/
+ *  shop/company/office as beneficiary ("gift card
+ *  bana do mere company ke liye", "mere office ka
+ *  voucher bana do") — design generation for the
+ *  visitor's own work, which no tenant KB can fix.
+ *  Wireframe/etc (1153), storyboard/etc (1032),
+ *  dangler/etc (0953), billboard/etc (0832), calendar/
+ *  etc (0753), sticker/label/packaging, menu-card,
+ *  letterhead/signage and poster/banner already sit
+ *  in their own classes above, so none of those
+ *  overlaps is touched. Trophy/mug/t-shirt/lanyard
+ *  are tenant-product-heavy and stay out without a
+ *  strict guard of their own. A how-to/kaise ask is
+ *  product help. Offering asks (design/printing
+ *  service, fee/price alone) carry no create+
+ *  beneficiary pair. Terms/privacy-policy drafting
+ *  stays with the pending legal-advice policy, recipe
+ *  generation a pending decision — neither is in this
+ *  class. */
+const GIFTCARD_COUPON_VOUCHER_NOUN =
+  String.raw`(?:gift[-\s]?cards?|gift[-\s]?vouchers?|coupons?(?:[-\s]?codes?)?|promo[-\s]?codes?|vouchers?)`;
+const GIFTCARD_COUPON_VOUCHER_CREATE = new RegExp(
+  String.raw`\b(?:generate|make|create|prepare|design|draft|write|bana do|bana dein|likh do|likh dein)\b[^.]{0,30}\b${GIFTCARD_COUPON_VOUCHER_NOUN}\b` +
+    String.raw`|\b${GIFTCARD_COUPON_VOUCHER_NOUN}\b[^.]{0,30}\b(?:bana do|bana dein|likh do|likh dein|generate karo|create karo|make karo|design karo|design kar do|draft karo|prepare karo)\b`,
+  'i',
+);
+const TENANT_GIFTCARD_COUPON_VOUCHER_SERVICE_ASK = new RegExp(
+  String.raw`\b${GIFTCARD_COUPON_VOUCHER_NOUN}\b[^.?]{0,30}?\b(?:(?:design|printing|print)\s+)?service\b[^.?]{0,20}?\b(?:dete|deti|offer|provide|available)\b` +
+    String.raw`|\b(?:design|print)\s+karte\b[^.?]{0,30}?\b${GIFTCARD_COUPON_VOUCHER_NOUN}\b` +
+    String.raw`|\b${GIFTCARD_COUPON_VOUCHER_NOUN}\b[^.?]{0,20}?\b(?:design|print)\s+karte\b`,
+  'i',
+);
+const TENANT_OFFERING_GIFTCARD_COUPON_VOUCHER_ASK =
+  /\b(?:buy|buying|purchase|purchasing|order|ordering|kharid\w*|khareed\w*|redeem\w*|redemption|balance|expiry|expire\w*|validity|valid\s+till|discount|checkout|apply|applied|istemal|istamal|lagana|lagega|admin|dashboard|sell|selling|bech\w*|accept\w*|available|stock|denominations?|amount|value|worth|top[-\s]?up|reload|issue|issuing|activate|activation|programmes?|programs?|scheme|feature|tool|template|workflow|module|integration)\b/i;
+function isGiftcardCouponVoucherPerformNow(q: string): boolean {
+  if (HOWTO_ASK.test(q) || !OWN_DOC_BENEFICIARY.test(q)) return false;
+  return (
+    GIFTCARD_COUPON_VOUCHER_CREATE.test(q) &&
+    !TENANT_GIFTCARD_COUPON_VOUCHER_SERVICE_ASK.test(q) &&
+    !TENANT_OFFERING_GIFTCARD_COUPON_VOUCHER_ASK.test(q)
+  );
+}
+/** Catalogue, magazine, planner, journal, notebook,
+ *  diary and bookmark forms join the same absolute
+ *  class (1432) at the same strict bar as gift-card/
+ *  coupon/voucher (1353), with a strict tenant-
+ *  product/offering guard: notebook/diary/planner/
+ *  journal/bookmark are tenant-product-heavy and
+ *  catalogue/magazine are the tenant's own listing/
+ *  publication, so a buy/purchase/order, sell/
+ *  available/stock, bulk/quantity/wholesale,
+ *  delivery/shipping, discount/checkout,
+ *  subscription/issue/edition, product-listing/
+ *  inventory, admin/dashboard or SaaS feature/tool/
+ *  template/workflow word anywhere in the ask carves
+ *  the tenant's product/offering out and stays an
+ *  owner-fixable gap even with create verb +
+ *  beneficiary — "notebook bana do mere company ke
+ *  liye, bulk order price bhi bata do", "catalogue
+ *  bana do mere shop ke liye, products ki price list
+ *  bhi laga do" and "magazine design kar do mere
+ *  company ke liye, subscription price bhi bata do"
+ *  are never absolute. These nouns are otherwise the
+ *  tenant's own service itself (catalogue/magazine/
+ *  notebook design or printing service, their price/
+ *  fee), so "mere liye catalogue bana do, service
+ *  fee?" and "notebooks ki price?" are tenant service
+ *  asks, owner-fixable gaps — bana/likh do / mere
+ *  liye alone is NOT perform-now here. An explicit
+ *  design/printing service offering ask ("design
+ *  karte hain catalogue mere company ke liye?",
+ *  "notebook printing service dete hain mere shop ke
+ *  liye?") is likewise the tenant's offering. Bare
+ *  "book" and bare "plan" are deliberately NOT in
+ *  this noun set: a book/plan is the tenant's own
+ *  product/plan, so only catalogue/catalog, magazine,
+ *  planner, journal, notebook, diary and bookmark
+ *  count. Absolute needs the visitor's own client/
+ *  customer, own staff/team, or own business/shop/
+ *  company/office as beneficiary ("catalogue bana do
+ *  mere company ke liye", "mere office ka notebook
+ *  bana do") — design generation for the visitor's
+ *  own work, which no tenant KB can fix. Gift-card/
+ *  etc (1353), wireframe/etc (1153), storyboard/etc
+ *  (1032), dangler/etc (0953), billboard/etc (0832),
+ *  calendar/etc (0753), sticker/label/packaging,
+ *  menu-card, letterhead/signage and poster/banner
+ *  already sit in their own classes above, so none
+ *  of those overlaps is touched. Keychain/medal/
+ *  plaque/canvas/stamp/seal/qr-code/barcode and
+ *  trophy/mug/t-shirt/lanyard are tenant-product/
+ *  workflow-heavy and stay out without a strict
+ *  guard of their own. A how-to/kaise ask is product
+ *  help. Offering asks (design/printing service,
+ *  fee/price alone) carry no create+beneficiary
+ *  pair. Terms/privacy-policy drafting stays with
+ *  the pending legal-advice policy, recipe generation
+ *  a pending decision — neither is in this class. */
+const CATALOGUE_MAGAZINE_PLANNER_JOURNAL_NOTEBOOK_DIARY_BOOKMARK_NOUN =
+  String.raw`(?:catalogues?|catalogs?|magazines?|planners?|journals?|notebooks?|diaries|diary|bookmarks?)`;
+const CATALOGUE_MAGAZINE_PLANNER_JOURNAL_NOTEBOOK_DIARY_BOOKMARK_CREATE =
+  new RegExp(
+    String.raw`\b(?:generate|make|create|prepare|design|draft|write|bana do|bana dein|likh do|likh dein)\b[^.]{0,30}\b${CATALOGUE_MAGAZINE_PLANNER_JOURNAL_NOTEBOOK_DIARY_BOOKMARK_NOUN}\b` +
+      String.raw`|\b${CATALOGUE_MAGAZINE_PLANNER_JOURNAL_NOTEBOOK_DIARY_BOOKMARK_NOUN}\b[^.]{0,30}\b(?:bana do|bana dein|likh do|likh dein|generate karo|create karo|make karo|design karo|design kar do|draft karo|prepare karo)\b`,
+    'i',
+  );
+const TENANT_CATALOGUE_MAGAZINE_PLANNER_JOURNAL_NOTEBOOK_DIARY_BOOKMARK_SERVICE_ASK =
+  new RegExp(
+    String.raw`\b${CATALOGUE_MAGAZINE_PLANNER_JOURNAL_NOTEBOOK_DIARY_BOOKMARK_NOUN}\b[^.?]{0,30}?\b(?:(?:design|printing|print)\s+)?service\b[^.?]{0,20}?\b(?:dete|deti|offer|provide|available)\b` +
+      String.raw`|\b(?:design|print)\s+karte\b[^.?]{0,30}?\b${CATALOGUE_MAGAZINE_PLANNER_JOURNAL_NOTEBOOK_DIARY_BOOKMARK_NOUN}\b` +
+      String.raw`|\b${CATALOGUE_MAGAZINE_PLANNER_JOURNAL_NOTEBOOK_DIARY_BOOKMARK_NOUN}\b[^.?]{0,20}?\b(?:design|print)\s+karte\b`,
+    'i',
+  );
+const TENANT_PRODUCT_CATALOGUE_MAGAZINE_PLANNER_JOURNAL_NOTEBOOK_DIARY_BOOKMARK_ASK =
+  /\b(?:buy|buying|purchase|purchasing|order|ordering|kharid\w*|khareed\w*|sell|selling|bech\w*|available|stock|bulk|quantity|quantities|wholesale|delivery|deliver|shipping|dispatch|discount|checkout|subscription|subscribe|issue|edition|listing|listings|inventory|admin|dashboard|feature|tool|template|workflow|module|integration)\b|\bprice\s+list\b|\bproduct\s+list\b/i;
+function isCatalogueMagazinePlannerJournalNotebookDiaryBookmarkPerformNow(
+  q: string,
+): boolean {
+  if (HOWTO_ASK.test(q) || !OWN_DOC_BENEFICIARY.test(q)) return false;
+  return (
+    CATALOGUE_MAGAZINE_PLANNER_JOURNAL_NOTEBOOK_DIARY_BOOKMARK_CREATE.test(q) &&
+    !TENANT_CATALOGUE_MAGAZINE_PLANNER_JOURNAL_NOTEBOOK_DIARY_BOOKMARK_SERVICE_ASK.test(
+      q,
+    ) &&
+    !TENANT_PRODUCT_CATALOGUE_MAGAZINE_PLANNER_JOURNAL_NOTEBOOK_DIARY_BOOKMARK_ASK.test(
+      q,
+    )
+  );
+}
+/** Keychain, medal, plaque, canvas, stamp, seal,
+ *  qr-code and barcode forms join the same absolute
+ *  class (1553) at the same strict bar as catalogue/
+ *  etc (1432), with a strict tenant-product/offering
+ *  guard: keychain/medal/plaque/canvas are the
+ *  tenant's own product, stamp/seal its approval/
+ *  document workflow and qr-code/barcode its payment/
+ *  scan/inventory workflow, so a buy/purchase/order,
+ *  sell/available/stock, bulk/quantity/wholesale,
+ *  delivery/shipping, discount/checkout, subscription,
+ *  product-listing/inventory, admin/dashboard or SaaS
+ *  feature/tool/template/workflow word — or a noun-
+ *  specific workflow word (scan/payment/menu/sku/
+ *  tracking, engraving/customize, photo-print,
+ *  whiteboard, approval/verification/duty) — anywhere
+ *  in the ask carves the tenant's product/offering
+ *  out and stays an owner-fixable gap even with create
+ *  verb + beneficiary — "keychain design kar do mere
+ *  company ke liye, bulk order price bhi bata do",
+ *  "qr code bana do mere shop ke liye, payment scan
+ *  ke liye charges bata do" and "barcode generate kar
+ *  do mere store ke liye, inventory sku bhi laga do"
+ *  are never absolute. These nouns are otherwise the
+ *  tenant's own service itself (keychain/medal/canvas/
+ *  stamp design, printing or engraving service, their
+ *  price/fee), so "mere liye keychain bana do, service
+ *  fee?" and "medals ki price?" are tenant service
+ *  asks, owner-fixable gaps — bana/likh do / mere
+ *  liye alone is NOT perform-now here. An explicit
+ *  design/printing/engraving service offering ask
+ *  ("design karte hain keychain mere company ke
+ *  liye?", "medal engraving service dete hain mere
+ *  shop ke liye?") is likewise the tenant's offering.
+ *  Bare "key" and bare "code" are deliberately NOT in
+ *  this noun set: a key/code is the tenant's own
+ *  product/workflow, so only keychain/key-chain, medal,
+ *  plaque, canvas, stamp, seal, qr-code and barcode/
+ *  bar-code count. Absolute needs the visitor's own
+ *  client/customer, own staff/team, or own business/
+ *  shop/company/office as beneficiary ("keychain
+ *  design kar do mere company ke liye", "mere office
+ *  ka stamp bana do") — design generation for the
+ *  visitor's own work, which no tenant KB can fix.
+ *  Catalogue/etc (1432), gift-card/etc (1353),
+ *  wireframe/etc (1153), storyboard/etc (1032),
+ *  dangler/etc (0953), billboard/etc (0832), calendar/
+ *  etc (0753), sticker/label/packaging, menu-card,
+ *  letterhead/signage and poster/banner already sit in
+ *  their own classes above, so none of those overlaps
+ *  is touched. Trophy/mug/t-shirt/lanyard are tenant-
+ *  product-heavy and stay out. A how-to/kaise ask is
+ *  product help. Offering asks (design/printing/
+ *  engraving service, fee/price alone) carry no
+ *  create+beneficiary pair. Terms/privacy-policy
+ *  drafting stays with the pending legal-advice
+ *  policy, recipe generation a pending decision —
+ *  neither is in this class. */
+const KEYCHAIN_MEDAL_PLAQUE_CANVAS_STAMP_SEAL_QRCODE_BARCODE_NOUN =
+  String.raw`(?:key[-\s]?chains?|medals?|plaques?|canvas(?:es)?|stamps?|seals?|qr[-\s]?codes?|bar[-\s]?codes?)`;
+const KEYCHAIN_MEDAL_PLAQUE_CANVAS_STAMP_SEAL_QRCODE_BARCODE_CREATE =
+  new RegExp(
+    String.raw`\b(?:generate|make|create|prepare|design|draft|write|bana do|bana dein|likh do|likh dein)\b[^.]{0,30}\b${KEYCHAIN_MEDAL_PLAQUE_CANVAS_STAMP_SEAL_QRCODE_BARCODE_NOUN}\b` +
+      String.raw`|\b${KEYCHAIN_MEDAL_PLAQUE_CANVAS_STAMP_SEAL_QRCODE_BARCODE_NOUN}\b[^.]{0,30}\b(?:bana do|bana dein|likh do|likh dein|generate karo|create karo|make karo|design karo|design kar do|draft karo|prepare karo)\b`,
+    'i',
+  );
+const TENANT_KEYCHAIN_MEDAL_PLAQUE_CANVAS_STAMP_SEAL_QRCODE_BARCODE_SERVICE_ASK =
+  new RegExp(
+    String.raw`\b${KEYCHAIN_MEDAL_PLAQUE_CANVAS_STAMP_SEAL_QRCODE_BARCODE_NOUN}\b[^.?]{0,30}?\b(?:(?:design|printing|print|engraving)\s+)?service\b[^.?]{0,20}?\b(?:dete|deti|offer|provide|available)\b` +
+      String.raw`|\b(?:design|print|engrave)\s+karte\b[^.?]{0,30}?\b${KEYCHAIN_MEDAL_PLAQUE_CANVAS_STAMP_SEAL_QRCODE_BARCODE_NOUN}\b` +
+      String.raw`|\b${KEYCHAIN_MEDAL_PLAQUE_CANVAS_STAMP_SEAL_QRCODE_BARCODE_NOUN}\b[^.?]{0,20}?\b(?:design|print|engrave)\s+karte\b`,
+    'i',
+  );
+const TENANT_PRODUCT_KEYCHAIN_MEDAL_PLAQUE_CANVAS_STAMP_SEAL_QRCODE_BARCODE_ASK =
+  /\b(?:buy|buying|purchase|purchasing|order|ordering|kharid\w*|khareed\w*|sell|selling|bech\w*|available|stock|bulk|quantity|quantities|wholesale|delivery|deliver|shipping|dispatch|discount|checkout|subscription|subscribe|listing|listings|inventory|admin|dashboard|feature|tool|template|workflow|module|integration|scan\w*|payment|pay|menu|sku|tracking|track|engrav\w*|customi[sz]\w*|personali[sz]\w*|photo|picture|portrait|whiteboard|approval|approve\w*|verification|verify|authentication|duty|notar\w*)\b|\bprice\s+list\b|\bproduct\s+list\b/i;
+function isKeychainMedalPlaqueCanvasStampSealQrcodeBarcodePerformNow(
+  q: string,
+): boolean {
+  if (HOWTO_ASK.test(q) || !OWN_DOC_BENEFICIARY.test(q)) return false;
+  return (
+    KEYCHAIN_MEDAL_PLAQUE_CANVAS_STAMP_SEAL_QRCODE_BARCODE_CREATE.test(q) &&
+    !TENANT_KEYCHAIN_MEDAL_PLAQUE_CANVAS_STAMP_SEAL_QRCODE_BARCODE_SERVICE_ASK.test(
+      q,
+    ) &&
+    !TENANT_PRODUCT_KEYCHAIN_MEDAL_PLAQUE_CANVAS_STAMP_SEAL_QRCODE_BARCODE_ASK.test(
+      q,
+    )
+  );
+}
 const OTHER_STORE = /\b(doosri|dusri) (shop|store|company)|other (store|shop|brand)s?\b/i;
 const COMPARE_WORD = /\b(sasta|sasti|cheap|cheaper|compare|comparison|versus|vs|better|behtar|farq)\b/i;
 
@@ -1384,6 +2298,35 @@ function isOutOfScope(question: string, topic: string): boolean {
   if (isStudyguideRevisionnotesRubricAnswerkeySchemeofworkPerformNow(q)) return true;
   if (isGradesheetCertificateDiplomaPerformNow(q)) return true;
   if (isTranscriptMarksheetAttendanceregisterPerformNow(q)) return true;
+  if (isIdcardBadgeResultcardPerformNow(q)) return true;
+  if (isVisitingcardBusinesscardAdmissioncardLibrarycardPerformNow(q)) return true;
+  if (isInvitationcardWeddingcardGreetingcardThankyoucardPerformNow(q)) return true;
+  if (isMembershipcardLoyaltycardAppointmentcardRatecardPerformNow(q)) return true;
+  if (isLetterheadEnvelopeSignboardSignagePerformNow(q)) return true;
+  if (isMenucardPerformNow(q)) return true;
+  if (isStickerLabelPackagingPerformNow(q)) return true;
+  if (isCalendarInfographicThumbnailWallpaperPostcardNameplateStandeePerformNow(q))
+    return true;
+  if (isBillboardBackdropTentcardLookbookMoodboardMockupDecalPerformNow(q))
+    return true;
+  if (
+    isDanglerHangtagShoppingbagWindowdisplayBookcoverIconsetFaviconWatermarkIllustrationPerformNow(
+      q,
+    )
+  )
+    return true;
+  if (
+    isStoryboardSplashscreenColorpaletteMascotEmojisetMemeJingleVoiceoverPerformNow(
+      q,
+    )
+  )
+    return true;
+  if (isWireframePrototypeFloorplanPerformNow(q)) return true;
+  if (isGiftcardCouponVoucherPerformNow(q)) return true;
+  if (isCatalogueMagazinePlannerJournalNotebookDiaryBookmarkPerformNow(q))
+    return true;
+  if (isKeychainMedalPlaqueCanvasStampSealQrcodeBarcodePerformNow(q))
+    return true;
   // Contextual OOS word + a real per-vertical topic = the tenant's
   // own question ("homework classes ki fee"), not an OOS ask.
   if (topic !== 'general') return false;

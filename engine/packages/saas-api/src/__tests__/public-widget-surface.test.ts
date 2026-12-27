@@ -73,11 +73,25 @@ describe('guardPublicWidgetRoutes covers /context and /snippet', () => {
   });
 
   it('blocks /context for a suspended tenant even with a valid widget token', () => {
+    // Enumeration uniformity (security9): on the public guard a suspended
+    // tenant is indistinguishable from a nonexistent one — 404 'Tenant not
+    // found', never 403 'not active' (which confirmed the slug exists and
+    // revealed billing state to unauthenticated probing; the widget also
+    // treats 403 as a transient token-refresh signal). Authenticated chat
+    // token paths keep their explicit 403 elsewhere.
     const suspended = { ...REAL_TENANT, subscriptionStatus: 'cancelled' };
     const mw = guardPublicWidgetRoutes(tenantRepoWith([suspended]), configRepoWith([]));
     const result = runMiddleware(mw, { query: { token: widgetTokenFor(REAL_TENANT.id) } });
     expect(result.nextCalled).toBe(false);
-    expect(result.status).toBe(403);
+    expect(result.status).toBe(404);
+    expect(result.body).toEqual({ error: 'Tenant not found' });
+    const missing = runMiddleware(
+      guardPublicWidgetRoutes(tenantRepoWith([]), configRepoWith([])),
+      { query: { token: widgetTokenFor(REAL_TENANT.id) } },
+    );
+    expect(missing.nextCalled).toBe(false);
+    expect(result.status).toBe(missing.status);
+    expect(result.body).toEqual(missing.body);
   });
 
   it('blocks /snippet when the origin is outside the allowlist', () => {
@@ -117,8 +131,12 @@ describe('guardPublicWidgetRoutes covers /context and /snippet', () => {
       path: '/config', url: '/config',
       headers: { Authorization: `Bearer ${bearer}` },
     });
+    // Blocking-only decode of an UNVERIFIED Bearer claim: anyone can forge
+    // the claim, so the block must stay enumeration-uniform (security9) —
+    // 404 identical to a nonexistent tenant, never a confirming 403.
     expect(result.nextCalled).toBe(false);
-    expect(result.status).toBe(403);
+    expect(result.status).toBe(404);
+    expect(result.body).toEqual({ error: 'Tenant not found' });
   });
 });
 
@@ -466,7 +484,10 @@ describe('widget default config isolation for a cancelled tenant', () => {
           r.on('end', () => resolve({ status: r.statusCode || 0, body: raw ? JSON.parse(raw) : null }));
         }).on('error', reject);
       });
-      expect(res.status).toBe(403);
+      // Enumeration uniformity (security9): unauthenticated slug probing
+      // gets the same 404 as an unknown tenant, not a confirming 403.
+      expect(res.status).toBe(404);
+      expect(res.body).toEqual({ error: 'Tenant not found' });
       expect(res.body.companyName).toBeUndefined();
       expect(res.body.greeting).toBeUndefined();
     } finally {

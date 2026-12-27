@@ -11,22 +11,28 @@ import { computeInsightOverview, computeInsightTrends } from '../services/conver
 import { resolveTenantBusinessKind } from '../services/order-feed';
 import { validateUUID, requireJsonObject, isValidEntityId } from '../middleware/validate';
 import { adminOrOwner } from '../middleware/roles';
+import { scanTenantConversations, messagesByConversationChunked, CONVERSATION_SCAN_BOUND } from '../services/conversation-scan';
 
 const logger = createLogger('saas-api:activation');
 
 /**
- * Bounded insights scan: most recent conversations only, messages in
- * one batched query. Previously this paged through every conversation
- * plus a messages query per conversation on each insights load.
+ * Bounded insights scan (sup0432): paged newest-first to
+ * CONVERSATION_SCAN_BOUND instead of page 1 at 500 only. The old
+ * cap silently undercounted the 30-day volume and erased the
+ * trend's previous period once 500 newer chats existed; the
+ * `sampled` flag was returned by overview, dropped by trend, and
+ * rendered by neither. Past the bound, `sampled`/`truncated` say
+ * so on both surfaces and the dashboard banners it.
  */
-export const INSIGHTS_SCAN_LIMIT = 500;
+export const INSIGHTS_SCAN_LIMIT = CONVERSATION_SCAN_BOUND;
 function listRecentEntries(
   conversationRepo: ConversationRepository,
   messageRepo: MessageRepository,
   tenantId: string,
-): { entries: { conversation: any; messages: any[]; lead: null }[]; total: number; sampled: boolean } {
-  const { conversations, total } = conversationRepo.listByTenant(tenantId, 1, INSIGHTS_SCAN_LIMIT);
-  const messagesByConv = messageRepo.listByConversations(conversations.map(c => c.id), 500);
+): { entries: { conversation: any; messages: any[]; lead: null }[]; total: number; sampled: boolean; truncated: boolean } {
+  const { conversations, total, sampled, truncated } =
+    scanTenantConversations(conversationRepo, tenantId);
+  const messagesByConv = messagesByConversationChunked(messageRepo, conversations.map(c => c.id), 500);
   return {
     entries: conversations.map(conv => ({
       conversation: conv,
@@ -34,7 +40,8 @@ function listRecentEntries(
       lead: null,
     })),
     total,
-    sampled: total > conversations.length,
+    sampled,
+    truncated,
   };
 }
 
@@ -237,14 +244,14 @@ export function createActivationRoutes(
   router.get('/insights/overview', adminOnly, (req: Request, res: Response) => {
     try {
       const days = Math.min(Math.max(parseInt(req.query.days as string || '30', 10), 1), 365);
-      const { entries, total, sampled } =
+      const { entries, total, sampled, truncated } =
         listRecentEntries(conversationRepo, messageRepo, req.tenantId!);
       // The insights table was never populated; compute real insights from the
       // stored conversations so the InsightsDashboard renders actual data in
       // the contract it expects ({ insights: InsightItem[] }).
       res.json({
         insights: computeInsightOverview(entries, days, db ? resolveTenantBusinessKind(db, req.tenantId!) : 'unknown'),
-        scannedConversations: entries.length, totalConversations: total, sampled,
+        scannedConversations: entries.length, totalConversations: total, sampled, truncated,
       });
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'Insights overview failed');
@@ -255,11 +262,17 @@ export function createActivationRoutes(
   router.get('/insights/trend', adminOnly, (req: Request, res: Response) => {
     try {
       const days = Math.min(Math.max(parseInt(req.query.days as string || '30', 10), 1), 365);
-      const { entries } = listRecentEntries(conversationRepo, messageRepo, req.tenantId!);
-      // Match the frontend TrendItem[] contract ({ metric, currentPeriod,
-      // previousPeriod, change }); the previous daily-aggregate shape crashed
-      // the InsightsDashboard's trends table.
-      res.json(computeInsightTrends(entries, days, db ? resolveTenantBusinessKind(db, req.tenantId!) : 'unknown'));
+      const { entries, total, sampled, truncated } =
+        listRecentEntries(conversationRepo, messageRepo, req.tenantId!);
+      // Trends keep the TrendItem shape ({ metric, currentPeriod,
+      // previousPeriod, change }) under `trends`, with the scan
+      // honesty flags beside them — the old bare array had nowhere
+      // to say the previous period was capped away (sup0432). The
+      // dashboard accepts both shapes during rollout.
+      res.json({
+        trends: computeInsightTrends(entries, days, db ? resolveTenantBusinessKind(db, req.tenantId!) : 'unknown'),
+        scannedConversations: entries.length, totalConversations: total, sampled, truncated,
+      });
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'Insights trend failed');
       res.status(500).json({ error: 'Failed to fetch insights trend' });

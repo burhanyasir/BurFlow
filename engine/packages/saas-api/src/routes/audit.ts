@@ -6,6 +6,7 @@ import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { parsePagination } from '../middleware/validate';
 import { adminOrOwner } from '../middleware/roles';
 import { toCsv } from '../utils/csv-formatter';
+import { claimBulkExport } from '../services/export-budget';
 
 const logger = createLogger('saas-api:audit');
 
@@ -60,6 +61,9 @@ export function createAuditRoutes(auditRepo: AuditLogRepository): Router {
     try {
       const tenantId = req.tenantId!;
       const { eventType, from, to } = req.query as Record<string, string | undefined>;
+      // Bulk export budget (security80), shared with the other
+      // bulk-download routes; claimed before the 10k-row read.
+      if (!claimBulkExport(req, res)) return;
       const entries = auditRepo.exportByTenant(tenantId, { eventType, from, to });
 
       // Shared formatter: user_name/details are member-controlled, so

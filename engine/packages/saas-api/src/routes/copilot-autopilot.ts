@@ -7,9 +7,11 @@ import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { staffOrAbove, adminOrOwner } from '../middleware/roles';
 import { createRateLimit } from '../middleware/rate-limit';
 import { requireJsonObject, validateUUID } from '../middleware/validate';
-import { getEmailService, EmailPayload } from '../services/email';
+import { getEmailService, EmailPayload, tryConsumeFollowupEmail, tryConsumeRoiEmail } from '../services/email';
 import { mergeLeadMetadata } from '../services/lead-metadata-merge';
+import { claimHeavyScan } from '../services/heavy-scan-budget';
 import { resolveTenantBusinessKind } from '../services/order-feed';
+import { recordBackgroundJobTick } from '../utils/background-jobs';
 import {
   AutopilotConfig, DEFAULT_AUTOPILOT_CONFIG, PresenceStore, SlaEntryInput,
   autopilotStateOf, buildChannelHub, buildCopilotDrafts, buildRoiReport,
@@ -18,8 +20,33 @@ import {
 } from '../services/copilot-autopilot';
 
 const logger = createLogger('saas-api:copilot-autopilot');
-const MAX_CONVERSATIONS = 500;
-const MAX_LEADS = 500;
+// Bounded paged scan (hunt0353, following the sup0232 follow-up-queue
+// pattern): loadEntries used to read only page 1 at 500 conversations /
+// 500 leads, newest-first, discarding the repo totals — so plan, ROI,
+// SLA and channel counts silently covered the newest 500 with no
+// truncated flag, dropping exactly the oldest due follow-ups and
+// breached SLA rows. Leads are rows only, so they scan to the same
+// 50k bound as the follow-up queue; conversations carry messages, so
+// their bound is lower and messages load batched per page. Past
+// either bound, truncated + scanned/total say so on every surface.
+const CONVERSATION_PAGE = 500;
+const MAX_CONVERSATION_SCAN = 5000;
+const LEAD_PAGE = 1000;
+const MAX_LEAD_SCAN = 50_000;
+// hunt1553: plan/run shipped the whole follow-up plan (every due
+// draft text + every excluded row, up to the 50k lead scan bound)
+// while overview already capped due/queuedItems at the top 50
+// (sup1432). Same cap here, with the pre-cap total and an explicit
+// capped flag per list so a capped list never poses as complete.
+// The queue action itself is never capped — only its response.
+const FOLLOWUP_PAYLOAD_CAP = 50;
+function capFollowupList<T>(items: T[]): { items: T[]; total: number; capped: boolean } {
+  return {
+    items: items.slice(0, FOLLOWUP_PAYLOAD_CAP),
+    total: items.length,
+    capped: items.length > FOLLOWUP_PAYLOAD_CAP,
+  };
+}
 
 export interface AutopilotDeps {
   tenantRepo: TenantRepository;
@@ -102,26 +129,129 @@ export function mergeAutopilotConfig(
   return { applied: true, config: next };
 }
 
-function loadEntries(deps: AutopilotDeps, tenantId: string): { entries: SlaEntryInput[]; leads: Lead[] } {
-  const { conversations } = deps.conversationRepo.listByTenant(tenantId, 1, MAX_CONVERSATIONS);
-  const { leads } = deps.leadRepo.findByTenant(tenantId, 1, MAX_LEADS);
+export interface AutopilotScan {
+  truncated: boolean;
+  conversationsTruncated: boolean;
+  leadsTruncated: boolean;
+  scannedConversations: number;
+  totalConversations: number;
+  scannedLeads: number;
+  totalLeads: number;
+}
+
+function loadEntries(
+  deps: AutopilotDeps, tenantId: string,
+  opts?: { attachmentOnlyLeads?: boolean; conversationCutoffIso?: string },
+): { entries: SlaEntryInput[]; leads: Lead[]; scan: AutopilotScan } {
+  // security88: the ROI consumers read entries only for
+  // conversations started in the report period
+  // (buildRoiReport filters on startedAt first), so they
+  // candidate-narrow DB-side like the lead arms
+  // (security85/86/87): only period-started conversations
+  // from the same newest-MAX_CONVERSATION_SCAN window cross
+  // into JS, and messages load only for them. Scan
+  // scanned/total/truncated stay identical (scanned is the
+  // window size considered). Overview/plan/queue/SLA/
+  // channels read waiting/inbox/follow-up state over every
+  // scanned row and keep the full scan. Structural fakes
+  // without the window method keep paging.
+  const narrowConversations = typeof opts?.conversationCutoffIso === 'string'
+    && typeof deps.conversationRepo.listPeriodInWindow === 'function';
+  const conversations: ReturnType<ConversationRepository['listByTenant']>['conversations'] = [];
+  let totalConversations = 0;
+  let scannedConversations = 0;
+  if (narrowConversations) {
+    const result = deps.conversationRepo.listPeriodInWindow(
+      tenantId, MAX_CONVERSATION_SCAN, opts!.conversationCutoffIso!,
+    );
+    conversations.push(...result.conversations);
+    totalConversations = result.total;
+    scannedConversations = result.scanned;
+  } else {
+    for (let page = 1; conversations.length < MAX_CONVERSATION_SCAN; page++) {
+      const result = deps.conversationRepo.listByTenant(tenantId, page, CONVERSATION_PAGE);
+      totalConversations = result.total;
+      conversations.push(...result.conversations);
+      if (!result.conversations.length || conversations.length >= totalConversations) break;
+    }
+    scannedConversations = conversations.length;
+  }
+  // security85: the /sla consumer discards the lead list — only
+  // the lead attached to each scanned conversation is read (its
+  // score). Candidate-narrow that one consumer DB-side: only
+  // leads attachable to a scanned conversation (conversation_id
+  // or session_id), drawn from the same newest-MAX_LEAD_SCAN
+  // window the paged scan read, cross into JS. Attachment winner,
+  // scan scanned/total/truncated stay identical; scannedLeads is
+  // the window size the attachment considered, exactly what the
+  // paged scan reported. Every other consumer reads the lead
+  // list (plan/ROI/queue; /channels narrows separately,
+  // security86) and keeps the full scan.
+  // Structural fakes without the candidate method keep paging.
+  const narrowLeads = opts?.attachmentOnlyLeads === true
+    && typeof deps.leadRepo.findCandidatesForConversations === 'function';
+  let leads: Lead[] = [];
+  let totalLeads = 0;
+  let scannedLeads = 0;
+  if (narrowLeads) {
+    const result = deps.leadRepo.findCandidatesForConversations(
+      tenantId,
+      conversations.map((c) => c.id),
+      conversations.map((c) => c.sessionId),
+      MAX_LEAD_SCAN,
+    );
+    leads = result.leads;
+    totalLeads = result.total;
+    scannedLeads = Math.min(totalLeads, MAX_LEAD_SCAN);
+  } else {
+    for (let page = 1; leads.length < MAX_LEAD_SCAN; page++) {
+      const result = deps.leadRepo.findByTenant(tenantId, page, LEAD_PAGE);
+      totalLeads = result.total;
+      leads.push(...result.leads);
+      if (!result.leads.length || leads.length >= totalLeads) break;
+    }
+    scannedLeads = leads.length;
+  }
+  const scan: AutopilotScan = {
+    conversationsTruncated: totalConversations > scannedConversations,
+    leadsTruncated: totalLeads > scannedLeads,
+    truncated: totalConversations > scannedConversations || totalLeads > scannedLeads,
+    scannedConversations,
+    totalConversations,
+    scannedLeads,
+    totalLeads,
+  };
   const leadByConversation = new Map<string, Lead>();
   const leadBySession = new Map<string, Lead>();
   for (const lead of leads) {
     if (lead.conversationId) leadByConversation.set(lead.conversationId, lead);
     leadBySession.set(lead.sessionId, lead);
   }
+  // Batched message load, chunked at the repo's own 500-id cap;
+  // structural fakes without the batch method keep the per-row read.
+  const messagesByConversation = new Map<string, ReturnType<MessageRepository['listByConversation']>['messages']>();
+  const batchMessages = typeof deps.messageRepo.listByConversations === 'function';
+  if (batchMessages) {
+    for (let i = 0; i < conversations.length; i += CONVERSATION_PAGE) {
+      const chunk = conversations.slice(i, i + CONVERSATION_PAGE);
+      for (const [id, messages] of deps.messageRepo.listByConversations(chunk.map((c) => c.id), 500)) {
+        messagesByConversation.set(id, messages);
+      }
+    }
+  }
   const entries = conversations.map((conversation) => ({
     conversation,
-    messages: deps.messageRepo.listByConversation(conversation.id, 1, 500).messages,
+    messages: batchMessages
+      ? (messagesByConversation.get(conversation.id) || [])
+      : deps.messageRepo.listByConversation(conversation.id, 1, 500).messages,
     lead: leadByConversation.get(conversation.id) || leadBySession.get(conversation.sessionId) || null,
   }));
-  return { entries, leads };
+  return { entries, leads, scan };
 }
 
 function queueDueFollowups(deps: AutopilotDeps, tenantId: string, actor: string, now = new Date()) {
   const config = getAutopilotConfig(deps, tenantId);
-  const { entries, leads } = loadEntries(deps, tenantId);
+  const { entries, leads, scan } = loadEntries(deps, tenantId);
   const byLead = new Map(entries.filter((e) => e.lead).map((e) => [e.lead!.id, e]));
   const plan = planFollowups(
     leads.map((lead) => ({
@@ -158,15 +288,47 @@ function queueDueFollowups(deps: AutopilotDeps, tenantId: string, actor: string,
     });
     return applied;
   });
-  return { queued, excluded: plan.excluded };
+  return { queued, excluded: plan.excluded, scan };
+}
+
+/**
+ * security87: ROI consumers read the lead list only for
+ * period-cohort counts + booking/queued/sent metadata arms
+ * over the scanned window, so they candidate-narrow DB-side
+ * like /sla (security85) and /channels (security86):
+ * attachment candidates for entries + roiLeadSummary at the
+ * report's exact cutoff — report/scan output byte-identical,
+ * budget claims at the callers stay. Overview/plan/queue read
+ * every lead and keep the full scan. Structural fakes
+ * without either method keep paging.
+ *
+ * security88: the conversation side narrows the same way —
+ * buildRoiReport filters entries to period-started
+ * conversations first, so only those (from the same newest
+ * window, at the same exact cutoff) and their messages cross
+ * into JS. The two narrowings are independent: a fake
+ * missing one method keeps paging that side only.
+ */
+function loadRoiEntries(deps: AutopilotDeps, tenantId: string, periodDays: number, now: Date) {
+  const cutoffIso = new Date(now.getTime() - periodDays * 86_400_000).toISOString();
+  const narrow = typeof deps.leadRepo.findCandidatesForConversations === 'function'
+    && typeof deps.leadRepo.roiLeadSummary === 'function';
+  const { entries, leads, scan } = loadEntries(deps, tenantId, {
+    ...(narrow ? { attachmentOnlyLeads: true } : {}),
+    conversationCutoffIso: cutoffIso,
+  });
+  const leadSummary = narrow
+    ? deps.leadRepo.roiLeadSummary(tenantId, MAX_LEAD_SCAN, cutoffIso)
+    : undefined;
+  return { entries, leads, scan, leadSummary };
 }
 
 async function sendRoiReport(deps: AutopilotDeps, tenantId: string, now = new Date(), idempotencyScope?: string) {
   const config = getAutopilotConfig(deps, tenantId);
   const tenant = deps.tenantRepo.findById(tenantId);
-  const { entries, leads } = loadEntries(deps, tenantId);
+  const { entries, leads, scan, leadSummary } = loadRoiEntries(deps, tenantId, config.roi.periodDays, now);
   const report = buildRoiReport({
-    entries, leads,
+    entries, leads, leadSummary,
     periodDays: config.roi.periodDays,
     avgDealValue: config.roi.avgDealValue,
     closeRatePct: config.roi.closeRatePct,
@@ -174,8 +336,19 @@ async function sendRoiReport(deps: AutopilotDeps, tenantId: string, now = new Da
     currency: config.roi.currency,
     now,
     includeBookings: includeBookingsFor(deps, tenantId), bookingRequestsLabel: bookingRequestsLabelFor(deps, tenantId),
+    truncated: scan.truncated,
   });
   const text = renderRoiReportText(report, tenant?.name || 'your workspace');
+  // Flood ceiling (security77): manual runs cap per tenant
+  // (security60) and scheduled runs are cadence-gated, but minted
+  // tenants multiply both against admin-chosen recipients. Claim
+  // per-recipient + global slots all-or-nothing before any send —
+  // no arbitrary subset of a report is mailed; past the ceiling the
+  // run fails honestly (manual 502 / scheduled lastStatus) and a
+  // later run inside the window slide still sends.
+  if (!tryConsumeRoiEmail(config.roi.recipients)) {
+    throw new Error('ROI report email rate limit reached; try again later');
+  }
   const send = deps.sendEmail || ((payload: EmailPayload) => getEmailService().send(payload));
   for (const to of config.roi.recipients) {
     const sent = await send({
@@ -200,7 +373,10 @@ export async function runDueAutopilotForTenant(deps: AutopilotDeps, tenantId: st
   const result: Record<string, unknown> = { tenantId, followupsQueued: 0, roiSent: false, roiSkipped: null as string | null };
 
   if (config.followup.enabled && config.followup.autoQueue) {
-    result.followupsQueued = queueDueFollowups(deps, tenantId, 'scheduler', now).queued.length;
+    const queued = queueDueFollowups(deps, tenantId, 'scheduler', now);
+    result.followupsQueued = queued.queued.length;
+    result.truncated = queued.scan.truncated;
+    result.scan = queued.scan;
   }
 
   if (!config.roi.enabled) {
@@ -267,6 +443,9 @@ export function startAutopilotScheduler(
   const tick = async () => {
     if (ticking) return; // a slow tick must not overlap the next hour
     ticking = true;
+    // Tick heartbeat (ops 0632): a tick that actually begins records;
+    // the overlap skip above must not mask a wedged tick.
+    recordBackgroundJobTick('autopilot');
     try {
     for (const tenantId of deps.listTenantIds()) {
       try {
@@ -277,8 +456,12 @@ export function startAutopilotScheduler(
     }
     } finally {
       ticking = false;
+      recordBackgroundJobTick('autopilot');
     }
   };
+  // Seed heartbeat (ops 0632): first tick is an interval out; a wedged
+  // first tick must still age into stale.
+  recordBackgroundJobTick('autopilot');
   const timer = setInterval(() => { void tick(); }, intervalMs);
   if (timer.unref) timer.unref();
   return timer;
@@ -317,13 +500,21 @@ export function createCopilotAutopilotRoutes(deps: AutopilotDeps): Router {
     try {
       const tenantId = req.tenantId!;
       const config = getAutopilotConfig(deps, tenantId);
-      const { entries, leads } = loadEntries(deps, tenantId);
+      // security84: loadEntries pages 5k conversations + 50k leads
+      // + batched messages; pay the shared heavy-scan budget
+      // (security82) after role, before the scan. Overview is
+      // loaded once per hub visit/action, not polled (only the
+      // cheap presence heartbeat polls), so the bound cannot
+      // break a legit owner. Same claim on every scan route below.
+      if (!claimHeavyScan(req, res)) return;
+      const { entries, leads, scan } = loadEntries(deps, tenantId);
       const sla = computeSla(entries, config.sla);
       const hub = buildChannelHub({
         entries, leads,
         widgetConfig: deps.widgetConfigRepo.get(tenantId),
         whatsappConfigured: whatsappConfigured(tenantId),
         sla,
+        truncated: scan.truncated,
       });
       const byLead = new Map(entries.filter((e) => e.lead).map((e) => [e.lead!.id, e]));
       const plan = planFollowups(
@@ -332,17 +523,34 @@ export function createCopilotAutopilotRoutes(deps: AutopilotDeps): Router {
       );
       res.json({
         config,
+        truncated: scan.truncated,
+        scan,
         presence: presence.list(tenantId),
         presenceNote: 'Presence is live heartbeat data; it resets when the API restarts.',
-        sla: { policy: sla.policy, summary: sla.summary, rows: sla.rows.slice(0, 50) },
+        // dash1353: rows/inbox are top-50 capped lists; rowsTotal/
+        // inboxTotal carry the pre-cap counts so the caps never
+        // pose as complete (scan `truncated` is a separate bound).
+        sla: { policy: sla.policy, summary: sla.summary, rows: sla.rows.slice(0, 50), rowsTotal: sla.rows.length, truncated: scan.truncated, scan },
         channels: hub.channels,
         inbox: hub.inbox,
+        inboxTotal: hub.inboxTotal,
         followups: {
-          due: plan.due,
+          truncated: scan.truncated,
+          scan,
+          // sup1432: due/queuedItems shipped every draft on each
+          // hub load (scan bound is 50k leads) and the page rendered
+          // every queued card; it only reads the due count. Cap both
+          // lists at the top 50 like inbox/SLA rows (dash1353);
+          // dueTotal/queued carry the pre-cap counts so the caps
+          // never pose as complete. Approving/rejecting the shown
+          // drafts and refreshing surfaces the next ones.
+          due: plan.due.slice(0, 50),
+          dueTotal: plan.due.length,
           excludedCount: plan.excluded.length,
           queued: leads.filter((l) => autopilotStateOf(l).status === 'queued').length,
           queuedItems: leads
             .filter((l) => autopilotStateOf(l).status === 'queued')
+            .slice(0, 50)
             .map((l) => ({
               leadId: l.id, name: l.name || null, email: l.email || null, phone: l.phone || null,
               leadScore: l.leadScore, consent: consentOf(l),
@@ -356,6 +564,7 @@ export function createCopilotAutopilotRoutes(deps: AutopilotDeps): Router {
           avgDealValue: config.roi.avgDealValue, closeRatePct: config.roi.closeRatePct,
           monthlyCost: config.roi.monthlyCost, currency: config.roi.currency,
           includeBookings: includeBookingsFor(deps, tenantId), bookingRequestsLabel: bookingRequestsLabelFor(deps, tenantId),
+          truncated: scan.truncated,
         }),
       });
     } catch (err) {
@@ -428,8 +637,11 @@ export function createCopilotAutopilotRoutes(deps: AutopilotDeps): Router {
   router.get('/sla', staff, (req: Request, res: Response) => {
     const tenantId = req.tenantId!;
     const config = getAutopilotConfig(deps, tenantId);
-    const { entries } = loadEntries(deps, tenantId);
-    res.json(computeSla(entries, config.sla));
+    if (!claimHeavyScan(req, res)) return;
+    // security85: SLA reads only the attached lead's score, so
+    // leads candidate-narrow DB-side (budget claim above stays).
+    const { entries, scan } = loadEntries(deps, tenantId, { attachmentOnlyLeads: true });
+    res.json({ ...computeSla(entries, config.sla), truncated: scan.truncated, scan });
   });
 
   router.post('/copilot/:conversationId', staff, requireJsonObject, (req: Request, res: Response) => {
@@ -440,42 +652,87 @@ export function createCopilotAutopilotRoutes(deps: AutopilotDeps): Router {
       return res.status(404).json({ error: 'Conversation not found' });
     }
     const tone: DraftTone = req.body.tone === 'professional' || req.body.tone === 'concise' ? req.body.tone : 'friendly';
-    const messages = deps.messageRepo.listByConversation(conversation.id, 1, 500).messages;
+    // sup1432: page 1 at 500 is the OLDEST window (sequence ASC),
+    // so past 500 messages topic/waitingOn/drafts described
+    // message ~500, not the latest visitor message. Draft from
+    // the latest 500 and say when the window is partial;
+    // structural fakes without the latest-window read keep the
+    // old page read and report its window honestly.
+    const window = typeof deps.messageRepo.listLatestByConversation === 'function'
+      ? deps.messageRepo.listLatestByConversation(conversation.id, 500)
+      : deps.messageRepo.listByConversation(conversation.id, 1, 500);
     const lead = deps.leadRepo.findBySession(req.tenantId!, conversation.sessionId);
     // Per-type topic gate (same rule as the ROI booking count):
     // known store gets no booking draft topic, known booking/SaaS
     // gets no store stock/shipping topic, unknown keeps both.
     const kind = deps.db ? resolveTenantBusinessKind(deps.db, req.tenantId!) : 'unknown';
-    res.json(buildCopilotDrafts(conversation, messages, lead, tone, {
-      includeBookingTopic: kind !== 'store',
-      includeStoreAvailabilityTopic: kind === 'store' || kind === 'unknown',
-    }));
+    res.json({
+      ...buildCopilotDrafts(conversation, window.messages, lead, tone, {
+        includeBookingTopic: kind !== 'store',
+        includeStoreAvailabilityTopic: kind === 'store' || kind === 'unknown',
+      }),
+      messageWindow: {
+        total: window.total,
+        shown: window.messages.length,
+        truncated: window.total > window.messages.length,
+      },
+    });
   });
 
   router.get('/channels', staff, (req: Request, res: Response) => {
     const tenantId = req.tenantId!;
     const config = getAutopilotConfig(deps, tenantId);
-    const { entries, leads } = loadEntries(deps, tenantId);
+    if (!claimHeavyScan(req, res)) return;
+    // security86: the hub reads the lead list only for three
+    // email-channel aggregates + the attached lead's name/email
+    // (inbox), so leads candidate-narrow DB-side like /sla
+    // (security85) and the aggregates come from the same
+    // newest-MAX_LEAD_SCAN window — channel/inbox/scan output
+    // byte-identical, budget claim above stays. Structural
+    // fakes without either method keep the full scan.
+    const narrow = typeof deps.leadRepo.findCandidatesForConversations === 'function'
+      && typeof deps.leadRepo.channelLeadSummary === 'function';
+    const { entries, leads, scan } = loadEntries(
+      deps, tenantId, narrow ? { attachmentOnlyLeads: true } : undefined,
+    );
     const sla = computeSla(entries, config.sla);
-    res.json(buildChannelHub({
-      entries, leads,
-      widgetConfig: deps.widgetConfigRepo.get(tenantId),
-      whatsappConfigured: whatsappConfigured(tenantId),
-      sla,
-    }));
+    res.json({
+      ...buildChannelHub({
+        entries, leads,
+        leadSummary: narrow
+          ? deps.leadRepo.channelLeadSummary(tenantId, MAX_LEAD_SCAN)
+          : undefined,
+        widgetConfig: deps.widgetConfigRepo.get(tenantId),
+        whatsappConfigured: whatsappConfigured(tenantId),
+        sla,
+        truncated: scan.truncated,
+      }),
+      scan,
+    });
   });
 
   router.get('/followups/plan', staff, (req: Request, res: Response) => {
     const tenantId = req.tenantId!;
     const config = getAutopilotConfig(deps, tenantId);
-    const { entries, leads } = loadEntries(deps, tenantId);
+    if (!claimHeavyScan(req, res)) return;
+    const { entries, leads, scan } = loadEntries(deps, tenantId);
     const byLead = new Map(entries.filter((e) => e.lead).map((e) => [e.lead!.id, e]));
+    const plan = planFollowups(
+      leads.map((lead) => ({ lead, conversation: byLead.get(lead.id)?.conversation || null, messages: byLead.get(lead.id)?.messages || [] })),
+      config.followup,
+    );
+    const due = capFollowupList(plan.due);
+    const excluded = capFollowupList(plan.excluded);
     res.json({
       rules: config.followup,
-      ...planFollowups(
-        leads.map((lead) => ({ lead, conversation: byLead.get(lead.id)?.conversation || null, messages: byLead.get(lead.id)?.messages || [] })),
-        config.followup,
-      ),
+      truncated: scan.truncated,
+      scan,
+      due: due.items,
+      dueTotal: due.total,
+      dueCapped: due.capped,
+      excluded: excluded.items,
+      excludedTotal: excluded.total,
+      excludedCapped: excluded.capped,
     });
   });
 
@@ -486,17 +743,33 @@ export function createCopilotAutopilotRoutes(deps: AutopilotDeps): Router {
     if (mode === 'queue' && !config.followup.enabled) {
       return res.status(409).json({ error: 'Enable follow-up autopilot in config before queueing', code: 'autopilot_disabled' });
     }
+    if (!claimHeavyScan(req, res)) return;
     if (mode === 'preview') {
-      const { entries, leads } = loadEntries(deps, tenantId);
+      const { entries, leads, scan } = loadEntries(deps, tenantId);
       const byLead = new Map(entries.filter((e) => e.lead).map((e) => [e.lead!.id, e]));
       const plan = planFollowups(
         leads.map((lead) => ({ lead, conversation: byLead.get(lead.id)?.conversation || null, messages: byLead.get(lead.id)?.messages || [] })),
         config.followup,
       );
-      return res.json({ mode, queued: [], due: plan.due, excluded: plan.excluded });
+      const due = capFollowupList(plan.due);
+      const excluded = capFollowupList(plan.excluded);
+      return res.json({
+        mode, queued: [], queuedTotal: 0, queuedCapped: false,
+        due: due.items, dueTotal: due.total, dueCapped: due.capped,
+        excluded: excluded.items, excludedTotal: excluded.total, excludedCapped: excluded.capped,
+        truncated: scan.truncated, scan,
+      });
     }
-    const { queued, excluded } = queueDueFollowups(deps, tenantId, req.user!.sub);
-    res.json({ mode, queued, excluded, note: 'Queued for approval. Nothing was sent.' });
+    const result = queueDueFollowups(deps, tenantId, req.user!.sub);
+    const queued = capFollowupList(result.queued);
+    const excluded = capFollowupList(result.excluded);
+    res.json({
+      mode,
+      queued: queued.items, queuedTotal: queued.total, queuedCapped: queued.capped,
+      excluded: excluded.items, excludedTotal: excluded.total, excludedCapped: excluded.capped,
+      truncated: result.scan.truncated, scan: result.scan,
+      note: 'Queued for approval. Nothing was sent.',
+    });
   });
 
   const loadLead = (req: Request, res: Response): Lead | null => {
@@ -571,6 +844,20 @@ export function createCopilotAutopilotRoutes(deps: AutopilotDeps): Router {
     };
     try {
       if (state.channel === 'email') {
+        // Flood ceiling (security77): one lead is cooldown/
+        // maxTouches-bounded, but N leads naming one victim inbox
+        // approved in a loop was N emails. Claim per-recipient +
+        // global slots only now that a real send is about to happen
+        // (not-queued/no-consent/no-email above consumed nothing);
+        // past the ceiling release the claim back to queued so the
+        // draft can be approved once the window slides.
+        if (!tryConsumeFollowupEmail(lead.email!)) {
+          recordOutcome({ status: 'queued' });
+          return res.status(429).json({
+            error: 'Follow-up email rate limit reached for this recipient. The draft stays queued; try again later.',
+            code: 'followup_email_rate_limited',
+          });
+        }
         const send = deps.sendEmail || ((payload: EmailPayload) => getEmailService().send(payload));
         const tenant = deps.tenantRepo.findById(tenantId);
         const wc = deps.widgetConfigRepo.get(tenantId);
@@ -634,34 +921,46 @@ export function createCopilotAutopilotRoutes(deps: AutopilotDeps): Router {
     const tenantId = req.tenantId!;
     const config = getAutopilotConfig(deps, tenantId);
     const periodDays = Math.min(90, Math.max(1, parseInt(String(req.query.periodDays || config.roi.periodDays), 10) || config.roi.periodDays));
-    const { entries, leads } = loadEntries(deps, tenantId);
+    if (!claimHeavyScan(req, res)) return;
+    const now = new Date();
+    const { entries, leads, scan, leadSummary } = loadRoiEntries(deps, tenantId, periodDays, now);
     const report = buildRoiReport({
-      entries, leads, periodDays,
+      entries, leads, leadSummary, now, periodDays,
       avgDealValue: config.roi.avgDealValue, closeRatePct: config.roi.closeRatePct,
       monthlyCost: config.roi.monthlyCost, currency: config.roi.currency,
       includeBookings: includeBookingsFor(deps, tenantId), bookingRequestsLabel: bookingRequestsLabelFor(deps, tenantId),
+      truncated: scan.truncated,
     });
     const tenant = deps.tenantRepo.findById(tenantId);
-    res.json({ report, text: renderRoiReportText(report, tenant?.name || 'your workspace'), schedule: config.roi });
+    res.json({ report, text: renderRoiReportText(report, tenant?.name || 'your workspace'), schedule: config.roi, truncated: scan.truncated, scan });
   });
 
   router.post('/reports/run', admin, requireJsonObject, reportRunTenantLimit, async (req: Request, res: Response) => {
     const tenantId = req.tenantId!;
     const config = getAutopilotConfig(deps, tenantId);
     if (req.body.dryRun === true) {
-      const { entries, leads } = loadEntries(deps, tenantId);
+      // Dry-run is exempt from the security60 send limit (it sends
+      // nothing) but still runs the full scan — budget it here.
+      if (!claimHeavyScan(req, res)) return;
+      const now = new Date();
+      const { entries, leads, scan, leadSummary } = loadRoiEntries(deps, tenantId, config.roi.periodDays, now);
       const report = buildRoiReport({
-        entries, leads, periodDays: config.roi.periodDays,
+        entries, leads, leadSummary, now, periodDays: config.roi.periodDays,
         avgDealValue: config.roi.avgDealValue, closeRatePct: config.roi.closeRatePct,
         monthlyCost: config.roi.monthlyCost, currency: config.roi.currency,
         includeBookings: includeBookingsFor(deps, tenantId), bookingRequestsLabel: bookingRequestsLabelFor(deps, tenantId),
+        truncated: scan.truncated,
       });
       const tenant = deps.tenantRepo.findById(tenantId);
-      return res.json({ dryRun: true, report, text: renderRoiReportText(report, tenant?.name || 'your workspace') });
+      return res.json({ dryRun: true, report, text: renderRoiReportText(report, tenant?.name || 'your workspace'), truncated: scan.truncated, scan });
     }
     if (!config.roi.recipients.length) {
       return res.status(400).json({ error: 'Add report recipients in config first' });
     }
+    // Claim before the send CAS: past the bound nothing is claimed
+    // or emailed. A slot burned by a lost CAS race is the budget's
+    // documented no-refund rule.
+    if (!claimHeavyScan(req, res)) return;
     // Claim-before-send (bg-jobs P1-4): a manual run racing the
     // scheduler (or a double-click) must not email recipients twice.
     // A 'sending' claim younger than 15m blocks; an older one is a
@@ -696,11 +995,29 @@ export function createCopilotAutopilotRoutes(deps: AutopilotDeps): Router {
     } catch (err) {
       recordOutcome(`failed: ${String((err as any)?.message || err).slice(0, 160)}`);
       createContextLogger(logger).error({ err }, 'ROI report send failed');
+      // Honest outcome: a flood-ceiling refusal (security77) is not
+      // a provider rejection.
+      if (String((err as any)?.message || '').includes('rate limit')) {
+        return res.status(429).json({
+          error: 'ROI report email rate limit reached; try again later',
+          code: 'roi_email_rate_limited',
+        });
+      }
       res.status(502).json({ error: 'Email provider rejected the report send' });
     }
   });
 
   router.post('/reports/run-due', admin, requireJsonObject, async (req: Request, res: Response) => {
+    // Manual trigger only: the hourly scheduler calls
+    // runDueAutopilotForTenant directly and stays unbudgeted.
+    // Claim only when this tenant's config means the tick will
+    // actually scan (auto-queue on, or ROI due with recipients) —
+    // a no-op run-due stays free and exact.
+    const config = getAutopilotConfig(deps, req.tenantId!);
+    const willScan = (config.followup.enabled && config.followup.autoQueue)
+      || (config.roi.enabled && config.roi.recipients.length > 0
+        && (!config.roi.nextRunAt || new Date(config.roi.nextRunAt).getTime() <= Date.now()));
+    if (willScan && !claimHeavyScan(req, res)) return;
     const result = await runDueAutopilotForTenant(deps, req.tenantId!);
     res.json(result);
   });

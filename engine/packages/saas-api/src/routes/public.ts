@@ -1,5 +1,6 @@
 import { Router, Request, Response } from 'express';
-import { LeadRepository, TenantRepository, assertPublicUrl, fetchPublicUrl, SsrfBlockedError, isAllowedRedirectTarget, WHOP_TIERS, WHOP_TRIAL_DAYS, isWhopConfigured, whopCheckoutConfigState } from '@conversation-engine/saas-core';
+import { LeadRepository, TenantRepository, createPublicUrlResolver, fetchPublicUrl, SsrfBlockedError, isAllowedRedirectTarget, WHOP_TIERS, WHOP_TRIAL_DAYS, isWhopConfigured, whopCheckoutConfigState } from '@conversation-engine/saas-core';
+import type { DnsLookupAll } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { requireJsonObject, validateEmail, validateRequiredString, validateRequiredEnum, validationError } from '../middleware/validate';
 import { isDemoSeedAllowed } from '../middleware/auth';
@@ -345,7 +346,14 @@ export function parsePreviewScanHtml(rawHtml: string, baseUrl: string) {
   };
 }
 
-export function createPublicRoutes(leadRepo: LeadRepository, tenantRepo: TenantRepository): Router {
+export interface PublicRouteDeps {
+  /** Resolver seam (ops 1153, mirrors scanner/crawler dnsLookupImpl):
+   *  tests inject a fast resolver instead of real DNS for reserved-TLD
+   *  hosts. Answers are still SSRF-checked; production leaves unset. */
+  dnsLookupImpl?: DnsLookupAll;
+}
+
+export function createPublicRoutes(leadRepo: LeadRepository, tenantRepo: TenantRepository, deps: PublicRouteDeps = {}): Router {
   const router = Router();
 
   // Dedicated per-endpoint budgets on top of the mount-level limiter:
@@ -399,7 +407,17 @@ export function createPublicRoutes(leadRepo: LeadRepository, tenantRepo: TenantR
   // burst cannot pass the check repeatedly (security61 class).
   const SALES_NOTIFY_MAX_PER_HOUR = 30;
   const DEMO_VISITOR_COOLDOWN_MS = 10 * 60 * 1000;
+  // Security75: the per-recipient cooldown bounds one inbox, but
+  // rotating IPs naming DISTINCT recipients stayed inside every bound
+  // while sending unbounded mail to arbitrary addresses from
+  // BurFlow's domain (quota + sender-reputation burn) — the class
+  // security73/74 closed for auth/invite mail. This channel is
+  // unauthenticated, so its global ceiling is stricter than theirs:
+  // 60/hour, separate from the sales-notification budget so neither
+  // flood locks out the other.
+  const DEMO_VISITOR_MAX_PER_HOUR = 60;
   const salesNotifySentAt: number[] = [];
+  const demoVisitorSentAt: number[] = [];
   const demoVisitorClaimedAt = new Map<string, number>();
   function claimSalesNotification(now: number): boolean {
     while (salesNotifySentAt.length > 0 && now - salesNotifySentAt[0] >= 60 * 60 * 1000) {
@@ -417,6 +435,19 @@ export function createPublicRoutes(leadRepo: LeadRepository, tenantRepo: TenantR
     }
     const prior = demoVisitorClaimedAt.get(email);
     if (prior !== undefined && now - prior < DEMO_VISITOR_COOLDOWN_MS) return false;
+    // Claim cooldown + global slot together or neither: a cooldown
+    // hit above burns no global budget (junk cannot lock out legit
+    // visitors), and a global refusal here sets no cooldown, so the
+    // recipient is not locked out by other people's flood once the
+    // window slides. A claimed global slot is not refunded on a
+    // failed send — the attempt already cost provider quota, and a
+    // refund would reopen the flood (security73/74 rule); only the
+    // per-recipient claim is released by the caller on failure.
+    while (demoVisitorSentAt.length > 0 && now - demoVisitorSentAt[0] >= 60 * 60 * 1000) {
+      demoVisitorSentAt.shift();
+    }
+    if (demoVisitorSentAt.length >= DEMO_VISITOR_MAX_PER_HOUR) return false;
+    demoVisitorSentAt.push(now);
     demoVisitorClaimedAt.set(email, now);
     return true;
   }
@@ -621,7 +652,7 @@ export function createPublicRoutes(leadRepo: LeadRepository, tenantRepo: TenantR
           // Security62: a demo email to this address went out moments
           // ago; the lead is captured, the repeat mail is not sent.
           createContextLogger(logger).warn(
-            'Demo visitor email suppressed by per-recipient cooldown (lead captured)');
+            'Demo visitor email suppressed by cooldown/global budget (lead captured)');
         } else if (booking) {
           // Record the honest outcome on the booking (not_configured
           // when only the console provider exists), same as staff
@@ -722,9 +753,14 @@ export function createPublicRoutes(leadRepo: LeadRepository, tenantRepo: TenantR
       }
 
       // Block private/internal networks, including public names that
-      // resolve to private addresses (DNS checked in assertPublicUrl).
+      // resolve to private addresses. One per-request resolver
+      // (ops 1153): this validation, every fetchPage hop assert and
+      // the pinned fetch previously re-resolved the same origin
+      // (3x for the homepage, 2x per sub-page), each lookup a fresh
+      // transient-failure surface outside the per-page fetch timer.
+      const resolver = createPublicUrlResolver({ lookupImpl: deps.dnsLookupImpl });
       try {
-        await assertPublicUrl(parsedUrl);
+        await resolver.resolve(parsedUrl);
       } catch (err) {
         if (err instanceof SsrfBlockedError) {
           return failEarly(400, 'Private network URLs are not allowed');
@@ -745,7 +781,7 @@ export function createPublicRoutes(leadRepo: LeadRepository, tenantRepo: TenantR
         // into the internal network.
         let currentUrl = pageUrl;
         for (let hop = 0; hop <= 5; hop++) {
-          await assertPublicUrl(currentUrl);
+          const resolved = await resolver.resolve(currentUrl);
           const controller = new AbortController();
           const timer = setTimeout(() => controller.abort(), timeoutMs);
           try {
@@ -759,7 +795,7 @@ export function createPublicRoutes(leadRepo: LeadRepository, tenantRepo: TenantR
                 'Accept-Language': 'en-US,en;q=0.9',
               },
               redirect: 'manual',
-            });
+            }, { resolved, lookupImpl: deps.dnsLookupImpl });
             if (res.status >= 300 && res.status < 400) {
               const location = res.headers.get('location');
               if (!location) throw new Error(`HTTP ${res.status}`);

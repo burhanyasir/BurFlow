@@ -1,6 +1,6 @@
 import { Lead, MailerService } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
-import { getEmailService, isEmailConfigured, resolveReplyTo, sanitizeEmailSubject, withSendTimeout } from './email';
+import { getEmailService, isEmailConfigured, resolveReplyTo, sanitizeEmailSubject, tryConsumeLeadAlertEmail, withSendTimeout } from './email';
 
 const logger = createLogger('saas-api:lead-notifier');
 import { sendWithRetry } from './send-retry';
@@ -8,6 +8,7 @@ import type { SendRetryOptions } from './send-retry';
 import { frontendBaseUrl } from './frontend-url';
 import { postWebhookJson } from './safe-webhook';
 import { stripConsentInternals } from './webhook-dispatcher';
+import { tryConsumeOutboundWebhook } from './outbound-webhook-budget';
 import type { SafeWebhookOptions } from './safe-webhook';
 
 export type NotifyThreshold = 'all' | 'sales_qualified_only';
@@ -233,15 +234,26 @@ export type LeadDispatchOptions = SafeWebhookOptions & SendRetryOptions;
 export function dispatchLeadNotifications(config: LeadNotificationConfig | null | undefined, lead: Lead, opts?: LeadDispatchOptions): number {
   if (!shouldNotifyLead(config, lead)) return 0;
   let dispatched = 0;
-  if (config!.slackWebhookUrl) {
+  // Flood ceiling (security78): claim per-target + global slots
+  // synchronously; past the ceiling only the POST stops — the lead
+  // is captured and alert email below still dispatches.
+  if (config!.slackWebhookUrl && tryConsumeOutboundWebhook('direct', config!.slackWebhookUrl)) {
     dispatched += 1;
     void sendWithRetry('slack', lead.id,
       () => sendSlackNotification(config!.slackWebhookUrl!, lead, opts), opts);
+  } else if (config!.slackWebhookUrl) {
+    createContextLogger(logger).warn(
+      { leadId: lead.id, tenantId: lead.tenantId, channel: 'slack' },
+      'Lead alert Slack POST suppressed by flood ceiling (security78)');
   }
-  if (config!.customWebhookUrl) {
+  if (config!.customWebhookUrl && tryConsumeOutboundWebhook('direct', config!.customWebhookUrl)) {
     dispatched += 1;
     void sendWithRetry('custom_webhook', lead.id,
       () => sendCustomWebhookNotification(config!.customWebhookUrl!, lead, opts), opts);
+  } else if (config!.customWebhookUrl) {
+    createContextLogger(logger).warn(
+      { leadId: lead.id, tenantId: lead.tenantId, channel: 'custom_webhook' },
+      'Lead alert custom-webhook POST suppressed by flood ceiling (security78)');
   }
   // Settings > Notifications toggle: explicit false suppresses lead
   // alert emails on EVERY dispatch path (dispatchLeadAlerts already
@@ -254,6 +266,18 @@ export function dispatchLeadNotifications(config: LeadNotificationConfig | null 
       { leadId: lead.id, tenantId: lead.tenantId, recipients: recipients.length },
       'Lead alert email NOT sent — no real email provider configured (console only)');
     recipients = [];
+  }
+  if (recipients.length > 0) {
+    // Flood ceiling (security76): claim per-recipient + global slots
+    // synchronously; past the ceiling only the email stops — the lead
+    // is captured and Slack/webhook above still dispatched.
+    const allowed = tryConsumeLeadAlertEmail(recipients);
+    if (allowed.length < recipients.length) {
+      createContextLogger(logger).warn(
+        { leadId: lead.id, tenantId: lead.tenantId, suppressed: recipients.length - allowed.length },
+        'Lead alert email suppressed by flood ceiling (security76)');
+    }
+    recipients = allowed;
   }
   for (const recipient of recipients) {
     dispatched += 1;
@@ -384,24 +408,44 @@ export function dispatchLeadAlerts(
       { leadId: opts.lead.id, tenantId: opts.lead.tenantId, recipients: recipients.length },
       'Lead alert email NOT sent — mailer not configured (console transport only)');
   } else if (recipients.length > 0 && opts.config.emailLeadAlerts !== false) {
-    dispatched += recipients.length;
-    void sendWithRetry('email', opts.lead.id, () => sendLeadAlertEmails(mailer, recipients, opts.lead, {
-      tenantName: opts.tenantName,
-      conversationSummary: opts.conversationSummary,
-    }), opts);
+    // Flood ceiling (security76): claim per-recipient + global slots
+    // synchronously; past the ceiling only the email stops — the lead
+    // is captured and Slack/webhook below still dispatch.
+    const allowed = tryConsumeLeadAlertEmail(recipients);
+    if (allowed.length < recipients.length) {
+      createContextLogger(logger).warn(
+        { leadId: opts.lead.id, tenantId: opts.lead.tenantId, suppressed: recipients.length - allowed.length },
+        'Lead alert email suppressed by flood ceiling (security76)');
+    }
+    if (allowed.length > 0) {
+      dispatched += allowed.length;
+      void sendWithRetry('email', opts.lead.id, () => sendLeadAlertEmails(mailer, allowed, opts.lead, {
+        tenantName: opts.tenantName,
+        conversationSummary: opts.conversationSummary,
+      }), opts);
+    }
   }
-  if (opts.config.slackWebhookUrl) {
+  // Flood ceiling (security78), same budget as the fallback path.
+  if (opts.config.slackWebhookUrl && tryConsumeOutboundWebhook('direct', opts.config.slackWebhookUrl)) {
     dispatched += 1;
     void sendWithRetry('slack', opts.lead.id,
       () => sendSlackNotification(opts.config!.slackWebhookUrl!, opts.lead, opts.webhookOpts), opts);
+  } else if (opts.config.slackWebhookUrl) {
+    createContextLogger(logger).warn(
+      { leadId: opts.lead.id, tenantId: opts.lead.tenantId, channel: 'slack' },
+      'Lead alert Slack POST suppressed by flood ceiling (security78)');
   }
   // The custom webhook was silently dropped on this (preferred) path:
   // chat/handoff callers pass customWebhookUrl in the config and the
   // dashboard reports the channel live, but nothing was ever POSTed.
-  if (opts.config.customWebhookUrl) {
+  if (opts.config.customWebhookUrl && tryConsumeOutboundWebhook('direct', opts.config.customWebhookUrl)) {
     dispatched += 1;
     void sendWithRetry('custom_webhook', opts.lead.id,
       () => sendCustomWebhookNotification(opts.config!.customWebhookUrl!, opts.lead, opts.webhookOpts), opts);
+  } else if (opts.config.customWebhookUrl) {
+    createContextLogger(logger).warn(
+      { leadId: opts.lead.id, tenantId: opts.lead.tenantId, channel: 'custom_webhook' },
+      'Lead alert custom-webhook POST suppressed by flood ceiling (security78)');
   }
   return dispatched;
 }

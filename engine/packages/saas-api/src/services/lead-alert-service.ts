@@ -1,4 +1,5 @@
-import { getEmailService } from './email';
+import { getEmailService, tryConsumeLeadAlertEmail } from './email';
+import { tryConsumeOutboundWebhook } from './outbound-webhook-budget';
 import { postWebhookJson } from './safe-webhook';
 import { sendWithRetry } from './send-retry';
 import type { SafeWebhookOptions } from './safe-webhook';
@@ -149,15 +150,19 @@ export async function maybeTrigger(
   // synchronously, retries continue on unref'd timers, and this
   // resolves immediately so no caller waits out the backoff window.
   // sendWithRetry logs every failure (URLs redacted) and the final loss.
-  if (config.slackWebhookUrl) {
+  // Flood ceilings (security78): per-target + global slots claimed
+  // synchronously; past the ceiling only that channel's POST stops.
+  if (config.slackWebhookUrl && tryConsumeOutboundWebhook('direct', config.slackWebhookUrl)) {
     void sendWithRetry('slack', undefined,
       () => dispatchToSlack(config.slackWebhookUrl!, payload, options?.webhookOpts), options);
   }
-  if (config.customWebhookUrl) {
+  if (config.customWebhookUrl && tryConsumeOutboundWebhook('direct', config.customWebhookUrl)) {
     void sendWithRetry('custom_webhook', undefined,
       () => dispatchWebhook(config.customWebhookUrl!, payload, options?.webhookOpts), options);
   }
-  const recipients = alertEmailRecipients(config);
+  // This was the one lead-alert email path outside the security76
+  // budget; it joins it (claimed list is mailed exactly).
+  const recipients = tryConsumeLeadAlertEmail(alertEmailRecipients(config));
   if (recipients.length > 0) {
     void sendWithRetry('email', undefined,
       () => dispatchToEmails(recipients, payload), options);

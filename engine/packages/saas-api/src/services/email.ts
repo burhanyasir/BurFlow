@@ -336,6 +336,333 @@ export function tryConsumeAuthEmailGlobal(nowMs: number = Date.now()): boolean {
   return true;
 }
 
+/**
+ * Shared global ceiling for team-invite email (security74). The
+ * per-recipient (5/hour) and per-tenant (30/hour) buckets
+ * (security43) bound one inbox and one workspace, but workspaces
+ * are mintable at the account-creation ceiling (120/15min,
+ * security71/72), each with a fresh 30/hour tenant bucket — so
+ * distinct-recipient invite mail was unbounded in aggregate:
+ * provider quota and sender-reputation burn, arbitrary-address
+ * spam from BurFlow's domain. Separate budget from auth email so
+ * an invite flood cannot lock out password resets (or vice versa).
+ * Claimed synchronously only when a real invite email is about to
+ * be sent: invalid/duplicate/plan-refused invites consume nothing,
+ * so junk cannot burn the budget. A claimed slot is not refunded
+ * on provider failure — the attempt already cost quota. When the
+ * ceiling is hit the invitation is still created and its token
+ * returned once (emailSent:false), so a legit admin shares the
+ * accept link manually; only the email stops. In-process, like
+ * the other rate limiters; single-instance deployment.
+ */
+export const INVITE_EMAIL_GLOBAL_MAX_PER_WINDOW = 120;
+export const INVITE_EMAIL_GLOBAL_WINDOW_MS = 900_000;
+const inviteEmailGlobalSentAt: number[] = [];
+
+export function tryConsumeInviteEmailGlobal(nowMs: number = Date.now()): boolean {
+  const cutoff = nowMs - INVITE_EMAIL_GLOBAL_WINDOW_MS;
+  while (inviteEmailGlobalSentAt.length > 0 && inviteEmailGlobalSentAt[0] <= cutoff) {
+    inviteEmailGlobalSentAt.shift();
+  }
+  if (inviteEmailGlobalSentAt.length >= INVITE_EMAIL_GLOBAL_MAX_PER_WINDOW) return false;
+  inviteEmailGlobalSentAt.push(nowMs);
+  return true;
+}
+
+/**
+ * Flood ceilings for lead-alert email (security76). Lead alerts mail
+ * the tenant-configured notificationEmail + alertEmails (up to 20) on
+ * every captured lead/handoff, and unlike auth (security61/73),
+ * invite (security43/74) and demo-visitor (security62/75) mail this
+ * channel had NO bound at all — no per-recipient, per-tenant or
+ * global ceiling. Workspaces are mintable at the account-creation
+ * ceiling (120/15min, security71/72); pointing a minted tenant's
+ * alert recipients at victim inboxes and generating leads on its own
+ * widget (distinct fake visitors, rotating IPs; the handoff
+ * trigger's 30/min per-tenant budget, security63, multiplies per
+ * minted tenant) sent unbounded mail to arbitrary addresses from
+ * BurFlow's domain: victim inbox flood, provider quota and
+ * sender-reputation burn.
+ *
+ * Two layers, claimed synchronously together or not at all:
+ * per-recipient 30/hour (a legit owner still gets a busy hour of
+ * alerts; the lead itself is always captured and visible in the
+ * dashboard, and Slack/webhook dispatch is unaffected) and a global
+ * 240 recipient-sends/15min counted per recipient (a 21-address
+ * alert list costs 21, matching provider quota), separate from the
+ * auth/invite budgets so neither flood locks out the other. Only
+ * recipients under their per-recipient cap are eligible; if the
+ * global budget cannot cover the eligible list whole, nothing is
+ * claimed (no per-recipient burn, no arbitrary subset mailed) so a
+ * later smaller alert can still fit. Claimed slots are not refunded
+ * on provider failure — the attempt already cost quota, and the
+ * dispatch retry layer dedupes via idempotency keys. In-process,
+ * like the other rate limiters; single-instance deployment.
+ */
+export const LEAD_ALERT_EMAIL_GLOBAL_MAX_PER_WINDOW = 240;
+export const LEAD_ALERT_EMAIL_GLOBAL_WINDOW_MS = 900_000;
+export const LEAD_ALERT_EMAIL_PER_RECIPIENT_MAX_PER_HOUR = 30;
+export const LEAD_ALERT_EMAIL_PER_RECIPIENT_WINDOW_MS = 3_600_000;
+const leadAlertGlobalSentAt: number[] = [];
+const leadAlertRecipientSentAt = new Map<string, number[]>();
+
+function pruneSentAt(sentAt: number[], cutoff: number): void {
+  while (sentAt.length > 0 && sentAt[0] <= cutoff) sentAt.shift();
+}
+
+/** Returns the recipients this alert may mail (possibly empty),
+ *  claiming their per-recipient and global slots. Callers mail
+ *  exactly the returned list. */
+export function tryConsumeLeadAlertEmail(
+  recipients: string[],
+  nowMs: number = Date.now(),
+): string[] {
+  pruneSentAt(leadAlertGlobalSentAt, nowMs - LEAD_ALERT_EMAIL_GLOBAL_WINDOW_MS);
+  const recipientCutoff = nowMs - LEAD_ALERT_EMAIL_PER_RECIPIENT_WINDOW_MS;
+  const seen = new Set<string>();
+  const eligible: string[] = [];
+  for (const recipient of recipients) {
+    const key = recipient.trim().toLowerCase();
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    const sentAt = leadAlertRecipientSentAt.get(key);
+    if (sentAt) {
+      pruneSentAt(sentAt, recipientCutoff);
+      if (sentAt.length === 0) leadAlertRecipientSentAt.delete(key);
+      else if (sentAt.length >= LEAD_ALERT_EMAIL_PER_RECIPIENT_MAX_PER_HOUR) continue;
+    }
+    eligible.push(recipient);
+  }
+  if (eligible.length === 0) return [];
+  if (leadAlertGlobalSentAt.length + eligible.length
+    > LEAD_ALERT_EMAIL_GLOBAL_MAX_PER_WINDOW) {
+    return [];
+  }
+  for (const recipient of eligible) {
+    const key = recipient.trim().toLowerCase();
+    const sentAt = leadAlertRecipientSentAt.get(key) || [];
+    sentAt.push(nowMs);
+    leadAlertRecipientSentAt.set(key, sentAt);
+    leadAlertGlobalSentAt.push(nowMs);
+  }
+  // Opportunistic sweep so distinct-recipient churn cannot grow the
+  // map without bound between claims (claims themselves are already
+  // bounded by the global ceiling).
+  if (leadAlertRecipientSentAt.size > 4096) {
+    for (const [key, sentAt] of leadAlertRecipientSentAt) {
+      pruneSentAt(sentAt, recipientCutoff);
+      if (sentAt.length === 0) leadAlertRecipientSentAt.delete(key);
+    }
+  }
+  return eligible;
+}
+
+/**
+ * Flood ceilings for booking-decision visitor email (security76).
+ * Staff confirm/decline/cancel/reschedule (and decline-reason churn)
+ * emails the booking's visitor-supplied address on every decision
+ * flip, bounded only by the global per-IP limiter — so a tenant
+ * owner naming a victim as the booking email and flip-flopping
+ * confirmed<->requested from rotating IPs sent unbounded mail from
+ * BurFlow's domain. Per-recipient 10/hour (a legit visitor's
+ * confirm + reschedule + decline sequence is far below this) plus a
+ * global 120/15min across distinct recipients, separate from the
+ * lead-alert/auth/invite budgets so no flood locks out another
+ * channel, claimed synchronously both-or-neither only when a real
+ * send is about to happen. Past the ceiling the booking decision
+ * still persists; only the visitor email stops and the outcome is
+ * recorded honestly as rate_limited. In-process, like the other
+ * rate limiters; single-instance deployment.
+ */
+export const BOOKING_VISITOR_EMAIL_GLOBAL_MAX_PER_WINDOW = 120;
+export const BOOKING_VISITOR_EMAIL_GLOBAL_WINDOW_MS = 900_000;
+export const BOOKING_VISITOR_EMAIL_PER_RECIPIENT_MAX_PER_HOUR = 10;
+export const BOOKING_VISITOR_EMAIL_PER_RECIPIENT_WINDOW_MS = 3_600_000;
+const bookingVisitorGlobalSentAt: number[] = [];
+const bookingVisitorRecipientSentAt = new Map<string, number[]>();
+
+export function tryConsumeBookingVisitorEmail(
+  recipient: string,
+  nowMs: number = Date.now(),
+): boolean {
+  const key = String(recipient || '').trim().toLowerCase();
+  if (!key) return false;
+  pruneSentAt(bookingVisitorGlobalSentAt, nowMs - BOOKING_VISITOR_EMAIL_GLOBAL_WINDOW_MS);
+  const recipientCutoff = nowMs - BOOKING_VISITOR_EMAIL_PER_RECIPIENT_WINDOW_MS;
+  const sentAt = bookingVisitorRecipientSentAt.get(key);
+  if (sentAt) {
+    pruneSentAt(sentAt, recipientCutoff);
+    if (sentAt.length === 0) bookingVisitorRecipientSentAt.delete(key);
+    else if (sentAt.length >= BOOKING_VISITOR_EMAIL_PER_RECIPIENT_MAX_PER_HOUR) return false;
+  }
+  if (bookingVisitorGlobalSentAt.length >= BOOKING_VISITOR_EMAIL_GLOBAL_MAX_PER_WINDOW) {
+    return false;
+  }
+  const next = bookingVisitorRecipientSentAt.get(key) || [];
+  next.push(nowMs);
+  bookingVisitorRecipientSentAt.set(key, next);
+  bookingVisitorGlobalSentAt.push(nowMs);
+  if (bookingVisitorRecipientSentAt.size > 4096) {
+    for (const [k, v] of bookingVisitorRecipientSentAt) {
+      pruneSentAt(v, recipientCutoff);
+      if (v.length === 0) bookingVisitorRecipientSentAt.delete(k);
+    }
+  }
+  return true;
+}
+
+/**
+ * Flood ceilings for the remaining mail channels (security77):
+ * booking-reminder dispatch, copilot follow-up approve sends, and
+ * ROI report sends. security73-76 capped auth/invite/demo-visitor/
+ * lead-alert/booking-decision mail; these three were left out.
+ *
+ * Reminders mail the visitor-supplied booking address, and
+ * confirm/reschedule rebuilds the reminder queue fresh — a tenant
+ * owner naming a victim and churning the slot re-queues a due
+ * reminder every churn (the decision email on the same churn is
+ * capped, the reminder was not). Follow-up approves mail each
+ * lead's address; one lead is cooldown/maxTouches-bounded, but N
+ * leads naming one victim approved in a loop was N emails. ROI
+ * reports mail up to 10 admin-chosen recipients per run; manual
+ * runs are per-tenant capped (security60) and scheduled runs
+ * cadence-gated, but minted tenants (120/15min account ceiling)
+ * multiplied both without any per-recipient or global bound.
+ *
+ * Separate budgets per channel so no flood locks out another,
+ * claimed synchronously both-or-neither only when a real send is
+ * about to happen; claimed slots are not refunded on provider
+ * failure. Past a ceiling only the email stops: reminders stay
+ * queued inside their grace window, follow-up drafts stay queued,
+ * the ROI run records its failure honestly. In-process, like the
+ * other rate limiters; single-instance deployment.
+ */
+function makeRecipientEmailBudget(
+  perRecipientMaxPerHour: number,
+  globalMaxPerWindow: number,
+  globalWindowMs: number,
+) {
+  const globalSentAt: number[] = [];
+  const recipientSentAt = new Map<string, number[]>();
+  const perRecipientWindowMs = 3_600_000;
+  const sweep = (recipientCutoff: number) => {
+    if (recipientSentAt.size <= 4096) return;
+    for (const [k, v] of recipientSentAt) {
+      pruneSentAt(v, recipientCutoff);
+      if (v.length === 0) recipientSentAt.delete(k);
+    }
+  };
+  return {
+    /** Single-recipient claim (reminder / follow-up). */
+    tryConsume(recipient: string, nowMs: number = Date.now()): boolean {
+      const key = String(recipient || '').trim().toLowerCase();
+      if (!key) return false;
+      pruneSentAt(globalSentAt, nowMs - globalWindowMs);
+      const recipientCutoff = nowMs - perRecipientWindowMs;
+      const sentAt = recipientSentAt.get(key);
+      if (sentAt) {
+        pruneSentAt(sentAt, recipientCutoff);
+        if (sentAt.length === 0) recipientSentAt.delete(key);
+        else if (sentAt.length >= perRecipientMaxPerHour) return false;
+      }
+      if (globalSentAt.length >= globalMaxPerWindow) return false;
+      const next = recipientSentAt.get(key) || [];
+      next.push(nowMs);
+      recipientSentAt.set(key, next);
+      globalSentAt.push(nowMs);
+      sweep(recipientCutoff);
+      return true;
+    },
+    /** All-or-nothing list claim (ROI report): if any recipient is
+     *  over their cap or the global budget cannot cover the whole
+     *  list, nothing is claimed and no subset is mailed. */
+    tryConsumeList(recipients: string[], nowMs: number = Date.now()): boolean {
+      const keys: string[] = [];
+      const seen = new Set<string>();
+      for (const recipient of recipients) {
+        const key = String(recipient || '').trim().toLowerCase();
+        if (!key || seen.has(key)) continue;
+        seen.add(key);
+        keys.push(key);
+      }
+      if (!keys.length) return false;
+      pruneSentAt(globalSentAt, nowMs - globalWindowMs);
+      const recipientCutoff = nowMs - perRecipientWindowMs;
+      for (const key of keys) {
+        const sentAt = recipientSentAt.get(key);
+        if (!sentAt) continue;
+        pruneSentAt(sentAt, recipientCutoff);
+        if (sentAt.length === 0) recipientSentAt.delete(key);
+        else if (sentAt.length >= perRecipientMaxPerHour) return false;
+      }
+      if (globalSentAt.length + keys.length > globalMaxPerWindow) return false;
+      for (const key of keys) {
+        const sentAt = recipientSentAt.get(key) || [];
+        sentAt.push(nowMs);
+        recipientSentAt.set(key, sentAt);
+        globalSentAt.push(nowMs);
+      }
+      sweep(recipientCutoff);
+      return true;
+    },
+  };
+}
+
+// A legit visitor gets 2 reminders per booking; 20/hour covers a
+// family/group day while stopping slot-churn floods. Global is
+// higher than booking-decision: reminders are time-critical and a
+// busy clinic legitimately sends many in a quarter hour.
+export const REMINDER_EMAIL_PER_RECIPIENT_MAX_PER_HOUR = 20;
+export const REMINDER_EMAIL_GLOBAL_MAX_PER_WINDOW = 240;
+export const REMINDER_EMAIL_GLOBAL_WINDOW_MS = 900_000;
+const reminderEmailBudget = makeRecipientEmailBudget(
+  REMINDER_EMAIL_PER_RECIPIENT_MAX_PER_HOUR,
+  REMINDER_EMAIL_GLOBAL_MAX_PER_WINDOW,
+  REMINDER_EMAIL_GLOBAL_WINDOW_MS,
+);
+export function tryConsumeReminderEmail(
+  recipient: string,
+  nowMs: number = Date.now(),
+): boolean {
+  return reminderEmailBudget.tryConsume(recipient, nowMs);
+}
+
+// Follow-ups are admin-approved marketing touches; a legit lead
+// sees one touch per cooldown period, so 10/hour to one inbox is
+// already far past legitimate.
+export const FOLLOWUP_EMAIL_PER_RECIPIENT_MAX_PER_HOUR = 10;
+export const FOLLOWUP_EMAIL_GLOBAL_MAX_PER_WINDOW = 120;
+export const FOLLOWUP_EMAIL_GLOBAL_WINDOW_MS = 900_000;
+const followupEmailBudget = makeRecipientEmailBudget(
+  FOLLOWUP_EMAIL_PER_RECIPIENT_MAX_PER_HOUR,
+  FOLLOWUP_EMAIL_GLOBAL_MAX_PER_WINDOW,
+  FOLLOWUP_EMAIL_GLOBAL_WINDOW_MS,
+);
+export function tryConsumeFollowupEmail(
+  recipient: string,
+  nowMs: number = Date.now(),
+): boolean {
+  return followupEmailBudget.tryConsume(recipient, nowMs);
+}
+
+// ROI: manual runs already cap at 10/hour/tenant (security60); a
+// legit owner listed on a few workspaces stays under 20/hour to
+// one inbox, minted-tenant floods do not.
+export const ROI_EMAIL_PER_RECIPIENT_MAX_PER_HOUR = 20;
+export const ROI_EMAIL_GLOBAL_MAX_PER_WINDOW = 240;
+export const ROI_EMAIL_GLOBAL_WINDOW_MS = 900_000;
+const roiEmailBudget = makeRecipientEmailBudget(
+  ROI_EMAIL_PER_RECIPIENT_MAX_PER_HOUR,
+  ROI_EMAIL_GLOBAL_MAX_PER_WINDOW,
+  ROI_EMAIL_GLOBAL_WINDOW_MS,
+);
+export function tryConsumeRoiEmail(
+  recipients: string[],
+  nowMs: number = Date.now(),
+): boolean {
+  return roiEmailBudget.tryConsumeList(recipients, nowMs);
+}
+
 export function sanitizeEmailSubject(value: string): string {
   return value.replace(/[\r\n]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 200);
 }

@@ -24,9 +24,9 @@ vi.mock('@conversation-engine/saas-core', async (importOriginal) => {
   const actual: any = await importOriginal();
   return {
     ...actual,
-    // Synthetic public host: SSRF validation passes without DNS.
-    assertPublicUrl: async () => undefined,
     // Synthetic target site: counts server-side fetches, never dials out.
+    // (Ops 1153: SSRF validation now goes through the route's
+    // dnsLookupImpl seam below instead of a mocked assertPublicUrl.)
     fetchPublicUrl: async () => {
       fetchCounter.count += 1;
       return new Response(
@@ -49,7 +49,10 @@ function startApp(): Promise<{ server: http.Server; port: number }> {
   const app = express();
   app.set('trust proxy', true);
   app.use(express.json());
-  app.use('/api/public', createPublicRoutes({} as any, {} as any));
+  app.use('/api/public', createPublicRoutes({} as any, {} as any, {
+    // Synthetic public hosts: resolver seam, no real DNS (ops 1153).
+    dnsLookupImpl: async () => [{ address: '93.184.216.34', family: 4 }],
+  }));
   return new Promise((resolve) => {
     const server = app.listen(0, () => {
       resolve({ server, port: (server.address() as any).port });

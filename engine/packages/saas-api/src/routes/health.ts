@@ -4,7 +4,10 @@ import { createLogger } from '@conversation-engine/logger';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { installedEmailFrom, isCustomerDeliverableSender, isEmailConfigured, isMalformedMailKey, isPlaceholderMailKey } from '../services/email';
 import { encryptionKeyStatus } from '../services/db-connector';
-import { parseTrustProxy, resolveAppVersion, resolveBuildCommit } from '../utils/env-config';
+import { optionalEnvMissingCount, parseTrustProxy, resolveAppVersion, resolveBuildCommit } from '../utils/env-config';
+import { backgroundJobStatuses } from '../utils/background-jobs';
+import { readdirSync } from 'node:fs';
+import { join } from 'node:path';
 import { healthProbeRateLimit, HEALTH_PROBE_MAX_PER_MIN } from '../middleware/rate-limit';
 
 export { HEALTH_PROBE_MAX_PER_MIN };
@@ -212,10 +215,38 @@ export function createHealthRoutes(db: SqlDatabase, opts: HealthRouteOptions = {
   // schema_migrations table yet / query failed), never a guess.
   // Not part of allHealthy: a pending migration must not flip
   // readiness into a restart loop.
+  // Expected set from the shipped migration files (ops 0553): latest
+  // version alone cannot tell a full set from a half-applied one with
+  // 025 present. Same relative depth from src/routes and dist/routes
+  // (engine/migrations); start-prod runs db-migrate from that tree, so
+  // the files ship with the server. Unreadable dir = expected unknown
+  // (null), never a guessed zero. Cached: files do not change at
+  // runtime, and a directory read per probe is waste.
+  let expectedVersionsCache: string[] | null | undefined;
+  const expectedMigrationVersions = (): string[] | null => {
+    if (expectedVersionsCache !== undefined) return expectedVersionsCache;
+    try {
+      const dir = join(__dirname, '..', '..', '..', '..', 'migrations');
+      const versions = readdirSync(dir)
+        .map((f) => /^(\d+)_.*\.sql$/.exec(f)?.[1])
+        .filter((v): v is string => !!v)
+        .map((v) => v.padStart(3, '0'))
+        .sort();
+      expectedVersionsCache = versions.length ? versions : null;
+    } catch {
+      expectedVersionsCache = null;
+    }
+    return expectedVersionsCache;
+  };
+
   const migrationStatus = async (): Promise<{
     latestApplied: string | null;
     qualityTurns025Applied: boolean | null;
+    appliedCount: number | null;
+    expectedCount: number | null;
+    pendingCount: number | null;
   }> => {
+    const expected = expectedMigrationVersions();
     try {
       const rows = asyncDb
         ? await asyncDb.query<{ version: string }>(
@@ -225,12 +256,24 @@ export function createHealthRoutes(db: SqlDatabase, opts: HealthRouteOptions = {
           )
         : (db.prepare('SELECT version FROM schema_migrations ORDER BY version').all() as Array<{ version: string }>);
       const versions = rows.map((r: { version: string }) => String(r.version));
+      const applied = new Set(versions);
       return {
         latestApplied: versions.length ? versions[versions.length - 1] : null,
         qualityTurns025Applied: versions.includes('025'),
+        appliedCount: versions.length,
+        expectedCount: expected ? expected.length : null,
+        pendingCount: expected
+          ? expected.filter((v) => !applied.has(v)).length
+          : null,
       };
     } catch {
-      return { latestApplied: null, qualityTurns025Applied: null };
+      return {
+        latestApplied: null,
+        qualityTurns025Applied: null,
+        appliedCount: null,
+        expectedCount: expected ? expected.length : null,
+        pendingCount: null,
+      };
     }
   };
 
@@ -350,6 +393,14 @@ export function createHealthRoutes(db: SqlDatabase, opts: HealthRouteOptions = {
         status: encryptionKeyStatus(),
       },
       migrations: await migrationStatus(),
+      // Background-job start states + tick staleness (ops 0553/0632):
+      // the four jobs start non-fatally in the listen callback, so a
+      // dead autopilot / reminder / webhook / KB worker previously
+      // read as status ok, and a wedged tick read running forever.
+      // States + last-tick timestamps only, NOT part of allHealthy
+      // (see background-jobs.ts): a monitor keyword-checks the
+      // degraded status / staleJobs instead.
+      backgroundJobs: backgroundJobStatuses(),
       // Ops-gate proof for the staged load harness: it refuses any
       // non-localhost stage PASS unless trustProxyTwoHops is true, so
       // the value must be emitted here — it never was, and the prod
@@ -365,6 +416,9 @@ export function createHealthRoutes(db: SqlDatabase, opts: HealthRouteOptions = {
         })(),
         validateEnvStrict: process.env.VALIDATE_ENV_STRICT === 'true',
         emailProviderConfigured,
+        // Boot optional-env warnings, visible after boot (ops 0553):
+        // count only — names/values never leave the process here.
+        optionalEnvMissingCount: optionalEnvMissingCount(),
       },
     };
     const allHealthy = dbResult.connected;

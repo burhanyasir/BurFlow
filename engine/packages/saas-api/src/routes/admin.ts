@@ -13,11 +13,13 @@ import { createTtlCache } from '../utils/ttl-cache';
 import { billingPeriodFromBody, approvalPeriodEnd } from '../utils/billing-period';
 import { buildSessionSummary, aggregateAnalytics, computeConversationIntel, buildLeadSummary, buildFollowUpSummary, isFollowUpExcluded, sortFollowUpQueue } from '../services/conversation-intel';
 import type { KbJobQueue } from '../workers/kb-job-queue';
-import { parseCrmFilter, hasCrmFilter, matchesCrmFilter } from '../services/lead-crm';
+import { parseCrmFilter, hasCrmFilter, matchesCrmFilter, scanLeadsForCrmFilter, scanAllLeadsPaged } from '../services/lead-crm';
 import type { SqlDatabase } from '@conversation-engine/saas-core';
 import { deleteKnowledgeEverywhere } from '../utils/knowledge-indexing';
 import { resolveTenantBusinessKind, intentWordForKind } from '../services/order-feed';
 import { isConfiguredOwnerEmail } from '../utils/owner-email';
+import { scanTenantConversations, messagesByConversationChunked, CONVERSATION_SCAN_BOUND } from '../services/conversation-scan';
+import { claimHeavyScan } from '../services/heavy-scan-budget';
 
 const logger = createLogger('saas-api:admin');
 
@@ -49,18 +51,17 @@ const sessionsCache = createTtlCache<unknown>(SESSIONS_CACHE_TTL_MS);
 const analyticsCache = createTtlCache<unknown>(SESSIONS_CACHE_TTL_MS);
 
 /**
- * Bounded analytics scan: most recent conversations only. The previous
- * implementation paged through EVERY conversation and then ran a
- * messages query + lead query per conversation (unbounded N+1) on a
- * 15s-polled endpoint. Aggregates now cover at most
- * ANALYTICS_SCAN_LIMIT recent conversations and say so via `sampled`.
+ * Bounded analytics scan (sup0432): paged newest-first to
+ * CONVERSATION_SCAN_BOUND instead of page 1 at 500 only, which
+ * silently capped every aggregate past 500 chats while the
+ * `sampled` flag it did return was never rendered. Past the bound,
+ * `sampled`/`truncated` say so and the dashboard banners it.
  */
-export const ANALYTICS_SCAN_LIMIT = 500;
+export const ANALYTICS_SCAN_LIMIT = CONVERSATION_SCAN_BOUND;
 function listRecentTenantConversations(
   repo: ConversationRepository, tenantId: string,
-): { conversations: Conversation[]; total: number; sampled: boolean } {
-  const { conversations, total } = repo.listByTenant(tenantId, 1, ANALYTICS_SCAN_LIMIT);
-  return { conversations, total, sampled: total > conversations.length };
+): { conversations: Conversation[]; total: number; sampled: boolean; truncated: boolean } {
+  return scanTenantConversations(repo, tenantId);
 }
 
 // Conversation status mixes the engine lifecycle (active/ended/escalated) with
@@ -180,9 +181,9 @@ export function createAdminRoutes(
         return res.json(cached);
       }
 
-      const { conversations, total, sampled } =
+      const { conversations, total, sampled, truncated } =
         listRecentTenantConversations(conversationRepo, req.tenantId!);
-      const messagesByConv = messageRepo.listByConversations(conversations.map(c => c.id), 500);
+      const messagesByConv = messagesByConversationChunked(messageRepo, conversations.map(c => c.id), 500);
       const leadsBySession = leadRepo.findBySessions(
         req.tenantId!, conversations.map(c => c.sessionId));
       const entries = conversations.map(conv => ({
@@ -195,6 +196,7 @@ export function createAdminRoutes(
         scannedConversations: conversations.length,
         totalConversations: total,
         sampled,
+        truncated,
       };
       analyticsCache.set(cacheKey, payload);
       res.json(payload);
@@ -814,20 +816,35 @@ export function createAdminRoutes(
       const { filter: crmFilter, error: crmError } = parseCrmFilter(req.query as Record<string, any>);
       if (crmError) return res.status(400).json({ error: crmError });
       // CRM fields live in lead metadata: filter before paginating.
+      // Heavy-scan budget (security82): only the CRM branch scans
+      // 50k leads; claimed after validation, plain list stays free.
+      if (hasCrmFilter(crmFilter) && !claimHeavyScan(req, res)) return;
       const result = hasCrmFilter(crmFilter)
         ? (() => {
-            const scanned = leadRepo.searchLeads(req.tenantId!, { page: 1, limit: 1000, maxLimit: 1000 });
-            const matched = scanned.leads.filter(l => matchesCrmFilter(l, crmFilter, (req.user as any)?.sub));
-            return { leads: matched.slice((page - 1) * limit, page * limit), total: matched.length };
+            // Page through every lead (dash0153): a newest-1000 scan
+            // dropped older stage/overdue matches from list and total.
+            // Past the 50k bound truncated/scannedLeads/totalLeads say
+            // the filtered total covers the newest leads only instead
+            // of posing as exact (hunt0553).
+            const scan = scanLeadsForCrmFilter(leadRepo, req.tenantId!);
+            const matched = scan.leads
+              .filter(l => matchesCrmFilter(l, crmFilter, (req.user as any)?.sub));
+            return {
+              leads: matched.slice((page - 1) * limit, page * limit),
+              total: matched.length,
+              truncated: scan.truncated,
+              scannedLeads: scan.leads.length,
+              totalLeads: scan.total,
+            };
           })()
-        : leadRepo.findByTenant(req.tenantId!, page, limit);
+        : { ...leadRepo.findByTenant(req.tenantId!, page, limit), truncated: false, scannedLeads: 0, totalLeads: 0 };
       // The header must not call every lead "qualified": report the real
       // qualified count (sales + marketing qualified) alongside the total.
       const qualifiedTotal =
         leadRepo.searchLeads(req.tenantId!, { status: 'sales_qualified', page: 1, limit: 1 }).total +
         leadRepo.searchLeads(req.tenantId!, { status: 'marketing_qualified', page: 1, limit: 1 }).total;
       const kind = kindOf(req.tenantId!);
-      res.json({ leads: enrichLeadsBatched(req.tenantId!, result.leads, (conv, msgs, lead) => buildLeadSummary(conv, msgs, lead, kind)), total: result.total, qualifiedTotal, limit, offset: (page - 1) * limit });
+      res.json({ leads: enrichLeadsBatched(req.tenantId!, result.leads, (conv, msgs, lead) => buildLeadSummary(conv, msgs, lead, kind)), total: result.total, qualifiedTotal, limit, offset: (page - 1) * limit, truncated: result.truncated, scannedLeads: result.truncated ? result.scannedLeads : result.total, totalLeads: result.truncated ? result.totalLeads : result.total });
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'Admin leads fetch failed');
       res.status(500).json({ error: 'Failed to fetch leads' });
@@ -846,13 +863,20 @@ export function createAdminRoutes(
       // only the rows it receives, so newest-first pagination buried
       // overdue follow-ups behind fresh no-date rows on later pages
       // under a "most urgent first" heading.
-      const { leads } = leadRepo.searchLeads(req.tenantId!, { page: 1, limit: 1000, maxLimit: 1000 });
-      const queue = sortFollowUpQueue(leads.filter(l =>
+      // Scan every lead, paged (sup0232): the newest-1000 scan dropped
+      // older open follow-ups — the most overdue ones — from the queue
+      // and its total with no truncated flag once a tenant passed 1000
+      // leads. Past the 50-page bound, truncated says so honestly.
+      if (!claimHeavyScan(req, res)) return;
+      const scan = scanAllLeadsPaged(leadRepo, req.tenantId!);
+      const queue = sortFollowUpQueue(scan.leads.filter(l =>
         l.qualificationStatus !== 'disqualified' && !isFollowUpExcluded(l)));
       const pageLeads = queue.slice((page - 1) * limit, page * limit);
       res.json({
         followups: enrichLeadsBatched(req.tenantId!, pageLeads, (conv, msgs, lead) => buildFollowUpSummary(conv, msgs, lead, kindOf(req.tenantId!))),
         total: queue.length,
+        scanned: scan.leads.length,
+        truncated: scan.truncated,
         limit,
         offset: (page - 1) * limit,
       });
