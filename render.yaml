@@ -61,6 +61,10 @@ services:
       # to opt out.
       - key: BURFLOW_ASYNC_DB_POOL
         value: "1"
+      # LLM-first brain route ON (Burhan 2026-12-27). Set to "off"
+      # in the dashboard to roll back to the deterministic route.
+      - key: BURFLOW_LLM_FIRST
+        value: "on"
       # Optional tuning (strict integers; junk ignored for the code
       # default, out-of-range clamped — validate-env warns). Pool max
       # default 5 (1-10); HTTP keep-alive default 65000ms
