@@ -37,11 +37,12 @@ services:
       - ALLOW_DEMO_SEED=${ALLOW_DEMO_SEED:-false}
       - RATE_LIMIT_WINDOW_MS=60000
       - RATE_LIMIT_MAX=1000
-      - EMAIL_PROVIDER=CONSOLE
+      # EMAIL_PROVIDER removed (ops0432): never read, CONSOLE here forced nothing; no mail keys = console fallback.
     volumes:
       - dev-data:/app/data
     depends_on:
-      - pipeline-orchestrator
+      pipeline-orchestrator:
+        condition: service_healthy
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:3000/ready"]
@@ -74,7 +75,7 @@ services:
       - dev-data:/app/data
     restart: unless-stopped
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:3456/api/healthz"]
+      test: ["CMD", "curl", "-f", "http://localhost:3456/api/ready"]
       interval: 15s
       timeout: 5s
       retries: 3

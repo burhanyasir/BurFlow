@@ -73,6 +73,8 @@ FROM runner AS pipeline-runner
 ENV PORT=3456 \
     DATABASE_PATH=/app/data/pipeline.db
 EXPOSE 3456
+# Readiness (store/DB/worker probes), not /api/healthz liveness (ops 0453):
+# compose gates saas-api start on this healthcheck.
 HEALTHCHECK --interval=15s --timeout=5s --retries=3 --start-period=10s \
-  CMD curl -fsS http://127.0.0.1:3456/api/healthz || exit 1
+  CMD curl -fsS http://127.0.0.1:3456/api/ready || exit 1
 CMD ["node", "packages/pipeline-orchestrator/dist/server.js"]

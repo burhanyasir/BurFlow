@@ -79,12 +79,17 @@ services:
     volumes:
       - BurFlow-data:/app/data
     restart: unless-stopped
+    # Readiness, not liveness (ops 0453): :3456/api/health is the
+    # pipeline's operator-auth endpoint (403 unauthenticated, so this
+    # container could never report healthy). The supervisor exits if
+    # either child dies, so saas-api /ready (DB probe) is the honest
+    # single probe — same as the image HEALTHCHECK it overrides.
     healthcheck:
-      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:3456/api/health"]
-      interval: 30s
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3000/ready"]
+      interval: 15s
       timeout: 5s
       retries: 3
-      start_period: 10s
+      start_period: 15s
 
 volumes:
   BurFlow-data:
