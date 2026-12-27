@@ -1,9 +1,9 @@
 import { Router, Request, Response } from 'express';
 import jwt from 'jsonwebtoken';
-import { UserRepository, TenantRepository, ConversationRepository, MessageRepository, SubscriptionRepository, WidgetConfigRepository, TeamMemberRepository, HandoffRequestRepository, LeadRepository, normalizePlanId, type SqlDatabase, MailerService } from '@conversation-engine/saas-core';
+import { UserRepository, TenantRepository, ConversationRepository, MessageRepository, SubscriptionRepository, WidgetConfigRepository, TeamMemberRepository, HandoffRequestRepository, LeadRepository, normalizePlanId, type SqlDatabase, type AsyncSqlDatabase, MailerService } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { randomBytes } from 'crypto';
-import { verifyWidgetToken, checkAllowedOrigin, isServableTenant, isDemoTenantId, isDemoSeedAllowed, checkTokenVersion } from '../middleware/auth';
+import { verifyWidgetToken, checkAllowedOrigin, isServableTenant, isDemoTenantId, isDemoSeedAllowed, checkTokenVersionAsync } from '../middleware/auth';
 import { validateEntityId, isValidSessionId } from '../middleware/validate';
 import { createRateLimit } from '../middleware/rate-limit';
 import { normalizeBillingPeriod, billingPeriodFromBody, approvalPeriodEnd } from '../utils/billing-period';
@@ -71,7 +71,22 @@ export function createSupportRoutes(
   db: SqlDatabase,
   jwtSecret: string,
   mailer: MailerService,
+  // Latency-1753: async pool for the manual-JWT auth reads below
+  // (token-version / user / tenant / role). Null/absent = sync fallback.
+  asyncDb?: AsyncSqlDatabase | null,
 ): Router {
+  const findUser = async (userId: string) => asyncDb && typeof userRepo.findByIdAsync === 'function'
+    ? userRepo.findByIdAsync(asyncDb, userId)
+    : userRepo.findById(userId);
+  const findTenant = async (tenantId: string) => asyncDb && typeof tenantRepo.findByIdAsync === 'function'
+    ? tenantRepo.findByIdAsync(asyncDb, tenantId)
+    : tenantRepo.findById(tenantId);
+  const roleForUser = async (tenantId: string, userId: string) => asyncDb && typeof tenantRepo.roleForUserAsync === 'function'
+    ? tenantRepo.roleForUserAsync(asyncDb, tenantId, userId)
+    : tenantRepo.roleForUser(tenantId, userId);
+  const findByOwner = async (ownerId: string) => asyncDb && typeof tenantRepo.findByOwnerAsync === 'function'
+    ? tenantRepo.findByOwnerAsync(asyncDb, ownerId)
+    : tenantRepo.findByOwner(ownerId);
   const router = Router();
 
   // Auto-create tables if they don't exist (for PostgreSQL where 001 was already applied)
@@ -107,7 +122,7 @@ export function createSupportRoutes(
     console.error('[support] Failed to ensure tables:', err?.message);
   }
 
-  const ownerOnly = (req: Request, res: Response, next: Function) => {
+  const ownerOnly = async (req: Request, res: Response, next: Function) => {
     const authHeader = req.headers.authorization;
     if (!authHeader?.startsWith('Bearer ')) return res.status(401).json({ error: 'Auth required' });
     try {
@@ -121,19 +136,19 @@ export function createSupportRoutes(
       // Revocation applies here too (mirrors owner-admin): a password
       // change/logout bumps token_version and must kill this token's
       // payment-approval and inbox access, not just dashboard access.
-      const version = checkTokenVersion(payload, userRepo);
+      const version = await checkTokenVersionAsync(payload, userRepo, asyncDb);
       if (version === 'unavailable') return res.status(503).json({ error: 'Session check unavailable' });
       if (version === 'revoked') return res.status(401).json({ error: 'Session revoked', code: 'SESSION_REVOKED' });
       next();
     } catch { return res.status(401).json({ error: 'Invalid token' }); }
   };
 
-  const userAuth = (req: Request, res: Response, next: Function) => {
+  const userAuth = async (req: Request, res: Response, next: Function) => {
     const authHeader = req.headers.authorization;
     if (!authHeader?.startsWith('Bearer ')) return res.status(401).json({ error: 'Auth required' });
     try {
       const payload = jwt.verify(authHeader.slice(7), jwtSecret, { algorithms: ['HS256'] }) as any;
-      const version = checkTokenVersion(payload, userRepo);
+      const version = await checkTokenVersionAsync(payload, userRepo, asyncDb);
       if (version === 'unavailable') return res.status(503).json({ error: 'Session check unavailable' });
       if (version === 'revoked') return res.status(401).json({ error: 'Session revoked', code: 'SESSION_REVOKED' });
       req.user = payload;
@@ -214,12 +229,12 @@ export function createSupportRoutes(
   });
 
   // ─── USER: Create support ticket ────────────────────────────────────
-  router.post('/tickets', userAuth, ticketCreateLimit, (req: Request, res: Response) => {
+  router.post('/tickets', userAuth, ticketCreateLimit, async (req: Request, res: Response) => {
     try {
       const authHeader = req.headers.authorization!;
       const payload = jwt.verify(authHeader.slice(7), jwtSecret, { algorithms: ['HS256'] }) as any;
-      const user = userRepo.findById(payload.sub);
-      const tenants = user ? tenantRepo.findByOwner(user.id) : [];
+      const user = await findUser(payload.sub);
+      const tenants = user ? await findByOwner(user.id) : [];
       const tenant = tenants[0];
 
       const subject = boundedString(req.body?.subject, MAX_SUBJECT_LENGTH);
@@ -313,16 +328,16 @@ export function createSupportRoutes(
   });
 
   // ─── USER: Submit payment confirmation ──────────────────────────────
-  router.post('/payment-confirm', userAuth, paymentConfirmLimit, (req: Request, res: Response) => {
+  router.post('/payment-confirm', userAuth, paymentConfirmLimit, async (req: Request, res: Response) => {
     try {
       const authHeader = req.headers.authorization!;
       const payload = jwt.verify(authHeader.slice(7), jwtSecret, { algorithms: ['HS256'] }) as any;
-      const user = userRepo.findById(payload.sub);
+      const user = await findUser(payload.sub);
       // Payment confirmation is a billing action on the claim tenant:
       // owner/admin in the database only (a viewer/support token, or a
       // removed member's stale token, must not submit payments).
-      const tenant = payload.tenantId ? tenantRepo.findById(payload.tenantId) : null;
-      const role = tenant && user ? tenantRepo.roleForUser(tenant.id, user.id) : null;
+      const tenant = payload.tenantId ? await findTenant(payload.tenantId) : null;
+      const role = tenant && user ? await roleForUser(tenant.id, user.id) : null;
       if (!tenant || !role || !['owner', 'admin'].includes(role)) {
         return res.status(403).json({ error: 'Insufficient permissions' });
       }

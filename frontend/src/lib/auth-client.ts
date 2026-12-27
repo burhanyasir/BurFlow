@@ -44,6 +44,14 @@ class AuthClient {
       signal,
     });
 
+    // fe1753: clone before json() consumes the body — a text() read
+    // after a failed json() always rejects on a real Response, so
+    // emptiness was always '' and every non-JSON body claimed the
+    // misleading 'Empty response' frame. The clone carries the
+    // actual body; responses without clone (test stubs) keep the
+    // old read.
+    let probe: Response | null = null;
+    try { probe = typeof res.clone === 'function' ? res.clone() : null; } catch { probe = null; }
     let data: any;
     try {
       data = await res.json();
@@ -51,7 +59,7 @@ class AuthClient {
       // A bounded attempt aborted mid-body must surface as the abort,
       // not a bogus empty-response error (lat0553).
       if ((err as any)?.name === 'AbortError') throw err;
-      const text = await res.text().catch(() => '');
+      const text = await (probe ?? res).text().catch(() => '');
       // fe1432: non-JSON body is untrusted server/proxy text — never
       // join it into the user-displayed Error.message; status only.
       throw new Error(`HTTP ${res.status}: ${text ? 'Server error' : 'Empty response'}`);

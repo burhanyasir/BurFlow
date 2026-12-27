@@ -24,6 +24,8 @@
  *   per path, proactive help at most once per tab session.
  */
 
+import { readOkJson } from './ok-json';
+
 export type BehaviorEventType =
   | 'page_view'
   | 'page_exit'
@@ -916,11 +918,16 @@ export class BehaviorTracker {
             signal: controller?.signal,
           });
           status = res?.status || 0;
-          if (res?.ok) {
+          // fe1832: sent only on the ingest endpoint's JSON answer
+          // (202 {recorded}) — an ok proxy HTML/empty body recorded
+          // nothing, so the chunk requeues as transient (bounded,
+          // server dedupes replays) instead of being dropped.
+          if (res?.ok && (await readOkJson(res)).kind === 'json') {
             this.sentCount += events.length;
             this.flushFailures = 0;
             continue;
           }
+          if (res?.ok) status = 0;
         } catch {
           status = 0; // network throw / flush timeout: transient, same handling below
         } finally {

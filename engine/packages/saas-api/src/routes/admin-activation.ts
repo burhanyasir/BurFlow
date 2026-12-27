@@ -288,7 +288,9 @@ export function createActivationRoutes(
       const sub = subRepo.findByTenant(tenantId);
       const today = new Date().toISOString().slice(0, 7);
       const usage = usageRepo.getOrCreate(tenantId, today);
-      const convs = conversationRepo.listByTenant(tenantId, 1, 1);
+      const convs = conversationRepo.listByTenant(
+        tenantId, 1, 1, undefined, undefined, { includeLastMessage: false },
+      ); // security91: count only
 
       // Quota unit is conversations, end to end: the meter's numerator,
       // quota, percent and alerts must all count the same thing. This

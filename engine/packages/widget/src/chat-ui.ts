@@ -5,6 +5,7 @@ import { BehaviorTracker, ProactivePrompt } from './behavior';
 import { nextHistoryPollDelayMs, nextConfigPollDelayMs } from './poll-schedule';
 import { isSafeCustomCss } from './custom-css';
 import { localFallbackAnswer } from './local-fallback';
+import { readOkJson } from './ok-json';
 
 /**
  * lat2232: request-human bound. The click claims the cross-tab
@@ -2501,7 +2502,10 @@ export class ChatWidget {
         body: JSON.stringify({ sessionId: this.config.sessionId, visitorEmail: email, phone, message }),
         signal: controller?.signal,
       });
-      if (res.ok) {
+      // fe1832: success only on the endpoint's JSON answer — a 200
+      // proxy HTML/empty body never recorded the lead, so it takes
+      // the inline-error path with form + typed values kept.
+      if ((await readOkJson(res)).kind === 'json') {
         try {
           window.sessionStorage.setItem(this.handoffSubmittedKey(), '1');
           window.sessionStorage.removeItem(this.handoffDraftKey());
@@ -2738,9 +2742,13 @@ export class ChatWidget {
       // notified via the existing alert path; nobody has "joined" yet.
       // Also surface the contact form so the visitor can leave an email
       // for the reply (creates/updates the lead on the same handoff).
-      assistantMsg.content = res.ok ? t('human.sent', this.config.locale) : t('human.failure', this.config.locale);
-      if (res.ok) this.maybeShowHandoffForm({ explicit: true });
-      if (!res.ok) console.warn(`[BurFlow Widget] Talk to Human failed: HTTP ${res.status}`);
+      // fe1832: "sent" only on the endpoint's JSON answer — a 200
+      // proxy HTML/empty body created no handoff and notified
+      // nobody, so it shows the honest failure copy instead.
+      const sent = (await readOkJson(res)).kind === 'json';
+      assistantMsg.content = sent ? t('human.sent', this.config.locale) : t('human.failure', this.config.locale);
+      if (sent) this.maybeShowHandoffForm({ explicit: true });
+      if (!sent) console.warn(`[BurFlow Widget] Talk to Human failed: HTTP ${res.status}`);
     } catch (err: any) {
       // fe1632: generic frame only — err.message must not print
       // on the tenant page (raw error material / snippet risk).
