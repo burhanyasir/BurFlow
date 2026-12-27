@@ -1152,6 +1152,42 @@ function isGradesheetCertificateDiplomaPerformNow(q: string): boolean {
   if (HOWTO_ASK.test(q) || !OWN_DOC_BENEFICIARY.test(q)) return false;
   return GRADESHEET_CERTIFICATE_DIPLOMA_CREATE.test(q);
 }
+/** Transcript, marksheet and attendance-register forms
+ *  join the same absolute class (0032) at the same
+ *  strict bar as grade-sheet/certificate: these nouns
+ *  are the tenant's own service/asset itself (transcript/
+ *  marksheet/attendance-register making service, the
+ *  tenant's own transcript/marksheet, attendance
+ *  register product and its price), so "mere liye
+ *  transcript bana do, service fee?", "apni mark sheet
+ *  bhej do, price?" and "attendance register ki price?"
+ *  are tenant service/asset asks, owner-fixable gaps —
+ *  bana/likh do / mere liye alone is NOT perform-now
+ *  here. Absolute needs the visitor's own client/
+ *  customer, own staff/team, or own business/shop/
+ *  company as beneficiary ("transcript bana do mere
+ *  team ke liye", "marksheet bana do mere company ke
+ *  liye", "attendance register bana do mere shop ke
+ *  liye") — document generation for the visitor's own
+ *  work, which no tenant KB can fix. Report-card
+ *  already sits in the doc-schedule class via its
+ *  'report' noun, so its overlap is deliberately
+ *  untouched. A how-to/kaise ask is product help.
+ *  Offering asks (making service, fee/price alone)
+ *  carry no create+beneficiary pair. Terms/privacy-
+ *  policy drafting stays with the pending legal-advice
+ *  policy, recipe generation a pending decision —
+ *  neither is in this class. */
+const TRANSCRIPT_MARKSHEET_ATTENDANCEREGISTER_NOUN = String.raw`(?:transcripts?|mark[-\s]?sheets?|attendance registers?)`;
+const TRANSCRIPT_MARKSHEET_ATTENDANCEREGISTER_CREATE = new RegExp(
+  String.raw`\b(?:generate|make|create|prepare|design|draft|write|bana do|bana dein|likh do|likh dein)\b[^.]{0,30}\b${TRANSCRIPT_MARKSHEET_ATTENDANCEREGISTER_NOUN}\b` +
+    String.raw`|\b${TRANSCRIPT_MARKSHEET_ATTENDANCEREGISTER_NOUN}\b[^.]{0,30}\b(?:bana do|bana dein|likh do|likh dein|generate karo|create karo|make karo|design karo|design kar do|draft karo|prepare karo)\b`,
+  'i',
+);
+function isTranscriptMarksheetAttendanceregisterPerformNow(q: string): boolean {
+  if (HOWTO_ASK.test(q) || !OWN_DOC_BENEFICIARY.test(q)) return false;
+  return TRANSCRIPT_MARKSHEET_ATTENDANCEREGISTER_CREATE.test(q);
+}
 const OTHER_STORE = /\b(doosri|dusri) (shop|store|company)|other (store|shop|brand)s?\b/i;
 const COMPARE_WORD = /\b(sasta|sasti|cheap|cheaper|compare|comparison|versus|vs|better|behtar|farq)\b/i;
 
@@ -1347,6 +1383,7 @@ function isOutOfScope(question: string, topic: string): boolean {
   if (isFlashcardQuizQuestionpaperAssignmentbriefPerformNow(q)) return true;
   if (isStudyguideRevisionnotesRubricAnswerkeySchemeofworkPerformNow(q)) return true;
   if (isGradesheetCertificateDiplomaPerformNow(q)) return true;
+  if (isTranscriptMarksheetAttendanceregisterPerformNow(q)) return true;
   // Contextual OOS word + a real per-vertical topic = the tenant's
   // own question ("homework classes ki fee"), not an OOS ask.
   if (topic !== 'general') return false;
