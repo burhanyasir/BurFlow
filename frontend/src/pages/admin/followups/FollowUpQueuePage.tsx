@@ -75,6 +75,7 @@ export default function FollowUpQueuePage() {
   const { kind } = useBusinessKind();
   const [followups, setFollowups] = useState<FollowUpSummary[]>([]);
   const [total, setTotal] = useState(0);
+  const [truncated, setTruncated] = useState(false);
   const [page, setPage] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -90,6 +91,7 @@ export default function FollowUpQueuePage() {
       const res = await fetchFollowUps(pageSize, page * pageSize);
       setFollowups(res.followups);
       setTotal(res.total);
+      setTruncated(res.truncated === true);
     } catch (err: any) {
       setError(err?.message || 'Failed to load follow-ups');
     } finally {
@@ -151,6 +153,12 @@ export default function FollowUpQueuePage() {
           title="Follow-ups"
           sub={`${total} ${total === 1 ? 'person' : 'people'} to follow up with, most urgent first.`}
         />
+
+        {truncated && !loading && !error && (
+          <div role="alert" className="rounded-2xl border border-warning/50 bg-warning/10 px-4 py-3 text-sm font-medium text-warning-600">
+            This list covers your newest leads only — older follow-ups may not be shown. The count above is not the full queue.
+          </div>
+        )}
 
         {actionError && (
           <div role="alert" className="rounded-2xl border border-error-500/50 bg-error-300/20 px-4 py-3 text-sm font-medium text-error-500">
@@ -216,10 +224,10 @@ export default function FollowUpQueuePage() {
                             to={`/dashboard/conversations/${fu.sessionId}`}
                             className="rounded text-sm font-semibold text-foreground hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
                           >
-                            {name}
+                            <bdi>{name}</bdi>
                           </Link>
                           <p className="mt-0.5 text-xs text-muted-foreground">
-                            {fu.email && (fu.name || fu.company) ? `${fu.email} · ` : ''}
+                            {fu.email && (fu.name || fu.company) ? <><bdi>{fu.email}</bdi> · </> : ''}
                             {fu.turnCount} messages · {plainWords(fu.persona)} · {fu.owner || 'Nobody assigned'}
                           </p>
                           {due && (
@@ -236,7 +244,7 @@ export default function FollowUpQueuePage() {
                           </div>
                         </div>
                         <div className="flex flex-wrap items-center gap-2 sm:shrink-0 sm:justify-end">
-                          <label className="sr-only" htmlFor={`assign-${fu.sessionId}`}>Who should follow up with {name}?</label>
+                          <label className="sr-only" htmlFor={`assign-${fu.sessionId}`}>Who should follow up with <bdi>{name}</bdi>?</label>
                           <select
                             id={`assign-${fu.sessionId}`}
                             className="min-h-11 rounded-full border border-hairline bg-surface px-3 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary"

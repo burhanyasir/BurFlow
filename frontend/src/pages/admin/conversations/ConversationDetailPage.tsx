@@ -242,7 +242,7 @@ export default function ConversationDetailPage() {
                       <span className="text-xs font-semibold text-foreground/80">{humanise(n.author)}</span>
                       <span className="text-xs tabular-nums text-muted-foreground">{new Date(n.createdAt).toLocaleString()}</span>
                     </div>
-                    <p className="whitespace-pre-wrap text-sm text-foreground">{n.message}</p>
+                    <p dir="auto" className="whitespace-pre-wrap text-sm text-foreground">{n.message}</p>
                   </div>
                 ))}
               </div>
@@ -315,7 +315,7 @@ export default function ConversationDetailPage() {
                     <dd className={`mt-1 text-lg font-bold ${intel.buyingIntentDetected ? 'text-success-500' : 'text-muted-foreground'}`}>
                       {intel.buyingIntentDetected ? 'Yes' : 'No'}
                     </dd>
-                    <dd className="mt-0.5 text-xs text-muted-foreground">{data.buyingIntentReason || 'No reason provided'}</dd>
+                    <dd dir="auto" className="mt-0.5 text-xs text-muted-foreground">{data.buyingIntentReason || 'No reason provided'}</dd>
                   </div>
                   <div className="rounded-2xl bg-surface-2/60 p-3">
                     <dt className="text-xs font-medium text-muted-foreground">Where they are</dt>
@@ -325,7 +325,7 @@ export default function ConversationDetailPage() {
                     <dt className="text-xs font-medium text-muted-foreground">Visitor type</dt>
                     <dd className="mt-1.5"><Badge variant="info" size="sm">{humanise(personaLabel(intel.persona || 'unknown'))}</Badge></dd>
                     {intel.conversationIntelligence?.personaReason && (
-                      <dd className="mt-1 text-xs text-muted-foreground">{intel.conversationIntelligence.personaReason}</dd>
+                      <dd dir="auto" className="mt-1 text-xs text-muted-foreground">{intel.conversationIntelligence.personaReason}</dd>
                     )}
                   </div>
                   <div className="rounded-2xl bg-surface-2/60 p-3">
@@ -373,7 +373,7 @@ export default function ConversationDetailPage() {
                       key={tag}
                       type="button"
                       onClick={() => handleAddTag(tag)}
-                      aria-label={`Remove tag ${humanise(tag)}`}
+                      aria-label={`Remove tag \u2068${humanise(tag)}\u2069`}
                       className="inline-flex min-h-11 items-center gap-1.5 rounded-full bg-ember-soft px-3.5 text-sm font-semibold text-foreground transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
                     >
                       {humanise(tag)} <span aria-hidden="true">×</span>
@@ -413,17 +413,22 @@ export default function ConversationDetailPage() {
               <SectionPanel title="Timeline">
                 <div className="space-y-3">
                   {timeline.map(e => {
-                    let detailText = '';
+                    // fe0753: detail values may carry visitor/owner
+                    // text, so each value is its own first-strong
+                    // <bdi>; keys, ': ' and ', ' stay outside.
+                    let detail: React.ReactNode = e.details;
                     try {
                       const d = JSON.parse(e.details);
-                      detailText = Object.entries(d).map(([k, v]) => `${humanise(k)}: ${humanise(String(v))}`).join(', ');
-                    } catch { detailText = e.details; }
+                      detail = Object.entries(d).map(([k, v], i) => (
+                        <span key={k}>{i > 0 ? ', ' : ''}{humanise(k)}: <bdi>{humanise(String(v))}</bdi></span>
+                      ));
+                    } catch { /* keep raw details text */ }
                     return (
                       <div key={e.id} className="flex items-start gap-3 text-sm">
                         <Badge variant="neutral" size="sm" className="mt-0.5 shrink-0">{humanise(eventTypeLabel(e.eventType))}</Badge>
                         <div className="min-w-0">
-                          <p className="break-words text-foreground/80">{detailText}</p>
-                          <p className="text-xs tabular-nums text-muted-foreground">{e.actor ? `${humanise(e.actor)} · ` : ''}{new Date(e.createdAt).toLocaleString()}</p>
+                          <p className="break-words text-foreground/80">{detail}</p>
+                          <p className="text-xs tabular-nums text-muted-foreground">{e.actor ? <><bdi>{humanise(e.actor)}</bdi>{' · '}</> : ''}{new Date(e.createdAt).toLocaleString()}</p>
                         </div>
                       </div>
                     );

@@ -300,7 +300,7 @@ export default function BillingDashboard() {
       <div className="space-y-6">
         <PageHead
           title="Billing"
-          sub={`Your plan, usage and payments for ${workspaceName}.`}
+          sub={`Your plan, usage and payments for \u2068${workspaceName}\u2069.`}
           actions={
             <>
               <DashButton variant="ghost" onClick={loadData}><RefreshCw className="size-4" /> Refresh</DashButton>

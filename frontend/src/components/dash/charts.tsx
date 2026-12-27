@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import { ArrowDownRight, ArrowUpRight, Minus } from 'lucide-react';
 import { cn } from '../../utils/cn';
 import { progressAttrs } from '../../hooks/progressCore';
+import { pathLabelSegments } from '../../lib/visitor-labels-core';
 
 /**
  * Lightweight visual primitives for the owner dashboard.
@@ -94,16 +95,29 @@ export function DayBars({
 }
 
 /** Horizontal bars: label left, bar middle, number right. For top lists + funnel. */
-export function HBar({ label, value, max, display, muted = false }: {
+export function HBar({ label, value, max, display, muted = false, pathLabel = false }: {
   label: string; value: number; max: number; display?: string; muted?: boolean;
+  /** Label is a URL path / journey, not prose: pin the container LTR
+   *  (URL segment order) and isolate each segment in <bdi>, so an
+   *  Arabic multi-segment path or Arabic→Arabic journey cannot
+   *  visually reverse (fe0453). Prose labels get one <bdi> with
+   *  first-strong direction instead — never forced LTR. */
+  pathLabel?: boolean;
 }) {
   // Label+number are adjacent text and the track is a labelled img;
   // core clamp keeps value>max/negative/NaN width out (team4 1832).
   const pct = Math.round(progressAttrs(value, max, undefined, true).pct ?? 0);
   return (
     <div className="flex items-center gap-3">
-      <span className="w-32 shrink-0 truncate text-sm sm:w-44" title={label}>{label}</span>
-      <div className="h-3 flex-1 overflow-hidden rounded-full bg-surface-2" role="img" aria-label={`${label}: ${display ?? value}`}>
+      <span className="w-32 shrink-0 truncate text-sm sm:w-44" title={label}
+        dir={pathLabel ? 'ltr' : undefined}>
+        {pathLabel
+          ? pathLabelSegments(label).map((seg, i) => (seg.separator
+            ? <span key={i}>{seg.text}</span>
+            : <bdi key={i}>{seg.text}</bdi>))
+          : <bdi>{label}</bdi>}
+      </span>
+      <div className="h-3 flex-1 overflow-hidden rounded-full bg-surface-2" role="img" aria-label={`\u2068${label}\u2069: ${display ?? value}`}>
         <div aria-hidden className={cn('h-full rounded-full motion-safe:transition-all motion-safe:duration-500', muted ? 'bg-primary/35' : 'bg-primary')} style={{ width: `${pct}%` }} />
       </div>
       <span className="w-14 shrink-0 text-right text-sm font-bold tabular-nums">{display ?? value}</span>
@@ -146,7 +160,7 @@ export function UsageBar({ label, used, total, display }: {
   return (
     <div>
       <div className="flex items-baseline justify-between gap-3">
-        <p className="text-sm font-medium">{label}</p>
+        <p className="text-sm font-medium"><bdi>{label}</bdi></p>
         <p className="text-sm font-bold tabular-nums">{display ?? `${used.toLocaleString()} / ${total.toLocaleString()}`}</p>
       </div>
       <div className="mt-2 h-2.5 overflow-hidden rounded-full bg-surface-2" role="img" aria-label={`${label}: ${pct}% used`}>

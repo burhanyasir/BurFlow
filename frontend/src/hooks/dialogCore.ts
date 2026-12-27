@@ -34,6 +34,8 @@ export function dialogHasDescription(description?: string): boolean {
   return usable(description);
 }
 
+// Title FSI/PDI-isolated (fe0953) so an RTL dialog title cannot pull
+// the fixed "Close modal:" head into its run and reorder the label.
 export function dialogCloseLabel(kind: 'modal' | 'drawer', title?: string): string {
-  return usable(title) ? `Close ${kind}: ${title.trim()}` : `Close ${kind}`;
+  return usable(title) ? `Close ${kind}: \u2068${title.trim()}\u2069` : `Close ${kind}`;
 }

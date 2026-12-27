@@ -10,7 +10,7 @@ import { useAuth } from '../../lib/auth-context';
 import { isAdmin } from '../../lib/rbac';
 import { canViewVisitorFunnel } from '../../lib/owner-powers-core';
 import { visitorSourceLabel, visitorPageLabel, visitorDwellLabel } from '../../lib/visitor-labels-core';
-import { visitorExitJourneyRows, orderFeedRevenueLabel, proactiveHelpSummary, recordedOutcomeRows, visitorTrendSummary, visitorFunnelRows, visitorStoreEventTotal } from '../../lib/visitor-insights-core';
+import { visitorExitJourneyRows, orderFeedRevenueLabel, proactiveHelpSummary, recordedOutcomeRows, visitorTrendSummary, visitorFunnelRows, visitorStoreEventTotal, visitorTruncationNote } from '../../lib/visitor-insights-core';
 
 /**
  * Visitor behaviour — the core product, first-class on Home + Results.
@@ -24,9 +24,13 @@ import { visitorExitJourneyRows, orderFeedRevenueLabel, proactiveHelpSummary, re
  * visitorFunnelRows gates the row again here by kind.
  */
 
-function Bars({ rows, empty }: {
+function Bars({ rows, empty, pathLabels = false }: {
   rows: { label: string; value: number; display?: string }[];
   empty: string;
+  /** Rows are page paths/journeys: bidi-isolate per segment so an
+   *  Arabic path cannot visually reverse (fe0453). Source/dwell/
+   *  funnel prose rows leave this off. */
+  pathLabels?: boolean;
 }) {
   if (rows.length === 0) {
     return <p className="py-4 text-sm text-muted-foreground">{empty}</p>;
@@ -36,7 +40,8 @@ function Bars({ rows, empty }: {
     <div className="space-y-3">
       {rows.map((row, i) => (
         <HBar key={`${row.label}-${i}`} label={row.label} value={row.value}
-          max={max} muted={i > 0} display={row.display ?? String(row.value)} />
+          max={max} muted={i > 0} display={row.display ?? String(row.value)}
+          pathLabel={pathLabels} />
       ))}
     </div>
   );
@@ -269,11 +274,9 @@ export default function VisitorInsights({ kind, compact = false }: {
                     ? `${row.value} · ${funnelPercent(row.value, funnel[0].value)}%`
                     : String(row.value)} />
               ))}
-              {(v.sequentialTruncated || v.journeysTruncated
-                || v.engagementFunnel?.recordedTruncated
-                || v.engagementFunnel?.sequentialTruncated) && (
+              {visitorTruncationNote(v) && (
                 <p className="pt-1 text-xs text-muted-foreground">
-                  Busy period — these counts may undercount slightly.
+                  {visitorTruncationNote(v)}
                 </p>
               )}
             </div>
@@ -295,19 +298,19 @@ export default function VisitorInsights({ kind, compact = false }: {
             </div>
             <div>
               <h3 className="mb-3 text-sm font-bold">First page they landed on</h3>
-              <Bars rows={entry} empty="No entry pages recorded yet." />
+              <Bars rows={entry} empty="No entry pages recorded yet." pathLabels />
             </div>
             <div>
               <h3 className="mb-3 text-sm font-bold">Most viewed pages</h3>
-              <Bars rows={top} empty="No page views recorded yet." />
+              <Bars rows={top} empty="No page views recorded yet." pathLabels />
             </div>
             <div>
               <h3 className="mb-3 text-sm font-bold">Last page before leaving</h3>
-              <Bars rows={exit} empty="No exits recorded yet." />
+              <Bars rows={exit} empty="No exits recorded yet." pathLabels />
             </div>
             <div>
               <h3 className="mb-3 text-sm font-bold">Common journeys</h3>
-              <Bars rows={journeys} empty="No journeys recorded yet." />
+              <Bars rows={journeys} empty="No journeys recorded yet." pathLabels />
             </div>
           </div>
         </div>

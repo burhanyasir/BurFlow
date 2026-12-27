@@ -234,6 +234,12 @@ export default function DashboardPage() {
       ].filter((t) => t.count > 0)
     : [];
   const attentionTotal = inbox ? attentionTiles.reduce((sum, t) => sum + t.count, 0) : null;
+  // Booking/followup counts are scan-bounded (hunt0553): past the
+  // bound they cover the newest leads only, so totals read as
+  // floors and the all-clear sentences stay qualified.
+  const inboxTruncated = inbox?.truncated === true;
+  const tileCapped = (tile: { kind: ActionKind }) =>
+    inboxTruncated && (tile.kind === 'booking' || tile.kind === 'followup');
 
   // ── Setup progress, shown only while setup is unfinished ──
   // Hide once the owner has done their part (business info added + chat
@@ -263,15 +269,15 @@ export default function DashboardPage() {
   // One plain status sentence. It never claims "nothing needs you"
   // unless the inbox actually loaded and is clear for this kind.
   const statusSentence = attentionTotal !== null && attentionTotal > 0
-    ? `${attentionTotal} thing${attentionTotal === 1 ? '' : 's'} need${attentionTotal === 1 ? 's' : ''} you below — everything else is handled.`
+    ? `${inboxTruncated ? `At least ${attentionTotal}` : attentionTotal} thing${attentionTotal === 1 ? '' : 's'} need${attentionTotal === 1 ? 's' : ''} you below — everything else is handled.`
     : inboxError
-      ? `Here's how ${workspaceName} is doing this week.`
+      ? `Here's how \u2068${workspaceName}\u2069 is doing this week.`
       : !dashboard?.widgetInstalled && !onboardingLoading
         ? `Put chat on your website so ${peopleNoun(kind)} can start talking to your agent.`
         : chatsThisWeek > 0
-          ? `Your agent handled ${chatsThisWeek} chat${chatsThisWeek === 1 ? '' : 's'} this week${attentionTotal === 0 ? ' and nothing needs you right now' : ''}.`
+          ? `Your agent handled ${chatsThisWeek} chat${chatsThisWeek === 1 ? '' : 's'} this week${attentionTotal === 0 && !inboxTruncated ? ' and nothing needs you right now' : ''}.`
           : totalSessions > 0
-            ? `No chats yet this week${attentionTotal === 0 ? ' — and nothing needs you right now' : ''}.`
+            ? `No chats yet this week${attentionTotal === 0 && !inboxTruncated ? ' — and nothing needs you right now' : ''}.`
             : `Chat is live on your website and waiting for the first ${personNoun(kind)}.`;
 
   const attentionSection = inboxError && !inbox ? (
@@ -292,7 +298,7 @@ export default function DashboardPage() {
             key={tile.kind}
             type="button"
             onClick={() => navigate(tile.href)}
-            aria-label={`${tile.label}: ${tile.count}`}
+            aria-label={`${tile.label}: ${tileCapped(tile) ? `at least ${tile.count}` : tile.count}`}
             className="rounded-3xl border border-primary/30 bg-surface p-5 text-left shadow-soft transition hover:-translate-y-0.5 hover:shadow-lift focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             <span className="flex items-center gap-2 text-[13px] font-medium text-muted-foreground">
@@ -300,10 +306,15 @@ export default function DashboardPage() {
               {tile.label}
               <ArrowRight className="ml-auto size-4 shrink-0 text-muted-foreground" />
             </span>
-            <span className="mt-1 block font-display text-4xl font-bold tabular-nums tracking-tight">{tile.count}</span>
+            <span className="mt-1 block font-display text-4xl font-bold tabular-nums tracking-tight">{tileCapped(tile) ? `${tile.count}+` : tile.count}</span>
           </button>
         ))}
       </div>
+      {inboxTruncated && (
+        <p role="status" className="mt-3 text-xs text-muted-foreground">
+          Booking and follow-up counts cover your newest leads only — older requests past the scan limit may not be included.
+        </p>
+      )}
     </section>
   ) : null;
 
@@ -339,7 +350,7 @@ export default function DashboardPage() {
   return (
     <DashboardLayout>
       <PageHead
-        title={welcomeName ? `Welcome back, ${welcomeName}` : 'Welcome back'}
+        title={welcomeName ? `Welcome back, \u2068${welcomeName}\u2069` : 'Welcome back'}
         sub={statusSentence}
         actions={
           <DashButton onClick={() => navigate('/dashboard/leads')}>
@@ -422,11 +433,11 @@ export default function DashboardPage() {
             {bookingVisible ? (
               <BigNumber
                 label={kind === 'saas' ? 'Demo requests waiting' : 'Booking requests waiting'}
-                value={inbox ? inbox.counts.booking.toLocaleString() : '—'}
+                value={inbox ? `${inbox.counts.booking.toLocaleString()}${inboxTruncated ? '+' : ''}` : '—'}
                 onClick={() => navigate('/dashboard/leads')}
               >
                 <p className="mt-1.5 text-xs text-muted-foreground">
-                  {inbox ? 'Waiting for you to confirm' : 'Could not be loaded'}
+                  {inbox ? (inboxTruncated ? 'Waiting for you to confirm — newest leads only' : 'Waiting for you to confirm') : 'Could not be loaded'}
                 </p>
               </BigNumber>
             ) : (

@@ -1252,6 +1252,25 @@ function validateEnv(env = process.env) {
   if (get('AGENCY_DB_PATH')) {
     warnings.push('AGENCY_DB_PATH: set but not read by the engine services — it moves no engine data and the path it names holds no engine database (that is DATABASE_URL in production, or DATABASE_PATH for the SQLite fallback); it only affects the legacy root server, where it sets the agency CRM SQLite file; unset it here');
   }
+  // Dead/near-miss var (ops sup0232, same class as above):
+  // WEBSITE_SCANNER_DB_PATH is documented in the repo-root
+  // .env.example as the website-scanner SQLite file and read only
+  // by the legacy root lib/website-scanner.js, but neither engine
+  // child (saas-api, pipeline-orchestrator) reads it — engine scan
+  // data lives in the engine database: DATABASE_URL (PostgreSQL in
+  // production) or, for the SQLite fallback, DATABASE_PATH
+  // (DB_PATH alias) defaulting to engine/data/saas.db. Setting it
+  // on the engine service silently moves nothing: an operator
+  // pointing it at a persistent volume believes scan history lives
+  // there while the engine keeps using DATABASE_URL / its default
+  // file, and the same value in a shared env would move the legacy
+  // server's website-scanner.sqlite. Last silent engine-dead var
+  // in the root example (audit sup0232). Warn by name in every env,
+  // point at the real vars, never echo the value; warning, not
+  // error (boot unblocked).
+  if (get('WEBSITE_SCANNER_DB_PATH')) {
+    warnings.push('WEBSITE_SCANNER_DB_PATH: set but not read by the engine services — it moves no engine scan data and the path it names holds no engine scanner database (that is DATABASE_URL in production, or DATABASE_PATH for the SQLite fallback); it only affects the legacy root server, where it sets the website-scanner SQLite file; unset it here');
+  }
   const rateMax = strictInt('RATE_LIMIT_MAX');
   if (rateMax === null || rateMax === 0) {
     errors.push('RATE_LIMIT_MAX: set but invalid — expected digits only, an integer >= 1; the API refuses to boot on this value');

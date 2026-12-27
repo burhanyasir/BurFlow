@@ -51,11 +51,14 @@ export function Step4Processing({ industry, knowledge, processing, onCheckStatus
     setChecking(true);
     try {
       await onCheckStatus();
-      pollCountRef.current++;
-      if (pollCountRef.current >= MAX_POLL_ATTEMPTS) {
-        setTimedOut(true);
-      }
     } catch {}
+    // Count failed attempts too (lat0453): success-only counting
+    // meant a dead socket retried forever and the timedOut terminal
+    // state was unreachable.
+    pollCountRef.current++;
+    if (pollCountRef.current >= MAX_POLL_ATTEMPTS) {
+      setTimedOut(true);
+    }
     setChecking(false);
   }, [checking, timedOut, onCheckStatus]);
 

@@ -138,9 +138,9 @@ export default function AnalyticsDashboard() {
   const concerns = [...(data?.topObjections || [])].filter((o) => o.count > 0).sort((a, b) => b.count - a.count).slice(0, 5);
   const ctaClicks = [...(data?.topCtaClicks || [])].filter((c) => c.count > 0).sort((a, b) => b.count - a.count).slice(0, 5);
   const topicRows = concerns.length > 0
-    ? { title: `“${concerns[0].name}” comes up most`, sub: 'Concerns people raised in chats', rows: concerns }
+    ? { title: `“\u2068${concerns[0].name}\u2069” comes up most`, sub: 'Concerns people raised in chats', rows: concerns }
     : ctaClicks.length > 0
-      ? { title: `People tap “${ctaClicks[0].name}” most`, sub: 'Buttons tapped in chats', rows: ctaClicks }
+      ? { title: `People tap “\u2068${ctaClicks[0].name}\u2069” most`, sub: 'Buttons tapped in chats', rows: ctaClicks }
       : null;
 
   const topCurrency = revenue?.currencies[0];
@@ -227,6 +227,11 @@ export default function AnalyticsDashboard() {
         />
       ) : (
         <div className="space-y-6">
+          {(data?.truncated === true || data?.sampled === true) && (
+            <div role="alert" className="rounded-2xl border border-warning/50 bg-warning/10 px-4 py-3 text-sm font-medium text-warning-600">
+              Chat-quality numbers below cover your newest {data.scannedConversations?.toLocaleString() ?? ''} of {data.totalConversations?.toLocaleString() ?? ''} chats only — older chats are not included, so rates are not full totals.
+            </div>
+          )}
           {/* The four numbers that matter */}
           <div className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
             <BigNumber

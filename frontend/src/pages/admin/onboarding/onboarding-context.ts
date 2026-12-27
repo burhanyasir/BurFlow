@@ -1,9 +1,21 @@
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useRef } from 'react';
 import { apiClient } from '../../../lib/api-client';
+import { SingleFlight, withTimeout } from '../../../lib/poll-guard-core';
 import { storage } from '../../../lib/storage';
 import { useAuth } from '../../../lib/auth-context';
 import { deriveBusinessIntelligenceSnapshot } from '../../../utils/business-profile';
 import { buildWidgetSnippet, htmlHasWidgetInstall } from '../../../lib/widget-snippet';
+import { fetchBoundedUrlText } from '../../../lib/tools/bounded-url-fetch-core';
+
+// Onboarding poll bounds (lat0453): the crawl progress intervals
+// (1.5s + 2s, same endpoint) and Step4's 3s sources check join one
+// single-flight attempt bounded here, so a hung cold-wake socket
+// settles and the next tick retries fresh instead of stacking hung
+// GETs on the per-host pool (~70/min during crawl) or freezing
+// Step4's checking flag forever. Generous for cold wake; ticks join
+// while an attempt is in flight, so cadence is unchanged.
+export const CRAWL_PROGRESS_POLL_TIMEOUT_MS = 15_000;
+export const PROCESSING_STATUS_POLL_TIMEOUT_MS = 15_000;
 
 const STORAGE_KEY_PREFIX = 'onboarding_v2_progress:';
 // Progress is scoped to the signed-in user: a shared/global key leaked
@@ -155,6 +167,10 @@ function loadSaved(): OnboardingData {
 export function useOnboardingState() {
   const [data, setData] = useState<OnboardingData>(loadSaved);
   const { refreshUser } = useAuth();
+  // Step4 sources poll guard (lat0453), per hook instance so an
+  // account switch never joins the previous account's attempt.
+  const processingFlightRef = useRef<SingleFlight | null>(null);
+  if (!processingFlightRef.current) processingFlightRef.current = new SingleFlight();
   const persist = useCallback((next: OnboardingData) => {
     try {
       const key = onboardingStorageKey(currentUserId());
@@ -452,12 +468,19 @@ export function useOnboardingState() {
     const results: Array<{ url: string; pagesCrawled: number; warning?: string | null }> = [];
     for (const url of data.knowledge.websites) {
       try {
+        // Both progress intervals share one bounded single-flight
+        // fetch (lat0453): overlapping ticks join the in-flight
+        // attempt instead of stacking hung GETs on a dead socket.
+        const progressFlight = new SingleFlight();
+        const fetchCrawlProgress = () => progressFlight.run('crawl-progress', () =>
+          withTimeout(CRAWL_PROGRESS_POLL_TIMEOUT_MS, undefined, (signal) =>
+            apiClient.get<{ active: boolean; pagesCrawled: number; queueRemaining: number; maxPages: number; done?: boolean; warning?: string | null }>('/knowledge/crawl/progress', { signal })));
         // Start polling progress in background
         let pollTimer: ReturnType<typeof setInterval> | null = null;
         if (onProgress) {
           pollTimer = setInterval(async () => {
             try {
-              const p = await apiClient.get<{ active: boolean; pagesCrawled: number; queueRemaining: number; maxPages: number }>('/knowledge/crawl/progress');
+              const p = await fetchCrawlProgress();
               if (p && p.active) onProgress(p.pagesCrawled, p.queueRemaining, p.maxPages);
             } catch {}
           }, 1500);
@@ -471,7 +494,7 @@ export function useOnboardingState() {
             const poll = setInterval(async () => {
               attempts++;
               try {
-                const p = await apiClient.get<{ active: boolean; pagesCrawled: number; queueRemaining: number; maxPages: number; done?: boolean; warning?: string | null }>('/knowledge/crawl/progress');
+                const p = await fetchCrawlProgress();
                 if (onProgress) onProgress(p.pagesCrawled || 0, p.queueRemaining || 0, p.maxPages || 0);
                 if (p.done || attempts >= maxAttempts || (!p.active && attempts > 3)) {
                   clearInterval(poll);
@@ -500,7 +523,12 @@ export function useOnboardingState() {
   }, [data.knowledge.websites]);
 
   const checkProcessingStatus = useCallback(async (): Promise<{ completed: boolean; statuses: Record<string, string> }> => {
-    const result = await apiClient.get<{ sources: Array<{ id: string; status: string }> }>('/knowledge/sources');
+    // Bounded + single-flighted (lat0453): a hung socket settles at
+    // the bound so Step4's checking flag clears and the next tick
+    // retries fresh, instead of freezing the step forever.
+    const result = await processingFlightRef.current!.run('processing-status', () =>
+      withTimeout(PROCESSING_STATUS_POLL_TIMEOUT_MS, undefined, (signal) =>
+        apiClient.get<{ sources: Array<{ id: string; status: string }> }>('/knowledge/sources', { signal })));
     const sources = result.sources || [];
     const statuses: Record<string, string> = {};
     const completedIds: string[] = [];
@@ -648,12 +676,14 @@ export function useOnboardingState() {
       void err;
     }
 
-    // 2) Browser fetch of the customer page.
+    // 2) Browser fetch of the customer page. Bounded (lat1032):
+    // a hung/endless customer page settles into the honest
+    // not-verified message instead of spinning the verify step.
     let html: string;
     try {
-      const res = await fetch(url, { credentials: 'omit' });
+      const res = await fetchBoundedUrlText(url, { credentials: 'omit' });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      html = await res.text();
+      html = res.text;
     } catch {
       setVerified(false);
       throw new Error(

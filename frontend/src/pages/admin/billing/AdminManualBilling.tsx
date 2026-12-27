@@ -5,6 +5,7 @@ import type { NavItem } from '../../../components/dashboard';
 import { PageHead, DashButton, Panel, EmptyState } from '../../../components/dash/ui';
 import { useAuth } from '../../../lib/auth-context';
 import { API_BASE } from '../../../lib/api-client';
+import { ownerFetchJson } from '../../../lib/owner-fetch-core';
 import { useToast } from '../../../components/ui/Toast';
 import { cn } from '../../../utils/cn';
 import { CreditCard, Check, RefreshCw, Search, Users, AlertTriangle, X } from 'lucide-react';
@@ -30,9 +31,11 @@ const PLAN_OPTIONS = [
 // Platform-owner surface: calls go to /api/owner/* with the owner-panel
 // token, never the workspace token. The legacy /api/admin tenant list and
 // plan activation endpoints are owner-gated server-side as well.
-async function ownerFetch<T>(path: string, init?: RequestInit): Promise<T> {
+function ownerFetch<T>(path: string, init?: RequestInit): Promise<T> {
   const token = localStorage.getItem('owner_token');
-  const res = await fetch(`${API_BASE}/owner${path}`, {
+  // Bounded one-shot reads via the shared core (lat0832): GET/HEAD
+  // settle at 30s on a hung socket, mutations stay unbounded.
+  return ownerFetchJson<T>(`${API_BASE}/owner${path}`, {
     ...init,
     headers: {
       'Content-Type': 'application/json',
@@ -40,9 +43,6 @@ async function ownerFetch<T>(path: string, init?: RequestInit): Promise<T> {
       ...init?.headers,
     },
   });
-  const body = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(body.error || `Request failed (${res.status})`);
-  return body as T;
 }
 
 interface OwnerTenant {
@@ -98,7 +98,7 @@ export default function AdminManualBilling() {
 
   const handleActivate = async (tenant: TenantInfo, plan: (typeof PLAN_OPTIONS)[number]) => {
     // Plan changes take effect immediately — always confirm first.
-    if (!window.confirm(`Change ${tenant.tenantName} (${tenant.ownerEmail}) from the ${tenant.plan} plan to ${plan.name} (${plan.price})? This takes effect immediately.`)) return;
+    if (!window.confirm(`Change \u2068${tenant.tenantName}\u2069 (\u2068${tenant.ownerEmail}\u2069) from the ${tenant.plan} plan to ${plan.name} (${plan.price})? This takes effect immediately.`)) return;
     setActivating(`${tenant.tenantId}:${plan.id}`); setError(null);
     try {
       await ownerFetch(`/tenants/${tenant.tenantId}/plan`, { method: 'POST', body: JSON.stringify({ plan: plan.id }) });
@@ -189,7 +189,7 @@ export default function AdminManualBilling() {
                   <p className="text-xs text-muted-foreground">Period ends: {new Date(t.currentPeriodEnd).toLocaleDateString()}</p>
                 )}
 
-                <div className="flex flex-wrap gap-2" role="group" aria-label={`Change plan for ${t.tenantName}`}>
+                <div className="flex flex-wrap gap-2" role="group" aria-label={`Change plan for \u2068${t.tenantName}\u2069`}>
                   {PLAN_OPTIONS.map(p => {
                     const isCurrent = t.plan === p.id;
                     const isBusy = activating === `${t.tenantId}:${p.id}`;

@@ -95,18 +95,18 @@ export default function ConverterTool({
         setOutput(convertToMarkdown(text, fileFormat === 'rtf' ? 'rtf' : 'text'));
         setFormat(fileFormat === 'rtf' ? 'rtf' : 'text');
         track('tool_used', { tool_id: tool.slug, category: tool.category, action: 'upload_document', format: fileFormat, file_size: file.size });
-        addToast(`Converted ${file.name} to Markdown`, 'success');
+        addToast(`Converted \u2068${file.name}\u2069 to Markdown`, 'success');
         return;
       }
       const detected = detectFormat(text);
       if (allowed && !allowed.has(detected)) {
-        addToast(`This tool converts ${Array.from(allowed).map((f) => f.toUpperCase()).join(', ')} — ${file.name} looks like ${detected.toUpperCase()}`, 'error');
+        addToast(`This tool converts ${Array.from(allowed).map((f) => f.toUpperCase()).join(', ')} — \u2068${file.name}\u2069 looks like ${detected.toUpperCase()}`, 'error');
         return;
       }
       setSource(text);
       convertText(text, detected);
       track('tool_used', { tool_id: tool.slug, category: tool.category, action: 'upload_document', format: detected, file_size: file.size });
-      addToast(`Loaded ${file.name} — detected ${detected.toUpperCase()}`, 'success');
+      addToast(`Loaded \u2068${file.name}\u2069 — detected ${detected.toUpperCase()}`, 'success');
     } catch (err) {
       addToast(err instanceof Error ? err.message : 'Could not read that file', 'error');
     }

@@ -62,12 +62,12 @@ export default function FaqSourceTool({ tool, maxUrls = 1, accept = '*', urlPlac
       let combined = '';
       for (const url of validUrls) {
         if (!/^https?:\/\/.+\..+/.test(url)) {
-          addToast(`Invalid URL: ${url}`, 'error');
+          addToast(`Invalid URL: \u2068${url}\u2069`, 'error');
           continue;
         }
         const fetched = await fetchUrlText(url);
         if (fetched) combined += `${fetched}\n\n`;
-        else addToast(`Could not fetch ${url} (cross-origin blocked).`, 'error');
+        else addToast(`Could not fetch \u2068${url}\u2069 (cross-origin blocked).`, 'error');
       }
       if (combined.trim().length >= 20) {
         generate(combined, validUrls.join(', '));

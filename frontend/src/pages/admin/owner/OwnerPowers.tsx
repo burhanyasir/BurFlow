@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Activity, Eye, RefreshCw } from 'lucide-react';
 import { API_BASE } from '../../../lib/api-client';
+import { ownerFetchJson } from '../../../lib/owner-fetch-core';
 import { DayBars, HBar } from '../../../components/dash/charts';
 import { ownerVisitorFunnelRows } from '../../../lib/business-kind-core';
 import { ownerVisitorDetailSections, ownerBoughtNote, ownerVisitorSourceRows, ownerVisitorTopPathRows } from '../../../lib/owner-powers-core';
+import { visitorTruncationNote } from '../../../lib/visitor-insights-core';
 
 /**
  * Owner powers: platform health at a glance, any business's visitor
@@ -13,19 +15,15 @@ import { ownerVisitorDetailSections, ownerBoughtNote, ownerVisitorSourceRows, ow
 
 function ownerFetch<T>(path: string, init?: RequestInit): Promise<T> {
   const token = localStorage.getItem('owner_token');
-  return fetch(`${API_BASE}/owner${path}`, {
+  // Bounded one-shot reads via the shared core (lat0832): GET/HEAD
+  // settle at 30s on a hung socket, mutations stay unbounded.
+  return ownerFetchJson<T>(`${API_BASE}/owner${path}`, {
     ...init,
     headers: {
       'Content-Type': 'application/json',
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
       ...init?.headers,
     },
-  }).then(async (res) => {
-    if (!res.ok) {
-      const body = await res.json().catch(() => ({}));
-      throw new Error(body.error || `Request failed (${res.status})`);
-    }
-    return res.json();
   });
 }
 
@@ -109,13 +107,13 @@ export default function OwnerPowers({ tenants, notify }: {
   const applyPlan = async (item: UsageItem) => {
     const plan = usagePlan[item.tenantId];
     if (!plan || plan === item.plan) { notify('Choose a different plan first', 'error'); return; }
-    if (!window.confirm(`Move ${item.name} to the ${plan} plan now? Their limits change straight away.`)) return;
+    if (!window.confirm(`Move \u2068${item.name}\u2069 to the ${plan} plan now? Their limits change straight away.`)) return;
     setBusy(`plan-${item.tenantId}`);
     try {
       await ownerFetch(`/tenants/${item.tenantId}/plan`, {
         method: 'POST', body: JSON.stringify({ plan }),
       });
-      notify(`${item.name} is now on the ${plan} plan`, 'success');
+      notify(`\u2068${item.name}\u2069 is now on the ${plan} plan`, 'success');
       await load();
     } catch (err: any) {
       notify(err.message || 'Plan could not be changed', 'error');
@@ -227,7 +225,7 @@ export default function OwnerPowers({ tenants, notify }: {
                 {ownerVisitorTopPathRows(visitors).map((row, i, rows) => (
                   <HBar key={`${row.label}-${i}`} label={row.label} value={row.value}
                     max={Math.max(...rows.map((r) => r.value), 1)} muted={i > 0}
-                    display={row.display} />
+                    display={row.display} pathLabel />
                 ))}
               </div>
             )}
@@ -249,15 +247,13 @@ export default function OwnerPowers({ tenants, notify }: {
                 {section.rows.map((row, i) => (
                   <HBar key={`${row.label}-${i}`} label={row.label} value={row.value}
                     max={Math.max(...section.rows.map((r) => r.value), 1)} muted={i > 0}
-                    display={row.display} />
+                    display={row.display} pathLabel={section.path} />
                 ))}
               </div>
             ))}
-            {(visitors.sequentialTruncated || visitors.journeysTruncated
-              || visitors.engagementFunnel?.recordedTruncated
-              || visitors.engagementFunnel?.sequentialTruncated) && (
+            {visitorTruncationNote(visitors) && (
               <p className="text-xs text-muted-foreground">
-                Busy period — these counts may undercount slightly.
+                {visitorTruncationNote(visitors)}
               </p>
             )}
           </div>
@@ -281,7 +277,7 @@ export default function OwnerPowers({ tenants, notify }: {
             {usage.map((item) => (
               <div key={item.tenantId} className="flex flex-wrap items-center gap-3 rounded-2xl bg-surface-2 p-4">
                 <div className="min-w-0 flex-1 text-sm">
-                  <p className="font-semibold">{item.name} · {item.plan} plan</p>
+                  <p className="font-semibold"><bdi>{item.name}</bdi> · {item.plan} plan</p>
                   <p className="text-muted-foreground">
                     {item.chatsThisMonth.toLocaleString()} of {item.chatLimit.toLocaleString()} chats this month
                     {item.percentUsed != null ? ` (${item.percentUsed}%)` : ''}
@@ -291,7 +287,7 @@ export default function OwnerPowers({ tenants, notify }: {
                 <select
                   value={usagePlan[item.tenantId] || item.plan}
                   onChange={(e) => setUsagePlan((prev) => ({ ...prev, [item.tenantId]: e.target.value }))}
-                  aria-label={`New plan for ${item.name}`}
+                  aria-label={`New plan for \u2068${item.name}\u2069`}
                   className="min-h-11 rounded-full border border-hairline bg-surface px-3 text-sm"
                 >
                   {PLAN_OPTIONS.map((pl) => <option key={pl.id} value={pl.id}>{pl.label}</option>)}

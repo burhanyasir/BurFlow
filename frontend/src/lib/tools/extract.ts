@@ -1,3 +1,5 @@
+import { fetchBoundedUrlText, type BoundedUrlFetchOptions } from './bounded-url-fetch-core.ts';
+
 export type ExtractableFormat = 'txt' | 'md' | 'csv' | 'json' | 'xml' | 'html' | 'rtf' | 'pdf' | 'docx';
 
 const INFLATE_RAW = 'deflate-raw';
@@ -179,21 +181,22 @@ export function extractBodyText(html: string): string {
   return (doc.body?.textContent ?? '').replace(/\s+/g, ' ').trim().slice(0, 6000);
 }
 
-/** Tries to fetch a public URL's raw HTML. Returns null when blocked by CORS. */
-export async function fetchUrlHtml(url: string): Promise<string | null> {
+/** Tries to fetch a public URL's raw HTML. Returns null when blocked by CORS.
+ *  Bounded (lat1032): 15s / 2 MiB via the shared core, so a hung or
+ *  endless third-party body settles as null instead of spinning. */
+export async function fetchUrlHtml(url: string, options?: BoundedUrlFetchOptions): Promise<string | null> {
   try {
-    const res = await fetch(url, { mode: 'cors' });
+    const res = await fetchBoundedUrlText(url, options);
     if (!res.ok) return null;
-    const html = await res.text();
-    return html.trim().length > 0 ? html : null;
+    return res.text.trim().length > 0 ? res.text : null;
   } catch {
     return null;
   }
 }
 
 /** Tries to fetch a public URL's main text. Returns null when blocked by CORS. */
-export async function fetchUrlText(url: string): Promise<string | null> {
-  const html = await fetchUrlHtml(url);
+export async function fetchUrlText(url: string, options?: BoundedUrlFetchOptions): Promise<string | null> {
+  const html = await fetchUrlHtml(url, options);
   if (html === null) return null;
   const text = extractBodyText(html);
   return text.length >= 20 ? text : null;

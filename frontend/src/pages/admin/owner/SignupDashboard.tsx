@@ -6,17 +6,21 @@ import { BigNumber, DayBars } from '../../../components/dash/charts';
 import { useAuth } from '../../../lib/auth-context';
 import { useToast } from '../../../components/ui/Toast';
 import { API_BASE } from '../../../lib/api-client';
+import { ownerFetchJson } from '../../../lib/owner-fetch-core';
 import { safeWebsiteHref } from '../../../lib/safe-url';
 import { Search, ChevronLeft, ChevronRight, RefreshCw, ExternalLink, X, AlertTriangle, Mail } from 'lucide-react';
 
 function ownerFetch<T>(path: string, init?: RequestInit): Promise<T> {
   const token = localStorage.getItem('owner_token');
-  return fetch(`${API_BASE}/owner${path}`, {
+  // Bounded one-shot reads via the shared core (lat0832): GET/HEAD
+  // settle at 30s on a hung socket, mutations stay unbounded.
+  return ownerFetchJson<T>(`${API_BASE}/owner${path}`, {
     ...init,
-    headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}), ...init?.headers },
-  }).then(async (res) => {
-    if (!res.ok) { const body = await res.json().catch(() => ({})); throw new Error(body.error || `Failed (${res.status})`); }
-    return res.json();
+    headers: {
+      'Content-Type': 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...init?.headers,
+    },
   });
 }
 
@@ -147,8 +151,11 @@ export default function SignupDashboard() {
   const planAtSignup = (item: SignupItem) => item.plan
     ? `${item.plan.charAt(0).toUpperCase() + item.plan.slice(1)} plan at signup`
     : null;
+  // fe0653: tenant name is owner-typed and may be Arabic — isolate it
+  // in a first-strong <bdi> (fe0553 pattern) so the ' · ' separators
+  // and plan/status tail stay outside the RTL run.
   const currentState = (item: SignupItem) => item.tenantId
-    ? `${item.tenantName || 'Business'} · ${item.currentPlan ? item.currentPlan.charAt(0).toUpperCase() + item.currentPlan.slice(1) : 'Free'} plan now${item.subscriptionStatus ? ` · ${item.subscriptionStatus.replace(/_/g, ' ')}` : ''}`
+    ? <><bdi>{item.tenantName || 'Business'}</bdi>{` · ${item.currentPlan ? item.currentPlan.charAt(0).toUpperCase() + item.currentPlan.slice(1) : 'Free'} plan now${item.subscriptionStatus ? ` · ${item.subscriptionStatus.replace(/_/g, ' ')}` : ''}`}</>
     : 'Business not found (may have been deleted)';
   const manageHref = (item: SignupItem) => `/owner?search=${encodeURIComponent(item.email)}`;
   const noWebsiteOnPage = items.filter((item) => !item.website).length;
@@ -292,7 +299,7 @@ export default function SignupDashboard() {
               <article key={item.id} className="rounded-2xl border border-hairline bg-surface-2/50 p-4">
                 <div className="flex items-start justify-between gap-3">
                   <div className="min-w-0">
-                    <h3 className="break-words font-semibold text-foreground">{item.name || '—'}</h3>
+                    <h3 className="break-words font-semibold text-foreground"><bdi>{item.name || '—'}</bdi></h3>
                     <p className="break-all text-sm text-muted-foreground">{item.email}</p>
                   </div>
                   <span className="shrink-0 text-xs text-muted-foreground">{formatRelativeTime(item.createdAt)}</span>
@@ -374,12 +381,12 @@ export default function SignupDashboard() {
                   items.map((item) => (
                     <tr key={item.id} className="transition hover:bg-surface-2/40">
                       <td className="py-3 pr-4">
-                        <span className="font-medium text-foreground">{item.name || '—'}</span>
+                        <span className="font-medium text-foreground"><bdi>{item.name || '—'}</bdi></span>
                       </td>
                       <td className="py-3 pr-4 text-muted-foreground">{item.email}</td>
                       <td className="hidden py-3 pr-4 md:table-cell">
                         <div className="flex flex-col">
-                          {item.company && <span className="text-foreground">{item.company}</span>}
+                          {item.company && <span className="text-foreground"><bdi>{item.company}</bdi></span>}
                           {item.website && (safeWebsiteHref(item.website) ? (
                             <a
                               href={safeWebsiteHref(item.website)}

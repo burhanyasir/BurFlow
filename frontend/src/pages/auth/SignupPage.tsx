@@ -8,6 +8,7 @@ import { GoogleButton, AuthDivider } from './GoogleButton';
 import { planIntentFromSearchParams, postSignupPathForPlan, planDisplayName } from '../../lib/plan-intent';
 import { stashPendingScannedSite, writeScannedSiteCarry } from '../../lib/scanned-site';
 import { API_BASE } from '../../lib/api-client';
+import { publicFetchJson } from '../../lib/public-fetch-core';
 
 function PasswordStrength({ password }: { password: string }) {
   const strength = useMemo(() => {
@@ -105,8 +106,7 @@ export default function SignupPage() {
   useEffect(() => {
     if (!planIntent) return;
     let cancelled = false;
-    fetch(`${API_BASE}/public/billing-config`)
-      .then(res => (res.ok ? res.json() : null))
+    publicFetchJson<{ checkoutConfigured?: unknown }>(`${API_BASE}/public/billing-config`)
       .then(data => {
         if (!cancelled && data && data.checkoutConfigured === true) {
           setCheckoutConfigured(true);

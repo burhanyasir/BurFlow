@@ -607,7 +607,7 @@ function TeamMembersSection() {
                         actorRole: user?.role, actorId: user?.id,
                         memberUserId: m.userId, memberRole: m.role,
                       }) && (
-                        <Button size="sm" variant="ghost" onClick={() => handleRemove(m.id)} aria-label={`Remove ${m.name}`}>Remove</Button>
+                        <Button size="sm" variant="ghost" onClick={() => handleRemove(m.id)} aria-label={`Remove \u2068${m.name}\u2069`}>Remove</Button>
                       )}
                     </td>
                   </tr>

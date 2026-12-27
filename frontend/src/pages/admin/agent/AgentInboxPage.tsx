@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { API_BASE } from '../../../lib/api-client';
+import { ownerFetchJson } from '../../../lib/owner-fetch-core';
 import { DashboardLayout } from '../../../components/dashboard';
 import { DashButton, EmptyState } from '../../../components/dash/ui';
 import { Badge } from '../../../components/ui/Badge';
@@ -8,6 +9,7 @@ import { Avatar } from '../../../components/ui/Avatar';
 import { Skeleton } from '../../../components/ui/Skeleton';
 import { useToast } from '../../../components/ui/Toast';
 import { useAuth } from '../../../lib/auth-context';
+import { SingleFlight } from '../../../lib/poll-guard-core';
 import { Inbox, MessageSquare } from 'lucide-react';
 import {
   fetchSessions, fetchMessages, initiateTakeover, releaseTakeover, sendAgentMessage, openAgentEventStream,
@@ -62,6 +64,11 @@ export default function AgentInboxPage() {
   const [draft, setDraft] = useState('');
   const [pollError, setPollError] = useState<string | null>(null);
   const threadEndRef = useRef<HTMLDivElement | null>(null);
+  // Poll pile-up guard (lat0232): ticks join the in-flight attempt
+  // instead of stacking hung GETs; threadLatestRef makes the latest
+  // requested thread load win over a slow earlier one.
+  const pollGuardRef = useRef(new SingleFlight());
+  const threadLatestRef = useRef<string | null>(null);
 
   // Resolve tenant context: owner JWTs have no tenantId in the JWT payload,
   // so we use the auth context (which stores it from login/refreshUser).
@@ -81,10 +88,9 @@ export default function AgentInboxPage() {
     if (tenantId) return;
     const ownerToken = localStorage.getItem('owner_token');
     if (ownerToken) {
-      fetch(`${API_BASE}/owner/tenants`, {
+      ownerFetchJson<{ tenants?: { id: string }[] }>(`${API_BASE}/owner/tenants`, {
         headers: { Authorization: `Bearer ${ownerToken}` },
       })
-        .then(r => r.json())
         .then((data) => {
           if (data.tenants?.length) setTenantId(data.tenants[0].id);
         })
@@ -92,7 +98,7 @@ export default function AgentInboxPage() {
     }
   }, [tenantId]);
 
-  const refreshSessions = useCallback(async () => {
+  const refreshSessions = useCallback(() => pollGuardRef.current.run('sessions', async () => {
     try {
       const res = await fetchSessions(tenantId || undefined);
       setSessions(res.sessions);
@@ -102,19 +108,28 @@ export default function AgentInboxPage() {
     } finally {
       setLoading(false);
     }
-  }, [tenantId]);
+  }), [tenantId]);
 
-  const refreshThread = useCallback(async (conversationId: string) => {
-    try {
-      const thread = await fetchMessages(conversationId);
-      setMessages(thread.messages);
-    } catch {}
+  const refreshThread = useCallback((conversationId: string) => {
+    threadLatestRef.current = conversationId;
+    return pollGuardRef.current.run(`thread:${conversationId}`, async () => {
+      try {
+        const thread = await fetchMessages(conversationId);
+        // A newer selection was requested meanwhile: its load owns
+        // the pane, this slow response must not overwrite it.
+        if (threadLatestRef.current === conversationId) setMessages(thread.messages);
+      } catch {}
+    });
   }, []);
 
-  // Short-poll every 3 seconds: session list + active thread.
+  // Short-poll every 3 seconds: session list + active thread. Ticks
+  // join any in-flight attempt (single-flight above) and a hidden
+  // tab does not fetch at all — the presence stream, not the poll,
+  // is what keeps takeovers alive.
   useEffect(() => {
     refreshSessions();
     const interval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       refreshSessions();
       if (selectedId) refreshThread(selectedId);
     }, POLL_INTERVAL_MS);
@@ -283,7 +298,7 @@ export default function AgentInboxPage() {
                     >
                       <div className="flex items-center justify-between gap-2">
                         <span className="text-sm font-semibold text-foreground truncate">
-                          {displayName(session)}
+                          <bdi>{displayName(session)}</bdi>
                         </span>
                         <span className="text-[10px] text-muted-foreground shrink-0">{relativeTime(session.lastActivityAt)}</span>
                       </div>
@@ -305,7 +320,7 @@ export default function AgentInboxPage() {
                         ) : null}
                       </div>
                       {session.lastMessage && (
-                        <p className="mt-1.5 text-xs text-muted-foreground truncate">{session.lastMessage}</p>
+                        <p dir="auto" className="mt-1.5 text-xs text-muted-foreground truncate">{session.lastMessage}</p>
                       )}
                     </button>
                   </li>
@@ -340,7 +355,7 @@ export default function AgentInboxPage() {
                   <Avatar name={displayName(selected)} size="md" />
                   <div className="min-w-0">
                     <div className="flex items-center gap-2">
-                      <h2 className="text-sm font-bold text-foreground truncate">{displayName(selected)}</h2>
+                      <h2 className="text-sm font-bold text-foreground truncate"><bdi>{displayName(selected)}</bdi></h2>
                       <Badge variant={isTakenOver ? 'danger' : 'neutral'} size="sm" dot>
                         {stateLabel(selected.sessionState)}
                       </Badge>

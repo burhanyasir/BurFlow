@@ -8,9 +8,9 @@ import { AlertTriangle, CalendarClock, Users } from 'lucide-react';
 import { fetchLeads, updateLeadCrm } from '../../../hooks/useConversationIntelligence';
 import { statusVariant, qualificationVariant } from '../../../types/conversation-intelligence';
 import type { LeadSummary } from '../../../types/conversation-intelligence';
-import { apiClient } from '../../../lib/api-client';
+import { apiClient, fetchWithAuth } from '../../../lib/api-client';
 import { useAuth } from '../../../lib/auth-context';
-import { canExportDashboardData } from '../../../lib/owner-powers-core';
+import { canExportDashboardData, calendarResultMessage } from '../../../lib/owner-powers-core';
 import { downloadDashboardExport } from '../../../lib/owner-export';
 import { useBusinessKind, shouldShowBookingRow, customersLabel, readyToActLabel, bookingRequestsLabel, intentLabel, shouldShowPartyColumn, customerStageShortLabel, recordedDealNoun, recordDealActionLabel, type BusinessKind } from '../../../lib/business-kind';
 import {
@@ -230,10 +230,19 @@ export default function LeadInboxPage() {
   const [leadsError, setLeadsError] = useState<string | null>(null);
   const [bookingsLoading, setBookingsLoading] = useState(true);
   const [bookingsError, setBookingsError] = useState<string | null>(null);
+  // Past the server's bounded lead scan the oldest booking requests
+  // are absent — say so instead of posing as the whole queue.
+  const [bookingsTruncated, setBookingsTruncated] = useState(false);
+  // CRM-filtered list past the server's bounded scan: the header
+  // total covers the newest leads only (hunt0553).
+  const [leadsTruncated, setLeadsTruncated] = useState(false);
   const [bookingActionId, setBookingActionId] = useState<string | null>(null);
   const [stageFilter, setStageFilter] = useState('');
   const [overdueOnly, setOverdueOnly] = useState(false);
   const [reminders, setReminders] = useState<BookingReminder[]>([]);
+  // Reminder queue past the bounded lead scan: the count covers the
+  // newest leads only, older reminders are absent (sup0632).
+  const [remindersTruncated, setRemindersTruncated] = useState(false);
   const [reminderNote, setReminderNote] = useState<string | null>(null);
   const [revenueLeadId, setRevenueLeadId] = useState('');
   const [revenueAmount, setRevenueAmount] = useState('');
@@ -263,6 +272,7 @@ export default function LeadInboxPage() {
       setLeads(res.leads);
       setTotal(res.total);
       setQualifiedTotal(typeof res.qualifiedTotal === 'number' ? res.qualifiedTotal : null);
+      setLeadsTruncated(res.truncated === true);
     } catch (err: any) {
       setLeadsError(err?.message || 'Failed to load leads');
     } finally {
@@ -274,13 +284,15 @@ export default function LeadInboxPage() {
     setBookingsLoading(true);
     setBookingsError(null);
     try {
-      const res = await apiClient.get<{ bookings: BookingRequest[] }>('/leads/bookings');
+      const res = await apiClient.get<{ bookings: BookingRequest[]; truncated?: boolean }>('/leads/bookings');
       setBookings(res.bookings || []);
+      setBookingsTruncated(res.truncated === true);
       try {
-        const queue = await apiClient.get<{ reminders: BookingReminder[]; deliveryNote: string }>('/leads/bookings/reminders');
+        const queue = await apiClient.get<{ reminders: BookingReminder[]; deliveryNote: string; truncated?: boolean }>('/leads/bookings/reminders');
         setReminders(queue.reminders || []);
+        setRemindersTruncated(queue.truncated === true);
         setReminderNote(queue.deliveryNote || null);
-      } catch { setReminders([]); }
+      } catch { setReminders([]); setRemindersTruncated(false); }
     } catch (err: any) {
       setBookingsError(err?.message || 'Failed to load booking requests');
     } finally {
@@ -355,12 +367,31 @@ export default function LeadInboxPage() {
 
   const downloadIcs = async (path: string, filename: string) => {
     setActionError(null);
+    setBookingMessage(null);
     try {
-      const text = await apiClient.getText(path);
+      // fetchWithAuth so the route's X-Scan-Truncated /
+      // X-Calendar-Skipped headers reach the owner: a capped bulk
+      // file or one leaving out dateless bookings must not pose as
+      // complete (sup0632).
+      // Bulk calendar file: opt out of the one-shot read bound
+      // (lat0653) — a capped 50k-lead scan legitimately runs long.
+      const res = await fetchWithAuth(`/api${path}`, undefined, { timeoutMs: null });
+      const text = await res.text();
+      if (!res.ok) {
+        // fe1432: only the JSON error field (intended copy) may
+        // surface; a raw non-JSON body stays out of the banner.
+        let message = '';
+        try { message = JSON.parse(text)?.error || ''; } catch { /* raw body withheld */ }
+        throw new Error(message || `Request failed (${res.status})`);
+      }
       const url = URL.createObjectURL(new Blob([text], { type: 'text/calendar' }));
       const a = document.createElement('a');
       a.href = url; a.download = filename; a.click();
       URL.revokeObjectURL(url);
+      setBookingMessage(calendarResultMessage(kind === 'saas' ? 'demos' : 'bookings', {
+        truncated: res.headers.get('x-scan-truncated'),
+        skipped: res.headers.get('x-calendar-skipped'),
+      }));
     } catch (err: any) {
       setActionError(err?.message || 'Failed to download calendar file');
     }
@@ -436,6 +467,11 @@ export default function LeadInboxPage() {
         />
 
 
+        {leadsTruncated && !leadsLoading && !leadsError && (
+          <div role="status" className="rounded-2xl border border-hairline bg-ember-soft px-4 py-3 text-sm text-foreground">
+            This filtered list covers your newest leads only — older matches past the scan limit are not included, so the count above is not the full total.
+          </div>
+        )}
         {actionError && (
           <div role="alert" className="rounded-2xl border border-error-500/50 bg-error-300/20 px-4 py-3 text-sm font-medium text-error-500">
             {actionError}
@@ -463,11 +499,19 @@ export default function LeadInboxPage() {
               Requests from your website chat. Each one still needs your team to confirm with the visitor — nothing here is confirmed automatically.
               Confirming uses your browser timezone ({Intl.DateTimeFormat().resolvedOptions().timeZone}) for the calendar file and reminders — check it matches the visitor's.
             </p>
-            {reminders.length > 0 && (
+            {bookingsTruncated && (
+              <div role="status" className="mb-3 rounded-2xl border border-hairline bg-ember-soft px-3 py-2 text-xs text-foreground">
+                Showing requests from your most recent leads only — older requests past the scan limit are not included in this list.
+              </div>
+            )}
+            {(reminders.length > 0 || remindersTruncated) && (
               <div className="mb-3 rounded-2xl border border-hairline bg-surface-2/60 px-3 py-2 text-xs text-foreground/80">
-                <span className="font-medium text-foreground">Reminders ({reminders.length}):</span>{' '}
+                <span className="font-medium text-foreground">Reminders ({remindersTruncated ? `at least ${reminders.length}` : reminders.length}):</span>{' '}
                 {reminders.slice(0, 4).map(r => `${r.offsetMinutes >= 60 ? `${r.offsetMinutes / 60} hours` : `${r.offsetMinutes} minutes`} before, due ${r.dueAtUtc ? new Date(r.dueAtUtc).toLocaleString() : `${r.dueLocal.replace('T', ' ')} (no timezone)`} by ${plainWords(r.channel).toLowerCase()} — ${plainReminderStatus(r.status)}`).join(' \u00b7 ')}
                 {reminders.length > 4 ? ` \u00b7 +${reminders.length - 4} more` : ''}
+                {remindersTruncated && (
+                  <span className="block mt-1">This reminder list covers your newest leads only — older reminders past the scan limit are not included.</span>
+                )}
                 {reminderNote && <span className="block mt-1">{reminderNote}</span>}
               </div>
             )}
@@ -644,7 +688,7 @@ export default function LeadInboxPage() {
                 >
                   <option value="">Select a lead\u2026</option>
                   {leads.filter(l => l.leadId).map(l => (
-                    <option key={l.leadId} value={l.leadId}>{l.name || l.email || l.sessionId.slice(0, 8)}</option>
+                    <option key={l.leadId} value={l.leadId} dir="auto">{l.name || l.email || l.sessionId.slice(0, 8)}</option>
                   ))}
                 </select>
               </label>
@@ -755,7 +799,7 @@ export default function LeadInboxPage() {
                           to={`/dashboard/conversations/${lead.sessionId}`}
                           className="rounded text-sm font-semibold text-foreground hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
                         >
-                          {lead.name || lead.company || 'Unnamed lead'}
+                          <bdi>{lead.name || lead.company || 'Unnamed lead'}</bdi>
                         </Link>
                         <p className="font-mono text-xs text-muted-foreground">{lead.turnCount} messages</p>
                       </div>
@@ -802,7 +846,9 @@ export default function LeadInboxPage() {
                       </div>
                     </dl>
                     {lead.scoring?.reasons?.length ? (
-                      <p className="mt-2 text-xs text-muted-foreground">{lead.scoring.reasons.slice(0, 3).join(' · ')}</p>
+                      <p className="mt-2 text-xs text-muted-foreground">{lead.scoring.reasons.slice(0, 3).map((reason, i) => (
+                        <span key={i}>{i > 0 ? ' · ' : ''}<bdi>{reason}</bdi></span>
+                      ))}</p>
                     ) : null}
                     <div className="mt-3">
                       <label className="sr-only" htmlFor={`stage-mobile-${lead.sessionId}`}>Stage for {lead.name || lead.company || 'lead'}</label>
@@ -848,7 +894,7 @@ export default function LeadInboxPage() {
                             onClick={e => e.stopPropagation()}
                             className="rounded font-medium hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
                           >
-                            {lead.name || lead.company || 'Unnamed lead'}
+                            <bdi>{lead.name || lead.company || 'Unnamed lead'}</bdi>
                           </Link>
                           <div className="font-mono text-xs text-muted-foreground">{lead.sessionId.slice(0, 8)}…</div>
                         </td>
@@ -874,7 +920,7 @@ export default function LeadInboxPage() {
                           )}
                         </td>
                         <td className="py-3 text-foreground/80"
-                          title={lead.scoring ? lead.scoring.reasons.join(' · ') : undefined}>
+                          title={lead.scoring ? lead.scoring.reasons.map((reason) => `\u2068${reason}\u2069`).join(' · ') : undefined}>
                           <div className="font-medium">
                             {lead.scoring ? lead.scoring.decayedScore : lead.leadScore}
                             {lead.scoring && lead.scoring.decayedScore !== lead.scoring.score
@@ -888,7 +934,9 @@ export default function LeadInboxPage() {
                           </div>
                           {lead.scoring?.reasons?.length ? (
                             <div className="text-xs text-muted-foreground max-w-[220px]">
-                              {lead.scoring.reasons.slice(0, 3).join(' · ')}
+                              {lead.scoring.reasons.slice(0, 3).map((reason, i) => (
+                                <span key={i}>{i > 0 ? ' · ' : ''}<bdi>{reason}</bdi></span>
+                              ))}
                             </div>
                           ) : null}
                         </td>
@@ -900,7 +948,9 @@ export default function LeadInboxPage() {
                             </div>
                           )}
                           {lead.crm?.tags?.length ? (
-                            <div className="text-xs text-muted-foreground">{lead.crm.tags.join(', ')}</div>
+                            <div className="text-xs text-muted-foreground">{lead.crm.tags.map((tag, i) => (
+                              <span key={i}>{i > 0 ? ', ' : ''}<bdi>{tag}</bdi></span>
+                            ))}</div>
                           ) : null}
                         </td>
                         <td className="py-3">
@@ -913,7 +963,7 @@ export default function LeadInboxPage() {
                         <td className="py-3 text-right">
                           <div className="flex gap-1 justify-end" onClick={e => e.stopPropagation()}>
                             <select
-                              aria-label={`Stage for ${lead.name || lead.company || 'lead'}`}
+                              aria-label={`Stage for \u2068${lead.name || lead.company || 'lead'}\u2069`}
                               className="min-h-11 rounded-full border border-hairline bg-surface px-3 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary"
                               value={lead.crm?.stage || 'new'}
                               onChange={e => handleStage(lead.leadId, e.target.value)}

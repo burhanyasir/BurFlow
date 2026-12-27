@@ -420,3 +420,153 @@ export function visitorFunnelRows(
   }
   return rows;
 }
+
+export interface VisitorTruncationSummary {
+  sequentialTruncated?: boolean | null;
+  sequentialScannedEvents?: number | null;
+  sequentialTotalEvents?: number | null;
+  journeysTruncated?: boolean | null;
+  journeysScannedEvents?: number | null;
+  journeysTotalEvents?: number | null;
+  topPathsTruncated?: boolean | null;
+  topPathsScannedGroups?: number | null;
+  topPathsTotalGroups?: number | null;
+  engagementFunnel?: {
+    recordedTruncated?: boolean | null;
+    recordedScannedLeads?: number | null;
+    recordedTotalLeads?: number | null;
+    sequentialTruncated?: boolean | null;
+    sequentialScannedEvents?: number | null;
+    sequentialTotalEvents?: number | null;
+  } | null;
+  orderFeed?: {
+    truncated?: boolean | null;
+    scannedEvents?: number | null;
+    totalEvents?: number | null;
+    preWindowScannedEvents?: number | null;
+    preWindowTotalEvents?: number | null;
+  } | null;
+}
+
+/**
+ * Honest partial-count note for every bounded scan behind the
+ * visitor summary (dash0753), shared by the tenant panel and the
+ * owner-powers surface so the two can never drift. The recorded
+ * lead scan ships scanned/total, so the note names exactly how
+ * much was covered — the old line ("may undercount slightly") was
+ * false at scale and implied even the exact lead count was
+ * partial. A legacy payload without numbers stays honest without
+ * inventing any. The order-feed scans ship scanned/total too
+ * (sup0832, in-window and pre-window named separately), as do the
+ * sequential step scan and the journey scan (hunt0953, named
+ * separately so the owner can tell step counts from entry/exit/
+ * journey counts), and the bounded most-viewed-pages aggregate
+ * (sup1032, scanned/total page entries). Order-feed
+ * truncation names orders only when the
+ * payload carries an order feed (store/unknown server-side), so no
+ * commerce wording reaches a booking/SaaS owner. Complete data
+ * renders nothing.
+ */
+export function visitorTruncationNote(
+  v: VisitorTruncationSummary | null | undefined,
+): string | null {
+  if (!v) return null;
+  const parts: string[] = [];
+  const funnel = v.engagementFunnel;
+  if (funnel?.recordedTruncated) {
+    const scanned = funnel.recordedScannedLeads;
+    const total = funnel.recordedTotalLeads;
+    if (typeof scanned === 'number' && typeof total === 'number'
+      && scanned > 0 && total > scanned) {
+      parts.push(
+        `Busy period — some recorded counts cover only the newest ${scanned.toLocaleString('en-US')} of ${total.toLocaleString('en-US')} leads active in this period, so they may be lower than the real totals. The lead count itself is exact.`,
+      );
+    } else {
+      parts.push(
+        'Busy period — some recorded counts cover only the newest leads active in this period, so they may be lower than the real totals.',
+      );
+    }
+  }
+  if (v.orderFeed?.truncated) {
+    // sup0832: both bounded order scans ship scanned/total. Name
+    // whichever actually cut events off; a legacy payload without
+    // numbers stays honest without inventing any.
+    const feed = v.orderFeed;
+    const scanned = feed.scannedEvents;
+    const total = feed.totalEvents;
+    const preScanned = feed.preWindowScannedEvents;
+    const preTotal = feed.preWindowTotalEvents;
+    let named = false;
+    if (typeof scanned === 'number' && typeof total === 'number'
+      && scanned > 0 && total > scanned) {
+      parts.push(
+        `Reported order counts cover only the newest ${scanned.toLocaleString('en-US')} of ${total.toLocaleString('en-US')} reported order events in this period, so they may be lower than the real totals.`,
+      );
+      named = true;
+    }
+    if (typeof preScanned === 'number' && typeof preTotal === 'number'
+      && preScanned > 0 && preTotal > preScanned) {
+      parts.push(
+        `Order history before this period covers only the newest ${preScanned.toLocaleString('en-US')} of ${preTotal.toLocaleString('en-US')} earlier reported order events, so an order already counted before this period may be counted again here.`,
+      );
+      named = true;
+    }
+    if (!named) {
+      parts.push(
+        'Reported order counts cover only the newest reported orders, so they may be lower than the real totals.',
+      );
+    }
+  }
+  if (v.sequentialTruncated || funnel?.sequentialTruncated) {
+    // hunt0953: the sequential scan ships scanned/total (top level,
+    // repeated on the engagement funnel). Name the coverage; a
+    // legacy payload without numbers stays honest without
+    // inventing any.
+    const scanned = v.sequentialScannedEvents ?? funnel?.sequentialScannedEvents;
+    const total = v.sequentialTotalEvents ?? funnel?.sequentialTotalEvents;
+    if (typeof scanned === 'number' && typeof total === 'number'
+      && scanned > 0 && total > scanned) {
+      parts.push(
+        `Busy period — visitor step counts cover only the newest ${scanned.toLocaleString('en-US')} of ${total.toLocaleString('en-US')} visitor step events in this period, so they may be lower than the real totals.`,
+      );
+    } else {
+      parts.push(
+        'Busy period — visitor step counts cover only the newest visitor activity in this period, so they may be lower than the real totals.',
+      );
+    }
+  }
+  if (v.journeysTruncated) {
+    const scanned = v.journeysScannedEvents;
+    const total = v.journeysTotalEvents;
+    if (typeof scanned === 'number' && typeof total === 'number'
+      && scanned > 0 && total > scanned) {
+      parts.push(
+        `Entry, exit and journey counts cover only the newest ${scanned.toLocaleString('en-US')} of ${total.toLocaleString('en-US')} page view and exit events in this period, so they may be lower than the real totals.`,
+      );
+    } else {
+      parts.push(
+        'Entry, exit and journey counts cover only the newest page views and exits in this period, so they may be lower than the real totals.',
+      );
+    }
+  }
+  if (v.topPathsTruncated) {
+    // sup1032: the most-viewed ranking is built from the 1,000
+    // most-viewed raw page entries before address variants merge,
+    // so past the cap a variant-split page may undercount or miss
+    // the ranking. Name the coverage; a legacy payload without
+    // numbers stays honest without inventing any.
+    const scanned = v.topPathsScannedGroups;
+    const total = v.topPathsTotalGroups;
+    if (typeof scanned === 'number' && typeof total === 'number'
+      && scanned > 0 && total > scanned) {
+      parts.push(
+        `Most-viewed pages are ranked from the ${scanned.toLocaleString('en-US')} most-viewed of ${total.toLocaleString('en-US')} page entries in this period, so a page outside that set is missing from the ranking and a page reached through many address variants may show fewer views than it really got.`,
+      );
+    } else {
+      parts.push(
+        'Most-viewed pages are ranked from only the most-viewed page entries in this period, so a less-viewed page may be missing from the ranking.',
+      );
+    }
+  }
+  return parts.length > 0 ? parts.join(' ') : null;
+}

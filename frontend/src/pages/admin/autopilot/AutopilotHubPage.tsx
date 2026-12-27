@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { AlarmClock, AlertTriangle, Bot, Check, Copy, Mail, Radio, RefreshCw, Sparkles, Timer, Users, X } from 'lucide-react';
 import { DashboardLayout } from '../../../components/dashboard';
 import { PageHead, DashButton, Panel, StatCard, EmptyState } from '../../../components/dash/ui';
 import { fetchWithAuth } from '../../../lib/api-client';
+import { SingleFlight, withTimeout } from '../../../lib/poll-guard-core';
 import { useBusinessKind, shouldShowBookingRow, customersLabel, roiValueLabel, roiExpectedLabel, roiCloseRateLabel } from '../../../lib/business-kind';
 import { countOrNull } from '../dashboard/dashboardMetrics';
 
@@ -22,11 +23,20 @@ interface InboxRow {
   visitorName: string | null; visitorEmail: string | null; preview: string | null; leadScore: number | null;
 }
 interface Draft { id: string; label: string; text: string; rationale: string }
-interface Copilot { topic: string; nextBestAction: string; confidence: number; riskFlags: string[]; drafts: Draft[] }
+interface Copilot {
+  topic: string; nextBestAction: string; confidence: number; riskFlags: string[]; drafts: Draft[];
+  messageWindow?: { total: number; shown: number; truncated: boolean };
+}
 interface QueuedItem {
   leadId: string; name: string | null; email: string | null; leadScore: number;
   consent: string; channel: string | null; draft: string | null;
 }
+
+// Presence-beat bound (lat0432): the 30s heartbeat used to fire
+// unbounded POSTs, stacking hung sockets on a cold-wake host. The beat
+// is idempotent ('available' state, 90s server TTL), so bounding it at
+// 20s cannot double-apply — the next beat retries inside the TTL.
+const PRESENCE_BEAT_TIMEOUT_MS = 20_000;
 
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetchWithAuth(path, {
@@ -87,8 +97,15 @@ export default function AutopilotHubPage() {
 
   // Availability check-in: keeps this person visible to the team while
   // the page is open. The API marks people offline when check-ins stop.
+  const presenceGuardRef = useRef(new SingleFlight());
   useEffect(() => {
-    const beat = () => { api('/api/autopilot/presence', { method: 'POST', body: JSON.stringify({ status: 'available' }) }).catch(() => {}); };
+    const beat = () => {
+      presenceGuardRef.current.run('presence', () =>
+        withTimeout(PRESENCE_BEAT_TIMEOUT_MS, undefined, (signal) =>
+          api('/api/autopilot/presence', { method: 'POST', body: JSON.stringify({ status: 'available' }), signal }),
+        ),
+      ).catch(() => {});
+    };
     beat();
     const timer = setInterval(beat, 30_000);
     return () => clearInterval(timer);
@@ -167,6 +184,11 @@ export default function AutopilotHubPage() {
         </div>
       )}
       {notice && <div role="status" className="mb-4 rounded-2xl border border-success-500/40 bg-success-300/20 px-4 py-3 text-sm text-foreground">{notice}</div>}
+      {data?.truncated === true && (
+        <div role="alert" className="mb-4 rounded-2xl border border-warning/50 bg-warning/10 px-4 py-3 text-sm font-medium text-warning-600">
+          This page covers your newest conversations and leads only — older follow-ups, waiting chats and report counts may not be included. The numbers below are not the full totals.
+        </div>
+      )}
 
       <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
         <StatCard icon={<AlarmClock className="size-4" />} label="Reply target missed" value={countOrNull(sla.breached)?.toString() ?? '—'} hint={data?.config?.sla?.firstResponseMinutes != null ? `First reply target: ${data.config.sla.firstResponseMinutes} minutes` : 'No reply target set'} />
@@ -194,7 +216,12 @@ export default function AutopilotHubPage() {
         </div>
         {(data?.presence || []).length > 0 && (
           <p className="mt-4 text-sm text-muted-foreground">
-            Team: {(data.presence as any[]).map((p) => `${p.name || 'Team member'} (${plainStatus(p.status).toLowerCase()})`).join(' · ')}
+            {/* fe0753: each member name its own first-strong <bdi> so an
+                Arabic name cannot pull the ' · ' separators or the
+                "(status)" tail into its RTL run. */}
+            Team: {(data.presence as any[]).map((p, i) => (
+              <span key={i}>{i > 0 ? ' · ' : ''}<bdi>{p.name || 'Team member'}</bdi>{` (${plainStatus(p.status).toLowerCase()})`}</span>
+            ))}
           </p>
         )}
       </Panel>
@@ -210,19 +237,26 @@ export default function AutopilotHubPage() {
                 key={row.conversationId}
                 type="button"
                 aria-pressed={copilotFor === row.conversationId}
-                aria-label={`Draft replies for ${row.visitorName || row.visitorEmail || 'visitor'} on ${row.channel}`}
+                aria-label={`Draft replies for \u2068${row.visitorName || row.visitorEmail || 'visitor'}\u2069 on ${row.channel}`}
                 onClick={() => openCopilot(row)}
                 className={`min-h-11 w-full rounded-2xl border p-3 text-left transition hover:border-foreground/25 ${copilotFor === row.conversationId ? 'border-primary bg-ember-soft' : 'border-hairline bg-surface'}`}
               >
                 <span className="flex items-center justify-between gap-2 text-sm">
-                  <span className="font-medium">{row.visitorName || row.visitorEmail || 'Visitor'} · {row.channel}</span>
+                  <span className="font-medium"><bdi>{row.visitorName || row.visitorEmail || 'Visitor'}</bdi> · {row.channel}</span>
                   <span className={`text-xs font-semibold ${statusTone[row.status] || ''}`}>
                     {plainStatus(row.status)}{row.waitingMinutes != null ? ` · waiting ${row.waitingMinutes} min` : ''}
                   </span>
                 </span>
-                {row.preview && <span className="mt-1 block truncate text-xs text-muted-foreground">{row.preview}</span>}
+                {row.preview && <span dir="auto" className="mt-1 block truncate text-xs text-muted-foreground">{row.preview}</span>}
               </button>
             ))}
+            {/* dash1353: the waiting list is capped at the top 50;
+                say so instead of posing as every open chat. */}
+            {typeof data?.inboxTotal === 'number' && data.inboxTotal > (data?.inbox || []).length && (
+              <p className="pt-1 text-xs text-muted-foreground">
+                Showing {(data?.inbox || []).length} of {data.inboxTotal} open chats — longest-waiting first, the rest are not in this list.
+              </p>
+            )}
           </div>
         </Panel>
 
@@ -234,6 +268,14 @@ export default function AutopilotHubPage() {
             <div className="mt-3 space-y-3">
               <p className="text-sm"><span className="font-medium">Suggested next step:</span> {copilot.nextBestAction}</p>
               <p className="text-xs text-muted-foreground">Topic: {copilot.topic}</p>
+              {/* sup1432: drafts read the latest 500 messages; say
+                  so on a longer chat instead of implying the whole
+                  thread was read. */}
+              {copilot.messageWindow?.truncated && (
+                <p className="text-xs text-muted-foreground">
+                  Based on the latest {copilot.messageWindow.shown} of {copilot.messageWindow.total} messages in this chat.
+                </p>
+              )}
               {copilot.riskFlags.map((flag) => (
                 <p key={flag} className="rounded-xl border border-warning-500/40 bg-warning-300/15 px-3 py-2 text-xs text-foreground">{flag}</p>
               ))}
@@ -279,7 +321,8 @@ export default function AutopilotHubPage() {
               disabled={busy !== null}
               onClick={() => act('queue', async () => {
                 const res = await api<any>('/api/autopilot/followups/run', { method: 'POST', body: JSON.stringify({ mode: 'queue' }) });
-                return `${res.queued.length} follow-up draft(s) ready for approval. Nothing was sent.`;
+                // hunt1553: queued list caps at 50; count from queuedTotal.
+                return `${res.queuedTotal ?? res.queued?.length ?? 0} follow-up draft(s) ready for approval. Nothing was sent.`;
               })}
             >
               {busy === 'queue' ? 'Preparing…' : 'Prepare due follow-ups'}
@@ -287,16 +330,23 @@ export default function AutopilotHubPage() {
           </div>
         </div>
         <p className="mt-3 text-sm text-muted-foreground">
-          {(data?.followups?.due || []).length} due now · {queued.length} waiting for approval · {data?.followups?.excludedCount ?? 0} left out (opted out, not a fit, snoozed, or not due)
+          {/* sup1432: due/queuedItems lists cap at 50; counts come
+              from the pre-cap totals, not the capped lists. */}
+          {data?.followups?.dueTotal ?? (data?.followups?.due || []).length} due now · {data?.followups?.queued ?? queued.length} waiting for approval · {data?.followups?.excludedCount ?? 0} left out (opted out, not a fit, snoozed, or not due)
         </p>
+        {typeof data?.followups?.queued === 'number' && data.followups.queued > queued.length && (
+          <p className="mt-1 text-xs text-muted-foreground">
+            Showing {queued.length} of {data.followups.queued} drafts waiting for approval — approve or reject these, then refresh to see the rest.
+          </p>
+        )}
         <div className="mt-3 space-y-2">
           {queued.map((item) => (
             <div key={item.leadId} className="rounded-2xl border border-hairline p-3">
               <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
-                <span className="font-medium">{item.name || item.email || 'Lead'} · {item.channel} · score {item.leadScore}</span>
+                <span className="font-medium"><bdi>{item.name || item.email || 'Lead'}</bdi> · {item.channel} · score {item.leadScore}</span>
                 <span className="text-xs text-muted-foreground">Consent: {plainStatus(item.consent).toLowerCase()}</span>
               </div>
-              <p className="mt-1 whitespace-pre-line text-sm text-muted-foreground">{item.draft}</p>
+              <p dir="auto" className="mt-1 whitespace-pre-line text-sm text-muted-foreground">{item.draft}</p>
               <div className="mt-2 flex gap-2">
                 <DashButton
                   disabled={busy !== null}
@@ -381,7 +431,7 @@ export default function AutopilotHubPage() {
             variant="ghost" disabled={busy !== null}
             onClick={() => act('roi-send', async () => {
               const res = await api<any>('/api/autopilot/reports/run', { method: 'POST', body: '{}' });
-              return `Report sent to ${res.recipients.join(', ')}.`;
+              return `Report sent to ${res.recipients.map((r: string) => `\u2068${r}\u2069`).join(', ')}.`;
             })}
           >
             {busy === 'roi-send' ? 'Sending…' : 'Send report now'}

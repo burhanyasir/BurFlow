@@ -91,6 +91,9 @@ export interface ExportHeaders {
 export interface OwnerVisitorSection {
   title: string;
   rows: { label: string; value: number; display: string }[];
+  /** Row labels are page paths/journeys, not prose — the renderer
+   *  bidi-isolates them per segment (fe0453). Dwell prose omits it. */
+  path?: boolean;
 }
 
 /**
@@ -146,7 +149,7 @@ export function ownerVisitorDetailSections(visitors: any): OwnerVisitorSection[]
       display: String(p.sessions),
     }));
   const sections: OwnerVisitorSection[] = [
-    { title: 'First page they landed on', rows: pageRows(visitors.entryPages) },
+    { title: 'First page they landed on', rows: pageRows(visitors.entryPages), path: true },
     {
       title: 'How long they stayed on a page',
       rows: (Array.isArray(visitors.dwellBuckets) ? visitors.dwellBuckets : [])
@@ -157,13 +160,14 @@ export function ownerVisitorDetailSections(visitors: any): OwnerVisitorSection[]
           display: d.sharePct != null ? `${d.exits} · ${d.sharePct}%` : String(d.exits),
         })),
     },
-    { title: 'Last page before leaving', rows: pageRows(visitors.exitPages) },
+    { title: 'Last page before leaving', rows: pageRows(visitors.exitPages), path: true },
     {
       title: 'Common journeys',
       rows: (Array.isArray(visitors.topJourneys) ? visitors.topJourneys : [])
         .filter((j: any) => j && j.sessions > 0)
         .slice(0, 4)
         .map((j: any) => ({ label: visitorJourneyLabel(j.journey), value: j.sessions, display: String(j.sessions) })),
+      path: true,
     },
   ];
   return sections.filter((s) => s.rows.length > 0);
@@ -207,4 +211,37 @@ export function exportResultMessage(kind: 'leads' | 'conversations', headers: Ex
     return `${label} export downloaded — ${returned} record${returned === 1 ? '' : 's'}.`;
   }
   return `${label} export downloaded.`;
+}
+
+export interface CalendarHeaders {
+  truncated?: string | null;
+  skipped?: string | null;
+}
+
+/**
+ * Honest completion message from the calendar route's
+ * X-Scan-Truncated / X-Calendar-Skipped headers (sup0632): a bulk
+ * .ics past the bounded lead scan misses the oldest confirmed
+ * bookings/demos, and bookings with no usable date/time are left
+ * out of the file — neither may pose as a complete download.
+ * Absent headers (single-booking file) claim nothing either way.
+ */
+export function calendarResultMessage(
+  noun: 'bookings' | 'demos',
+  headers: CalendarHeaders,
+): string {
+  const singular = noun === 'demos' ? 'demo' : 'booking';
+  const parts = ['Calendar file downloaded.'];
+  if (headers.truncated === 'true') {
+    parts.push(
+      `It covers your newest leads only — older confirmed ${noun} past the scan limit are not included.`,
+    );
+  }
+  const skipped = Number(headers.skipped);
+  if (Number.isFinite(skipped) && skipped > 0) {
+    parts.push(
+      `${skipped} ${skipped === 1 ? singular : noun} without a usable date/time ${skipped === 1 ? 'was' : 'were'} left out of this file.`,
+    );
+  }
+  return parts.join(' ');
 }

@@ -13,7 +13,7 @@ interface Props {
   onReset: () => void;
 }
 
-function ChecklistItem({ done, label, desc }: { done: boolean; label: string; desc: string }) {
+function ChecklistItem({ done, label, desc }: { done: boolean; label: string; desc: React.ReactNode }) {
   return (
     <div className={`flex items-start gap-3 p-3 rounded-lg ${done ? 'bg-success-300/20' : 'bg-surface-2'}`}>
       <div className={`w-6 h-6 rounded-full flex items-center justify-center shrink-0 mt-0.5 ${done ? 'bg-success-300/25' : 'bg-surface-2'}`}>
@@ -76,7 +76,7 @@ export function Step9Success({ data, onComplete, onReset }: Props) {
 
 
   const checklist = [
-    { done: !!data.workspace.tenantId, label: 'Your business set up', desc: `${data.workspace.name} — ${data.workspace.website}` },
+    { done: !!data.workspace.tenantId, label: 'Your business set up', desc: <><bdi>{data.workspace.name}</bdi>{' — '}<bdi>{data.workspace.website}</bdi></> },
     { done: data.knowledge.files.length > 0 || data.knowledge.websites.length > 0 || !!data.knowledge.faqs.trim(), label: 'Business info added', desc: `${data.knowledge.files.length} files, ${data.knowledge.websites.length} websites, ${data.knowledge.faqs ? 'FAQs' : 'no FAQs'}` },
     { done: data.processing.completedIds.length > 0, label: 'Business info ready', desc: data.processing.sourceIds.length > 0 ? `${data.processing.completedIds.length} of ${data.processing.sourceIds.length} sources ready` : 'No business info ready yet — import your website or documents' },
     { done: data.completedSteps.includes(4), label: 'Look and greeting set', desc: `${data.custom.primaryColor} · ${data.custom.position === 'right' || data.custom.position === 'bottom-right' ? 'Bottom Right' : 'Bottom Left'}` },
@@ -110,7 +110,9 @@ export function Step9Success({ data, onComplete, onReset }: Props) {
           <div>
             <p className="text-xs uppercase tracking-[0.24em] text-primary">Your agent at a glance</p>
             <h3 className="text-lg font-semibold text-foreground mt-1">{businessProfile.businessName}</h3>
-            <p className="text-sm text-muted-foreground mt-1">{businessProfile.industry} • {businessProfile.productsAndServices.join(' • ')}</p>
+            <p className="text-sm text-muted-foreground mt-1"><bdi>{businessProfile.industry}</bdi>{businessProfile.productsAndServices.map((item, i) => (
+              <span key={i}>{' • '}<bdi>{item}</bdi></span>
+            ))}</p>
           </div>
           <div className="rounded-full bg-surface px-3 py-1 text-sm font-semibold text-primary border border-hairline">
             {businessProfile.evidenceCount} of {businessProfile.evidenceTotal} setup signals present
