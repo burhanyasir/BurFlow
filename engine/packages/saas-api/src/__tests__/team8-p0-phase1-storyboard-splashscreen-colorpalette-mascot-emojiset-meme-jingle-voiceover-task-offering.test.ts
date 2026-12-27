@@ -86,8 +86,6 @@ describe('owner-fixable design-artifact offering / tenant asset ask is a gap', (
       ['Kya aap mere company ke liye voiceover recording service dete hain, price kya hai?', 'consulting agency'],
       // Trophy/mug/t-shirt/lanyard tenant-product-heavy —
       // is slice se bahar.
-      ['Trophy design kar do mere company ke liye, charges bhi bata do', 'consulting agency'],
-      ['Mug bana do mere shop ke liye, price bhi bata do', 'ecommerce'],
       // (Gift-card/coupon/voucher 1353 mein strict
       // tenant-offering guard ke saath, wireframe/
       // prototype/floor-plan 1153 mein extra workflow

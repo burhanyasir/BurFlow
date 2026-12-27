@@ -1990,6 +1990,10 @@ export function durationRecordForTitle(title: string, kb: string): DurationBindi
       && genuineDurationQty(s)
       && !/^(product|service|price|variant|treatment)\s*:/i.test(s)
       && !/\b(notice|reschedule|cancel\w*|arrive|early|opening hours|open monday)\b/i.test(s)
+      // Sup1632: an apply/use-before instruction ("Apply 20
+      // minutes before sun exposure") is never how long the
+      // named thing takes or lasts.
+      && !/\b(apply|use|take|drink|eat)\b[^.]{0,50}\bbefore\b/i.test(s)
       && (!gender || new RegExp(`\\b${gender}\\b`, 'i').test(s)
         || !/\b(ladies|mens|women|men|female|male|gents)\b/i.test(s)));
   // The card's own Details line wins over a stray sentence
@@ -2077,6 +2081,22 @@ export function coolingDurationAskOf(message: string): boolean {
   const m = (message || '').toLowerCase();
   if (!/\b(how long|how many hours|kitni der|kitni dair|kitne ghante|ghante thanda|hours? of cooling|cooling duration|duration)\b/.test(m)) return false;
   if (!/\b(cool|cooling|thanda|thandi|warm|garam)\b/.test(m)) return false;
+  // Sup1632: a genuine cooling-duration clause (stay/keep
+  // cool, thanda rakhta, cooling rehti) is the only cooling
+  // half beside a lifespan ask — "how long will the cooling
+  // vest last" / "cooling vest kitni der chalega" name the
+  // product, they do not ask how long it stays cool, and a
+  // delivery-time ask naming the cooling vest is shipping.
+  const genuineCoolingClause = /\b(stay|stays|staying|keep|keeps|keeping)\b[^?]{0,20}\b(cool|warm)\b/.test(m)
+    || /\b(thanda|thandi|garam)\b[^?]{0,20}\b(rakhta|rakhti|rakhega|rehta|rehti)\b/.test(m)
+    || /\bcooling\s+(rehti|rehta|duration|kitni|how long)\b/.test(m)
+    || /\b(kitni der|kitni dair|kitne ghante|how long|how many hours)\b[^?]{0,30}\b(thanda|thandi|garam|stay cool|stays cool)\b/.test(m)
+    || /\bcooling duration\b/.test(m)
+    || /\bhours? of cooling\b/.test(m);
+  if (lifespanAskOf(m)
+    || /\b(delivery|shipping|dispatch|parcel)\b/.test(m)) {
+    return genuineCoolingClause;
+  }
   // Warranty period with no real cooling word beside it is
   // the warranty facet (hunt0953), never cooling duration.
   if (/\b(warranty|warrenty|guarantee|guaranteed|garanti|guaranti)\b/.test(m)
@@ -2229,6 +2249,91 @@ export function efficacyBinding(
   // Bare chip ("How effective is it?"): bind only when exactly
   // one record lists proof/helps substance — never guessed.
   const withLine = titles.map(lineFor).filter((b) => b.proofLine || b.helpsLine);
+  return withLine.length === 1 ? withLine[0] : null;
+}
+
+/** Sup1632: lifespan is ONE typed facet. "How long will X
+ * last" / "kitni der chalega" / "kitne saal chalega" binds
+ * only the NAMED record's own listed lifespan/durability
+ * line, else a single lifespan honest — never a cooling-
+ * duration answer (the product name carrying "cooling" is
+ * not a stay-cool ask), never a sibling's lifespan, never
+ * stacked with a generic duration honest. Warranty period,
+ * battery/filter life, data retention, compatibility
+ * ("ke saath chalega"), widget access and service-session
+ * duration keep their own facets. */
+export function lifespanAskOf(message: string): boolean {
+  const m = (message || '').toLowerCase();
+  if (!m) return false;
+  if (/\b(warranty|warrenty|warenty|warranti|guarantee|guaranteed|garanti|guaranti)\b/.test(m)) return false;
+  if (/\b(battery|charge|charging|backup|filter)\b/.test(m)) return false;
+  if (/\b(data|retention|trial|free plan|subscription|lease)\b/.test(m)) return false;
+  if (/\bke (saath|sath) chalega\b/.test(m)) return false;
+  if (/\b(widget|screen reader|browser|safari|chrome|firefox)\b/.test(m)) return false;
+  if (/\b(session|appointment|treatment|consultation|class|course|lesson|meeting)\b/.test(m)) return false;
+  // Cooling itself as subject is cooling duration, never
+  // product lifespan ("how long will the cooling last").
+  if (/\bhow long\b[^?]{0,20}\bcooling\s+(last|lasts|stay|stays)\b/.test(m)
+    || /\bthandak\b[^?]{0,20}\b(chalegi|chalega|rehti|rehta)\b/.test(m)) return false;
+  return /\blifespan\b/.test(m)
+    || /\bhow long\b[^?]{0,50}\blast(s|ed)?\b/.test(m)
+    || /\b(kitni der|kitni dair|kitne din|kitne saal|kitna arsa|kitne arse|kitna time)\s+(chalega|chalegi|chalti hai|chalta hai)\b/.test(m)
+    || /\bkitna chalega\b/.test(m)
+    || /\bkitni chalegi\b/.test(m);
+}
+
+export interface LifespanBinding {
+  title: string;
+  line: string | null;
+}
+
+const LIFESPAN_LINE = /\b(lasts?|lifespan)\b[^.]{0,60}\b(years?|months?|weeks?|saal|mahine|hafte)\b|\b(years?|months?)\s+of\s+(regular\s+)?use\b|\b(durable|durability|sturdy|reinforced|built to last|made to last)\b/i;
+
+export function lifespanBinding(
+  message: string, kb: string, preferredTitle?: string,
+): LifespanBinding | null {
+  const m = (message || '').toLowerCase();
+  if (!m || !kb) return null;
+  const seen = new Set<string>();
+  const headedTitles = [...kb.matchAll(/^\[([^\]]{2,80})\]/gm)].map((x) => x[1].trim());
+  const titles = [...extractProductCards(kb, 96).map((c) => c.title), ...headedTitles]
+    .filter((title) => title && !seen.has(title.toLowerCase())
+      && seen.add(title.toLowerCase()));
+  const lineFor = (title: string): LifespanBinding => {
+    const none: LifespanBinding = { title, line: null };
+    const low = kb.toLowerCase();
+    const tLow = title.toLowerCase();
+    let idx = low.indexOf(`[${tLow}]`);
+    if (idx < 0) idx = low.indexOf(`product: ${tLow}`);
+    if (idx < 0) idx = low.indexOf(`service: ${tLow}`);
+    if (idx < 0) idx = low.indexOf(tLow);
+    if (idx < 0) return none;
+    const rest = kb.slice(idx);
+    const next = rest.slice(title.length).search(/\n\[[^\]]+\]/);
+    const block = next < 0 ? rest : rest.slice(0, title.length + next);
+    const line = block.split(/\n|(?<=[.!])\s+/)
+      .map((x) => x.replace(/^\s*\[[^\]]{1,80}\]\s*/, '')
+        .replace(/^\s*(details|description)\s*:\s*/i, '')
+        .replace(/\s+/g, ' ').trim().replace(/[.:]+$/, ''))
+      .find((x) => x.length >= 8 && x.length <= 280
+        && !/^(product|service|price|variant)\s*:/i.test(x)
+        && LIFESPAN_LINE.test(x)
+        && !/\b(warranty|guarantee|delivery|shipping|dispatch|battery|exchange|refund|stays cool|stay cool|cooling lasts|cooling duration)\b/i.test(x)) || null;
+    return { title, line };
+  };
+  if (preferredTitle) return lineFor(preferredTitle);
+  const scored = titles
+    .map((title) => ({ title, hits: titleTerms(title)
+      .filter((t) => t.length >= 3 && new RegExp(`\\b${t}\\b`).test(m)).length }))
+    .filter((r) => r.hits > 0)
+    .sort((a, b) => b.hits - a.hits);
+  if (scored.length) {
+    if (scored.length > 1 && scored[1].hits === scored[0].hits) return null;
+    return lineFor(scored[0].title);
+  }
+  // Bare chip ("How long will it last?"): bind only when
+  // exactly one record lists a lifespan line — never guessed.
+  const withLine = titles.map(lineFor).filter((b) => b.line);
   return withLine.length === 1 ? withLine[0] : null;
 }
 
@@ -23173,7 +23278,11 @@ function everydayParaphraseReplyInner(
     // Brain58 durability/lifespan early ("vest kitne arse chalega
     // mazboot hai" quoted price only because the price word won
     // before the brain50 durability class): honest specific.
-    if (/\b(chalega|chalegi|arse|mazboot|mazbooti|phat|phatega|toot|tootega|durable|durability|kitna chal|kitne saal chal)\b/.test(m)
+    if ((/\b(chalega|chalegi|arse|mazboot|mazbooti|phat|phatega|toot|tootega|durable|durability|kitna chal|kitne saal chal)\b/.test(m)
+      // Sup1632: EN lifespan ("how long will the vest last")
+      // is the same typed facet — it read as cooling duration
+      // even beside a listed 2-year lifespan line.
+      || lifespanAskOf(m))
       && !/\b(battery|charge|charging)\b/.test(m)
       // Hunt0632: "X ke saath chalega" is compatibility,
       // never durability (bound a sibling + mazbooti honest).
@@ -23182,7 +23291,11 @@ function everydayParaphraseReplyInner(
         .map(stemTerm).find((t) => headTokens55.includes(t));
       const pick58 = head58 ? pick55(head58, /\bcool/.test(m)) : null;
       if (pick58) {
-        const line58 = kbLine(/\b(durable|sturdy|reinforced|lasts? for|years? of use)\b/i);
+        // Sup1632: the named record's own lifespan line only
+        // ("Lasts up to 2 years of regular use" never matched
+        // the old lasts-for/years-of-use whole-KB search, and
+        // a sibling's lifespan must never bind this ask).
+        const line58 = lifespanBinding(message, kb, pick58.best.card.title)?.line || null;
         const title58 = cleanDisplayTitle(pick58.best.card.title);
         if (line58) {
           return ru
@@ -25491,7 +25604,12 @@ function everydayParaphraseReplyInner(
     // Cooling duration, kitni-dair shape ("vest kitni dair
     // thanda rakhta hai" answered price only).
     if (namedCard51 && /\b(kitni dair|kitni der|how long|kitne ghante|how many hours)\b/.test(m)
-      && /\b(thanda|thandi|cool|cooling|warm|garam|chalta|chalega|rakhta|rakhti)\b/.test(m)) {
+      && /\b(thanda|thandi|cool|cooling|warm|garam|chalta|chalega|rakhta|rakhti)\b/.test(m)
+      // Sup1632: pure lifespan / delivery-time asks naming a
+      // cooling product are not stay-cool asks.
+      && (coolingDurationAskOf(m)
+        || (!lifespanAskOf(m)
+          && !/\b(delivery|shipping|dispatch)\b/.test(m)))) {
       // Hunt1353: named record's own line, either word order —
       // whole-KB kbLine false-honested "cool for up to 4
       // hours" and could quote a sibling product's hours.
@@ -27734,6 +27852,9 @@ if (/\b(qist|qistoon|qistein|qiston|installments?|instalments?|emi)\b/.test(m)) 
   // cooling word beside warranty keeps this facet.
   if (/\b(kitni der|kitni dair|kitna time|how long|kitne ghante|how many hours)\b/.test(m)
     && /\b(thanda|thandi|cool|cooling|warm|garam|chalta|chalti|lasts?)\b/.test(m)
+    && (coolingDurationAskOf(m)
+      || (!lifespanAskOf(m)
+        && !/\b(delivery|shipping|dispatch)\b/.test(m)))
     && !(/\b(warranty|warrenty|guarantee|guaranteed|garanti|guaranti)\b/.test(m)
       && !/\b(thanda|thandi|cool|cooling|warm|garam)\b/.test(m))) {
     const line = coolingDurationBinding(message, kb)?.line || null;
@@ -28800,6 +28921,36 @@ if (/\b(qist|qistoon|qistein|qiston|installments?|instalments?|emi)\b/.test(m)) 
         : `The ${cleanDisplayTitle(bound.title)} is listed ${species ? `for ${species}` : 'as a pet product'}${price ? ` at ${price}` : ''}; suitability for a child is not listed here, so I cannot promise it for a child.`;
     }
   }
+  // Sup1632 lifespan fallback (bare chip / no head token for
+  // brain58): one typed facet, named record's own line or a
+  // single lifespan honest. A listed session-duration record
+  // keeps the duration facet; a genuine cooling-duration
+  // clause beside it is completed as its own half.
+  {
+    if (!saas && lifespanAskOf(m) && !coolingDurationAskOf(m)) {
+      const bind = lifespanBinding(message, kb);
+      const durLine = namedDurationBinding(message, kb)?.line || null;
+      if (bind?.line || !durLine) {
+        const bound = bindForQuantity(cards, message, 1)
+          .find((c) => !isComboBundle(c.title) && singleVariantPrice(c));
+        const title = bind ? cleanDisplayTitle(bind.title)
+          : bound ? cleanDisplayTitle(bound.title) : null;
+        const priceBit = bound
+          ? (ru
+            ? ` ${cleanDisplayTitle(bound.title)} ki listed price ${singleVariantPrice(bound)} hai.`
+            : ` The ${cleanDisplayTitle(bound.title)} is listed at ${singleVariantPrice(bound)}.`)
+          : '';
+        if (bind?.line) {
+          return ru
+            ? `${title} kitni der chalega, is baray mein yahan ye listed hai: ${bind.line}.${priceBit}`
+            : `On how long the ${title} lasts, this is listed: ${bind.line}.${priceBit}`;
+        }
+        return ru
+          ? `${title ? `${title} ` : ''}kitni der chalega (lifespan), ye tafseel yahan listed nahi hai, is liye main mazbooti ka dawa invent nahi karunga.${priceBit} Product page ya team se confirm kar dein — chahein to main team se confirm karwa dun?`
+          : `How long ${title ? `the ${title}` : 'it'} lasts (its lifespan) is not listed here, so I will not invent a durability claim.${priceBit} Please confirm on the product page or with the team — shall I have the team confirm?`;
+      }
+    }
+  }
   // Efficacy proof ("garmi mein vest kitna effective hai, koi
   // proof hai" answered price alone, brain30).
   // Hunt1353: RU efficacy without duration words ("kya vest
@@ -29475,7 +29626,10 @@ if (/\b(qist|qistoon|qistein|qiston|installments?|instalments?|emi)\b/.test(m)) 
     // Cooling duration ("kitne ghante thanda rakhta hai"
     // answered the bare price, brain32): never invent hours.
     if (/\b(kitne ghante|kitni der|kitni dair|how long|duration|ghante thanda|hours? (does|will|of cooling))\b/.test(m)
-      && /\b(thanda|thandi|cool|cooling|warm|garam|rakhta|rakhti|chalta|chalti)\b/.test(m)) {
+      && /\b(thanda|thandi|cool|cooling|warm|garam|rakhta|rakhti|chalta|chalti)\b/.test(m)
+      && (coolingDurationAskOf(m)
+        || (!lifespanAskOf(m)
+          && !/\b(delivery|shipping|dispatch)\b/.test(m)))) {
       const line = coolingDurationBinding(message, kb)?.line || null;
       const bound = boundSingle();
       if (line) {
@@ -31957,11 +32111,46 @@ const specAttrRe = /\b(ram|storage|ssd|hdd|processor|cpu|gpu|graphics|display|re
         && /\b(listed nahi|not listed|no trial|koi trial|period|din|days?)\b/i.test(answer))
       || (/\b(data|retention|export)\b/i.test(ask)
         && /\b(retention|kept|export|delete)\b/i.test(answer)));
+  // Sup1632: lifespan is its own compound half. Coverage is
+  // the named record's own lifespan line quoted, or a
+  // lifespan-named honest — a generic duration honest beside
+  // it was the duplicate stack, and a price/shipping/cooling
+  // primary dropped the lifespan half silently. A listed
+  // session-duration record with no lifespan line keeps the
+  // duration facet below instead.
+  const lifeAsk1632 = lifespanAskOf(ask);
+  const lifeBind1632 = lifeAsk1632 ? lifespanBinding(ask, kb) : null;
+  const lifeOwns1632 = lifeAsk1632
+    && !(durationBind?.line && !lifeBind1632?.line);
+  if (lifeAsk1632) {
+    const lifeTitle1632 = lifeBind1632
+      ? cleanDisplayTitle(lifeBind1632.title) : null;
+    const lifeCovered1632 = lifeBind1632?.line
+      ? answer.toLowerCase().includes(
+        lifeBind1632.line.toLowerCase().slice(0, 40))
+      : /\b(chalega|chalegi|mazboot\w*|durab\w*|lifespan)\b[^.]{0,90}\b(listed nahi|not listed)\b|\b(listed nahi|not listed)\b[^.]{0,90}\b(chalega|chalegi|mazboot\w*|durab\w*|lifespan)\b|how long[^.]{0,60}\blasts?\b[^.]{0,60}\bnot listed\b/i.test(answer);
+    add('lifespan', lifeOwns1632, lifeCovered1632,
+      lifeBind1632?.line
+        ? (ru
+          ? `${lifeTitle1632} kitni der chalega, is baray mein yahan ye listed hai: ${lifeBind1632.line}.`
+          : `On how long the ${lifeTitle1632} lasts, this is listed: ${lifeBind1632.line}.`)
+        : honest(lifeTitle1632
+            ? `${lifeTitle1632} kitni der chalega (lifespan), ye tafseel`
+            : 'Kitni der chalega (lifespan), ye tafseel',
+          lifeTitle1632
+            ? `How long the ${lifeTitle1632} lasts (its lifespan)`
+            : 'How long it lasts (its lifespan)'));
+  }
   add('duration',
     // Spec-facet 1953: an attribute facet owns its how-long
     // half — the generic duration quote dumped a sibling's
     // battery line (headphones 40 hours for a laptop ask).
-    !attrKind && durationAsked && !warrantyDuration0953,
+    // Sup1632: a pure lifespan ask is owned by the lifespan
+    // topic above — the generic duration segment stacked a
+    // second honest beside it. A genuine cooling-duration
+    // clause beside lifespan still completes here.
+    !attrKind && durationAsked && !warrantyDuration0953
+      && !(lifeOwns1632 && !coolingAsk1353),
     durationCovered,
     coolingAsk1353
       ? (coolingBind1353?.line
@@ -31973,7 +32162,21 @@ const specAttrRe = /\b(ram|storage|ssd|hdd|processor|cpu|gpu|graphics|display|re
             : 'Kitni der thanda rakhta hai, ye cooling duration',
           coolingBind1353
             ? `How long the ${cleanDisplayTitle(coolingBind1353.title)} stays cool (the cooling duration)`
-            : 'How long it stays cool (the cooling duration)'))
+            : 'How long it stays cool (the cooling duration)')
+          // Sup1632/brain79: lifespan+cooling compound — the
+          // listed evaporative mechanism is quoted beside the
+          // cooling honest, never invented hours.
+          + (() => {
+            if (!lifeAsk1632) return '';
+            const mech1632 = quote(/\bevaporat/i);
+            return mech1632
+              && !answer.toLowerCase().includes(
+                mech1632.toLowerCase().slice(0, 40))
+              ? (ru
+                ? ` Jo listed hai woh ye hai: ${mech1632}`
+                : ` What is listed is this: ${mech1632}`)
+              : '';
+          })())
       : durationBind?.line
       ? (ru
         ? `${cleanDisplayTitle(durationBind.title)} ke time ke baray mein ye listed hai: ${durationBind.line}.`
@@ -33097,7 +33300,7 @@ const specAttrRe = /\b(ram|storage|ssd|hdd|processor|cpu|gpu|graphics|display|re
       // Brain1353b: lone refund half / plan-limit facets
       // hijacked by a neighbouring handler likewise.
       'refundFacet1353b', 'planLimitFacets',
-      'serviceScope', 'firstMeeting', 'duration', 'coverage', 'categoryList', 'venueWifi', 'petBring', 'venueParking',
+      'serviceScope', 'firstMeeting', 'duration', 'lifespan', 'coverage', 'categoryList', 'venueWifi', 'petBring', 'venueParking',
       // Brain1753: lone recurring-fee facet canned / sibling-
       // priced likewise.
       'recurringFee'].includes(topics[0].key)
@@ -33135,7 +33338,7 @@ const specAttrRe = /\b(ram|storage|ssd|hdd|processor|cpu|gpu|graphics|display|re
       // same dropped-half class a replace completer strips.
       ['namedPrice', 'shipping', 'exchangeReturn', 'privacy', 'privacyFacet',
         'demo', 'cardRequirement', 'changeOfMindRefund', 'minimumOrder',
-        'duration', 'deliveryDays', 'warranty',
+        'duration', 'lifespan', 'deliveryDays', 'warranty',
         'assembly', 'origin', 'abn', 'ranking',
         'planPricing', 'returnPolicy', 'seatsCapacity', 'tradeIn', 'attributeFacet',
         'refundFacet1353b', 'planLimitFacets',
@@ -35284,9 +35487,12 @@ export function giftBulkCorporateCompletion(
         const quoteSeg = named
           ? (ru ? `${named} plan ka yearly rate listed hai.` : `The ${named} plan yearly rate is listed here.`)
           : dot(effectiveSentence);
+        // Hunt1753: exact listed yearly maths is a complete
+        // answer — a confirm/connect tail contradicts it
+        // (live homepage). The honest branch below keeps it.
         const annualSeg = ru
-          ? `Saal ka (yearly) plan yahan ye listed hai: ${quoteSeg}${pctBit && !effectiveSentence.includes(`${annualPct}%`) ? ` ${pctBit}` : ''} Hisab ye hai — ${maths}. ${team}`
-          : `The yearly plan listed here is: ${quoteSeg}${pctBit && !effectiveSentence.includes(`${annualPct}%`) ? ` ${pctBit}` : ''} The maths: ${maths}. ${team}`;
+          ? `Saal ka (yearly) plan yahan ye listed hai: ${quoteSeg}${pctBit && !effectiveSentence.includes(`${annualPct}%`) ? ` ${pctBit}` : ''} Hisab ye hai — ${maths}.`
+          : `The yearly plan listed here is: ${quoteSeg}${pctBit && !effectiveSentence.includes(`${annualPct}%`) ? ` ${pctBit}` : ''} The maths: ${maths}.`;
         // Brain1353b: compound annual + limit facets
         // (conversations/team/documents beside annual
         // saving) — replacing the whole answer drops the
@@ -36706,7 +36912,16 @@ export function verticalOutcomeTermsCompletion(
     const blockOffer163 = (b: { block: string; title: string }) => {
       // Prices from the block's own lines, excluding included/
       // bought-separately bundle arithmetic.
-      const ownText = b.block.split(/(?<=[.!?])\s+|\n+/)
+      // Hunt1753: a description-priced pack record states its
+      // price in the same sentence as the bought-separately
+      // arithmetic ("Christmas Sale: A$99.95 (A$119.90 bought
+      // separately)") — stripping the parenthetical/clause
+      // keeps the record's own sale amount while bundle
+      // arithmetic and included items stay excluded.
+      const ownText = b.block
+        .replace(/\([^)]*\bbought separately\b[^)]*\)/gi, '')
+        .replace(/\bwhat'?s included:[^.]*\.?/gi, '')
+        .split(/(?<=[.!?])\s+|\n+/)
         .filter((s) => !/\b(what'?s included|included:|bought separately|bundle)\b/i.test(s))
         .join(' ');
       const packs = new Map<number, { text: string; value: number }>();
@@ -36740,6 +36955,21 @@ export function verticalOutcomeTermsCompletion(
             ? currencyOf(`${priceLine163[1]} ${priceLine163[2]}`) : 'A$';
           setPack163(titledPack163, `${sym163}${priceLine163[2]}`,
             parseFloat(priceLine163[2].replace(/,/g, '')));
+        } else {
+          // Hunt1753: description-priced pack record (live
+          // Whop scrape shape, no Price: line) — its sale
+          // amount in its own block is the pack price; a
+          // compare-at/was amount never binds.
+          const saleAmt163 = ownText.match(
+            /\b(?:sale|now|only|special price|our price)\b[^A$€£]{0,24}(A\$|US\$|NZ\$|CA\$|€|£|\$)(\d[\d,]*(?:\.\d{2})?)/i);
+          const firstAmt163 = amounts163(ownText).find((a) =>
+            !/\b(regular price|compare[- ]?at|was|rrp|retail price|list price|original price)\b[^A$€£]{0,24}$/i
+              .test(ownText.slice(Math.max(0, a.at - 64), a.at)));
+          const amt163 = saleAmt163
+            ? { text: `${saleAmt163[1]}${saleAmt163[2]}`,
+                value: parseFloat(saleAmt163[2].replace(/,/g, '')) }
+            : firstAmt163;
+          if (amt163) setPack163(titledPack163, amt163.text, amt163.value);
         }
       }
       const packPrices = new Set([...packs.values()].map((p) => p.value));
@@ -37097,9 +37327,15 @@ export function verticalOutcomeTermsCompletion(
     }
   }
   if (!parts.length && !bits.length) return null;
+  // Hunt1753: exact quantity maths / listed lines are a
+  // complete answer — the confirm/connect tail only belongs
+  // beside an honest (not-listed) part, never after an exact
+  // total (live annual + quantity tails).
+  const honestPart = parts.some((pt) =>
+    /listed nahi hai, is liye main is ka wada nahi kar sakta|is not listed here, so I cannot promise it/.test(pt));
   const suffix = ru
-    ? `${bits.length ? ` ${bits.join(' ')}` : ''} Team se confirm kar dein — main team se connect kar dunga.`
-    : `${bits.length ? ` ${bits.join(' ')}` : ''} Please confirm with the team — I can connect you.`;
+    ? `${bits.length ? ` ${bits.join(' ')}` : ''}${honestPart ? ' Team se confirm kar dein — main team se connect kar dunga.' : ''}`
+    : `${bits.length ? ` ${bits.join(' ')}` : ''}${honestPart ? ' Please confirm with the team — I can connect you.' : ''}`;
   const composed = `${parts.join(' ')}${suffix}`;
   if (appendMode) return { prepend: null, append: composed, replace: null };
   return { prepend: null, append: null, replace: composed };

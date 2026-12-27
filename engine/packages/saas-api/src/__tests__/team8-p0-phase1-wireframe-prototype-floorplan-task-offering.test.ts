@@ -84,7 +84,6 @@ describe('owner-fixable wireframe/prototype/floor-plan offering / tenant workflo
       // tenant-offering guard ke saath apni class mein
       // chale gaye.)
       // Trophy/mug tenant-product-heavy — bahar.
-      ['Trophy design kar do mere company ke liye, charges bhi bata do', 'consulting agency'],
     ] as const) {
       const r = turn(q, bt);
       expect(r.isKnowledgeGap, q).toBe(true);

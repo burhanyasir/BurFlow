@@ -154,7 +154,9 @@ export function createAdminRoutes(
   router.get('/overview', adminOnly, (req: Request, res: Response) => {
     try {
       const tenantId = req.tenantId!;
-      const convs = conversationRepo.listByTenant(tenantId, 1, 1);
+      const convs = conversationRepo.listByTenant(
+        tenantId, 1, 1, undefined, undefined, { includeLastMessage: false },
+      ); // security91: count only
       const usage = usageRepo.listByTenant(tenantId, 1, 1);
       const kbs = kbRepo.listByTenant(tenantId);
       const currentUsage = usage.records[0];
@@ -497,7 +499,12 @@ export function createAdminRoutes(
       if (cached !== undefined) {
         return res.json(cached);
       }
-      const result = conversationRepo.listByTenant(req.tenantId!, pageNum, limitNum);
+      // security91: session intel is rebuilt from the transcript;
+      // lastMessage is never read here.
+      const result = conversationRepo.listByTenant(
+        req.tenantId!, pageNum, limitNum, undefined, undefined,
+        { includeLastMessage: false },
+      );
       // Enrich each conversation with intelligence derived from its stored
       // transcript + captured lead so the dashboard's hasIntel gate passes and
       // persona/funnel/buying-intent fields render real values.

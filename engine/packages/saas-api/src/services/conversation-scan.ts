@@ -29,7 +29,11 @@ export function scanTenantConversations(
   const seen = new Set<string>();
   let total = 0;
   for (let page = 1; conversations.length < CONVERSATION_SCAN_BOUND; page += 1) {
-    const result = repo.listByTenant(tenantId, page, CONVERSATION_SCAN_PAGE);
+    // security91: aggregate consumers never read lastMessage.
+    const result = repo.listByTenant(
+      tenantId, page, CONVERSATION_SCAN_PAGE, undefined, undefined,
+      { includeLastMessage: false },
+    );
     total = result.total;
     let added = 0;
     for (const conv of result.conversations) {

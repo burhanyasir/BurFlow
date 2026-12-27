@@ -895,11 +895,11 @@ app.use('/api/owner/auth', createOwnerAuthRoutes(userRepo, tenantRepo, JWT_SECRE
 app.use('/api/owner', createOwnerAdminRoutes(userRepo, tenantRepo, conversationRepo, usageRepo, kbRepo, docRepo, apiKeyRepo, analyticsRepo, subRepo, messageRepo, leadRepo, handoffRepo, teamMemberRepo, JWT_SECRET, signupEventRepo, db, knowledgeDb || db, widgetConfigRepo));
 
 // Subscription request routes — users request plans, owner approves
-app.use('/api/billing/requests', createSubscriptionRequestRoutes(userRepo, tenantRepo, subRepo, JWT_SECRET, db));
-app.use('/api/owner/requests', createSubscriptionRequestRoutes(userRepo, tenantRepo, subRepo, JWT_SECRET, db));
+app.use('/api/billing/requests', createSubscriptionRequestRoutes(userRepo, tenantRepo, subRepo, JWT_SECRET, db, asyncDb));
+app.use('/api/owner/requests', createSubscriptionRequestRoutes(userRepo, tenantRepo, subRepo, JWT_SECRET, db, asyncDb));
 
 // Support routes — tickets, payments, inbox
-app.use('/api/support', createSupportRoutes(userRepo, tenantRepo, conversationRepo, messageRepo, subRepo, widgetConfigRepo, teamMemberRepo, db, JWT_SECRET, mailer));
+app.use('/api/support', createSupportRoutes(userRepo, tenantRepo, conversationRepo, messageRepo, subRepo, widgetConfigRepo, teamMemberRepo, db, JWT_SECRET, mailer, asyncDb));
 
 // Unified Action Inbox (dashboard bell): handoffs, booking requests,
 // unanswered questions and hot-lead follow-ups in one tenant-scoped queue.

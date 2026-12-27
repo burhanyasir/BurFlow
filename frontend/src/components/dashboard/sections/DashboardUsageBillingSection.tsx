@@ -13,6 +13,9 @@ export interface PlanInfo {
   usageLimit: number | null;
   periodStart?: string;
   periodEnd?: string;
+  // Honest billing-state warning (scheduled cancellation, past due,
+  // cancelled/expired) — never let those read as plain active.
+  notice?: string | null;
 }
 
 export interface DashboardUsageBillingSectionProps extends HTMLAttributes<HTMLDivElement> {
@@ -38,6 +41,18 @@ export function DashboardUsageBillingSection({
   return (
     <DashboardChartCard title="Usage & Billing" subtitle={plan.name ?? 'Plan unavailable'} loading={loading} empty={empty} className={cn('h-full', className)} {...props}>
       <div className="space-y-4">
+        {plan.notice && (
+          <p role="alert" className="rounded-xl bg-warning/10 px-3 py-2 text-xs font-medium text-warning">
+            {plan.notice}
+          </p>
+        )}
+        {(plan.periodStart || plan.periodEnd) && (
+          <p className="text-xs text-muted-foreground">
+            Current period
+            {plan.periodStart ? ` from ${new Date(plan.periodStart).toLocaleDateString()}` : ''}
+            {plan.periodEnd ? ` to ${new Date(plan.periodEnd).toLocaleDateString()}` : ''}
+          </p>
+        )}
         {/* Usage bar */}
         <div>
           <div className="mb-1.5 flex items-center justify-between text-xs">

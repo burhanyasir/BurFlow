@@ -90,6 +90,14 @@ class ApiClient {
     // 204 No Content (e.g. webhook delete) is success with no body —
     // parsing it as JSON used to report a successful delete as failed.
     if (res.status === 204) return {} as T;
+    // fe1753: clone before json() consumes the body — a text() read
+    // after a failed json() always rejects on a real Response, so
+    // emptiness was always '' and a 200 non-JSON body returned fake
+    // {} success (and !ok non-JSON claimed 'Empty response'). The
+    // clone carries the actual body; responses without clone (test
+    // stubs) keep the old read.
+    let probe: Response | null = null;
+    try { probe = typeof res.clone === 'function' ? res.clone() : null; } catch { probe = null; }
     let data: any;
     try {
       data = await res.json();
@@ -100,7 +108,7 @@ class ApiClient {
       // (lat0753). Outer request() maps a bound expiry to
       // REQUEST_TIMEOUT; a caller abort stays an AbortError.
       if (signal?.aborted || err?.name === 'AbortError') throw err;
-      const text = await res.text().catch(() => '');
+      const text = await (probe ?? res).text().catch(() => '');
       if (res.ok && !text) return {} as T;
       // fe1432: non-JSON body is untrusted server/proxy text — never
       // join it into the user-displayed Error.message; status only.

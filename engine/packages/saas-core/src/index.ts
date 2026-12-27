@@ -114,7 +114,7 @@ export type {
   NodemailerLike,
 } from './services/mailer';
 export type {
-  User, Tenant, TenantApiKey, Conversation, Message,
+  User, Tenant, TenantApiKey, Conversation, Message, ConversationMessageSummary,
   UsageRecord, TenantSettings, KnowledgeBase, KbDocument, KbChunk,
   UserRole, SubscriptionPlan, SubscriptionStatus, IngestionStatus,
   OnboardingProgress, OnboardingStep, OnboardingStatus,

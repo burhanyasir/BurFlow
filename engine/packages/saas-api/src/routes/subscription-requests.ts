@@ -1,11 +1,11 @@
 import { Router, Request, Response } from 'express';
 import jwt from 'jsonwebtoken';
-import { UserRepository, TenantRepository, SubscriptionRepository, type SqlDatabase } from '@conversation-engine/saas-core';
+import { UserRepository, TenantRepository, SubscriptionRepository, type SqlDatabase, type AsyncSqlDatabase } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { randomBytes } from 'crypto';
 import { normalizeBillingPeriod, billingPeriodFromBody, approvalPeriodEnd } from '../utils/billing-period';
 import { isValidEntityId } from '../middleware/validate';
-import { checkTokenVersion } from '../middleware/auth';
+import { checkTokenVersionAsync } from '../middleware/auth';
 import { isConfiguredOwnerEmail } from '../utils/owner-email';
 
 const logger = createLogger('saas-api:subscription-requests');
@@ -31,7 +31,16 @@ export function createSubscriptionRequestRoutes(
   subRepo: SubscriptionRepository,
   jwtSecret: string,
   db: SqlDatabase,
+  // Latency-1753: async pool for the manual-JWT auth reads below
+  // (token-version / user / role). Null/absent = exact sync fallback.
+  asyncDb?: AsyncSqlDatabase | null,
 ): Router {
+  const findUser = async (userId: string) => asyncDb && typeof userRepo.findByIdAsync === 'function'
+    ? userRepo.findByIdAsync(asyncDb, userId)
+    : userRepo.findById(userId);
+  const roleForUser = async (tenantId: string, userId: string) => asyncDb && typeof tenantRepo.roleForUserAsync === 'function'
+    ? tenantRepo.roleForUserAsync(asyncDb, tenantId, userId)
+    : tenantRepo.roleForUser(tenantId, userId);
   const router = Router();
 
   // Table ships via PG migration 003 only — ensure it exists on
@@ -50,7 +59,7 @@ export function createSubscriptionRequestRoutes(
 
   // ─── USER: Submit a plan request ─────────────────────────────────────
   // Any authenticated user can request a plan upgrade
-  router.post('/request', (req: Request, res: Response) => {
+  router.post('/request', async (req: Request, res: Response) => {
     try {
       const authHeader = req.headers.authorization;
       if (!authHeader?.startsWith('Bearer ')) {
@@ -69,7 +78,7 @@ export function createSubscriptionRequestRoutes(
       }
       // Manual JWT checks must honour token-version revocation like
       // authMiddleware does; a revoked admin token is not a billing actor.
-      const version = checkTokenVersion(payload, userRepo);
+      const version = await checkTokenVersionAsync(payload, userRepo, asyncDb);
       if (version === 'unavailable') return res.status(503).json({ error: 'Session check unavailable' });
       if (version === 'revoked') return res.status(401).json({ error: 'Session revoked', code: 'SESSION_REVOKED' });
 
@@ -83,12 +92,12 @@ export function createSubscriptionRequestRoutes(
         return res.status(400).json({ error: 'Invalid billingPeriod. Must be month or year' });
       }
 
-      const user = userRepo.findById(userId);
+      const user = await findUser(userId);
       if (!user) return res.status(404).json({ error: 'User not found' });
       // Plan requests are billing actions for the claim tenant: the
       // caller must currently be its owner/admin in the database, not
       // merely hold an old token naming the tenant.
-      const role = tenantId ? tenantRepo.roleForUser(tenantId, userId) : null;
+      const role = tenantId ? await roleForUser(tenantId, userId) : null;
       if (!role || !['owner', 'admin'].includes(role)) {
         return res.status(403).json({ error: 'Insufficient permissions' });
       }
@@ -117,7 +126,7 @@ export function createSubscriptionRequestRoutes(
   });
 
   // ─── USER: Check own pending request ─────────────────────────────────
-  router.get('/pending', (req: Request, res: Response) => {
+  router.get('/pending', async (req: Request, res: Response) => {
     try {
       const authHeader = req.headers.authorization;
       if (!authHeader?.startsWith('Bearer ')) return res.status(401).json({ error: 'Authentication required' });
@@ -130,12 +139,12 @@ export function createSubscriptionRequestRoutes(
         tenantId = payload.tenantId;
         userId = payload.sub;
       } catch { return res.status(401).json({ error: 'Invalid token' }); }
-      const version = checkTokenVersion(payload, userRepo);
+      const version = await checkTokenVersionAsync(payload, userRepo, asyncDb);
       if (version === 'unavailable') return res.status(503).json({ error: 'Session check unavailable' });
       if (version === 'revoked') return res.status(401).json({ error: 'Session revoked', code: 'SESSION_REVOKED' });
       // Viewing the pending state is read-only billing info every tenant
       // member sees on the billing page; only submitting is owner/admin.
-      const role = tenantId ? tenantRepo.roleForUser(tenantId, userId) : null;
+      const role = tenantId ? await roleForUser(tenantId, userId) : null;
       if (!role) {
         return res.status(403).json({ error: 'Insufficient permissions' });
       }
@@ -151,7 +160,7 @@ export function createSubscriptionRequestRoutes(
   });
 
   // ─── OWNER: List all requests ────────────────────────────────────────
-  const ownerOnly = (req: Request, res: Response, next: Function) => {
+  const ownerOnly = async (req: Request, res: Response, next: Function) => {
     const authHeader = req.headers.authorization;
     if (!authHeader?.startsWith('Bearer ')) return res.status(401).json({ error: 'Authentication required' });
     try {
@@ -162,7 +171,7 @@ export function createSubscriptionRequestRoutes(
       if (!isConfiguredOwnerEmail(payload.email)) {
         return res.status(403).json({ error: 'Forbidden' });
       }
-      const version = checkTokenVersion(payload, userRepo);
+      const version = await checkTokenVersionAsync(payload, userRepo, asyncDb);
       if (version === 'unavailable') return res.status(503).json({ error: 'Session check unavailable' });
       if (version === 'revoked') return res.status(401).json({ error: 'Session revoked', code: 'SESSION_REVOKED' });
       next();

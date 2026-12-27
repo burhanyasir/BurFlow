@@ -24,7 +24,7 @@ import VisitorInsights from '../../../components/dash/VisitorInsights';
 import { visitorHasRecordedActivity } from '../../../lib/visitor-insights-core';
 import { canViewVisitorFunnel } from '../../../lib/owner-powers-core';
 import { scoreToMetricVariant } from '../../../types/conversation-intelligence';
-import { rateOrNull, coverageOrNull, healthScoreOrNull, countOrNull } from './dashboardMetrics';
+import { rateOrNull, coverageOrNull, healthScoreOrNull, countOrNull, stuckDocumentsOrNull, knowledgeSourceStatusOrNull, planNameOrNull, billingPeriodOrNull, billingNoticeOrNull } from './dashboardMetrics';
 import { MessageSquare, Target, BookOpen, RefreshCw, Activity, Zap, Shield } from 'lucide-react';
 
 function getLast7Days(): Date[] {
@@ -54,6 +54,7 @@ export default function ExecutiveDashboard() {
   const [visitorRefresh, setVisitorRefresh] = useState(0);
 
   const [monitoring, setMonitoring] = useState<any>(null);
+  const [kbStatus, setKbStatus] = useState<any>(null);
   const [subscription, setSubscription] = useState<any>(null);
   const [monLoading, setMonLoading] = useState(true);
   // Partial failure (monitoring/billing) is NOT a full-page error and
@@ -70,17 +71,28 @@ export default function ExecutiveDashboard() {
       if (!res.ok) throw new Error(`${path} failed (${res.status})`);
       return res.json();
     };
-    const [monRes, subRes] = await Promise.allSettled([
+    // kb-status (ops-1632) is the only surface that knows about
+    // documents stuck in-progress past 30min, whose chunks retrieval
+    // never serves; without it Knowledge Health can read healthy
+    // while a document silently serves nothing. Tenant-scoped to the
+    // signed-in tenant; a failure leaves stuck unknown (null), never
+    // a fake "none stuck".
+    const tenantId = tenant?.id;
+    const [monRes, subRes, kbRes] = await Promise.allSettled([
       loadJson('/api/admin/knowledge/monitoring'),
       loadJson('/api/billing/current'),
+      tenantId
+        ? loadJson(`/api/tenants/${encodeURIComponent(tenantId)}/kb-status`)
+        : Promise.reject(new Error('no tenant for kb-status')),
     ]);
     if (monRes.status === 'fulfilled') setMonitoring(monRes.value);
     if (subRes.status === 'fulfilled') setSubscription(subRes.value);
+    setKbStatus(kbRes.status === 'fulfilled' ? kbRes.value : null);
     if (monRes.status === 'rejected' || subRes.status === 'rejected') {
       setExternalError('Some dashboard data could not be loaded.');
     }
     setMonLoading(false);
-  }, []);
+  }, [tenant?.id]);
 
   useEffect(() => { loadExternal(); }, [loadExternal]);
 
@@ -114,6 +126,10 @@ export default function ExecutiveDashboard() {
   const indexedDocs = countOrNull(monitoring?.indexedDocuments);
   const totalDocs = countOrNull(monitoring?.totalDocuments);
   const failedDocs = countOrNull(monitoring?.failedDocuments);
+  // Still-ingesting documents (backend processing bucket already
+  // includes queued): without this, coverage % had no explanation
+  // and an all-processing KB showed an empty source list.
+  const processingDocs = countOrNull(monitoring?.processingDocuments);
   const knowledgeCoverage = coverageOrNull(indexedDocs, totalDocs);
 
   // Composite of MEASURED components only, renormalised to 100. The old
@@ -130,11 +146,14 @@ export default function ExecutiveDashboard() {
   // usage) and no invented "Free" plan when billing failed to load.
   const usageThisMonth = countOrNull(subscription?.conversationsUsed);
   const usageLimit = countOrNull(subscription?.conversationsLimit);
-  const planName: string | null = subscription ? (subscription.planName || 'Free') : null;
+  const planName: string | null = planNameOrNull(subscription);
   const planTrial = subscription?.onTrial || false;
   const workspaceName = subscription?.companyName || subscription?.workspaceName || tenant?.name || 'Workspace';
-  const periodStart = subscription?.periodStart;
-  const periodEnd = subscription?.periodEnd;
+  // The API sends currentPeriodStart/currentPeriodEnd; the old
+  // periodStart/periodEnd reads were always undefined. Scheduled
+  // cancellation / past-due state must not read as plain active.
+  const { start: periodStart, end: periodEnd } = billingPeriodOrNull(subscription);
+  const billingNotice = billingNoticeOrNull(subscription);
 
   const last7Days = useMemo(() => getLast7Days(), []);
   const dailyCounts = useMemo(() => {
@@ -147,18 +166,23 @@ export default function ExecutiveDashboard() {
 
   const knowledgeSources = useMemo(() => {
     if (monitoring?.documents?.length > 0) {
-      return monitoring.documents.slice(0, 5).map((d: any) => ({
-        name: d.name || d.filename || 'Untitled',
-        citationCount: typeof d.citationCount === 'number' ? d.citationCount : undefined,
-        status: (d.status === 'failed' ? 'failed' : d.status === 'processing' ? 'processing' : 'indexed') as 'indexed' | 'failed' | 'processing',
-      }));
+      // Unknown statuses are dropped, never rendered "Indexed".
+      return monitoring.documents.slice(0, 5).flatMap((d: any) => {
+        const status = knowledgeSourceStatusOrNull(d.status);
+        return status === null ? [] : [{
+          name: d.name || d.filename || 'Untitled',
+          citationCount: typeof d.citationCount === 'number' ? d.citationCount : undefined,
+          status,
+        }];
+      });
     }
     const sources: Array<{ name: string; citationCount?: number; status: 'indexed' | 'failed' | 'processing' }> = [];
     // No citation count here: sessions-with-intel is not citations.
     if (indexedDocs !== null && indexedDocs > 0) sources.push({ name: `${indexedDocs} indexed documents`, status: 'indexed' });
+    if (processingDocs !== null && processingDocs > 0) sources.push({ name: `${processingDocs} documents still processing`, status: 'processing' });
     if (failedDocs !== null && failedDocs > 0) sources.push({ name: `${failedDocs} failed documents`, status: 'failed' });
     return sources;
-  }, [monitoring, indexedDocs, failedDocs]);
+  }, [monitoring, indexedDocs, processingDocs, failedDocs]);
 
   const recommendations = useMemo(() => {
     const items: Array<{ id: string; message: string; href?: string; onClick?: () => void; severity: 'info' | 'warning' | 'error' }> = [];
@@ -301,7 +325,7 @@ export default function ExecutiveDashboard() {
                   empty={!hasData}
                 />
                 <DashboardUsageBillingSection
-                  plan={{ name: planTrial ? 'Trial' : planName, onTrial: planTrial, usageThisMonth, usageLimit, periodStart, periodEnd }}
+                  plan={{ name: planTrial ? 'Trial' : planName, onTrial: planTrial, usageThisMonth, usageLimit, periodStart: periodStart ?? undefined, periodEnd: periodEnd ?? undefined, notice: billingNotice }}
                   totalConversations={totalSessions}
                   avgConfidence={avgConfidence ?? undefined}
                   resolutionRate={resolutionRate ?? undefined}
@@ -348,6 +372,8 @@ export default function ExecutiveDashboard() {
                 totalDocs={totalDocs}
                 indexedDocs={indexedDocs}
                 failedDocs={failedDocs}
+                processingDocs={processingDocs}
+                stuckDocs={stuckDocumentsOrNull(kbStatus)}
                 coverage={knowledgeCoverage}
                 loading={false}
                 empty={false}
