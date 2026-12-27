@@ -104,10 +104,19 @@ describe('public widget guard path normalization', () => {
       `/api/widget/CONFIG/${suspended.slug}`,
     ]) {
       const r = await request('GET', path);
-      expect(r.status, path).toBe(403);
+      // Enumeration uniformity (security9): unauthenticated slug probing
+      // of a suspended tenant is indistinguishable from a nonexistent
+      // tenant — 404 'Tenant not found' on every path variant, never a
+      // confirming 403. The refusal itself (no stub 200) is the guard
+      // property this suite exists to pin.
+      expect(r.status, path).toBe(404);
+      expect(r.body, path).toEqual({ error: 'Tenant not found' });
     }
     const head = await request('HEAD', `/api/widget/public-token?tenantId=${suspended.slug}`);
-    expect(head.status).toBe(403);
+    expect(head.status).toBe(404);
+    const missing = await request('GET', '/api/widget/public-token?tenantId=no-such-store');
+    expect(missing.status).toBe(404);
+    expect(missing.body).toEqual({ error: 'Tenant not found' });
   });
 
   it('active tenant still passes exact and trailing-slash variants (control)', async () => {

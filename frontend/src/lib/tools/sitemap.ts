@@ -1,3 +1,5 @@
+import { fetchBoundedUrlText, type BoundedUrlFetchOptions } from './bounded-url-fetch-core.ts';
+
 export interface SitemapUrlEntry {
   loc: string;
   lastmod?: string;
@@ -203,14 +205,15 @@ export function sitemapCandidates(origin: string): string[] {
   ];
 }
 
-export async function findSitemap(origin: string): Promise<{ url: string; status: 'found' | 'not-found' | 'blocked' }[]> {
+export async function findSitemap(origin: string, options?: BoundedUrlFetchOptions): Promise<{ url: string; status: 'found' | 'not-found' | 'blocked' }[]> {
   const results: { url: string; status: 'found' | 'not-found' | 'blocked' }[] = [];
   for (const candidate of sitemapCandidates(origin)) {
     try {
-      const res = await fetch(candidate, { mode: 'cors' });
+      // Bounded per candidate (lat1032): seven sequential unbounded
+      // fetches meant seven serial forever-hangs on a dead host.
+      const res = await fetchBoundedUrlText(candidate, options);
       if (res.ok) {
-        const text = await res.text();
-        results.push({ url: candidate, status: text.includes('<urlset') || text.includes('<sitemapindex') ? 'found' : 'not-found' });
+        results.push({ url: candidate, status: res.text.includes('<urlset') || res.text.includes('<sitemapindex') ? 'found' : 'not-found' });
       } else {
         results.push({ url: candidate, status: 'not-found' });
       }

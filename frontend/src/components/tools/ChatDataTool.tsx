@@ -59,7 +59,7 @@ export default function ChatDataTool({ tool, accept = '*', fileLabel = 'or uploa
       setText(extracted);
       setFileName(file.name);
       track('tool_used', { tool_id: tool.slug, category: tool.category, action: 'load_file', file_size: file.size });
-      pushMessage('ai', `Loaded ${file.name} — ${wordCount(extracted).toLocaleString()} words. Ask me anything about it, or tap a quick action below.`);
+      pushMessage('ai', `Loaded \u2068${file.name}\u2069 — ${wordCount(extracted).toLocaleString()} words. Ask me anything about it, or tap a quick action below.`);
     } catch (err) {
       pushMessage('ai', err instanceof Error ? err.message : 'Could not read that file.');
     }
@@ -123,7 +123,7 @@ export default function ChatDataTool({ tool, accept = '*', fileLabel = 'or uploa
             rows={12}
             className="mt-2 w-full rounded-xl border border-[var(--color-neutral-200)] bg-[var(--color-neutral-0)] px-4 py-3 text-sm text-[var(--color-neutral-900)] placeholder-[var(--color-neutral-500)] focus:outline-none focus:ring-2 focus:ring-[var(--color-accent-600)] focus:border-[var(--color-accent-600)] transition"
           />
-          {fileName && <p className="text-xs text-[var(--color-neutral-500)]">Loaded: <span className="font-semibold">{fileName}</span></p>}
+          {fileName && <p className="text-xs text-[var(--color-neutral-500)]">Loaded: <span className="font-semibold"><bdi>{fileName}</bdi></span></p>}
         </div>
         <div className="flex flex-wrap gap-2">
           {quickActions.map((action) => (

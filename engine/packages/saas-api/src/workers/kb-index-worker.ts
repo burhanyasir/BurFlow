@@ -10,6 +10,7 @@ import {
 import type { ParsedDocument } from '@conversation-engine/knowledge-pipeline';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { KbJobQueue, attemptFence, type KbJob } from './kb-job-queue';
+import { recordBackgroundJobTick } from '../utils/background-jobs';
 import { persistCrawledPages, embeddingProviderFromEnv, embeddingModelLabel, sweepStaleCrawlPagesDetailed, sweepBlockReason, sweepBlockedWarning, sweepMassDeleteWarning, SWEEP_FAILED_WARNING } from '../utils/knowledge-indexing';
 
 /** Deterministic crawl failure: retrying will not produce chunks. */
@@ -123,6 +124,11 @@ export class KbIndexWorker {
     createContextLogger(baseLogger).info('KB index worker stopped');
   }
 
+  /** Health probe (ops 0553): flag only, no queue-stats DB read. */
+  isRunning(): boolean {
+    return this.running;
+  }
+
   getStatus(): { running: boolean; activeJobs: number; queueStats: ReturnType<KbJobQueue['getStats']> } {
     return {
       running: this.running,
@@ -152,6 +158,8 @@ export class KbIndexWorker {
 
   private poll(): void {
     if (!this.running) return;
+    // Tick heartbeat (ops 0632): poll loop alive, incl. backoff cycles.
+    recordBackgroundJobTick('kbIndex');
 
     let delay = POLL_INTERVAL_MS;
     try {

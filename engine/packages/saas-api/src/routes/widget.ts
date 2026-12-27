@@ -1,6 +1,7 @@
 import { Router, Request, Response } from 'express';
 import { createHash } from 'crypto';
-import { WidgetConfigRepository, TenantRepository, UserRepository, OnboardingProgressRepository, deriveWidgetDefaults, assertPublicUrl, fetchPublicUrl, isPrivateHostname, isAllowedUrlPort, isAllowedRedirectTarget, linearRemoveHtmlComments } from '@conversation-engine/saas-core';
+import { WidgetConfigRepository, TenantRepository, UserRepository, OnboardingProgressRepository, deriveWidgetDefaults, createPublicUrlResolver, fetchPublicUrl, isPrivateHostname, isAllowedUrlPort, isAllowedRedirectTarget, linearRemoveHtmlComments } from '@conversation-engine/saas-core';
+import type { DnsLookupAll } from '@conversation-engine/saas-core';
 import type { WidgetDerivedDefaults } from '@conversation-engine/saas-core';
 import type { AsyncSqlDatabase, SqlDatabase } from '@conversation-engine/saas-core';
 import { loadWidgetKnowledgeChunks, registerKnowledgeCacheClearer } from '../utils/knowledge-chunks';
@@ -804,12 +805,20 @@ export interface WidgetRouteDbs {
   asyncDb?: AsyncSqlDatabase | null;
 }
 
+export interface WidgetRouteDeps {
+  /** Resolver seam (ops 1153, mirrors scanner/crawler dnsLookupImpl):
+   *  tests inject a fast resolver instead of real DNS for reserved-TLD
+   *  hosts. Answers are still SSRF-checked; production leaves unset. */
+  dnsLookupImpl?: DnsLookupAll;
+}
+
 export function createWidgetRoutes(
   widgetConfigRepo: WidgetConfigRepository,
   jwtSecret?: string,
   tenantRepo?: TenantRepository,
   dbs?: WidgetRouteDbs | SqlDatabase,
   userRepo?: UserRepository,
+  deps: WidgetRouteDeps = {},
 ): Router {
   // Pre-hijack gate: an unverified account (possibly a squatter on the
   // mailbox owner's email) must not point lead/alert notifications at
@@ -860,7 +869,7 @@ export function createWidgetRoutes(
   const knowledgeDb = dbs && typeof dbs === 'object' && 'prepare' in dbs ? undefined : dbs?.knowledgeDb;
   const asyncDb = dbs && typeof dbs === 'object' && 'prepare' in dbs ? null : (dbs?.asyncDb ?? null);
   const router = Router();
-  const widgetAuth = jwtSecret ? authMiddleware(jwtSecret, primaryDb ? new UserRepository(primaryDb) : undefined) : undefined;
+  const widgetAuth = jwtSecret ? authMiddleware(jwtSecret, primaryDb ? new UserRepository(primaryDb) : undefined, asyncDb) : undefined;
 
   /**
    * Best-effort loader of the tenant's published knowledge chunks for
@@ -1642,14 +1651,18 @@ export function createWidgetRoutes(
       let current = url;
       let html = '';
       let status = 0;
+      // One per-request resolver (ops 1153): the hop assert and the
+      // pinned fetch previously resolved the same origin twice per
+      // hop, the assert's DNS wait outside the 8s fetch timer.
+      const resolver = createPublicUrlResolver({ lookupImpl: deps.dnsLookupImpl });
       for (let hop = 0; hop <= 3; hop++) {
-        await assertPublicUrl(current);
+        const resolved = await resolver.resolve(current);
         const controller = new AbortController();
         // Deadline covers headers AND body (slow-drip), and the
         // connection is pinned to the validated addresses.
         const timer = setTimeout(() => controller.abort(), 8000);
         try {
-          const resp: any = await fetchPublicUrl(current, { redirect: 'manual', signal: controller.signal, headers: { 'User-Agent': 'BurFlow-Install-Check/1.0', Accept: 'text/html' } });
+          const resp: any = await fetchPublicUrl(current, { redirect: 'manual', signal: controller.signal, headers: { 'User-Agent': 'BurFlow-Install-Check/1.0', Accept: 'text/html' } }, { resolved, lookupImpl: deps.dnsLookupImpl });
           status = resp.status;
           if (status >= 300 && status < 400) {
             const loc = resp.headers.get('location');

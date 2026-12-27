@@ -6,7 +6,7 @@ import {
 } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { requireJsonObject, validateRequiredString, validateRequiredEnum, validateEmail, validationError, validateUUID, LABEL_MAX } from '../middleware/validate';
-import { getEmailService } from '../services/email';
+import { getEmailService, tryConsumeInviteEmailGlobal } from '../services/email';
 import { frontendBaseUrl } from '../services/frontend-url';
 import { refuseIfOverPlanLimit } from '../utils/plan-enforcement';
 import { verifyDestructiveConfirmation, DESTRUCTIVE_CONFIRMATION_ERROR } from '../utils/reauth';
@@ -116,6 +116,9 @@ export function createTeamRoutes(
   // loginEmailKey) caps any one inbox at 5 invite emails/hour;
   // per-tenant bucket caps one workspace's total invite volume.
   // Mounted after adminOrOwner so only admins consume the budgets.
+  // security74 adds the missing aggregate bound: a global
+  // invite-email ceiling claimed at send time (services/email),
+  // since mintable workspaces each bring a fresh tenant bucket.
   const inviteRecipientLimit = createRateLimit({
     windowMs: 3600000,
     max: 5,
@@ -187,7 +190,14 @@ export function createTeamRoutes(
       const acceptUrl = `${frontendBaseUrl()}/invite/${encodeURIComponent(token)}`;
       const tenant = tenantRepo.findById(tenantId);
       const workspaceName = tenant?.name || 'a BurFlow workspace';
-      const emailSent = await getEmailService().send({
+      // security74: global invite-email ceiling, claimed only now
+      // that a real send is about to happen (junk/409/plan-refused
+      // invites above consumed nothing). Past the ceiling the
+      // invitation stands and the token is still returned once —
+      // emailSent:false, admin shares the link manually — only the
+      // email stops, so a flood cannot burn provider quota while a
+      // legit admin is never locked out of inviting.
+      const emailSent = !tryConsumeInviteEmailGlobal() ? false : await getEmailService().send({
         to: email,
         subject: `You have been invited to ${workspaceName} on BurFlow`,
         text: `${req.user!.name} invited you to join ${workspaceName} on BurFlow as ${role}.\n\nAccept the invitation:\n\n${acceptUrl}\n\nSign in (or sign up) with this email address and verify it first, then open the link. It expires in 7 days.\n\nIf you were not expecting this, you can ignore this email.`,

@@ -6,6 +6,7 @@ import OwnerInbox from './OwnerInbox';
 import OwnerPowers from './OwnerPowers';
 import { BigNumber, DayBars, Donut, HBar, UsageBar } from '../../../components/dash/charts';
 import { API_BASE } from '../../../lib/api-client';
+import { ownerFetchJson } from '../../../lib/owner-fetch-core';
 import {
   Crown,
   Building2,
@@ -203,19 +204,15 @@ interface TenantDetail {
 
 function ownerFetch<T>(path: string, init?: RequestInit): Promise<T> {
   const token = localStorage.getItem('owner_token');
-  return fetch(`${API_BASE}/owner${path}`, {
+  // Bounded one-shot reads via the shared core (lat0832): GET/HEAD
+  // settle at 30s on a hung socket, mutations stay unbounded.
+  return ownerFetchJson<T>(`${API_BASE}/owner${path}`, {
     ...init,
     headers: {
       'Content-Type': 'application/json',
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
       ...init?.headers,
     },
-  }).then(async (res) => {
-    if (!res.ok) {
-      const body = await res.json().catch(() => ({}));
-      throw new Error(body.error || body.message || `Request failed (${res.status})`);
-    }
-    return res.json();
   });
 }
 
@@ -323,7 +320,11 @@ function LoginView({ onLogin }: { onLogin: (user: OwnerUser) => void }) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email: email.trim(), password }),
       });
-      const data = await res.json();
+      // fe1553: non-JSON body (proxy HTML) must not reach the login
+      // banner via the JSON SyntaxError message, which embeds a
+      // raw-body snippet; JSON error copy below stays untouched.
+      const data = await res.json().catch(() => null);
+      if (!data) throw new Error('Login failed');
       if (!res.ok) throw new Error(data.error || data.message || 'Login failed');
       localStorage.setItem('owner_token', data.token);
       onLogin(data.user);
@@ -698,7 +699,7 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
     setShowPlanDropdown(null);
     const tenant = tenants.find((t) => t.id === tenantId);
     if (tenant && tenant.plan === plan) return;
-    if (!window.confirm(`Move ${tenant?.name || 'this business'} to the ${planLabel(plan)} plan now? Their limits change straight away.`)) return;
+    if (!window.confirm(`Move \u2068${tenant?.name || 'this business'}\u2069 to the ${planLabel(plan)} plan now? Their limits change straight away.`)) return;
     runAction(tenantId, `plan-${tenantId}`, () =>
       ownerFetch(`/tenants/${tenantId}/plan`, { method: 'POST', body: JSON.stringify({ plan }) }),
       `Plan changed to ${planLabel(plan)}`,
@@ -709,7 +710,7 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
     setShowStatusDropdown(null);
     const tenant = tenants.find((t) => t.id === tenantId);
     if (tenant && tenant.subscriptionStatus === status) return;
-    if (!window.confirm(`Set ${tenant?.name || 'this business'} to "${statusLabel(status)}" now?`)) return;
+    if (!window.confirm(`Set \u2068${tenant?.name || 'this business'}\u2069 to "${statusLabel(status)}" now?`)) return;
     runAction(tenantId, `status-${tenantId}`, () =>
       ownerFetch(`/tenants/${tenantId}/status`, { method: 'POST', body: JSON.stringify({ status }) }),
       `Payment state changed to ${statusLabel(status)}`,
@@ -767,7 +768,7 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
 
   const handleReactivate = (tenantId: string) => {
     const tenant = tenants.find((t) => t.id === tenantId);
-    if (!window.confirm(`Restart the plan for ${tenant?.name || 'this business'} for 30 days?`)) return;
+    if (!window.confirm(`Restart the plan for \u2068${tenant?.name || 'this business'}\u2069 for 30 days?`)) return;
     runAction(tenantId, `reactivate-${tenantId}`, () =>
       ownerFetch(`/tenants/${tenantId}/reactivate`, { method: 'POST' }),
       'Subscription reactivated',
@@ -827,7 +828,7 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
   };
 
   const handleApproveRequest = async (requestId: string, label?: string) => {
-    if (!window.confirm(`Approve this plan request${label ? ` (${label})` : ''}? Their plan will start straight away.`)) return;
+    if (!window.confirm(`Approve this plan request${label ? ` (\u2068${label}\u2069)` : ''}? Their plan will start straight away.`)) return;
     setRequestAction(requestId);
     try {
       await ownerFetch(`/requests/${requestId}/approve`, { method: 'POST' });
@@ -842,7 +843,7 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
   };
 
   const handleRejectRequest = async (requestId: string, label?: string) => {
-    if (!window.confirm(`Reject this plan request${label ? ` (${label})` : ''}? Their plan will not start.`)) return;
+    if (!window.confirm(`Reject this plan request${label ? ` (\u2068${label}\u2069)` : ''}? Their plan will not start.`)) return;
     setRequestAction(requestId);
     try {
       await ownerFetch(`/requests/${requestId}/reject`, { method: 'POST', body: JSON.stringify({ reason: 'Rejected by owner' }) });
@@ -1110,8 +1111,8 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
                     </div>
                     {req.status === 'pending' && (
                       <div className="flex gap-2">
-                        <button type="button" disabled={requestAction === req.id} aria-busy={requestAction === req.id} onClick={() => handleApproveRequest(req.id, `${req.user_email} · ${planLabel(req.requested_plan)} plan`)} className="inline-flex min-h-11 items-center gap-1.5 rounded-lg bg-success-300/20 px-4 py-1.5 text-sm font-semibold text-success-300 hover:bg-success-300/30 transition disabled:opacity-50">{requestAction === req.id ? <><Loader2 className="size-4 animate-spin" /> Working…</> : 'Approve & start plan'}</button>
-                        <button type="button" disabled={requestAction === req.id} aria-busy={requestAction === req.id} onClick={() => handleRejectRequest(req.id, `${req.user_email} · ${planLabel(req.requested_plan)} plan`)} className="inline-flex min-h-11 items-center rounded-lg bg-error-300/20 px-4 py-1.5 text-sm font-semibold text-error-300 hover:bg-error-300/30 transition disabled:opacity-50">Reject</button>
+                        <button type="button" disabled={requestAction === req.id} aria-busy={requestAction === req.id} onClick={() => handleApproveRequest(req.id, `\u2068${req.user_email}\u2069 · ${planLabel(req.requested_plan)} plan`)} className="inline-flex min-h-11 items-center gap-1.5 rounded-lg bg-success-300/20 px-4 py-1.5 text-sm font-semibold text-success-300 hover:bg-success-300/30 transition disabled:opacity-50">{requestAction === req.id ? <><Loader2 className="size-4 animate-spin" /> Working…</> : 'Approve & start plan'}</button>
+                        <button type="button" disabled={requestAction === req.id} aria-busy={requestAction === req.id} onClick={() => handleRejectRequest(req.id, `\u2068${req.user_email}\u2069 · ${planLabel(req.requested_plan)} plan`)} className="inline-flex min-h-11 items-center rounded-lg bg-error-300/20 px-4 py-1.5 text-sm font-semibold text-error-300 hover:bg-error-300/30 transition disabled:opacity-50">Reject</button>
                       </div>
                     )}
                   </div>
@@ -1390,8 +1391,8 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
                         <OwnerChoiceMenu
                           label="Plan"
                           icon={<Zap className="size-3" aria-hidden="true" />}
-                          ariaLabel={`Plan for ${t.name}, currently ${planLabel(t.plan)}`}
-                          menuLabel={`Plan for ${t.name}`}
+                          ariaLabel={`Plan for \u2068${t.name}\u2069, currently ${planLabel(t.plan)}`}
+                          menuLabel={`Plan for \u2068${t.name}\u2069`}
                           options={PLAN_OPTIONS}
                           currentId={t.plan}
                           open={showPlanDropdown === t.id}
@@ -1402,8 +1403,8 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
 
                         <OwnerChoiceMenu
                           label="Status"
-                          ariaLabel={`Status for ${t.name}, currently ${statusLabel(t.subscriptionStatus)}`}
-                          menuLabel={`Status for ${t.name}`}
+                          ariaLabel={`Status for \u2068${t.name}\u2069, currently ${statusLabel(t.subscriptionStatus)}`}
+                          menuLabel={`Status for \u2068${t.name}\u2069`}
                           options={STATUS_OPTIONS}
                           currentId={t.subscriptionStatus}
                           open={showStatusDropdown === t.id}
@@ -1436,7 +1437,7 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
                           type="number"
                           value={extendDays[t.id] || ""}
                           onChange={(e) => setExtendDays((prev) => ({ ...prev, [t.id]: e.target.value }))}
-                          aria-label={`Days to add for ${t.name}`}
+                          aria-label={`Days to add for \u2068${t.name}\u2069`}
                           placeholder="Days"
                           className="min-h-11 w-20 rounded-lg border border-hairline bg-surface-2 px-2 text-xs text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
                           min="1"
@@ -1481,7 +1482,7 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
                             type="text"
                             value={renameValue[t.id] || ""}
                             onChange={(e) => setRenameValue((prev) => ({ ...prev, [t.id]: e.target.value }))}
-                            aria-label={`New name for ${t.name}`}
+                            aria-label={`New name for \u2068${t.name}\u2069`}
                             placeholder="New name"
                             className="min-h-11 w-36 rounded-lg border border-hairline bg-surface-2 px-2 text-xs text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
                             autoFocus

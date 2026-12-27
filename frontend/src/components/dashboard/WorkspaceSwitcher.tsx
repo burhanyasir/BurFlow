@@ -121,7 +121,7 @@ export function WorkspaceSwitcher() {
         ref={triggerRef}
         onClick={() => setOpen(o => !o)}
         disabled={switching}
-        aria-label={`Switch workspace, currently ${tenant.name}`}
+        aria-label={`Switch workspace, currently \u2068${tenant.name}\u2069`}
         aria-expanded={open}
         aria-haspopup="menu"
         aria-controls={menuId}

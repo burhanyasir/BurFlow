@@ -1,5 +1,6 @@
 import { storage } from './storage';
 import { API_BASE } from './api-client';
+import { boundedOneShotRead } from './poll-guard-core';
 
 class AuthClient {
   private getHeaders(): Record<string, string> {
@@ -9,19 +10,51 @@ class AuthClient {
     return headers;
   }
 
-  private async request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  private async request<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+    // One-shot reads bound at the shared 30s ladder by default
+    // (lat1353, same class as lat0753 apiClient): GET
+    // /agency/workspaces carried no signal, so a hung cold-wake
+    // socket left the workspace switcher silently absent forever,
+    // and a bare getMe() hung with it. A caller signal keeps its
+    // own ladder (refresh/Google withTimeout attempts, lat0553/
+    // lat0632 — never double-bound); mutations stay unbounded,
+    // aborting the client does not cancel the server and a retry
+    // could double-apply them (lat0453).
+    const bound = boundedOneShotRead(method, signal, undefined);
+    if (!bound) return this.requestInner<T>(method, path, body, signal);
+    try {
+      return await this.requestInner<T>(method, path, body, bound.signal);
+    } catch (err: any) {
+      if (bound.timedOut()) {
+        const timeoutErr = new Error('Request timed out — the server took too long to answer. Retrying…');
+        (timeoutErr as any).code = 'REQUEST_TIMEOUT';
+        throw timeoutErr;
+      }
+      throw err;
+    } finally {
+      bound.cleanup();
+    }
+  }
+
+  private async requestInner<T>(method: string, path: string, body: unknown, signal: AbortSignal | undefined): Promise<T> {
     const res = await fetch(`${API_BASE}${path}`, {
       method,
       headers: this.getHeaders(),
       body: body ? JSON.stringify(body) : undefined,
+      signal,
     });
 
     let data: any;
     try {
       data = await res.json();
-    } catch {
+    } catch (err) {
+      // A bounded attempt aborted mid-body must surface as the abort,
+      // not a bogus empty-response error (lat0553).
+      if ((err as any)?.name === 'AbortError') throw err;
       const text = await res.text().catch(() => '');
-      throw new Error(text ? `Server error: ${text.slice(0, 200)}` : `HTTP ${res.status}: Empty response`);
+      // fe1432: non-JSON body is untrusted server/proxy text — never
+      // join it into the user-displayed Error.message; status only.
+      throw new Error(`HTTP ${res.status}: ${text ? 'Server error' : 'Empty response'}`);
     }
 
     if (!res.ok) {
@@ -50,8 +83,13 @@ class AuthClient {
     return this.request<{ user: { id: string; email: string; name: string; emailVerified?: boolean }; token: string; tenant: { id: string; name: string; slug: string; plan: string } | null }>('POST', '/auth/login', { email, password });
   }
 
-  getMe() {
-    return this.request<{ user: { id: string; email: string; name: string; avatarUrl?: string; emailVerified?: boolean }; tenants: Array<{ id: string; name: string; slug: string; plan: string; subscriptionStatus?: string }> }>('GET', '/auth/me');
+  // Caller signal keeps its ladder for the bounded refreshUser /
+  // Google attempts (lat0553/lat0632); without one the shared 30s
+  // one-shot read bound applies (lat1353). Mutations above/below
+  // stay unbounded — a client abort does not cancel the server and
+  // a retry could double-apply them.
+  getMe(signal?: AbortSignal) {
+    return this.request<{ user: { id: string; email: string; name: string; avatarUrl?: string; emailVerified?: boolean }; tenants: Array<{ id: string; name: string; slug: string; plan: string; subscriptionStatus?: string }> }>('GET', '/auth/me', undefined, signal);
   }
 
   updateProfile(name?: string, avatarUrl?: string) {

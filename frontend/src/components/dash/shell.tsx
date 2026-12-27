@@ -31,6 +31,7 @@ import { useAuth } from '../../lib/auth-context';
 import { isAdmin } from '../../lib/rbac';
 import { fetchWithAuth } from '../../lib/api-client';
 import { fetchActionInbox, useBackoffPolling, type ActionInbox, type ActionKind } from '../../hooks/useConversationIntelligence';
+import { SingleFlight } from '../../lib/poll-guard-core';
 import { useBusinessKind, showsBooking, shouldShowBookingRow, customersLabel, bookingRequestLabel, bookingRequestsLabel, peopleNoun, type BusinessKind } from '../../lib/business-kind';
 import { useFocusTrap } from '../../hooks/useFocusTrap';
 import { useBodyScrollLock } from '../../hooks/useBodyScrollLock';
@@ -137,6 +138,10 @@ function ActionInboxBell({
       ? inbox.total
       : inbox.counts.handoff + inbox.counts.unanswered + inbox.counts.followup
     : 0;
+  // Past the server's bounded lead scan, booking/followup counts
+  // cover the newest leads only (hunt0553): the API flags it, and
+  // every number below must read as a floor, never exact.
+  const truncated = inbox?.truncated === true;
 
   // APG menu keyboard pattern (menuKeyboardCore, shared with the owner
   // Plan/Status menus): roving tabindex items, trigger ArrowDown/Up
@@ -244,7 +249,7 @@ function ActionInboxBell({
     <div ref={rootRef} className="relative shrink-0" onKeyDown={onRootKeyDown} onFocusCapture={onRootFocusCapture}>
       <button
         ref={triggerRef}
-        aria-label={total > 0 ? `Needs your attention, ${total} item${total === 1 ? '' : 's'} waiting` : 'Needs your attention'}
+        aria-label={total > 0 ? `Needs your attention, ${truncated ? `at least ${total}` : total} item${total === 1 ? '' : 's'} waiting` : 'Needs your attention'}
         aria-haspopup="menu"
         aria-expanded={open}
         aria-controls={hasMenu ? menuId : undefined}
@@ -255,7 +260,7 @@ function ActionInboxBell({
         <Bell className="size-4" />
         {total > 0 && (
           <span className="absolute -right-0.5 -top-0.5 grid min-w-5 place-items-center rounded-full bg-primary px-1 text-[10px] font-bold leading-5 text-primary-foreground">
-            {total > 99 ? '99+' : total}
+            {total > 99 ? '99+' : truncated ? `${total}+` : total}
           </span>
         )}
       </button>
@@ -274,8 +279,12 @@ function ActionInboxBell({
                   : !inbox
                     ? 'Loading…'
                     : total > 0
-                      ? `${total} waiting for you`
-                      : 'All caught up'}
+                      ? truncated
+                        ? `At least ${total} waiting for you`
+                        : `${total} waiting for you`
+                      : truncated
+                        ? 'Nothing in your newest leads'
+                        : 'All caught up'}
             </span>
           </div>
           {error && !inbox ? (
@@ -295,9 +304,11 @@ function ActionInboxBell({
             </div>
           ) : visibleItems.length === 0 ? (
             <p className="px-4 py-6 text-center text-sm text-muted-foreground">
-              {bookingVisible
-                ? `All caught up — nothing needs you right now. ${peopleNoun(kind) === 'visitors' ? 'Visitors' : 'Customers'} waiting for a person, ${bookingRequestsLabel(kind).toLowerCase()}, unanswered questions and follow-ups will appear here.`
-                : 'All caught up — nothing needs you right now. Customers waiting for you and questions to answer will appear here.'}
+              {truncated
+                ? 'Nothing waiting in your newest leads only — older booking requests and follow-ups past the scan limit may not be included here.'
+                : bookingVisible
+                  ? `All caught up — nothing needs you right now. ${peopleNoun(kind) === 'visitors' ? 'Visitors' : 'Customers'} waiting for a person, ${bookingRequestsLabel(kind).toLowerCase()}, unanswered questions and follow-ups will appear here.`
+                  : 'All caught up — nothing needs you right now. Customers waiting for you and questions to answer will appear here.'}
             </p>
           ) : (
             <ul id={menuId} role="menu" aria-label="Needs your attention" className="max-h-[min(24rem,70vh)] overflow-y-auto px-1.5 py-1.5">
@@ -325,9 +336,10 @@ function ActionInboxBell({
               ))}
             </ul>
           )}
-          {inbox && total > visibleItems.length && (
+          {inbox && (total > visibleItems.length || truncated) && (
             <p className="border-t border-hairline px-4 py-2 text-center text-[11px] text-muted-foreground">
-              Showing {visibleItems.length} of {total}
+              Showing {visibleItems.length} of {truncated ? `at least ${total}` : total}
+              {truncated && ' — counts cover your newest leads only, older booking requests and follow-ups may not be included.'}
             </p>
           )}
         </div>
@@ -543,7 +555,11 @@ export function DashShell({
   // numbers can never disagree. No badge is shown until real counts load.
   const [inbox, setInbox] = useState<ActionInbox | null>(null);
   const [inboxError, setInboxError] = useState(false);
-  const loadInbox = useCallback(async (): Promise<boolean> => {
+  const inboxGuardRef = useRef(new SingleFlight());
+  // Single-flight + bounded read (lat0353): initial load and the 60s
+  // poll tick join one attempt; a hung socket settles at the bound so
+  // backoff/retry engages instead of the bell dying for the session.
+  const loadInbox = useCallback((): Promise<boolean> => inboxGuardRef.current.run('inbox', async (): Promise<boolean> => {
     try {
       setInbox(await fetchActionInbox(20));
       setInboxError(false);
@@ -552,7 +568,7 @@ export function DashShell({
       setInboxError(true);
       return false;
     }
-  }, []);
+  }), []);
   useEffect(() => { loadInbox(); }, [loadInbox]);
   useBackoffPolling(loadInbox, 60_000);
   // Bell follows the recorded-data rule: unknown kind surfaces real
@@ -560,6 +576,17 @@ export function DashShell({
   const bookingVisible = shouldShowBookingRow(kind, inbox?.counts.booking ?? 0);
   const badgeCount = (item: DashNavItem): number =>
     item.badgeKind && inbox ? inbox.counts[item.badgeKind] : 0;
+  // Booking/followup badge counts are scan-bounded (hunt0553):
+  // past the bound they are floors. Handoff/unanswered are exact
+  // COUNTs and stay unqualified.
+  const inboxTruncated = inbox?.truncated === true;
+  const badgeCapped = (item: DashNavItem): boolean =>
+    inboxTruncated && (item.badgeKind === 'booking' || item.badgeKind === 'followup');
+  const badgeLabelFor = (item: DashNavItem): string | null => {
+    const badge = badgeCount(item);
+    if (badge <= 0 || !item.badgeText) return null;
+    return badgeCapped(item) ? `at least ${item.badgeText(badge)}` : item.badgeText(badge);
+  };
 
   const nav = navForKind(kind, bookingVisible);
   const canSee = (n: DashNavItem) => !n.admin || isAdmin(user);
@@ -581,6 +608,8 @@ export function DashShell({
   const overflowNav = overflowGroups.flatMap((g) => g.items);
   const overflowActive = overflowNav.some((n) => isActive(n, pathname));
   const overflowBadgeTotal = overflowNav.reduce((sum, n) => sum + badgeCount(n), 0);
+  const moreCapped = moreItems.some(badgeCapped);
+  const overflowCapped = overflowNav.some(badgeCapped);
   const planName = billing?.planName || (billingLoaded ? 'Plan unavailable' : '…');
   const isTopPlan = billing?.planId === 'advanced';
   const usageThisMonth = billing?.conversationsUsed ?? 0;
@@ -600,7 +629,7 @@ export function DashShell({
   const NavLink = ({ item, compact }: { item: DashNavItem; compact?: boolean }) => {
     const active = isActive(item, pathname);
     const badge = badgeCount(item);
-    const badgeLabel = badge > 0 && item.badgeText ? item.badgeText(badge) : null;
+    const badgeLabel = badgeLabelFor(item);
     return (
       <Link
         to={item.to}
@@ -630,7 +659,7 @@ export function DashShell({
               compact ? 'absolute -right-0.5 -top-0.5' : ''
             }`}
           >
-            {badge > 99 ? '99+' : badge}
+            {badge > 99 ? '99+' : badgeCapped(item) ? `${badge}+` : badge}
           </span>
         )}
       </Link>
@@ -688,7 +717,7 @@ export function DashShell({
               aria-expanded={moreExpanded}
               aria-controls={moreExpanded ? moreSectionId : undefined}
               aria-label={moreBadgeTotal > 0
-                ? `More sections, ${moreBadgeTotal} item${moreBadgeTotal === 1 ? '' : 's'} need your attention`
+                ? `More sections, ${moreCapped ? `at least ${moreBadgeTotal}` : moreBadgeTotal} item${moreBadgeTotal === 1 ? '' : 's'} need your attention`
                 : 'More sections'}
               title="More sections"
               onClick={() => setMoreExpanded((o) => !o)}
@@ -704,12 +733,12 @@ export function DashShell({
               {!collapsed && <span className="min-w-0 flex-1 text-left">More</span>}
               {!collapsed && moreBadgeTotal > 0 && (
                 <span aria-hidden="true" className="grid min-w-5 shrink-0 place-items-center rounded-full bg-primary px-1 text-[10px] font-bold leading-5 text-primary-foreground">
-                  {moreBadgeTotal > 99 ? '99+' : moreBadgeTotal}
+                  {moreBadgeTotal > 99 ? '99+' : moreCapped ? `${moreBadgeTotal}+` : moreBadgeTotal}
                 </span>
               )}
               {collapsed && moreBadgeTotal > 0 && (
                 <span aria-hidden="true" className="absolute -right-0.5 -top-0.5 grid min-w-5 place-items-center rounded-full bg-primary px-1 text-[10px] font-bold leading-5 text-primary-foreground">
-                  {moreBadgeTotal > 99 ? '99+' : moreBadgeTotal}
+                  {moreBadgeTotal > 99 ? '99+' : moreCapped ? `${moreBadgeTotal}+` : moreBadgeTotal}
                 </span>
               )}
               {!collapsed && (
@@ -889,7 +918,7 @@ export function DashShell({
           {primaryNav.map((item) => {
             const active = isActive(item, pathname);
             const badge = badgeCount(item);
-            const badgeLabel = badge > 0 && item.badgeText ? item.badgeText(badge) : null;
+            const badgeLabel = badgeLabelFor(item);
             return (
               <Link
                 key={item.to}
@@ -904,7 +933,7 @@ export function DashShell({
                   <item.icon className="size-5 shrink-0" />
                   {badge > 0 && (
                     <span aria-hidden="true" className="absolute -right-3 -top-1.5 grid min-w-4 place-items-center rounded-full bg-primary px-0.5 text-[9px] font-bold leading-4 text-primary-foreground">
-                      {badge > 99 ? '99+' : badge}
+                      {badge > 99 ? '99+' : badgeCapped(item) ? `${badge}+` : badge}
                     </span>
                   )}
                 </span>
@@ -913,7 +942,7 @@ export function DashShell({
             );
           })}
           <button
-            aria-label={overflowBadgeTotal > 0 ? `More dashboard sections, ${overflowBadgeTotal} item${overflowBadgeTotal === 1 ? '' : 's'} need your attention` : 'More dashboard sections'}
+            aria-label={overflowBadgeTotal > 0 ? `More dashboard sections, ${overflowCapped ? `at least ${overflowBadgeTotal}` : overflowBadgeTotal} item${overflowBadgeTotal === 1 ? '' : 's'} need your attention` : 'More dashboard sections'}
             aria-haspopup="dialog"
             aria-expanded={moreOpen}
             aria-controls={moreOpen ? moreSheetId : undefined}
@@ -926,7 +955,7 @@ export function DashShell({
               <MoreHorizontal className="size-5 shrink-0" />
               {overflowBadgeTotal > 0 && (
                 <span aria-hidden="true" className="absolute -right-3 -top-1.5 grid min-w-4 place-items-center rounded-full bg-primary px-0.5 text-[9px] font-bold leading-4 text-primary-foreground">
-                  {overflowBadgeTotal > 99 ? '99+' : overflowBadgeTotal}
+                  {overflowBadgeTotal > 99 ? '99+' : overflowCapped ? `${overflowBadgeTotal}+` : overflowBadgeTotal}
                 </span>
               )}
             </span>
@@ -986,7 +1015,7 @@ export function DashShell({
                       {group.items.map((item) => {
                         const active = isActive(item, pathname);
                         const badge = badgeCount(item);
-                        const badgeLabel = badge > 0 && item.badgeText ? item.badgeText(badge) : null;
+                        const badgeLabel = badgeLabelFor(item);
                         return (
                           <Link
                             key={item.to}
@@ -1001,7 +1030,7 @@ export function DashShell({
                             <span className="min-w-0 flex-1 truncate">{item.label}</span>
                             {badge > 0 && (
                               <span aria-hidden="true" className="grid min-w-5 shrink-0 place-items-center rounded-full bg-primary px-1 text-[10px] font-bold leading-5 text-primary-foreground">
-                                {badge > 99 ? '99+' : badge}
+                                {badge > 99 ? '99+' : badgeCapped(item) ? `${badge}+` : badge}
                               </span>
                             )}
                           </Link>

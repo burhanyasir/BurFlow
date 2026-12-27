@@ -3,6 +3,7 @@ import { maybeTrigger } from '../services/lead-alert-service';
 
 vi.mock('../services/email', () => ({
   getEmailService: () => ({ send: vi.fn().mockResolvedValue(true) }),
+  tryConsumeLeadAlertEmail: (recipients: string[]) => recipients,
 }));
 
 // Delegate the SSRF-guarded poster to global fetch (same seam as

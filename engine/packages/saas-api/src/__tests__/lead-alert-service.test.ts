@@ -3,6 +3,7 @@ import { maybeTrigger } from '../services/lead-alert-service';
 
 vi.mock('../services/email', () => ({
   getEmailService: () => ({ send: vi.fn().mockResolvedValue(undefined) }),
+  tryConsumeLeadAlertEmail: (recipients: string[]) => recipients,
 }));
 
 

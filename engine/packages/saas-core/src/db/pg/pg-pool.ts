@@ -16,6 +16,15 @@
  * - No `statement_timeout` startup parameter (transaction-mode poolers
  *   such as Neon's can reject it); per-query bounds use node-postgres
  *   `query_timeout`, and transactions may `SET LOCAL statement_timeout`.
+ * - Every query carries a `query_timeout` by default (lat1432): the
+ *   knowledge/health callers always passed explicit bounds, but the
+ *   repository *Async calls on the request path (auth tenant/user,
+ *   widget config, chat writes) passed none, so one wedged cold-wake
+ *   socket held the request forever and stale-on-error catches never
+ *   ran. The sync bridge's 3.5s op watchdog is the parity anchor; the
+ *   pool default is a little more generous. Explicit per-query
+ *   `timeoutMs` wins, `null`/`0` opts out, `exec()` (DDL) is unbounded
+ *   by design.
  *
  * The connection string is never logged.
  */
@@ -39,6 +48,12 @@ export interface PgPoolOptions {
   max?: number;
   idleTimeoutMillis?: number;
   connectionTimeoutMillis?: number;
+  /**
+   * Default per-query `query_timeout` when a caller passes no
+   * `timeoutMs` (lat1432). Default 5000; `null` disables the default
+   * (explicit per-query bounds still apply).
+   */
+  defaultQueryTimeoutMs?: number | null;
   /** Test seam: inject a pool-like object instead of constructing pg.Pool. */
   poolFactory?: () => PgPoolLike;
   /** Sink for idle-client errors (never receives the connection string). */
@@ -70,6 +85,9 @@ export interface PgPoolLike {
 }
 
 const STATEMENT_CACHE_MAX = 512;
+
+/** Default per-query bound; see the header note (lat1432). */
+export const DEFAULT_QUERY_TIMEOUT_MS = 5_000;
 
 function normalizeParams(params?: unknown[]): unknown[] {
   if (!params || params.length === 0) return [];
@@ -108,11 +126,16 @@ export class PgPoolDatabase implements AsyncSqlDatabase {
   readonly dialect = 'postgres' as const;
 
   private readonly pool: PgPoolLike;
+  private readonly defaultQueryTimeoutMs: number | null;
   private readonly statements = new Map<string, string>();
   private closed = false;
   private closePromise: Promise<void> | null = null;
 
   constructor(url: string, opts: PgPoolOptions = {}) {
+    this.defaultQueryTimeoutMs =
+      opts.defaultQueryTimeoutMs === undefined
+        ? DEFAULT_QUERY_TIMEOUT_MS
+        : opts.defaultQueryTimeoutMs;
     if (opts.poolFactory) {
       this.pool = opts.poolFactory();
     } else {
@@ -124,8 +147,10 @@ export class PgPoolDatabase implements AsyncSqlDatabase {
         keepAlive: true,
         keepAliveInitialDelayMillis: 10_000,
         application_name: 'burflow-async-pool',
-        // Deliberately no statement_timeout / query_timeout defaults:
-        // see the header note on pooler-rejected startup parameters.
+        // Deliberately no statement_timeout startup parameter: see the
+        // header note on pooler-rejected startup parameters. The
+        // per-query query_timeout default is applied in execute(), not
+        // here, so explicit caller bounds and opt-outs stay possible.
         // sslmode is honoured from the connection string.
       }) as unknown as PgPoolLike;
     }
@@ -152,18 +177,34 @@ export class PgPoolDatabase implements AsyncSqlDatabase {
     if (this.closed) throw new Error('Async PostgreSQL pool is closed');
   }
 
+  /**
+   * Resolve the query_timeout for one statement (lat1432): explicit
+   * positive wins, explicit null/0 opts out, omitted takes the pool
+   * default. Returns undefined only for a deliberate opt-out/disabled
+   * default.
+   */
+  private resolveQueryTimeout(opts?: AsyncQueryOptions): number | undefined {
+    if (opts && opts.timeoutMs !== undefined) {
+      return opts.timeoutMs && opts.timeoutMs > 0
+        ? Math.floor(opts.timeoutMs)
+        : undefined;
+    }
+    return this.defaultQueryTimeoutMs && this.defaultQueryTimeoutMs > 0
+      ? Math.floor(this.defaultQueryTimeoutMs)
+      : undefined;
+  }
+
   private async execute(
     runner: PgPoolLike | PgPoolClientLike,
     sql: string,
     params?: unknown[],
     opts?: AsyncQueryOptions,
   ): Promise<{ rows: any[]; rowCount: number }> {
+    const queryTimeout = this.resolveQueryTimeout(opts);
     const result = await runner.query({
       text: this.rewrite(sql),
       values: normalizeParams(params),
-      ...(opts?.timeoutMs && opts.timeoutMs > 0
-        ? { query_timeout: Math.floor(opts.timeoutMs) }
-        : {}),
+      ...(queryTimeout ? { query_timeout: queryTimeout } : {}),
     });
     return {
       rows: normalizeRows(result.rows ?? [], result.fields),
@@ -198,7 +239,9 @@ export class PgPoolDatabase implements AsyncSqlDatabase {
     this.assertOpen();
     // Parameterless: sent as-is (no placeholder rewriting — DDL may
     // legitimately contain '?' inside literals, and pg runs the whole
-    // multi-statement string when no values are bound).
+    // multi-statement string when no values are bound). Deliberately
+    // no default query_timeout (lat1432): exec is the DDL/long-op
+    // escape hatch, never a request-path read.
     await this.pool.query({ text: sql });
   }
 
@@ -214,13 +257,25 @@ export class PgPoolDatabase implements AsyncSqlDatabase {
       released = true;
       client.release(err);
     };
+    // Transaction control statements carry the same default bound as
+    // ordinary queries (lat1432): a socket wedging on BEGIN/COMMIT/
+    // ROLLBACK must not pin the pinned client — and the request —
+    // forever. On expiry pg destroys the client and the existing
+    // release(err) path discards it.
+    const control = async (text: string) => {
+      const queryTimeout = this.resolveQueryTimeout();
+      await client.query({
+        text,
+        ...(queryTimeout ? { query_timeout: queryTimeout } : {}),
+      });
+    };
     try {
-      await client.query({ text: 'BEGIN' });
+      await control('BEGIN');
       if (opts?.statementTimeoutMs && opts.statementTimeoutMs > 0) {
         // SET LOCAL is transaction-scoped, so it is safe under
         // transaction-mode pooling (unlike a startup parameter).
         const ms = Math.floor(opts.statementTimeoutMs);
-        await client.query({ text: `SET LOCAL statement_timeout = ${ms}` });
+        await control(`SET LOCAL statement_timeout = ${ms}`);
       }
       const tx: AsyncSqlDatabase = {
         dialect: 'postgres',
@@ -244,12 +299,12 @@ export class PgPoolDatabase implements AsyncSqlDatabase {
         },
       };
       const result = await fn(tx);
-      await client.query({ text: 'COMMIT' });
+      await control('COMMIT');
       release();
       return result;
     } catch (err) {
       try {
-        await client.query({ text: 'ROLLBACK' });
+        await control('ROLLBACK');
         release();
       } catch {
         // Rollback itself failed: the connection state is unknown, so

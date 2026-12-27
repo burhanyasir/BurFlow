@@ -113,6 +113,9 @@ export function rescheduleOutcomeMessage(
   if (notification?.status === 'failed') {
     return `Rescheduled to ${slot}, but the visitor notification email failed — contact the visitor yourself.`;
   }
+  if (notification?.status === 'rate_limited') {
+    return `Rescheduled to ${slot}. The visitor notification email was held by the sending limit — contact the visitor yourself.`;
+  }
   return `Rescheduled to ${slot}. Visitor notification status is unknown — check with the visitor.`;
 }
 

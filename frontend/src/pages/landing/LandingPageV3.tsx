@@ -14,6 +14,7 @@ import { RatingProof, TrustMarquee } from '../../components/landing/social';
 import { StickyCta } from '../../components/landing/sticky-cta';
 import { initAnalytics, track, trackOnce } from '../../lib/analytics';
 import { apiClient, API_BASE } from '../../lib/api-client';
+import { publicFetchJson } from '../../lib/public-fetch-core';
 import { getActiveTools } from '../../data/toolsData';
 import { ToolIcon } from '../tools/toolIcons';
 import { SITE_URL } from '../../lib/site';
@@ -343,8 +344,7 @@ export default function LandingPageV3() {
   useEffect(() => {
     // Paid CTAs may only read as purchasable when the server confirms
     // checkout is configured; otherwise they are activation requests.
-    fetch(`${API_BASE}/public/billing-config`)
-      .then(res => (res.ok ? res.json() : null))
+    publicFetchJson<{ checkoutConfigured?: unknown }>(`${API_BASE}/public/billing-config`)
       .then(data => { if (data && data.checkoutConfigured === true) setCheckoutConfigured(true); })
       .catch(() => { /* unknown — keep request wording */ });
     initAnalytics();

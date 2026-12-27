@@ -1,8 +1,9 @@
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { DashboardLayout } from '../../../components/dashboard';
 import { PageHead, DashButton, Panel, StatCard, EmptyState } from '../../../components/dash/ui';
 import { fetchWithAuth } from '../../../lib/api-client';
+import { SingleFlight, withTimeout } from '../../../lib/poll-guard-core';
 import { useBusinessKind, knowledgeQuestionsPhrase } from '../../../lib/business-kind';
 import { useAuth } from '../../../lib/auth-context';
 import { canManageWorkspaceConfig } from '../../../lib/owner-powers-core';
@@ -14,6 +15,12 @@ import { WebsiteScannerModal } from '../../../components/dashboard/knowledge/Web
 import { KbGapConvertModal } from '../../../components/dashboard/knowledge/KbGapConvertModal';
 import { KnowledgeTesterPanel } from '../../../components/dashboard/knowledge/KnowledgeTesterPanel';
 import type { WebsiteScan, UnansweredGap } from '../../../components/dashboard/knowledge/types';
+
+// Scan-status poll bound (lat0432): the 5s interval below used to fire
+// unbounded fetches, so one cold-wake socket that never answers stacked
+// 12 hung requests/min and starved this page's own actions. Ticks now
+// join one single-flight attempt bounded at 15s, then retry fresh.
+const SCAN_STATUS_POLL_TIMEOUT_MS = 15_000;
 
 // Shape returned by GET /api/admin/knowledge/documents (KbDocument rows).
 // It has id/filename/sourceUrl — there is no documentId/title/originalName,
@@ -194,22 +201,30 @@ export default function KnowledgeDashboard() {
     }
   }, [canManage]);
 
+  const scanGuardRef = useRef(new SingleFlight());
   const loadScanStatus = useCallback(async () => {
     if (!canManage) return;
-    try {
-      const res = await fetchWithAuth('/api/knowledge/scan/status');
-      if (!res.ok) {
-        // A 4xx here can simply mean no scan exists yet; only server
-        // failures are worth surfacing as an error.
-        if (res.status >= 500) setScanError('Website scan status could not be loaded.');
-        return;
+    // Single-flight + bound (lat0432): initial load and the 5s ticks
+    // join one attempt; headers+body sit inside the bound so a hung
+    // socket settles as the honest scan error instead of piling up.
+    await scanGuardRef.current.run('scan-status', async () => {
+      try {
+        await withTimeout(SCAN_STATUS_POLL_TIMEOUT_MS, undefined, async (signal) => {
+          const res = await fetchWithAuth('/api/knowledge/scan/status', { signal });
+          if (!res.ok) {
+            // A 4xx here can simply mean no scan exists yet; only server
+            // failures are worth surfacing as an error.
+            if (res.status >= 500) setScanError('Website scan status could not be loaded.');
+            return;
+          }
+          const data = await res.json();
+          setLatestScan(data.scan || null);
+          setScanError(null);
+        });
+      } catch {
+        setScanError('Website scan status could not be loaded.');
       }
-      const data = await res.json();
-      setLatestScan(data.scan || null);
-      setScanError(null);
-    } catch {
-      setScanError('Website scan status could not be loaded.');
-    }
+    });
   }, [canManage]);
 
   const loadGaps = useCallback(async () => {
@@ -548,7 +563,7 @@ export default function KnowledgeDashboard() {
                           checked={selectedDocs.has(doc.id)}
                           onChange={() => toggleSelectDoc(doc.id)}
                           className="size-4 shrink-0 rounded border-hairline bg-transparent text-primary focus:ring-primary"
-                          aria-label={`Select ${docTitle(doc)}`}
+                          aria-label={`Select \u2068${docTitle(doc)}\u2069`}
                         />
                       </label>
                       <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-ember-soft text-primary">
@@ -567,7 +582,7 @@ export default function KnowledgeDashboard() {
                             type="button"
                             onClick={() => handleRetry(doc.id)}
                             className="grid size-11 shrink-0 place-items-center rounded-full border border-hairline bg-surface text-muted-foreground transition hover:text-foreground"
-                            aria-label={`Try reading ${docTitle(doc)} again`}
+                            aria-label={`Try reading \u2068${docTitle(doc)}\u2069 again`}
                           >
                             <RefreshCw className="size-4" />
                           </button>
@@ -583,7 +598,7 @@ export default function KnowledgeDashboard() {
                             type="button"
                             onClick={() => setConfirmDeleteId(doc.id)}
                             className="grid size-11 shrink-0 place-items-center rounded-full border border-hairline bg-surface text-muted-foreground transition hover:border-error-300/40 hover:text-error-500"
-                            aria-label={`Delete ${docTitle(doc)}`}
+                            aria-label={`Delete \u2068${docTitle(doc)}\u2069`}
                           >
                             <Trash2 className="size-4" />
                           </button>

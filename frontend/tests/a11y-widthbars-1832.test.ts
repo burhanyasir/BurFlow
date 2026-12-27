@@ -63,7 +63,7 @@ test('charts HBar/UsageBar keep labelled role=img, pct from core clamp, motion-s
   assert.match(src, /progressAttrs\(used, total, undefined, true\)/);
   assert.doesNotMatch(src, /const pct = max > 0 \? Math\.round\(\(value \/ max\)/);
   assert.doesNotMatch(src, /const pct = total > 0 \? Math\.min/);
-  assert.match(src, /role="img" aria-label=\{`\$\{label\}: \$\{display \?\? value\}`\}/, 'HBar label kept');
+  assert.match(src, /role="img" aria-label=\{`\\u2068\$\{label\}\\u2069: \$\{display \?\? value\}`\}/, 'HBar label kept');
   assert.match(src, /aria-label=\{`\$\{label\}: \$\{pct\}% used`\}/, 'UsageBar label kept');
   assert.doesNotMatch(src, /transition-all duration-500/, 'reduced-motion: no unguarded transition in charts bars');
 });

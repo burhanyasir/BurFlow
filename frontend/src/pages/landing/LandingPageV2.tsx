@@ -5,6 +5,7 @@ import { Container } from '../../layouts/Container';
 import { PricingCard, type PricingTier } from '../../components/ui/PricingCard';
 import { cn } from '../../utils/cn';
 import { API_BASE } from '../../lib/api-client';
+import { publicFetchJson } from '../../lib/public-fetch-core';
 
 // Tokenless bootstrap: the widget exchanges the public tenant id for a fresh
 // token at runtime (GET /api/widget/public-token). Set
@@ -120,13 +121,9 @@ function WidgetHealthIndicator() {
       setStatus('loading');
       try {
         // Tokenless: exchange the public tenant id for a short-lived token first.
-        const tokenRes = await fetch(`${API_BASE}/widget/public-token?tenantId=${encodeURIComponent(WIDGET_TENANT_ID)}`);
-        if (!tokenRes.ok) throw new Error(`${tokenRes.status} ${tokenRes.statusText}`);
-        const { token } = await tokenRes.json();
+        const { token } = await publicFetchJson<{ token?: string }>(`${API_BASE}/widget/public-token?tenantId=${encodeURIComponent(WIDGET_TENANT_ID)}`);
         if (!token) throw new Error('No token returned');
-        const response = await fetch(`${API_BASE}/widget/config`, { headers: { 'x-widget-token': token } });
-        if (!response.ok) throw new Error(`${response.status} ${response.statusText}`);
-        const payload = await response.json();
+        const payload = await publicFetchJson<Record<string, string>>(`${API_BASE}/widget/config`, { headers: { 'x-widget-token': token } });
         setConfig(payload);
         setStatus('ok');
       } catch (err: any) {

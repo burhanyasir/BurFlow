@@ -64,8 +64,12 @@ export interface AsyncQueryOptions {
    * wedged query cannot pin a pooled connection forever); it is NOT sent
    * as a startup parameter, which transaction-mode poolers can reject.
    * The SQLite wrapper cannot preempt a running statement and ignores it.
+   * Omitted: the pool's default bound applies (lat1432 — request-path
+   * repository calls pass nothing and must not await a wedged cold-wake
+   * socket forever). Explicit positive wins; `null`/`0` opts out for a
+   * genuinely long operation.
    */
-  timeoutMs?: number;
+  timeoutMs?: number | null;
 }
 
 export interface AsyncTransactionOptions {

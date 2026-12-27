@@ -9,6 +9,12 @@ import {
 import { WebsiteScannerService } from '../services/website-scanner';
 import { WebsiteScan } from '../types';
 
+// Ops 1032: injected resolver — the default did a REAL DNS lookup for
+// *.test/*.example hosts on every fetch (allowPrivateHosts still
+// resolves to pin), eating budgets on the host resolver (scanner-p1
+// flake class, 0953).
+const fastDns = async () => [{ address: '127.0.0.1', family: 4 }];
+
 // Hunt 12:53 2026-12-25: per-tenant KB storage bound across rescans.
 // persistPageStates appends a full-content scanned_pages row per
 // added/updated page per scan and nothing ever prunes superseded or
@@ -56,7 +62,7 @@ function makeScanner(site: Map<string, string>) {
   }) as any;
   return new WebsiteScannerService(
     { scanRepo, pageRepo, kbRepo, docRepo, chunkRepo } as any,
-    { fetchImpl, allowPrivateHosts: true } as any,
+    { fetchImpl, allowPrivateHosts: true, dnsLookupImpl: fastDns } as any,
   );
 }
 

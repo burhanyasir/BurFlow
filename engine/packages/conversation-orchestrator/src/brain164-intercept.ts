@@ -1774,7 +1774,15 @@ export function typoPricingReply(
     'refund', 'exchange', 'order', 'buy', 'stock', 'warranty', 'annual', 'yearly',
     'year', 'saving', 'discount', 'salana', 'saal', 'dollar', 'dollars', 'euro',
     'euros', 'pound', 'pounds', 'dirham', 'dirhams', 'rupee', 'rupees',
-    'usd', 'eur', 'gbp', 'aud', 'nzd'];
+    'usd', 'eur', 'gbp', 'aud', 'nzd',
+    // Sup1032: accessible parking keeps its own facet in the
+    // full chain — never a generic parking suffix here.
+    'accessible',
+    // Hunt1553: efficacy/proof asks keep their typed facet —
+    // "garmi mein vest kitna effective hai, koi proof hai" on a
+    // duplicate-vest KB read kitna as typo-pricing intent and
+    // answered a 2-product clarifier, dropping proof entirely.
+    'effective', 'efficacy', 'proof', 'proven', 'asar', 'fayda'];
   if (earlyTokens.some((t) => compoundWords.includes(t)
     || (t.length >= 4 && compoundWords.some((w) => w.length >= 5 && fuzzyTokenMatch(t, w))))) return null;
   // Brain1153: compare/farq asks yield to the totals composer
@@ -1813,6 +1821,51 @@ export function typoPricingReply(
             : (ru ? ' Shipping ki tafseel yahan listed nahi hai, is liye main andaza nahi lagaunga.'
               : ' Shipping details are not listed here, so I will not guess.');
         })();
+  // Sup1032: venue-amenity facet beside the price, from this
+  // tenant's KB only (shipping-suffix precedent above).
+  // "parking" fuzzy-matches "pricing", so a price+parking
+  // compound ("Margherita Pizza ki price kya hai aur parking
+  // hai kya?") read as a typo-pricing ask and exited
+  // price-only before the compound completion could add the
+  // listed parking half; a typo'd product beside Wi-Fi is
+  // the same dropped-amenity class. A product's parking noun
+  // (sensor/brake/camera) never suffixes.
+  const amenityLine1032 = (nounRe: RegExp, evidenceRe: RegExp): string | null =>
+    kb.split(/(?<=[.!])\s+|\n/)
+      .map((x) => x.replace(/^\[[^\]]*\]\s*/, '').trim().replace(/[.:]+$/, ''))
+      .find((x) => nounRe.test(x) && evidenceRe.test(x)
+        && !/\b(sensor|brake|camera|ultrasonic|toy)\b/i.test(x)
+        && !/^(product|service|dish|price|variant):/i.test(x)
+        && x.length >= 8 && x.length <= 260) || null;
+  const parkingAsk1032 = (earlyTokens.includes('parking')
+    || /\b(gaari|gari)(\s+\w+){0,2}\s+khari\b/.test(m))
+    && !/\bparking\s+(sensor|sensors|brake|camera|light|lights|toy|mat|disc|disk)\b/.test(m);
+  const wifiAsk1032 = earlyTokens.includes('wifi')
+    && /\b(hai|yahan|free|available|included|password|speed)\b/.test(m);
+  const amenitySuffix1032 = [
+    parkingAsk1032
+      ? (() => {
+          const line = amenityLine1032(/\b(parking|car park)\b/i,
+            /\b(free|paid|available|spaces?|guests?|customers?|behind|outside|street|on-?site|nearby|included|valet|charges?|per hour)\b|\bno parking\b/i);
+          return line
+            ? (ru ? ` Parking ke baray mein ye listed hai: ${line}.`
+              : ` On parking, this is listed: ${line}.`)
+            : (ru ? ' Parking yahan listed nahi hai, is liye main andaza nahi lagaunga.'
+              : ' Parking is not listed here, so I will not guess.');
+        })()
+      : '',
+    wifiAsk1032
+      ? (() => {
+          const line = amenityLine1032(/\bwi-?fi\b/i,
+            /\b(free|available|included|guests?|customers?|rooms?|throughout|high-?speed|gigabit|mbps|password)\b|\bno wi-?fi\b/i);
+          return line
+            ? (ru ? ` Wi-Fi ke baray mein ye listed hai: ${line}.`
+              : ` On Wi-Fi, this is listed: ${line}.`)
+            : (ru ? ' Wi-Fi yahan listed nahi hai, is liye main andaza nahi lagaunga.'
+              : ' Wi-Fi is not listed here, so I will not guess.');
+        })()
+      : '',
+  ].join('');
 
   // Plan prices in this tenant's KB: "Pro $49/month" shapes only.
   const plans = new Map<string, string>();
@@ -1829,8 +1882,8 @@ export function typoPricingReply(
       // Fire only on a typo somewhere; exact asks already work.
       if (!typo && !typoIntent) return null;
       return ru
-        ? `${name} plan ki listed price ${price}/month hai.${shipSuffix} Aur kuch janna hai to bata dein.`
-        : `The ${name} plan is ${price}/month, as listed here.${shipSuffix} Anything else you'd like to know?`;
+        ? `${name} plan ki listed price ${price}/month hai.${shipSuffix}${amenitySuffix1032} Aur kuch janna hai to bata dein.`
+        : `The ${name} plan is ${price}/month, as listed here.${shipSuffix}${amenitySuffix1032} Anything else you'd like to know?`;
     }
   }
 
@@ -1856,13 +1909,13 @@ export function typoPricingReply(
   if (tied.length > 1) {
     const list = tied.slice(0, 6).map((p) => `${p.title} — ${p.price}`).join('; ');
     return ru
-      ? `Is naam par yahan ${tied.length} products listed hain: ${list}.${shipSuffix} Konsa wala keh rahe hain?`
-      : `${tied.length} products are listed under that name here: ${list}.${shipSuffix} Which one did you mean?`;
+      ? `Is naam par yahan ${tied.length} products listed hain: ${list}.${shipSuffix}${amenitySuffix1032} Konsa wala keh rahe hain?`
+      : `${tied.length} products are listed under that name here: ${list}.${shipSuffix}${amenitySuffix1032} Which one did you mean?`;
   }
   const best = tied[0];
   return ru
-    ? `${best.title} ki listed price ${best.price} hai.${shipSuffix} Aur kuch janna hai to bata dein.`
-    : `The ${best.title} is listed at ${best.price}.${shipSuffix} Anything else you'd like to know?`;
+    ? `${best.title} ki listed price ${best.price} hai.${shipSuffix}${amenitySuffix1032} Aur kuch janna hai to bata dein.`
+    : `The ${best.title} is listed at ${best.price}.${shipSuffix}${amenitySuffix1032} Anything else you'd like to know?`;
 }
 
 export function brain164Reply(

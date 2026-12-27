@@ -269,6 +269,56 @@ export function hasCrmFilter(filter: CrmFilter): boolean {
   return !!(filter.stage || filter.tag || filter.assignedTo || filter.overdue || filter.dueBefore);
 }
 
+/**
+ * Every lead a CRM-filtered list must consider, paged. CRM fields live
+ * in metadata, so the filter runs after the scan — reading only page 1
+ * (newest 1000) silently dropped every older matching lead from both
+ * the filtered list and its total once a tenant passed 1000 leads
+ * (dash0153; same class searchAllLeads fixed for bookings). Base
+ * filters (status/search/score/dates) ride along on every page.
+ * Capped at 50 pages, like searchAllLeads.
+ */
+export function scanAllLeadsPaged(
+  leadRepo: {
+    searchLeads: (
+      tenantId: string,
+      params: Record<string, unknown>,
+    ) => { leads: Lead[]; total: number };
+  },
+  tenantId: string,
+  baseFilters: Record<string, unknown> = {},
+): { leads: Lead[]; total: number; truncated: boolean } {
+  const all: Lead[] = [];
+  let total = 0;
+  for (let page = 1; page <= 50; page++) {
+    const result = leadRepo.searchLeads(tenantId, {
+      ...baseFilters, page, limit: 1000, maxLimit: 1000,
+    });
+    total = result.total;
+    all.push(...result.leads);
+    if (!result.leads.length || all.length >= total) break;
+  }
+  // Past the 50-page bound the scan is partial — say so, never let a
+  // capped scan pose as the whole tenant (sup0232).
+  return { leads: all, total, truncated: total > all.length };
+}
+
+export function scanLeadsForCrmFilter(
+  leadRepo: {
+    searchLeads: (
+      tenantId: string,
+      params: Record<string, unknown>,
+    ) => { leads: Lead[]; total: number };
+  },
+  tenantId: string,
+  baseFilters: Record<string, unknown> = {},
+): { leads: Lead[]; total: number; truncated: boolean } {
+  // Return the whole scan, not just the rows (hunt0553): discarding
+  // `truncated` let CRM-filtered lists pose their capped total as
+  // exact past the 50k bound.
+  return scanAllLeadsPaged(leadRepo, tenantId, baseFilters);
+}
+
 export function parseCrmFilter(query: Record<string, any>): { filter: CrmFilter; error?: string } {
   const filter: CrmFilter = {};
   if (typeof query.stage === 'string' && query.stage) {

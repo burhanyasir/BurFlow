@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import { cn } from '../../../utils/cn';
 import { API_BASE } from '../../../lib/api-client';
+import { ownerFetchJson } from '../../../lib/owner-fetch-core';
 import { HBar } from '../../../components/dash/charts';
 import {
   Inbox, MessageSquare, CreditCard, Send, CheckCircle, XCircle,
@@ -38,12 +39,15 @@ interface PaymentConfirmation {
 
 function ownerFetch<T>(path: string, init?: RequestInit): Promise<T> {
   const token = localStorage.getItem('owner_token');
-  return fetch(`${API_BASE}/support${path}`, {
+  // Bounded one-shot reads via the shared core (lat0832): GET/HEAD
+  // settle at 30s on a hung socket, mutations stay unbounded.
+  return ownerFetchJson<T>(`${API_BASE}/support${path}`, {
     ...init,
-    headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}), ...init?.headers },
-  }).then(async (res) => {
-    if (!res.ok) { const body = await res.json().catch(() => ({})); throw new Error(body.error || `Failed (${res.status})`); }
-    return res.json();
+    headers: {
+      'Content-Type': 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...init?.headers,
+    },
   });
 }
 
@@ -159,7 +163,7 @@ export default function OwnerInbox() {
   };
 
   const closeTicket = async (ticket: SupportTicket) => {
-    if (!window.confirm(`Close the support conversation "${ticket.subject}" from ${ticket.user_email}? They can still email you.`)) return;
+    if (!window.confirm(`Close the support conversation "\u2068${ticket.subject}\u2069" from \u2068${ticket.user_email}\u2069? They can still email you.`)) return;
     setActionBusy('close');
     try {
       await ownerFetch(`/tickets/${ticket.id}/close`, { method: 'POST' });
@@ -198,7 +202,7 @@ export default function OwnerInbox() {
   };
 
   const approvePayment = async (payment: PaymentConfirmation) => {
-    if (!window.confirm(`Approve ${payment.amount} ${payment.currency} from ${payment.user_email} and start their ${planLabel(payment.requested_plan)} plan?`)) return;
+    if (!window.confirm(`Approve ${payment.amount} ${payment.currency} from \u2068${payment.user_email}\u2069 and start their ${planLabel(payment.requested_plan)} plan?`)) return;
     setActionBusy('approve');
     try {
       await ownerFetch(`/payments/${payment.id}/approve`, { method: 'POST', body: JSON.stringify({ notes: 'Approved via inbox' }) });
@@ -210,7 +214,7 @@ export default function OwnerInbox() {
   };
 
   const rejectPayment = async (payment: PaymentConfirmation) => {
-    if (!window.confirm(`Reject the ${payment.amount} ${payment.currency} ${planLabel(payment.requested_plan)} payment from ${payment.user_email}? Their plan will not start.`)) return;
+    if (!window.confirm(`Reject the ${payment.amount} ${payment.currency} ${planLabel(payment.requested_plan)} payment from \u2068${payment.user_email}\u2069? Their plan will not start.`)) return;
     setActionBusy('reject');
     try {
       await ownerFetch(`/payments/${payment.id}/reject`, { method: 'POST', body: JSON.stringify({ reason: 'Rejected' }) });
@@ -314,7 +318,7 @@ export default function OwnerInbox() {
                   <span className="text-sm font-medium min-w-0 flex-1 truncate">{t.user_email}</span>
                   <span className={cn('rounded-full px-1.5 py-0.5 text-xs font-bold', t.status === 'open' ? 'bg-warning-300/20 text-warning-300' : t.status === 'replied' ? 'bg-info-300/20 text-info-300' : 'bg-surface-2 text-muted-foreground')}>{ticketStatusLabel(t.status)}</span>
                 </div>
-                <p className="text-xs text-muted-foreground mt-0.5 truncate">{t.subject}</p>
+                <p dir="auto" className="text-xs text-muted-foreground mt-0.5 truncate">{t.subject}</p>
                 <p className="text-xs text-muted-foreground/60 mt-0.5">{t.status === 'open' ? 'Waiting since' : 'Last update'} {fmtDate(t.updated_at)}</p>
               </button>
             ))
@@ -333,10 +337,10 @@ export default function OwnerInbox() {
             {sortedConvs.map(c => (
               <button key={c.id} aria-current={selectedConv?.id === c.id || undefined} onClick={() => openConversation(c)} className={cn('w-full border-b border-hairline px-4 py-3 text-left transition hover:bg-surface-2', selectedConv?.id === c.id && 'bg-surface-2')}>
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-sm font-medium min-w-0 flex-1 truncate">{c.tenant_name || 'Visitor chat'}</span>
+                  <span dir="auto" className="text-sm font-medium min-w-0 flex-1 truncate">{c.tenant_name || 'Visitor chat'}</span>
                   <span className="shrink-0 text-xs text-muted-foreground">{c.message_count} {c.message_count === 1 ? 'message' : 'messages'}</span>
                 </div>
-                <p className="text-xs text-muted-foreground mt-0.5 truncate">{c.last_message || 'No messages yet'}</p>
+                <p dir="auto" className="text-xs text-muted-foreground mt-0.5 truncate">{c.last_message || 'No messages yet'}</p>
                 <p className="text-xs text-muted-foreground/60 mt-0.5">{c.status ? `${humanise(c.status)} · ` : ''}Last message {fmtDate(c.last_message_at)}</p>
               </button>
             ))}
@@ -440,7 +444,7 @@ export default function OwnerInbox() {
               {backButton}
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="min-w-0">
-                  <h3 className="break-words text-base font-bold">{selectedTicket.subject}</h3>
+                  <h3 dir="auto" className="break-words text-base font-bold">{selectedTicket.subject}</h3>
                   <p className="text-xs text-muted-foreground">{selectedTicket.user_email} &middot; {fmtDate(selectedTicket.created_at)}</p>
                 </div>
                 <div className="flex gap-2">
@@ -491,7 +495,7 @@ export default function OwnerInbox() {
           <div className="flex h-full flex-col">
             <div className="border-b border-hairline px-4 py-4 sm:px-6">
               {backButton}
-              <h3 className="break-words text-base font-bold">{selectedConv.tenant_name || 'Visitor chat'}</h3>
+              <h3 dir="auto" className="break-words text-base font-bold">{selectedConv.tenant_name || 'Visitor chat'}</h3>
               <p className="text-xs text-muted-foreground">{selectedConv.message_count} {selectedConv.message_count === 1 ? 'message' : 'messages'} &middot; started {fmtDate(selectedConv.started_at)}{selectedConv.status ? ` &middot; ${humanise(selectedConv.status)}` : ''}</p>
             </div>
             <div className="flex-1 overflow-y-auto px-4 py-4 space-y-3 sm:px-6">

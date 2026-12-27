@@ -33,9 +33,11 @@ export function toastDurationMs(message: string, variant: FeedbackVariant): numb
 /**
  * Dismiss-button label naming its own toast, so stacked toasts do not
  * present several identical "Dismiss" buttons to AT or voice control.
+ * Message is FSI/PDI-isolated (fe0953): an RTL name inside it must not
+ * pull the fixed English head into its run and reorder the label.
  */
 export function toastDismissLabel(message: string): string {
-  return `Dismiss notification: ${message}`;
+  return `Dismiss notification: \u2068${message}\u2069`;
 }
 
 /**

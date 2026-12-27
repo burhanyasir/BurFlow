@@ -38,14 +38,14 @@ export async function prepareKnowledgeUpload(file: File): Promise<PreparedKnowle
     const { extractTextFromFile } = await import('./tools/extract.ts');
     const { text } = await extractTextFromFile(file);
     if (!text.trim()) {
-      throw new Error(`No readable text could be extracted from ${file.name}. Nothing was uploaded — try a text-based PDF/DOCX, or paste the content instead.`);
+      throw new Error(`No readable text could be extracted from \u2068${file.name}\u2069. Nothing was uploaded — try a text-based PDF/DOCX, or paste the content instead.`);
     }
     return { filename: file.name, sourceType: 'text', content: text };
   }
 
   const content = await file.text();
   if (!content.trim()) {
-    throw new Error(`${file.name} is empty — nothing was uploaded. Add some text and try again.`);
+    throw new Error(`\u2068${file.name}\u2069 is empty — nothing was uploaded. Add some text and try again.`);
   }
   return { filename: file.name, sourceType: textSourceType(file.name), content };
 }

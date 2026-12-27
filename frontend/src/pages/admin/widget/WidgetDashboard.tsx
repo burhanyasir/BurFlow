@@ -217,7 +217,7 @@ function AllowedDomainsPanel() {
         {domains.map(d => (
           <div key={d} className="flex items-center gap-3 rounded-xl border border-hairline bg-surface-2/60 p-3">
             <span className="min-w-0 flex-1 truncate font-mono text-sm text-foreground/80">{d}</span>
-            <button onClick={() => setDomains(domains.filter(x => x !== d))} className="grid size-8 shrink-0 place-items-center rounded-full text-muted-foreground transition hover:bg-surface hover:text-error-500" aria-label={`Remove ${d}`}>
+            <button onClick={() => setDomains(domains.filter(x => x !== d))} className="grid size-8 shrink-0 place-items-center rounded-full text-muted-foreground transition hover:bg-surface hover:text-error-500" aria-label={`Remove \u2068${d}\u2069`}>
               <Trash2 className="size-4" />
             </button>
           </div>
@@ -800,7 +800,7 @@ export default function WidgetDashboard() {
                     {suggestedQuestions.map((q, i) => (
                       <div key={i} className="flex items-center gap-3 rounded-xl border border-hairline bg-surface-2/60 p-3">
                         <span className="min-w-0 flex-1 truncate text-sm text-foreground/80">{q}</span>
-                        <button onClick={() => setSuggestedQuestions(suggestedQuestions.filter((_, idx) => idx !== i))} className="grid size-8 shrink-0 place-items-center rounded-full text-muted-foreground transition hover:bg-surface hover:text-error-500" aria-label={`Remove ${q}`}>
+                        <button onClick={() => setSuggestedQuestions(suggestedQuestions.filter((_, idx) => idx !== i))} className="grid size-8 shrink-0 place-items-center rounded-full text-muted-foreground transition hover:bg-surface hover:text-error-500" aria-label={`Remove \u2068${q}\u2069`}>
                           <Trash2 className="size-4" />
                         </button>
                       </div>

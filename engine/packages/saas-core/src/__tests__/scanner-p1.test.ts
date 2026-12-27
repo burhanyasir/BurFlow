@@ -60,7 +60,10 @@ function fetchFromSite(site: Map<string, string>, opts: { delayMs?: number; fetc
 function makeScanner(fetchImpl: typeof fetch, options: Record<string, unknown> = {}, deps: Record<string, unknown> = {}) {
   return new WebsiteScannerService(
     { scanRepo, pageRepo, kbRepo, docRepo, chunkRepo, ...deps } as any,
-    { fetchImpl, allowPrivateHosts: true, ...options } as any,
+    // Fast injected resolver (ops 0953): the default did a REAL DNS
+    // lookup for *.test hosts on every fetch, eating the 120ms scan
+    // deadline in the truncation test — the recurring flake.
+    { fetchImpl, allowPrivateHosts: true, dnsLookupImpl: async () => [{ address: '127.0.0.1', family: 4 }], ...options } as any,
   );
 }
 
@@ -200,12 +203,19 @@ describe('P1-3 total scan budgets', () => {
     const links = Array.from({ length: 40 }, (_, i) => `/p${i}`);
     site.set('https://slow.test/', htmlPage('Slow', LONG, links));
     for (let i = 0; i < 40; i++) site.set(`https://slow.test/p${i}`, htmlPage(`P${i}`, LONG));
+    // Ops 0953 flake root: 120ms budget = 3 sitemap probes (90ms) +
+    // homepage (30ms) with ZERO margin — any scheduler/DB overhead
+    // pushed the homepage past the deadline, 0 pages, honest
+    // 'failed' instead of truncated 'completed'. 400ms keeps the
+    // same assertion shape (40 pages x 30ms can never finish) with
+    // headroom on both sides.
     const scanner = makeScanner(fetchFromSite(site, { delayMs: 30 }), {
-      scanDeadlineMs: 120, concurrency: 1, timeoutMs: 5000,
+      scanDeadlineMs: 400, concurrency: 1, timeoutMs: 5000,
     });
     const scan = scanner.startScan(tenant, 'https://slow.test/', { maxDepth: 2, pageLimit: 40 });
     const done = await waitForScan(scan.id);
     expect(done.status).toBe('completed');
+    expect(done.pagesScanned).toBeGreaterThan(0);
     expect(done.pagesScanned).toBeLessThan(40);
     expect(done.lastError).toContain('time budget');
   });

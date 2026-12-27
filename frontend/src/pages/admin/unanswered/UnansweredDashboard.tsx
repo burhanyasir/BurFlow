@@ -144,8 +144,13 @@ export default function UnansweredDashboard() {
     ]);
     const nextErrors: Partial<Record<Section, string>> = {};
 
-    if (statsRes.status === 'fulfilled' && statsRes.value.ok) {
-      const data = await statsRes.value.json();
+    // fe1553: ok + non-JSON body must land in the section error,
+    // not reject unhandled (SyntaxError snippet in console, loading
+    // never settles).
+    const statsData = statsRes.status === 'fulfilled' && statsRes.value.ok
+      ? await statsRes.value.json().catch(() => null) : null;
+    if (statsData) {
+      const data = statsData;
       setStats({
         // Still-open gaps only; resolved rows are not "unanswered".
         totalUnanswered: data.unresolvedCount ?? data.totalUnanswered ?? 0,
@@ -162,8 +167,10 @@ export default function UnansweredDashboard() {
       nextErrors.stats = 'These figures could not be loaded, so they are unavailable — not zero.';
     }
 
-    if (clustersRes.status === 'fulfilled' && clustersRes.value.ok) {
-      const data = await clustersRes.value.json();
+    const clustersData = clustersRes.status === 'fulfilled' && clustersRes.value.ok
+      ? await clustersRes.value.json().catch(() => null) : null;
+    if (clustersData) {
+      const data = clustersData;
       setClusters((data.clusters || data).map((c: any) => ({
         ...c,
         averageConfidence: Math.round((c.avgConfidence ?? c.averageConfidence ?? 0) * ((c.avgConfidence ?? 1) <= 1 ? 100 : 1)),
@@ -173,8 +180,10 @@ export default function UnansweredDashboard() {
       nextErrors.clusters = 'Similar questions could not be loaded.';
     }
 
-    if (questionsRes.status === 'fulfilled' && questionsRes.value.ok) {
-      const data = await questionsRes.value.json();
+    const questionsData = questionsRes.status === 'fulfilled' && questionsRes.value.ok
+      ? await questionsRes.value.json().catch(() => null) : null;
+    if (questionsData) {
+      const data = questionsData;
       setQuestions((data.questions || data).map((q: any) => ({
         id: q.id,
         question: q.question,
@@ -189,8 +198,10 @@ export default function UnansweredDashboard() {
       nextErrors.questions = 'Unanswered questions could not be loaded.';
     }
 
-    if (suggestionsRes.status === 'fulfilled' && suggestionsRes.value.ok) {
-      const data = await suggestionsRes.value.json();
+    const suggestionsData = suggestionsRes.status === 'fulfilled' && suggestionsRes.value.ok
+      ? await suggestionsRes.value.json().catch(() => null) : null;
+    if (suggestionsData) {
+      const data = suggestionsData;
       setSuggestions((data.suggestions || data).map(normalizeSuggestion));
     } else {
       setSuggestions([]);

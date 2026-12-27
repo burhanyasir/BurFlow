@@ -404,7 +404,9 @@ export default function DataSourcesPage() {
           {source.allowlist.map((entry) => (
             <li key={entry.table} className="break-words text-xs">
               <span className="font-mono font-medium">{entry.table}</span>
-              <span className="text-muted-foreground">: {entry.columns.join(', ')}</span>
+              <span className="text-muted-foreground">: {entry.columns.map((column, i) => (
+                <span key={i}>{i > 0 ? ', ' : ''}<bdi>{column}</bdi></span>
+              ))}</span>
             </li>
           ))}
         </ul>
@@ -460,7 +462,9 @@ export default function DataSourcesPage() {
                     {statusChip(source)}
                   </div>
                   <p className="mt-1 break-words text-xs text-muted-foreground">
-                    {[source.host, source.database].filter(Boolean).join(' / ') || '—'}
+                    {[source.host, source.database].filter(Boolean).length === 0 ? '—' : [source.host, source.database].filter(Boolean).map((part, i) => (
+                      <span key={i}>{i > 0 ? ' / ' : ''}<bdi>{part}</bdi></span>
+                    ))}
                   </p>
                   <p className="mt-2 text-xs tabular-nums text-muted-foreground">
                     Manual updates · last updated {formatWhen(source.lastSyncAt)}
@@ -491,7 +495,9 @@ export default function DataSourcesPage() {
                           <Chip label={dialectLabel(source.dialect)} tone="info" />
                         </div>
                         <div className="mt-0.5 break-words text-xs text-muted-foreground">
-                          {[source.host, source.database].filter(Boolean).join(' / ') || '—'}
+                          {[source.host, source.database].filter(Boolean).length === 0 ? '—' : [source.host, source.database].filter(Boolean).map((part, i) => (
+                            <span key={i}>{i > 0 ? ' / ' : ''}<bdi>{part}</bdi></span>
+                          ))}
                         </div>
                       </td>
                       <td className="py-3 pr-4">
@@ -502,7 +508,9 @@ export default function DataSourcesPage() {
                             {source.allowlist.map((entry) => (
                               <li key={entry.table} className="break-words text-xs">
                                 <span className="font-mono font-medium">{entry.table}</span>
-                                <span className="text-muted-foreground">: {entry.columns.join(', ')}</span>
+                                <span className="text-muted-foreground">: {entry.columns.map((column, i) => (
+                                  <span key={i}>{i > 0 ? ', ' : ''}<bdi>{column}</bdi></span>
+                                ))}</span>
                               </li>
                             ))}
                           </ul>

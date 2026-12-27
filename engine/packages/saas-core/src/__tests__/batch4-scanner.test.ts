@@ -10,6 +10,12 @@ import {
   WebsiteScannerService, mergeDuplicatePages,
 } from '../services/website-scanner';
 
+// Ops 1032: injected resolver — the default did a REAL DNS lookup for
+// *.test/*.example hosts on every fetch (allowPrivateHosts still
+// resolves to pin), eating budgets on the host resolver (scanner-p1
+// flake class, 0953).
+const fastDns = async () => [{ address: '127.0.0.1', family: 4 }];
+
 let db: Database.Database;
 let scanRepo: WebsiteScanRepository;
 let pageRepo: ScannedPageRepository;
@@ -39,7 +45,7 @@ function fetchMockImpl(): typeof fetch {
 function makeScanner(): WebsiteScannerService {
   return new WebsiteScannerService(
     { scanRepo, pageRepo, kbRepo, docRepo, chunkRepo },
-    { fetchImpl: fetchMockImpl(), allowPrivateHosts: true },
+    { fetchImpl: fetchMockImpl(), allowPrivateHosts: true, dnsLookupImpl: fastDns },
   );
 }
 

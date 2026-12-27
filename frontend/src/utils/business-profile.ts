@@ -152,7 +152,7 @@ export function deriveBusinessIntelligenceSnapshot(params: {
       : kind === 'store'
         ? 'place an order'
         : 'get in touch';
-  const welcomeMessage = `Welcome to ${businessName} 👋 I can help you choose the right ${serviceLabel}, compare pricing, answer questions, or ${welcomeNextStep}.`;
+  const welcomeMessage = `Welcome to \u2068${businessName}\u2069 👋 I can help you choose the right ${serviceLabel}, compare pricing, answer questions, or ${welcomeNextStep}.`;
 
   const suggestedQuestions = kind === 'saas'
     ? [

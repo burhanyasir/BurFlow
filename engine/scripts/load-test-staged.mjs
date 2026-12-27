@@ -2917,7 +2917,7 @@ async function main() {
         && ('error' in detailed.body.checks.database || 'code' in detailed.body.checks.database),
       // error keys inside checks.email/dataSourceEncryption/ops
       // PASSed — only checks.database was captured (1232 mock).
-      detailedChecksHasErrorKey: ['email', 'dataSourceEncryption', 'migrations', 'ops', 'eventLoop'].some((k) => {
+      detailedChecksHasErrorKey: ['email', 'dataSourceEncryption', 'migrations', 'ops', 'eventLoop', 'backgroundJobs'].some((k) => {
         const block = detailed.body?.checks?.[k];
         return !!block && typeof block === 'object' && ('error' in block || 'code' in block);
       }),
@@ -2930,6 +2930,12 @@ async function main() {
       // recent-lag reading can be timed inside its reset window.
       // Ops 0232 added checks.eventLoop (checks 5->6): keyword-
       // alertable lag status beside the numeric recent-max field.
+      // Ops 0632 added backgroundJobs lastTickAt + staleJobs (2->4):
+      // a wedged tick read running/healthy on start state alone.
+      // Ops 0553 added checks.backgroundJobs (checks 6->7), migration
+      // applied/expected/pending counts (migrations 2->5) and
+      // ops.optionalEnvMissingCount (ops 3->4): dead background jobs,
+      // half-applied migrations and boot env warnings were invisible.
       bodyShapeBad: !!health.body && typeof health.body === 'object' && !(
         Object.keys(health.body).length === 16
         && ['status', 'service', 'version', 'database', 'commit', 'rssMb', 'heapUsedMb', 'heapTotalMb',
@@ -2944,19 +2950,32 @@ async function main() {
           'uptime', 'checks', 'startedAt', 'timestamp']
           .every((k) => k in detailed.body)
         && !!detailed.body.checks && typeof detailed.body.checks === 'object'
-        && Object.keys(detailed.body.checks).length === 6
-        && ['database', 'email', 'dataSourceEncryption', 'migrations', 'ops', 'eventLoop'].every((k) => k in detailed.body.checks)
+        && Object.keys(detailed.body.checks).length === 7
+        && ['database', 'email', 'dataSourceEncryption', 'migrations', 'ops', 'eventLoop', 'backgroundJobs'].every((k) => k in detailed.body.checks)
         && Object.keys(detailed.body.checks.database || {}).every((k) => ['status', 'latencyMs', 'asyncPool'].includes(k))
         && Object.keys(detailed.body.checks.email || {}).length === 2
         && Object.keys(detailed.body.checks.dataSourceEncryption || {}).length === 1
-        && Object.keys(detailed.body.checks.migrations || {}).length === 2
-        && ['latestApplied', 'qualityTurns025Applied'].every((k) => k in (detailed.body.checks.migrations || {}))
+        && Object.keys(detailed.body.checks.migrations || {}).length === 5
+        && ['latestApplied', 'qualityTurns025Applied', 'appliedCount', 'expectedCount', 'pendingCount'].every((k) => k in (detailed.body.checks.migrations || {}))
+        && ['appliedCount', 'expectedCount', 'pendingCount'].every((k) => detailed.body.checks.migrations[k] === null || Number.isInteger(detailed.body.checks.migrations[k]))
         && (detailed.body.checks.migrations.latestApplied === null
           || typeof detailed.body.checks.migrations.latestApplied === 'string')
         && (detailed.body.checks.migrations.qualityTurns025Applied === null
           || typeof detailed.body.checks.migrations.qualityTurns025Applied === 'boolean')
-        && Object.keys(detailed.body.checks.ops || {}).length === 3
+        && Object.keys(detailed.body.checks.ops || {}).length === 4
+        && Number.isInteger(detailed.body.checks.ops?.optionalEnvMissingCount)
         && Object.keys(detailed.body.checks.eventLoop || {}).length === 3
+        && Object.keys(detailed.body.checks.backgroundJobs || {}).length === 4
+        && ['healthy', 'degraded'].includes(detailed.body.checks.backgroundJobs?.status)
+        && ['webhookDelivery', 'autopilot', 'bookingReminders', 'kbIndex'].every((k) =>
+          ['running', 'disabled', 'failed_to_start', 'not_started', 'stopped']
+            .includes(detailed.body.checks.backgroundJobs?.jobs?.[k]))
+        && ['webhookDelivery', 'autopilot', 'bookingReminders', 'kbIndex'].every((k) =>
+          detailed.body.checks.backgroundJobs?.lastTickAt?.[k] === null
+          || typeof detailed.body.checks.backgroundJobs?.lastTickAt?.[k] === 'string')
+        && Array.isArray(detailed.body.checks.backgroundJobs?.staleJobs)
+        && detailed.body.checks.backgroundJobs.staleJobs.every((k) =>
+          ['webhookDelivery', 'autopilot', 'bookingReminders', 'kbIndex'].includes(k))
         && ['healthy', 'degraded'].includes(detailed.body.checks.eventLoop?.status)
         && Number.isInteger(detailed.body.checks.eventLoop?.recentMaxMs)
         && Number.isInteger(detailed.body.checks.eventLoop?.thresholdMs)),

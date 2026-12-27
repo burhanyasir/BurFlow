@@ -309,7 +309,7 @@ export default function DocumentToMarkdownPage() {
       setFormat(detected);
       setOutput(convert(text, detected));
       track('tool_used', { tool_id: tool.slug, category: tool.category, action: 'upload_document', format: detected, file_size: file.size });
-      addToast(`Loaded ${file.name} — detected ${detected.toUpperCase()}`, 'success');
+      addToast(`Loaded \u2068${file.name}\u2069 — detected ${detected.toUpperCase()}`, 'success');
     };
     reader.readAsText(file);
   };

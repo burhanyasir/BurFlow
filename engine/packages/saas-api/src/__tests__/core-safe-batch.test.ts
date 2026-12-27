@@ -215,8 +215,13 @@ describe('retrieval relevance prefilter', () => {
     const now = '2026-01-01T00:00:00.000Z';
     db.prepare('INSERT INTO knowledge_bases (id, tenant_id, name, created_at, updated_at) VALUES (?, ?, ?, ?, ?)')
       .run('kb-1', tenantId, 'KB', now, now);
-    db.prepare('INSERT INTO kb_documents (id, knowledge_base_id, tenant_id, filename, source_type, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
-      .run('doc-1', 'kb-1', tenantId, 'site', 'url', now, now);
+    // status must be 'published': schema default is 'pending' and the
+    // provider deliberately excludes in-progress docs (pending/queued/
+    // processing/...) so half-indexed knowledge never serves. Real
+    // writers (kb-writer, onboarding, knowledge-indexing) set
+    // 'published' once chunks are indexed.
+    db.prepare('INSERT INTO kb_documents (id, knowledge_base_id, tenant_id, filename, source_type, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+      .run('doc-1', 'kb-1', tenantId, 'site', 'url', 'published', now, now);
     const insert = db.prepare(
       'INSERT INTO kb_chunks (id, document_id, knowledge_base_id, tenant_id, content, metadata, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
     );
@@ -243,8 +248,8 @@ describe('retrieval relevance prefilter', () => {
     const now = '2026-01-02T00:00:00.000Z';
     db.prepare('INSERT INTO knowledge_bases (id, tenant_id, name, created_at, updated_at) VALUES (?, ?, ?, ?, ?)')
       .run('kb-1', tenantId, 'KB', now, now);
-    db.prepare('INSERT INTO kb_documents (id, knowledge_base_id, tenant_id, filename, source_type, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
-      .run('doc-live', 'kb-1', tenantId, 'site', 'url', now, now);
+    db.prepare('INSERT INTO kb_documents (id, knowledge_base_id, tenant_id, filename, source_type, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+      .run('doc-live', 'kb-1', tenantId, 'site', 'url', 'published', now, now);
     db.prepare(
       'INSERT INTO kb_chunks (id, document_id, knowledge_base_id, tenant_id, content, metadata, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
     ).run('live-1', 'doc-live', 'kb-1', tenantId,
@@ -260,9 +265,25 @@ describe('retrieval relevance prefilter', () => {
     const provider = new DbKnowledgeBaseProvider(
       new TopicResponseTemplateRepository(db), db, undefined, db,
     );
+    // In-progress doc: chunks exist but status never reached
+    // 'published' — must not serve either.
+    db.prepare('INSERT INTO kb_documents (id, knowledge_base_id, tenant_id, filename, source_type, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+      .run('doc-pending', 'kb-1', tenantId, 'draft-page', 'url', 'pending', now, now);
+    db.prepare(
+      'INSERT INTO kb_chunks (id, document_id, knowledge_base_id, tenant_id, content, metadata, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    ).run('pending-1', 'doc-pending', 'kb-1', tenantId,
+      'Draftproduct unreleased price is A$7.99 pending review.',
+      JSON.stringify({ title: 'Draftproduct', sourceUrl: 'https://example.com/draft' }), now);
     const text = await provider.getRelevantKnowledge('ghostproduct clearance price', tenantId);
     expect(text).not.toContain('Ghostproduct');
     expect(provider.getBusinessKnowledge(tenantId)).not.toContain('Ghostproduct');
+    // Non-vacuous: the published live chunk IS retrievable, so the
+    // exclusions above are status filtering, not an empty corpus.
+    const liveText = await provider.getRelevantKnowledge('liveproduct everyday price shipping', tenantId);
+    expect(liveText).toContain('Liveproduct');
+    expect(liveText).not.toContain('Draftproduct');
+    const draftText = await provider.getRelevantKnowledge('draftproduct unreleased price', tenantId);
+    expect(draftText).not.toContain('Draftproduct');
   });
 });
 

@@ -162,7 +162,7 @@ describe('per-type intent wording: intel + lead scoring (dash1432)', () => {
 
       const trend = await get('/api/admin/insights/trend', tokens[key]);
       expect(trend.status, key).toBe(200);
-      const metrics = trend.body.map((t: any) => t.metric);
+      const metrics = (Array.isArray(trend.body) ? trend.body : trend.body.trends).map((t: any) => t.metric);
       expect(metrics, key).toContain(`${cap[key]} intent rate`);
     }
   });

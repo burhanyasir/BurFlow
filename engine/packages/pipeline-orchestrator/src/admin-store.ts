@@ -1,4 +1,5 @@
 import Database from 'better-sqlite3';
+import type { StoreHealth } from '@conversation-engine/core-types';
 
 export interface ConversationMeta {
   tenantId: string;
@@ -278,6 +279,17 @@ export class AdminStore {
       "SELECT COUNT(*) as count FROM conversation_metadata cm WHERE cm.tenant_id = ? AND cm.archived = 0 AND cm.status NOT IN ('won', 'lost')"
     ).get(tenantId) as any;
     return row?.count ?? 0;
+  }
+
+  /** Readiness probe (ops 0453): same SELECT 1 contract as the other stores. */
+  async health(): Promise<StoreHealth> {
+    const start = Date.now();
+    try {
+      this.db.prepare('SELECT 1').get();
+      return { status: 'healthy', latencyMs: Date.now() - start };
+    } catch (err: any) {
+      return { status: 'unavailable', latencyMs: Date.now() - start, error: err.message };
+    }
   }
 
   close(): void {

@@ -2,12 +2,14 @@ import { ParsedDocument, SourceType } from '../types';
 import { DocumentParser, WebCrawler } from '../interfaces';
 import { createHash, randomUUID } from 'crypto';
 import {
-  assertPublicUrl as assertPublicUrlGuard,
+  resolvePublicUrl as resolvePublicUrlGuard,
   fetchPublicUrl,
   isAllowedUrlPort,
   isAllowedRedirectTarget,
   isPrivateHostname,
   isPrivateIpAddress,
+  type DnsLookupAll,
+  type ResolvedPublicUrl,
 } from './ssrf';
 
 
@@ -906,9 +908,11 @@ export function formatShopifyProducts(payload: unknown, origin: string, currency
  * Child sitemap URLs come from the scanned site's own sitemap index, so
  * they are attacker-controlled exactly like the entry URL.
  */
-async function assertSitemapUrlPublic(rawUrl: string, allowPrivateHosts: boolean): Promise<URL | null> {
+async function resolveSitemapUrlPublic(rawUrl: string, allowPrivateHosts: boolean, dnsLookupImpl?: DnsLookupAll): Promise<ResolvedPublicUrl | null> {
   try {
-    return await assertPublicUrlGuard(rawUrl, { allowPrivateHosts });
+    // Ops 1353: keep the validated address set so the pinned fetch
+    // does not resolve the same host a second time per hop.
+    return await resolvePublicUrlGuard(rawUrl, { allowPrivateHosts, lookupImpl: dnsLookupImpl });
   } catch {
     return null;
   }
@@ -923,11 +927,13 @@ async function fetchSitemapText(
   fetchImpl: typeof fetch | undefined,
   headers: Record<string, string>,
   allowPrivateHosts: boolean,
+  dnsLookupImpl?: DnsLookupAll,
 ): Promise<string | null> {
   let currentUrl = sitemapUrl;
   for (let hop = 0; hop <= 5; hop++) {
-    const validated = await assertSitemapUrlPublic(currentUrl, allowPrivateHosts);
-    if (!validated) return null;
+    const resolved = await resolveSitemapUrlPublic(currentUrl, allowPrivateHosts, dnsLookupImpl);
+    if (!resolved) return null;
+    const validated = resolved.url;
     let response: Response;
     try {
       const init: RequestInit = {
@@ -940,7 +946,7 @@ async function fetchSitemapText(
       // signal stays armed through the body read below.
       response = fetchImpl
         ? await fetchImpl(validated.toString(), init)
-        : await fetchPublicUrl(validated, init, { allowPrivateHosts });
+        : await fetchPublicUrl(validated, init, { allowPrivateHosts, lookupImpl: dnsLookupImpl, resolved });
     } catch { return null; }
     if (response.status >= 300 && response.status < 400) {
       const location = response.headers.get('location');
@@ -992,6 +998,7 @@ export async function parseSitemapUrl(
   headers: Record<string, string> = {},
   allowPrivateHosts = false,
   rootHost?: string,
+  dnsLookupImpl?: DnsLookupAll,
 ): Promise<string[]> {
   // P2-2: child sitemaps are fetched only when same-site (host or
   // www/apex) as the site being crawled — checked BEFORE any fetch,
@@ -1004,7 +1011,7 @@ export async function parseSitemapUrl(
   if (depth > 3 || budget.remaining <= 0) return [];
   const urls: string[] = [];
   try {
-    const xml = await fetchSitemapText(sitemapUrl, fetchImpl, headers, allowPrivateHosts);
+    const xml = await fetchSitemapText(sitemapUrl, fetchImpl, headers, allowPrivateHosts, dnsLookupImpl);
     if (!xml) return urls;
     // Child sitemaps first (index files): product/collection sitemaps
     // before blog/page sitemaps, and only a bounded number of them, so
@@ -1030,7 +1037,7 @@ export async function parseSitemapUrl(
       for (const child of childSitemaps) {
         if (budget.remaining <= 0 || budget.childSitemapsLeft <= 0) break;
         budget.childSitemapsLeft--;
-        const childUrls = await parseSitemapUrl(child, depth + 1, budget, fetchImpl, headers, allowPrivateHosts, effectiveRootHost);
+        const childUrls = await parseSitemapUrl(child, depth + 1, budget, fetchImpl, headers, allowPrivateHosts, effectiveRootHost, dnsLookupImpl);
         urls.push(...childUrls);
       }
       return [...new Set(urls)].slice(0, 1000);
@@ -1074,6 +1081,14 @@ export interface CrawlOptions {
   fetchImpl?: typeof fetch;
   /** Test/dev seam: allow private hosts and skip DNS validation. */
   allowPrivateHosts?: boolean;
+  /**
+   * Resolver seam (ops 1032, mirrors scanner dnsLookupImpl): without
+   * it every validation did a real DNS lookup — allowPrivateHosts
+   * still resolves to pin the connection — so *.test/*.example test
+   * harnesses ate wall-clock budgets on the host resolver (the
+   * scanner-p1 flake class). Answers are still SSRF-checked.
+   */
+  dnsLookupImpl?: DnsLookupAll;
   /** Whole-crawl wall-clock budget override (default 120s). */
   wallClockBudgetMs?: number;
   /** Cap on total extracted document text per crawl (chars). */
@@ -1304,16 +1319,19 @@ export class WebsiteCrawler implements WebCrawler {
     }
   }
 
-  /** Full check incl. DNS answers (every answer must be public). */
-  private async validateUrlPublic(urlStr: string): Promise<boolean> {
+  /** Full check incl. DNS answers (every answer must be public).
+   *  Returns the validated address set (ops 1353) so the pinned
+   *  fetch threads it instead of resolving the host again per hop;
+   *  null when blocked. */
+  private async validateUrlPublic(urlStr: string): Promise<ResolvedPublicUrl | null> {
     try {
-      await assertPublicUrlGuard(urlStr, {
+      return await resolvePublicUrlGuard(urlStr, {
         allowPrivateHosts: this.activeOptions.allowPrivateHosts
           || WebsiteCrawler.allowPrivateFromEnv(),
+        lookupImpl: this.activeOptions.dnsLookupImpl,
       });
-      return true;
     } catch {
-      return false;
+      return null;
     }
   }
 
@@ -1383,7 +1401,8 @@ export class WebsiteCrawler implements WebCrawler {
       if (this.isHostCircuitOpen(hostname)) return null;
       // Full SSRF validation of THIS hop (scheme/port/credentials/host
       // literal + every DNS answer public) before connecting.
-      if (!(await this.validateUrlPublic(currentUrl))) return null;
+      const resolved = await this.validateUrlPublic(currentUrl);
+      if (!resolved) return null;
 
       await this.rateLimit(hostname);
       if (this.activeOptions.signal?.aborted) return null;
@@ -1416,6 +1435,8 @@ export class WebsiteCrawler implements WebCrawler {
           : await fetchPublicUrl(currentUrl, init, {
             allowPrivateHosts: this.activeOptions.allowPrivateHosts
               || WebsiteCrawler.allowPrivateFromEnv(),
+            lookupImpl: this.activeOptions.dnsLookupImpl,
+            resolved,
           });
 
         if ([301, 302, 303, 307, 308].includes(response.status)) {
@@ -1646,6 +1667,8 @@ export class WebsiteCrawler implements WebCrawler {
             options?.fetchImpl,
             this.requestHeaders(),
             options?.allowPrivateHosts ?? false,
+            undefined,
+            options?.dnsLookupImpl,
           ));
         }
         const sameHost = found.filter((u) => {

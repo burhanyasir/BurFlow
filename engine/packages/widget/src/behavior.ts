@@ -209,7 +209,8 @@ export function classifyBehaviorPath(pathname: string): BehaviorPageType {
   // checkout), so decode before matching; malformed escapes keep raw.
   let decoded = pathname || '/';
   try { decoded = decodeURIComponent(decoded); } catch { /* keep raw */ }
-  const p = decoded.toLowerCase();
+  // NFC so a decomposed zamówienie matches the composed slug list.
+  const p = decoded.normalize('NFC').toLowerCase();
   if (p === '/' || p === '') return 'home';
   // Localized slugs for the European/RTL stores BurFlow targets:
   // an English-only list emitted no cart/checkout/product signal
@@ -236,28 +237,86 @@ export function classifyBehaviorPath(pathname: string): BehaviorPageType {
  * JWT, a long hex string, or a long mixed letter+digit token with no
  * word structure.
  */
+/** One unbroken run inside a segment that is credential-shaped on
+ *  its own: UUID, long hex, long mixed letter+digit token, or a
+ *  long digit run (phone / order id). Word slugs separate words
+ *  with hyphens and stay readable; tokens are one mixed run (a
+ *  hyphen or two in a long mixed run is still token-shaped). */
+function credentialShapedPart(part: string): boolean {
+  if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(part)) return true;
+  if (/^[0-9a-f]{24,}$/i.test(part)) return true;
+  // Decimal digits in any script (Arabic-Indic ٠١٢٣… included):
+  // a phone/order run does not stop being one in the visitor's
+  // own numerals, and the emitted form now keeps Unicode letters.
+  if (/\p{Nd}{7,}/u.test(part)) return true;
+  return part.length >= 24
+    && /\p{L}/u.test(part) && /\p{Nd}/u.test(part)
+    && (part.match(/-/g) || []).length <= 2
+    && !/^[\p{L}\p{M}]+(-[\p{L}\p{M}]+)+(-\p{Nd}+)?$/u.test(part);
+}
+
+/**
+ * Strip parameter syntax from one decoded path segment (fe0232),
+ * or return null when the segment must be redacted whole. A
+ * credential that IS the segment was already caught (fe2232), but
+ * a credential carried as a parameter VALUE inside a segment
+ * bypassed every whole-segment shape check: matrix params
+ * (/account;jsessionid=<hex>), key=value (/reset/token=<hex>),
+ * encoded query/fragment delimiters (/vest%3Ftoken%3D<hex>,
+ * /magic%23access_token%3D<jwt>) and separator-prefixed tokens
+ * (/reset/token:<hex>, /reset%2F<hex>) were emitted verbatim.
+ * Query/fragment/matrix tails are parameters, never page identity,
+ * so everything from the first ? # ; or & is dropped; a bare
+ * key=value tail drops its value; any credential-shaped sub-run
+ * behind any separator, an email, or a sensitive key with a short
+ * value (token:abc123) redacts the segment. Mirrored in the
+ * ingest twin sanitizePath — keep both in step.
+ */
+function stripSegmentParameters(decoded: string): string | null {
+  const cut = decoded.split(/[?#;&]/)[0];
+  if (!cut) return null;
+  if (/@/.test(cut)) return null;
+  if (/\p{Nd}{7,}/u.test(cut.replace(/[\s().+-]/g, ''))) return null;
+  if (/^eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(cut)) return null;
+  const parts = cut.split(/[^\p{L}\p{M}\p{N}_-]+/u).filter(Boolean);
+  if (parts.some(credentialShapedPart)) return null;
+  if (/^(token|access[-_]?token|refresh[-_]?token|session|sessionid|jsessionid|auth|api[-_]?key|apikey|secret|password|passwd|otp|code|key|signature|sig|email|phone|username)[^A-Za-z0-9_-]/i.test(cut)) return null;
+  const bare = cut.split('=')[0];
+  return bare || null;
+}
+
+/**
+ * One canonical emitted/stored form for a slug segment (fe0432),
+ * mirrored in the ingest twin sanitizePath — keep both in step.
+ * The widget used to emit the raw percent-encoded segment while
+ * ingest decoded it and dashed every non-ASCII character, so an
+ * Arabic cart stored as /----- : unreadable in the dashboard and
+ * colliding with every other Arabic page of the same length.
+ * Both twins now converge on the decoded Unicode slug: NFC (so
+ * composed/decomposed accents from different platforms are one
+ * page), letters/marks/numbers in any script kept, ZWNJ/ZWJ kept
+ * (ordinary orthography in Persian/Urdu/Indic slugs), everything
+ * else — spaces, controls, bidi overrides that could spoof the
+ * dashboard reading — dashed. Segment capped at 80 code points,
+ * path at 200, same as ingest storage.
+ */
+function canonicalSlugSegment(bare: string): string {
+  const cleaned = bare.normalize('NFC')
+    .replace(/[^\p{L}\p{M}\p{N}\-._~!$&'()*+,;=:@\u200C\u200D]/gu, '-');
+  return Array.from(cleaned).slice(0, 80).join('');
+}
+
 export function sanitizeBehaviorPath(pathname: string): string {
   const path = pathname || '/';
-  return path.split('/').map((segment) => {
+  const joined = path.split('/').map((segment) => {
     if (!segment) return segment;
     let decoded = segment;
     try { decoded = decodeURIComponent(segment); } catch { /* keep raw */ }
-    if (decoded.includes('@')) return ':redacted';
-    if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(decoded)) return ':redacted';
-    if (/^eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(decoded)) return ':redacted';
-    if (/^[0-9a-f]{24,}$/i.test(decoded)) return ':redacted';
-    if (
-      decoded.length >= 24
-      && /^[A-Za-z0-9_-]+$/.test(decoded)
-      && /[A-Za-z]/.test(decoded) && /\d/.test(decoded)
-      // Word slugs separate words with hyphens and stay readable;
-      // tokens are one unbroken mixed run (a hyphen or two in a long
-      // mixed run is still token-shaped, e.g. base64url chunks).
-      && (decoded.match(/-/g) || []).length <= 2
-      && !/^[a-z]+(-[a-z]+)+(-\d+)?$/.test(decoded)
-    ) return ':redacted';
-    return segment;
-  }).join('/') || '/';
+    const bare = stripSegmentParameters(decoded);
+    if (bare === null) return ':redacted';
+    return canonicalSlugSegment(bare);
+  }).join('/');
+  return Array.from(joined).slice(0, 200).join('') || '/';
 }
 
 /** Contextual, honest help copy — questions the agent can actually answer. */

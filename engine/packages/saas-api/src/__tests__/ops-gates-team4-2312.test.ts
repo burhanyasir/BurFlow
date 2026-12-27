@@ -30,7 +30,11 @@ describe('health detailed migration status', () => {
     db.exec("CREATE TABLE schema_migrations (version TEXT PRIMARY KEY, name TEXT, applied_at TEXT)");
     db.exec("INSERT INTO schema_migrations VALUES ('024','a',NULL),('025','b',NULL)");
     const body = await detailed(db);
-    expect(body.checks.migrations).toEqual({ latestApplied: '025', qualityTurns025Applied: true });
+    expect(body.checks.migrations.latestApplied).toBe('025');
+    expect(body.checks.migrations.qualityTurns025Applied).toBe(true);
+    expect(body.checks.migrations.appliedCount).toBe(2);
+    expect(body.checks.migrations.pendingCount)
+      .toBe(body.checks.migrations.expectedCount - 2);
   });
 
   it('reports false before 025, null when table absent', async () => {
@@ -39,6 +43,10 @@ describe('health detailed migration status', () => {
     db.exec("INSERT INTO schema_migrations VALUES ('024','a',NULL)");
     expect((await detailed(db)).checks.migrations.qualityTurns025Applied).toBe(false);
     db.exec('DROP TABLE schema_migrations');
-    expect((await detailed(db)).checks.migrations).toEqual({ latestApplied: null, qualityTurns025Applied: null });
+    const unknown = (await detailed(db)).checks.migrations;
+    expect(unknown.latestApplied).toBeNull();
+    expect(unknown.qualityTurns025Applied).toBeNull();
+    expect(unknown.appliedCount).toBeNull();
+    expect(unknown.pendingCount).toBeNull();
   });
 });

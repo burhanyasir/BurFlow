@@ -227,7 +227,7 @@ export default function ConversationDashboard() {
             className="min-h-11 min-w-0 flex-1 rounded-full border border-hairline bg-surface px-4 text-sm outline-none transition placeholder:text-muted-foreground focus:border-primary/40 focus:ring-2 focus:ring-primary sm:max-w-sm"
           />
           <DashButton type="submit" variant="ghost">Search</DashButton>
-          {query && <DashButton type="button" variant="ghost" onClick={clearSearch}>Clear “{query}”</DashButton>}
+          {query && <DashButton type="button" variant="ghost" onClick={clearSearch}>Clear “<bdi>{query}</bdi>”</DashButton>}
         </form>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -268,7 +268,7 @@ export default function ConversationDashboard() {
         ) : conversations.length === 0 ? (
           <EmptyState
             icon={<MessageSquare className="size-6" />}
-            title={query ? `No conversations match “${query}”` : activeFilter !== 'all' ? 'No conversations in this view' : 'No conversations found'}
+            title={query ? `No conversations match “\u2068${query}\u2069”` : activeFilter !== 'all' ? 'No conversations in this view' : 'No conversations found'}
             body={query ? 'Search looks through message text. Try a shorter word or clear the search.' : activeFilter !== 'all' ? 'No chats have this status right now. Clear the filter to see every conversation.' : 'Visitor chats will appear here once chat is live on your website and someone writes in.'}
             actions={
               query && activeFilter !== 'all' ? (
@@ -301,7 +301,7 @@ export default function ConversationDashboard() {
                   className="flex min-h-11 flex-wrap items-center gap-x-3 gap-y-2 rounded-2xl border border-hairline bg-surface-2/60 p-4 transition hover:-translate-y-px hover:shadow-soft focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
                 >
                   <div className="min-w-0 flex-1 basis-44">
-                    <p className="truncate text-sm font-medium text-foreground">{conv.lastMessage || '—'}</p>
+                    <p dir="auto" className="truncate text-sm font-medium text-foreground">{conv.lastMessage || '—'}</p>
                     <p className="mt-0.5 truncate font-mono text-xs text-muted-foreground">{conv.sessionId.slice(0, 12)}…</p>
                   </div>
                   <span className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold ${statusPillClass(conv.status)}`}>

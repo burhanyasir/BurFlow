@@ -100,6 +100,12 @@ export interface AnalyticsResponse {
   escalationRate: number;
   handoffRate: number;
   stageDistribution: StageDist[];
+  // Scan honesty (sup0432): aggregates cover scannedConversations
+  // of totalConversations; sampled/truncated past the scan bound.
+  scannedConversations?: number;
+  totalConversations?: number;
+  sampled?: boolean;
+  truncated?: boolean;
 }
 
 export interface DashboardMetrics {

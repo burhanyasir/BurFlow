@@ -34,7 +34,7 @@ export default function XmlSitemapGeneratorPage() {
       try { new URL(u); return false; } catch { return true; }
     });
     if (invalid.length > 0) {
-      addToast(`Invalid URL(s): ${invalid.slice(0, 2).join(', ')}${invalid.length > 2 ? '…' : ''}`, 'error');
+      addToast(`Invalid URL(s): ${invalid.slice(0, 2).map((u) => `\u2068${u}\u2069`).join(', ')}${invalid.length > 2 ? '…' : ''}`, 'error');
       return;
     }
     setOutput(buildSitemapFromUrls(list, { changefreq, priority, lastmod: lastmod || undefined }));

@@ -3,21 +3,59 @@ import type { SessionsResponse, SessionDetail, AnalyticsResponse, DashboardMetri
 import { storage } from '../lib/storage';
 
 import { API_BASE } from '../lib/api-client';
+import { SingleFlight, oneShotReadTimeoutMs, withTimeout } from '../lib/poll-guard-core';
 import { toCsv } from '../lib/csv';
 
-async function fetchJson<T>(url: string, options?: RequestInit): Promise<T> {
-  const token = storage.getToken();
-  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-  if (token) headers['Authorization'] = `Bearer ${token}`;
-  const res = await fetch(`${API_BASE}${url}`, {
-    headers: { ...headers, ...options?.headers as Record<string, string> | undefined },
-    ...options,
-  });
-  if (!res.ok) {
-    const body = await res.text();
-    throw new Error(`API error ${res.status}: ${body}`);
-  }
-  return res.json();
+/**
+ * Bound for dashboard poll reads (lat0353). Generous for a cold-wake
+ * backend and heavier reads (200 sessions, analytics), but finite:
+ * useBackoffPolling only schedules its next tick after load() settles,
+ * so one hung socket with no bound killed bell/analytics polling for
+ * the whole session and failure backoff never engaged.
+ */
+export const DASHBOARD_POLL_TIMEOUT_MS = 30_000;
+
+async function fetchJson<T>(url: string, options?: RequestInit & { timeoutMs?: number | null }): Promise<T> {
+  const { timeoutMs, signal: outerSignal, ...init } = options ?? {};
+  const run = async (signal?: AbortSignal): Promise<T> => {
+    const token = storage.getToken();
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (token) headers['Authorization'] = `Bearer ${token}`;
+    const res = await fetch(`${API_BASE}${url}`, {
+      headers: { ...headers, ...init.headers as Record<string, string> | undefined },
+      ...init,
+      signal,
+    });
+    if (!res.ok) {
+      // fe1432: raw error body (unbounded) must not reach the UI;
+      // drain it so the connection can close cleanly, status only.
+      await res.text().catch(() => '');
+      throw new Error(`API error ${res.status}`);
+    }
+    // fe1553: an ok-status non-JSON body (proxy HTML) rejects
+    // res.json() with a SyntaxError whose message embeds a raw-body
+    // snippet, and the hooks display err.message — generic frame
+    // only. A mid-body abort still propagates as AbortError.
+    return res.json().catch((err: any) => {
+      if (signal?.aborted || err?.name === 'AbortError') throw err;
+      throw new Error(`API error ${res.status}`);
+    });
+  };
+  // Bound (headers + body) via the shared one-shot decision
+  // (lat1353): poll reads keep their explicit timeoutMs, one-shot
+  // GET reads (session detail, dashboard, notes/tags/timeline,
+  // leads, follow-ups, visitor funnel) now bound at the same 30s
+  // ladder instead of hanging on their loading state forever, a
+  // caller signal keeps its own ladder, timeoutMs:null opts out,
+  // and mutations stay unbounded — aborting the client does not
+  // cancel the server and a retry could double-apply them
+  // (lat0232 rule). Bound expiry rejects as REQUEST_TIMEOUT into
+  // the hooks' existing error states.
+  const boundMs = timeoutMs !== undefined && timeoutMs !== null && timeoutMs > 0
+    ? timeoutMs
+    : oneShotReadTimeoutMs(init.method, !!outerSignal, timeoutMs);
+  if (boundMs === null) return run(outerSignal ?? undefined);
+  return withTimeout(boundMs, outerSignal ?? undefined, (signal) => run(signal));
 }
 
 
@@ -27,6 +65,9 @@ async function fetchJson<T>(url: string, options?: RequestInit): Promise<T> {
  * when every request was failing or the tab was in the background:
  * success waits pollMs, each consecutive failure doubles the wait
  * (capped at 60s), and a hidden tab defers until it is visible again.
+ * The next tick is only scheduled after load() settles, so loaders
+ * must be time-bounded (DASHBOARD_POLL_TIMEOUT_MS) — an unbounded
+ * hung load would stop polling for the whole session (lat0353).
  */
 export function useBackoffPolling(load: () => Promise<boolean>, pollMs?: number) {
   useEffect(() => {
@@ -57,15 +98,19 @@ export function useBackoffPolling(load: () => Promise<boolean>, pollMs?: number)
 // ─── Session List ────────────────────────────────────────
 export function useSessions(limit = 50, offset = 0, pollMs?: number) {
   const hasDataRef = useRef(false);
+  const guardRef = useRef(new SingleFlight());
   const [data, setData] = useState<(SessionsResponse & { sessions: SessionSummary[] }) | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const load = useCallback(async (): Promise<boolean> => {
+  // Single-flight: initial load, poll tick and manual reload join one
+  // bounded attempt instead of racing (slow first answer overwriting
+  // a fresher poll result, lat0353).
+  const load = useCallback((): Promise<boolean> => guardRef.current.run('load', async (): Promise<boolean> => {
     if (!hasDataRef.current) setLoading(true);
     setError(null);
     try {
-      const res = await fetchJson<SessionsResponse>(`/admin/sessions?limit=${limit}&offset=${offset}`);
+      const res = await fetchJson<SessionsResponse>(`/admin/sessions?limit=${limit}&offset=${offset}`, { timeoutMs: DASHBOARD_POLL_TIMEOUT_MS });
       hasDataRef.current = true;
       setData(res);
       return true;
@@ -75,7 +120,7 @@ export function useSessions(limit = 50, offset = 0, pollMs?: number) {
     } finally {
       setLoading(false);
     }
-  }, [limit, offset]);
+  }), [limit, offset]);
 
   useEffect(() => { load(); }, [load]);
   useBackoffPolling(load, pollMs);
@@ -111,15 +156,16 @@ export function useSessionDetail(sessionId: string | null) {
 // ─── Analytics ───────────────────────────────────────────
 export function useAnalytics(pollMs?: number) {
   const hasDataRef = useRef(false);
+  const guardRef = useRef(new SingleFlight());
   const [data, setData] = useState<AnalyticsResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const load = useCallback(async (): Promise<boolean> => {
+  const load = useCallback((): Promise<boolean> => guardRef.current.run('load', async (): Promise<boolean> => {
     if (!hasDataRef.current) setLoading(true);
     setError(null);
     try {
-      const res = await fetchJson<AnalyticsResponse>('/admin/analytics');
+      const res = await fetchJson<AnalyticsResponse>('/admin/analytics', { timeoutMs: DASHBOARD_POLL_TIMEOUT_MS });
       hasDataRef.current = true;
       setData(res);
       return true;
@@ -129,7 +175,7 @@ export function useAnalytics(pollMs?: number) {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }), []);
 
   useEffect(() => { load(); }, [load]);
   useBackoffPolling(load, pollMs);
@@ -250,7 +296,7 @@ export async function fetchLeads(
   limit = 50,
   offset = 0,
   filter: { stage?: string; overdue?: boolean; assignedTo?: string; tag?: string } = {},
-): Promise<{ leads: LeadSummary[]; total: number; qualifiedTotal?: number }> {
+): Promise<{ leads: LeadSummary[]; total: number; qualifiedTotal?: number; truncated?: boolean; scannedLeads?: number; totalLeads?: number }> {
   // Backend paginates by page/limit and ignores offset — sending offset made
   // every page repeat page 1.
   const page = Math.floor(offset / limit) + 1;
@@ -259,7 +305,7 @@ export async function fetchLeads(
   if (filter.overdue) params.set('overdue', 'true');
   if (filter.assignedTo) params.set('assignedTo', filter.assignedTo);
   if (filter.tag) params.set('tag', filter.tag);
-  return fetchJson<{ leads: LeadSummary[]; total: number; qualifiedTotal?: number }>(`/admin/leads?${params}`);
+  return fetchJson<{ leads: LeadSummary[]; total: number; qualifiedTotal?: number; truncated?: boolean; scannedLeads?: number; totalLeads?: number }>(`/admin/leads?${params}`);
 }
 
 export async function updateLeadCrm(
@@ -273,9 +319,9 @@ export async function updateLeadCrm(
 }
 
 // ─── Follow-ups ──────────────────────────────────────────
-export async function fetchFollowUps(limit = 50, offset = 0): Promise<{ followups: FollowUpSummary[]; total: number }> {
+export async function fetchFollowUps(limit = 50, offset = 0): Promise<{ followups: FollowUpSummary[]; total: number; scanned?: number; truncated?: boolean }> {
   const page = Math.floor(offset / limit) + 1;
-  return fetchJson<{ followups: FollowUpSummary[]; total: number }>(`/admin/followups?limit=${limit}&page=${page}`);
+  return fetchJson<{ followups: FollowUpSummary[]; total: number; scanned?: number; truncated?: boolean }>(`/admin/followups?limit=${limit}&page=${page}`);
 }
 
 export async function updateFollowUp(leadId: string, action: 'complete' | 'snooze' | 'reopen', snoozeDays?: number): Promise<void> {
@@ -354,7 +400,13 @@ export interface VisitorFunnel {
   stages: VisitorFunnelStage[];
   sequentialFunnel?: SequentialFunnelStage[];
   sequentialTruncated?: boolean;
+  /** Bounded sequential-scan coverage (hunt0953); absent on old payloads. */
+  sequentialScannedEvents?: number;
+  sequentialTotalEvents?: number;
   journeysTruncated?: boolean;
+  /** Bounded journey-scan coverage (hunt0953); absent on old payloads. */
+  journeysScannedEvents?: number;
+  journeysTotalEvents?: number;
   engagementFunnel?: {
     stages: {
       type: string; count: number;
@@ -364,7 +416,11 @@ export interface VisitorFunnel {
       conversionFromFirstPct: number | null;
     }[];
     recordedTruncated: boolean;
+    recordedScannedLeads?: number;
+    recordedTotalLeads?: number;
     sequentialTruncated?: boolean;
+    sequentialScannedEvents?: number;
+    sequentialTotalEvents?: number;
     note: string;
   };
   /** Store order-feed aggregate; null/absent for booking/SaaS kinds. */
@@ -373,9 +429,18 @@ export interface VisitorFunnel {
     orders: number;
     revenueByCurrency: { currency: string; amount: number; orders: number }[];
     truncated: boolean;
+    /** Bounded order-scan coverage (sup0832); absent on old payloads. */
+    scannedEvents?: number;
+    totalEvents?: number;
+    preWindowScannedEvents?: number;
+    preWindowTotalEvents?: number;
   } | null;
   comparison?: FunnelComparison;
   topPaths: { path: string; pageType: string; views: number; sessions?: number }[];
+  /** Bounded most-viewed-pages aggregate coverage (sup1032); absent on old payloads. */
+  topPathsTruncated?: boolean;
+  topPathsScannedGroups?: number;
+  topPathsTotalGroups?: number;
   sources?: { source: string; sessions: number; pageViews: number; sharePct: number | null }[];
   entryPages?: { path: string; pageType: string; sessions: number }[];
   exitPages?: { path: string; pageType: string; sessions: number }[];
@@ -441,8 +506,12 @@ export interface ActionInbox {
   counts: Record<ActionKind, number>;
   items: ActionItem[];
   generatedAt: string;
+  /** True when booking/followup counts cover only the newest leads
+   *  the server scanned — capped numbers must never pose as exact
+   *  (hunt0553). Handoff/unanswered counts stay exact. */
+  truncated?: boolean;
 }
 
 export async function fetchActionInbox(limit = 20): Promise<ActionInbox> {
-  return fetchJson<ActionInbox>(`/admin/action-inbox?limit=${limit}`);
+  return fetchJson<ActionInbox>(`/admin/action-inbox?limit=${limit}`, { timeoutMs: DASHBOARD_POLL_TIMEOUT_MS });
 }

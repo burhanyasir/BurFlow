@@ -10,7 +10,7 @@ import { BrandExtractor } from './brand-extractor';
 import { extractJsonLdText, formatShopifyProducts, linearRemoveHtmlComments, linearRemoveTagBlocks, linearStripTags, linearTagBlockInners, normalizeCrawlCurrency, normalizeCrawlLocale } from './structured-data';
 
 export { extractJsonLdText, formatShopifyProducts } from './structured-data';
-import { assertPublicUrl, isPrivateHostname, isAllowedRedirectTarget } from './ssrf-guard';
+import { resolvePublicUrl, isPrivateHostname, isAllowedRedirectTarget } from './ssrf-guard';
 import { fetchPublicUrl } from './safe-fetch';
 import type { DnsLookupAll } from './ssrf-guard';
 
@@ -42,7 +42,54 @@ export interface ScannerOptions {
   maxTotalChunks?: number;
   /** Max scans crawling at once in this process (global semaphore). */
   maxConcurrentScans?: number;
+  /**
+   * Total wall-clock budget for the embedding phase (ops 0953).
+   * Batches are sequential and each provider call may take its full
+   * 30s timeout, so 8000 chunks could embed for ~1h past the crawl
+   * deadline, holding the tenant lock, a global slot and the
+   * sequential due-scan tick. Past the budget the tail is indexed
+   * keyword-only (chunks still written) with a warning.
+   */
+  embedBudgetMs?: number;
+  /** Bound on best-effort brand extraction (ops 0953): a hung LLM
+   *  call is not an exception, so the catch alone never unwedged it. */
+  brandTimeoutMs?: number;
 }
+
+/** Embed-phase budget default: 125 batches at a healthy ~2s fits;
+ *  a dead provider degrades to keyword instead of wedging the scan. */
+export const DEFAULT_EMBED_BUDGET_MS = 300_000;
+export const DEFAULT_BRAND_TIMEOUT_MS = 30_000;
+
+const TIMED_OUT = Symbol('timed-out');
+
+/** Race a promise against a bound; late settlement is discarded
+ *  (the abandoned call performs no writes of its own). */
+async function raceTimeout<T>(promise: Promise<T>, ms: number): Promise<T | typeof TIMED_OUT> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<typeof TIMED_OUT>((resolve) => {
+        timer = setTimeout(() => resolve(TIMED_OUT), Math.max(1, ms));
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+/**
+ * Per-scan progress for a due-scan pass (ops 0832): 'started' fires
+ * at dispatch, 'settled' when that scan's runScan settles (completed,
+ * failed or cancelled — runScan records the outcome on the row).
+ * Lets the pipeline scheduler heartbeat per scan instead of only per
+ * tick, so one wedged scan is visible long before the tick-level
+ * stale window. No scan/tenant ids: ages/counts only downstream.
+ */
+export interface DueScanProgress { phase: 'started' | 'settled' }
+export type DueScanProgressCallback = (progress: DueScanProgress) => void;
 
 export interface ScanStartOptions {
   crawlMode?: 'discover' | 'update';
@@ -552,20 +599,38 @@ export class WebsiteScannerService {
         pagesIndexed: countStatus(statusByUrl, 'added') + countStatus(statusByUrl, 'updated'),
       };
 
+      // Cancel during sync wins (ops 0953): the success path never
+      // re-checked, so markCompleted resurrected a cancelled scan as
+      // completed + rescheduled. Chunks already written stay; the
+      // replacement scan (serialized by the tenant lock) re-syncs.
+      const afterSync = this.deps.scanRepo.findById(scanId);
+      if (!afterSync || afterSync.status === 'cancelled') return afterSync!;
+
       let brandTone: string | undefined;
       let primaryCtas: string[] = [];
       let confidenceScore: number | undefined;
       if (this.deps.brandExtractor) {
         try {
           const sample = crawled.slice(0, 8).map(p => p.text).join('\n').slice(0, 8000);
-          const intelligence = await this.deps.brandExtractor.extract(sample);
-          brandTone = intelligence.brandTone;
-          primaryCtas = intelligence.primaryCtas;
-          confidenceScore = intelligence.confidenceScore;
+          const brandBudgetMs = Number.isFinite(this.options.brandTimeoutMs)
+            && (this.options.brandTimeoutMs as number) > 0
+            ? (this.options.brandTimeoutMs as number)
+            : DEFAULT_BRAND_TIMEOUT_MS;
+          const intelligence = await raceTimeout(
+            this.deps.brandExtractor.extract(sample), brandBudgetMs,
+          );
+          if (intelligence !== TIMED_OUT) {
+            brandTone = intelligence.brandTone;
+            primaryCtas = intelligence.primaryCtas;
+            confidenceScore = intelligence.confidenceScore;
+          }
         } catch {
           // brand extraction is best-effort
         }
       }
+
+      const beforeComplete = this.deps.scanRepo.findById(scanId);
+      if (!beforeComplete || beforeComplete.status === 'cancelled') return beforeComplete!;
 
       this.deps.scanRepo.markCompleted(scanId, {
         counts,
@@ -592,14 +657,27 @@ export class WebsiteScannerService {
     }
   }
 
-  async processDueScans(nowIso = new Date().toISOString(), limit = 20): Promise<WebsiteScan[]> {
+  async processDueScans(
+    nowIso = new Date().toISOString(),
+    limit = 20,
+    onScanProgress?: DueScanProgressCallback,
+  ): Promise<WebsiteScan[]> {
     // Un-stick scans left 'crawling' by a crash/deploy before listing
     // due work, or that tenant's recurring scan never runs again.
     try { this.deps.scanRepo.reclaimStaleCrawling(new Date(nowIso)); } catch { /* reclaim is best-effort per tick */ }
     const due = this.deps.scanRepo.listDueScans(nowIso, limit);
     const results: WebsiteScan[] = [];
+    // Ops 0832: an observer must never break the scan pass.
+    const notify = (phase: DueScanProgress['phase']) => {
+      try { onScanProgress?.({ phase }); } catch { /* progress is best-effort */ }
+    };
     for (const scan of due) {
-      results.push(await this.runScan(scan.id));
+      notify('started');
+      try {
+        results.push(await this.runScan(scan.id));
+      } finally {
+        notify('settled');
+      }
     }
     return results;
   }
@@ -912,14 +990,24 @@ export class WebsiteScannerService {
     const visitedUrls = new Set<string>();
 
     for (let redirectCount = 0; redirectCount <= MAX_REDIRECTS; redirectCount++) {
+      // Ops 0953: DNS validation is inside the deadline too — the hop
+      // timer below is armed only after assertPublicUrl, so a hung
+      // resolver previously ate (or wedged past) the whole budget.
+      const dnsBudgetMs = deadlineAt
+        ? Math.min(timeoutMs, deadlineAt - Date.now())
+        : timeoutMs;
+      if (dnsBudgetMs <= 0) return { text: null };
       // Validate each hop (initial URL and every redirect target):
       // protocol, credentials, private literal hosts, and DNS answers.
-      // Re-resolving immediately before the fetch narrows the rebinding
-      // window; see ssrf-guard for the residual TOCTOU note.
+      // Ops 1353: keep the validated address set and thread it into
+      // the pinned fetch — assert-then-fetch resolved the same host
+      // twice per hop (ops 1153 fixed the route fetchers only).
+      let resolved;
       try {
-        await assertPublicUrl(currentUrl, {
+        resolved = await resolvePublicUrl(currentUrl, {
           allowPrivateHosts: this.options.allowPrivateHosts,
           lookupImpl: this.options.dnsLookupImpl,
+          dnsTimeoutMs: dnsBudgetMs,
         });
       } catch {
         console.warn(`[Scanner] SSRF BLOCKED — ${currentUrl}`);
@@ -952,6 +1040,7 @@ export class WebsiteScannerService {
           : await fetchPublicUrl(currentUrl, init, {
             allowPrivateHosts: this.options.allowPrivateHosts,
             lookupImpl: this.options.dnsLookupImpl,
+            resolved,
           });
 
         // Follow redirects manually
@@ -1206,19 +1295,48 @@ export class WebsiteScannerService {
 
     const allChunks = [...byUrl.values()].flatMap((e) => e.chunks);
     let embeddings: Array<number[] | null> = allChunks.map(() => null);
+    let embedWarning: string | undefined;
     if (this.deps.embedTexts && allChunks.length > 0) {
       // Batched embedding calls (64) instead of one unbounded array;
       // a failed batch degrades those chunks to keyword ranking only.
+      // Ops 0953: total budget + cancel check between batches, and
+      // each batch raced against the remaining budget so one hung
+      // provider call cannot wedge the scan (tenant lock, global
+      // slot, sequential due-scan tick) past the crawl deadline.
+      // The un-embedded tail is still indexed keyword-only below.
       const EMBED_BATCH = 64;
+      const embedBudgetMs = Number.isFinite(this.options.embedBudgetMs)
+        && (this.options.embedBudgetMs as number) > 0
+        ? (this.options.embedBudgetMs as number)
+        : DEFAULT_EMBED_BUDGET_MS;
+      const embedDeadlineAt = Date.now() + embedBudgetMs;
+      let embeddedCount = 0;
       for (let i = 0; i < allChunks.length; i += EMBED_BATCH) {
+        let cancelled = false;
+        try {
+          cancelled = this.deps.scanRepo.findById(scan.id)?.status === 'cancelled';
+        } catch { /* cancel check is best-effort */ }
+        const remainingMs = embedDeadlineAt - Date.now();
+        if (cancelled || remainingMs <= 0) {
+          embedWarning = cancelled
+            ? `Embedding stopped after ${embeddedCount} of ${allChunks.length} chunk(s) because the scan was cancelled; the rest are indexed for keyword search only.`
+            : `Embedding stopped at its ${Math.round(embedBudgetMs / 1000)}s budget after ${embeddedCount} of ${allChunks.length} chunk(s); the rest are indexed for keyword search only.`;
+          break;
+        }
         const batch = allChunks.slice(i, i + EMBED_BATCH);
         try {
-          const vectors = await this.deps.embedTexts(batch);
+          const vectors = await raceTimeout(this.deps.embedTexts(batch), remainingMs);
+          if (vectors === TIMED_OUT) {
+            embedWarning = `Embedding stopped at its ${Math.round(embedBudgetMs / 1000)}s budget after ${embeddedCount} of ${allChunks.length} chunk(s); the rest are indexed for keyword search only.`;
+            break;
+          }
           batch.forEach((_, j) => {
             embeddings[i + j] = Array.isArray(vectors[j]) && vectors[j].length > 0 ? vectors[j] : null;
           });
+          embeddedCount += batch.length;
         } catch {
           // embeddings stay null for this batch
+          embeddedCount += batch.length;
         }
       }
     }
@@ -1264,13 +1382,17 @@ export class WebsiteScannerService {
       .filter((d) => (d.status as string) !== 'deleted');
     const hasChunks = liveDocs.some((d) => (d.chunkCount || 0) > 0) || chunksWritten > 0;
     this.deps.kbRepo.updateStatus(kb.id, hasChunks ? 'completed' : 'pending', liveDocs.length);
+    const warnings = [
+      ...(chunksTruncated > 0
+        ? [`Indexing truncated: ${chunksTruncated} chunk(s) beyond the per-scan budget ` +
+          `(${maxTotalChunks} chunks, ${MAX_CHUNKS_PER_PAGE} per page) were not indexed.`]
+        : []),
+      ...(embedWarning ? [embedWarning] : []),
+    ];
     return {
       chunksWritten,
       chunksTruncated,
-      warning: chunksTruncated > 0
-        ? `Indexing truncated: ${chunksTruncated} chunk(s) beyond the per-scan budget ` +
-          `(${maxTotalChunks} chunks, ${MAX_CHUNKS_PER_PAGE} per page) were not indexed.`
-        : undefined,
+      warning: warnings.length > 0 ? warnings.join(' ') : undefined,
     };
   }
 }

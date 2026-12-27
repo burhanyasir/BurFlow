@@ -15,7 +15,9 @@ export async function downloadDashboardExport(
     ? '/api/leads/export?format=csv'
     : '/api/conversations/export';
   const filename = kind === 'leads' ? 'leads-export.csv' : 'conversations-export.json';
-  const res = await fetchWithAuth(path);
+  // Bulk download: body legitimately streams in after headers, so
+  // opt out of the one-shot read bound (lat0653).
+  const res = await fetchWithAuth(path, undefined, { timeoutMs: null });
   if (!res.ok) {
     const body = await res.json().catch(() => null);
     throw new Error(body?.error || `Export failed (${res.status})`);

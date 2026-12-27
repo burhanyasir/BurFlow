@@ -506,8 +506,22 @@ export interface OrderFeedSummary {
    * (continuation notice only) does not dedupe this window.
    */
   leadIds: string[];
-  /** True when the bounded scan hit its cap; counts may undercount. */
+  /**
+   * True when a bounded scan actually cut events off (sup0832):
+   * total > scanned on the in-window scan, or on the pre-window
+   * scan while an in-window order has no pre-window row found.
+   * Exactly at the 20,000 cap nothing was cut, so no flag — the
+   * old rows >= limit check flagged that case.
+   */
   truncated: boolean;
+  /** In-window order events actually scanned (newest first). */
+  scannedEvents: number;
+  /** In-window order events matching the exact scan predicate. */
+  totalEvents: number;
+  /** Pre-window order events actually scanned (0 when not run). */
+  preWindowScannedEvents: number;
+  /** Pre-window order events matching the exact scan predicate. */
+  preWindowTotalEvents: number;
 }
 
 const ORDER_SCAN_LIMIT = 20_000;
@@ -518,9 +532,24 @@ export function summarizeOrderFeed(
   tenantId: string,
   since: string,
 ): OrderFeedSummary {
-  const empty: OrderFeedSummary = { orders: 0, revenueByCurrency: [], leadIds: [], truncated: false };
+  const empty: OrderFeedSummary = {
+    orders: 0, revenueByCurrency: [], leadIds: [], truncated: false,
+    scannedEvents: 0, totalEvents: 0,
+    preWindowScannedEvents: 0, preWindowTotalEvents: 0,
+  };
   let rows: any[];
+  let totalEvents = 0;
   try {
+    // Total over the exact scan predicate, so scanned/total is
+    // honest and exactly-at-cap is not flagged truncated when
+    // nothing was cut (sup0832, the dash0753 recorded-scan class).
+    const scanTotal = db
+      .prepare(
+        `SELECT COUNT(*) AS c FROM analytics_events
+         WHERE tenant_id = ? AND event = 'order_purchase' AND occurred_at >= ?`,
+      )
+      .get(tenantId, since) as any;
+    totalEvents = Number(scanTotal?.c) || 0;
     // Newest first: past the cap, an oldest-first scan keeps stale
     // paid rows while their refunds fall off the end, so refunded
     // orders count as bought. Newest-first may undercount older
@@ -597,9 +626,17 @@ export function summarizeOrderFeed(
   // exists on the pre-window event.
   const preLinkedLatest = new Map<string, any>();
   const preLinkedLatestAt = new Map<string, string>();
-  let preTruncated = false;
+  let preScannedEvents = 0;
+  let preTotalEvents = 0;
   if (latest.size > 0) {
     try {
+      const preScanTotal = db
+        .prepare(
+          `SELECT COUNT(*) AS c FROM analytics_events
+           WHERE tenant_id = ? AND event = 'order_purchase' AND occurred_at < ?`,
+        )
+        .get(tenantId, since) as any;
+      preTotalEvents = Number(preScanTotal?.c) || 0;
       const preRows = db
         .prepare(
           `SELECT properties, occurred_at FROM analytics_events
@@ -607,7 +644,7 @@ export function summarizeOrderFeed(
            ORDER BY occurred_at DESC LIMIT ${ORDER_SCAN_LIMIT}`,
         )
         .all(tenantId, since) as any[];
-      preTruncated = preRows.length >= ORDER_SCAN_LIMIT;
+      preScannedEvents = preRows.length;
       for (const row of preRows) {
         let props: any = {};
         try {
@@ -634,7 +671,10 @@ export function summarizeOrderFeed(
       }
     } catch {
       // Pre-window state unreadable: keep the in-window result
-      // rather than dropping real orders.
+      // rather than dropping real orders. No pre-window coverage
+      // numbers ship for a scan that did not complete.
+      preScannedEvents = 0;
+      preTotalEvents = 0;
       preLatestStatus.clear();
       preLatestProps.clear();
       preLinkedLatest.clear();
@@ -700,7 +740,12 @@ export function summarizeOrderFeed(
     orders,
     revenueByCurrency: [...byCurrency.values()].sort((a, b) => b.amount - a.amount),
     leadIds: [...leadIds],
-    truncated: rows.length >= ORDER_SCAN_LIMIT
-      || (preTruncated && [...latest.keys()].some((hash) => !preLatestStatus.has(hash))),
+    truncated: totalEvents > rows.length
+      || (preTotalEvents > preScannedEvents
+        && [...latest.keys()].some((hash) => !preLatestStatus.has(hash))),
+    scannedEvents: rows.length,
+    totalEvents,
+    preWindowScannedEvents: preScannedEvents,
+    preWindowTotalEvents: preTotalEvents,
   };
 }

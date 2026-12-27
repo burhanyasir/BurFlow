@@ -22,7 +22,7 @@ describe('deployment readiness', () => {
   it('docker-compose.yml has healthchecks', () => {
     const content = readFileSync(join(ROOT, 'docker-compose.yml'), 'utf-8');
     expect(content).toContain('healthcheck:');
-    expect(content).toContain('/api/healthz');
+    expect(content).toContain('/api/ready'); // readiness probe, not healthz liveness (ops 0453)
   });
 
   // ── PM2 ─────────────────────────────────────────────────────

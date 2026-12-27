@@ -4,6 +4,7 @@ import { validateUUID, validationError, parsePagination } from '../middleware/va
 import { adminOrOwner, staffOrAbove } from '../middleware/roles';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { stripSessionIds } from '../utils/strip-session-ids';
+import { claimBulkExport } from '../services/export-budget';
 
 const logger = createLogger('saas-api:conversations');
 
@@ -40,6 +41,9 @@ export function createConversationRoutes(conversationRepo: ConversationRepositor
   router.get('/export', adminOrOwner(), (req: Request, res: Response) => {
     try {
       if (!req.user?.tenantId) return res.status(401).json({ error: 'Tenant context required' });
+      // Bulk export budget (security80), shared with the other
+      // bulk-download routes; claimed before the N+1 message scan.
+      if (!claimBulkExport(req, res)) return;
       const EXPORT_CAP = 1000;
       const MESSAGES_PER_CONVERSATION = 500;
       const { conversations, total } = conversationRepo.listByTenant(

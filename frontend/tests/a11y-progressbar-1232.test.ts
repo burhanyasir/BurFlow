@@ -80,7 +80,7 @@ test('wiring: Progress uses core, callers label, other dashboard bars named/clam
 
   const step3 = read('src/pages/admin/onboarding/steps/Step3Knowledge.tsx');
   assert.match(step3, /<Progress value=\{-1\} size="sm" label="[^"]*[Ss]canning/, 'crawl bar labelled');
-  assert.match(step3, /<Progress value=\{f\.progress\} size="sm" label=\{`Uploading \$\{f\.name\}`\}/, 'per-file upload bar names the file');
+  assert.match(step3, /<Progress value=\{f\.progress\} size="sm" label=\{`Uploading \\u2068\$\{f\.name\}\\u2069`\}/, 'per-file upload bar names the file');
   assert.match(step3, /<Progress value=\{-1\} size="sm" label="Uploading documents" \/>/, 'overall upload bar labelled');
 
   const step7 = read('src/pages/admin/onboarding/steps/Step7Verify.tsx');

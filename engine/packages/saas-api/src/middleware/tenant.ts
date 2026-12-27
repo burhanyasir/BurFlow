@@ -101,13 +101,18 @@ export function requireTenant(tenantRepo: TenantRepository, opts?: { allowDemoTe
       // Latency-0632: the public (cacheable) path reads through the
       // async pool when present — a cold-cache sync findById froze the
       // loop on the Atomics.wait bridge between publicChatAuth and
-      // requireAllowedOrigin. JWT requests keep the sync read so
-      // membership/role freshness below is unchanged.
+      // requireAllowedOrigin. Latency-1553: the JWT path joins it —
+      // an async-pool read is equally fresh (same DB, JWT path still
+      // uncached), so membership/role freshness below is unchanged;
+      // only the event-loop block goes. Exact-id read both ways
+      // (findById parity: a slug-only match is not this tenant id).
       try {
         if (cacheable && opts?.asyncDb) {
           tenant = await tenantRepo.findByIdOrSlugAsync(opts.asyncDb, tenantId);
           // findById parity: a slug-only match is not this tenant id.
           if (tenant && tenant.id !== tenantId) tenant = null;
+        } else if (opts?.asyncDb) {
+          tenant = await tenantRepo.findByIdAsync(opts.asyncDb, tenantId);
         } else {
           tenant = tenantRepo.findById(tenantId);
         }
@@ -159,21 +164,37 @@ export function requireTenant(tenantRepo: TenantRepository, opts?: { allowDemoTe
     const isPublicDemo = !!opts?.allowDemoTenants && DEMO_TENANT_IDS.has(tenantId);
     if (user && !panel && !isPublicDemo) {
       const repo: any = tenantRepo as any;
-      const hasAccess = typeof repo.hasTenantAccess === 'function'
-        ? repo.hasTenantAccess(tenantId, user.sub)
-        : (tenant as any).ownerId === user.sub;
-      if (!hasAccess) {
-        logger.warn({ userId: user.sub, tenantId }, 'User is not a member of the claimed tenant');
-        res.status(403).json({ error: 'Cross-tenant access denied' });
+      // Latency-1553: membership + role reads ride the async pool
+      // when wired (same SQL/freshness, no cache); sync twins remain
+      // the fallback for pool-less deployments and test doubles.
+      // A DB error here goes to next(err) like the tenant read above
+      // instead of an unhandled rejection (Express 4 async handler).
+      let hasAccess: boolean;
+      let repoRole: string | null;
+      try {
+        hasAccess = opts?.asyncDb && typeof repo.hasTenantAccessAsync === 'function'
+          ? await repo.hasTenantAccessAsync(opts.asyncDb, tenantId, user.sub)
+          : typeof repo.hasTenantAccess === 'function'
+            ? repo.hasTenantAccess(tenantId, user.sub)
+            : (tenant as any).ownerId === user.sub;
+        if (!hasAccess) {
+          logger.warn({ userId: user.sub, tenantId }, 'User is not a member of the claimed tenant');
+          res.status(403).json({ error: 'Cross-tenant access denied' });
+          return;
+        }
+        // Refresh the role from the database: tokens minted before team
+        // roles were honoured carry role 'owner' for every member, and a
+        // member demoted since login must lose the old role immediately,
+        // not at token expiry.
+        repoRole = opts?.asyncDb && typeof repo.roleForUserAsync === 'function'
+          ? await repo.roleForUserAsync(opts.asyncDb, tenantId, user.sub)
+          : typeof repo.roleForUser === 'function'
+            ? repo.roleForUser(tenantId, user.sub)
+            : null;
+      } catch (err) {
+        next(err);
         return;
       }
-      // Refresh the role from the database: tokens minted before team
-      // roles were honoured carry role 'owner' for every member, and a
-      // member demoted since login must lose the old role immediately,
-      // not at token expiry.
-      const repoRole = typeof repo.roleForUser === 'function'
-        ? repo.roleForUser(tenantId, user.sub)
-        : null;
       user.role = repoRole || 'viewer';
     }
 

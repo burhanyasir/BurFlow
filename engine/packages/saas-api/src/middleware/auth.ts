@@ -452,6 +452,8 @@ export function verifyWidgetToken(token: string, requestOrigin?: string): { tena
 
 export interface TokenVersionLookup {
   findById(id: string): { tokenVersion?: number } | null;
+  /** Async-pool twin (latency-1553); UserRepository already provides it. */
+  findByIdAsync?(asyncDb: AsyncSqlDatabase, id: string): Promise<{ tokenVersion?: number } | null>;
 }
 
 /**
@@ -475,8 +477,35 @@ export function checkTokenVersion(payload: JwtPayload, userRepo?: TokenVersionLo
   return (payload.tv ?? 0) === Number(user.tokenVersion ?? 0) ? 'ok' : 'revoked';
 }
 
-export function authMiddleware(secret: string, userRepo?: TokenVersionLookup) {
-  return (req: Request, res: Response, next: NextFunction) => {
+/**
+ * Async-pool twin of checkTokenVersion (latency-1553): identical
+ * verdicts, equally fresh (same row, no cache — revocation still
+ * applies on the next request), but the read no longer freezes the
+ * event loop on the sync bridge (Atomics.wait, 3.5s watchdog +
+ * respawn/retry) on every dashboard poll. Falls back to the sync
+ * lookup when no pool or no async twin is wired.
+ */
+export async function checkTokenVersionAsync(
+  payload: JwtPayload,
+  userRepo?: TokenVersionLookup,
+  asyncDb?: AsyncSqlDatabase | null,
+): Promise<'ok' | 'revoked' | 'unavailable'> {
+  if (!userRepo) return 'ok';
+  if (!asyncDb || typeof userRepo.findByIdAsync !== 'function') {
+    return checkTokenVersion(payload, userRepo);
+  }
+  let user: { tokenVersion?: number } | null;
+  try {
+    user = await userRepo.findByIdAsync(asyncDb, payload.sub);
+  } catch {
+    return 'unavailable';
+  }
+  if (!user) return 'revoked';
+  return (payload.tv ?? 0) === Number(user.tokenVersion ?? 0) ? 'ok' : 'revoked';
+}
+
+export function authMiddleware(secret: string, userRepo?: TokenVersionLookup, asyncDb?: AsyncSqlDatabase | null) {
+  return async (req: Request, res: Response, next: NextFunction) => {
     const authHeader = req.headers.authorization;
     if (!authHeader?.startsWith('Bearer ')) {
       return res.status(401).json({ error: 'Authentication required' });
@@ -487,7 +516,7 @@ export function authMiddleware(secret: string, userRepo?: TokenVersionLookup) {
     if (!payload) {
       return res.status(401).json({ error: 'Invalid or expired token' });
     }
-    const version = checkTokenVersion(payload, userRepo);
+    const version = await checkTokenVersionAsync(payload, userRepo, asyncDb);
     if (version === 'unavailable') {
       return res.status(503).json({ error: 'Session check unavailable' });
     }
@@ -509,7 +538,7 @@ export function publicChatAuth(secret: string, apiKeyRepo?: ApiKeyRepository, te
       const payload = verifyTokenWithAlg(authHeader.slice(7), secret);
       // A revoked dashboard JWT must not keep chat access; fall through
       // to widget/API-key auth, which a revoked session does not hold.
-      if (payload && payload.tenantId && checkTokenVersion(payload, userRepo) === 'ok') {
+      if (payload && payload.tenantId && await checkTokenVersionAsync(payload, userRepo, asyncDb) === 'ok') {
         req.user = payload;
         req.tenantId = payload.tenantId;
         return next();
@@ -558,13 +587,20 @@ export function publicChatAuth(secret: string, apiKeyRepo?: ApiKeyRepository, te
     if (apiKey && apiKeyRepo) {
       const prefix = apiKey.slice(0, 11);
       try {
-        const record = apiKeyRepo.findByPrefix(prefix);
+        // Async-pool twin when wired (latency-1632): same SQL/freshness
+        // (revoked/expired excluded next request, no cache), no
+        // sync-bridge block. Null pool = exact sync fallback.
+        const record = asyncDb && typeof apiKeyRepo.findByPrefixAsync === 'function'
+          ? await apiKeyRepo.findByPrefixAsync(asyncDb, prefix)
+          : apiKeyRepo.findByPrefix(prefix);
         // findByPrefix already excludes revoked/expired keys; the explicit
         // fail-closed expiry check keeps this path correct even if a
         // different repository implementation returns a dead record.
         if (record && !isApiKeyExpired(record.expiresAt) && verifyApiKey(apiKey, record.keyHash)) {
           if (tenantRepo) {
-            const tenant = resolveTenant(tenantRepo, record.tenantId);
+            const tenant = asyncDb
+              ? await resolveTenantAsync(asyncDb, tenantRepo, record.tenantId)
+              : resolveTenant(tenantRepo, record.tenantId);
             if (!tenant || !isServableTenant(tenant)) {
               return res.status(403).json({ error: 'Tenant is not active' });
             }
@@ -587,7 +623,11 @@ export function publicChatAuth(secret: string, apiKeyRepo?: ApiKeyRepository, te
               code: 'API_KEY_PERMISSION_DENIED',
             });
           }
-          apiKeyRepo.updateLastUsed(record.id);
+          if (asyncDb && typeof apiKeyRepo.updateLastUsedAsync === 'function') {
+            await apiKeyRepo.updateLastUsedAsync(asyncDb, record.id);
+          } else {
+            apiKeyRepo.updateLastUsed(record.id);
+          }
           req.tenantId = record.tenantId;
           return next();
         }
@@ -608,13 +648,15 @@ export function publicChatAuth(secret: string, apiKeyRepo?: ApiKeyRepository, te
  * purchases into a store's funnel. API-key callers are marked
  * `req.apiKeyAuth` so role gates can tell them from JWT users.
  */
-export function serverToServerAuth(secret: string, apiKeyRepo?: ApiKeyRepository, tenantRepo?: TenantRepository, userRepo?: TokenVersionLookup) {
-  return (req: Request, res: Response, next: NextFunction) => {
+export function serverToServerAuth(secret: string, apiKeyRepo?: ApiKeyRepository, tenantRepo?: TenantRepository, userRepo?: TokenVersionLookup, asyncDb?: AsyncSqlDatabase | null) {
+  return async (req: Request, res: Response, next: NextFunction) => {
     const authHeader = req.headers.authorization;
     if (authHeader?.startsWith('Bearer ')) {
       const payload = verifyTokenWithAlg(authHeader.slice(7), secret);
       if (payload && payload.tenantId) {
-        const version = checkTokenVersion(payload, userRepo);
+        // Async-pool twin when wired (latency-1632): revocation still
+        // applies on the next request; null pool = exact sync check.
+        const version = await checkTokenVersionAsync(payload, userRepo, asyncDb);
         if (version === 'unavailable') {
           return res.status(503).json({ error: 'Session check unavailable' });
         }
@@ -636,10 +678,14 @@ export function serverToServerAuth(secret: string, apiKeyRepo?: ApiKeyRepository
     if (apiKey && apiKeyRepo) {
       const prefix = apiKey.slice(0, 11);
       try {
-        const record = apiKeyRepo.findByPrefix(prefix);
+        const record = asyncDb && typeof apiKeyRepo.findByPrefixAsync === 'function'
+          ? await apiKeyRepo.findByPrefixAsync(asyncDb, prefix)
+          : apiKeyRepo.findByPrefix(prefix);
         if (record && !isApiKeyExpired(record.expiresAt) && verifyApiKey(apiKey, record.keyHash)) {
           if (tenantRepo) {
-            const tenant = resolveTenant(tenantRepo, record.tenantId);
+            const tenant = asyncDb
+              ? await resolveTenantAsync(asyncDb, tenantRepo, record.tenantId)
+              : resolveTenant(tenantRepo, record.tenantId);
             if (!tenant || !isServableTenant(tenant)) {
               return res.status(403).json({ error: 'Tenant is not active' });
             }
@@ -655,7 +701,11 @@ export function serverToServerAuth(secret: string, apiKeyRepo?: ApiKeyRepository
               code: 'API_KEY_PERMISSION_DENIED',
             });
           }
-          apiKeyRepo.updateLastUsed(record.id);
+          if (asyncDb && typeof apiKeyRepo.updateLastUsedAsync === 'function') {
+            await apiKeyRepo.updateLastUsedAsync(asyncDb, record.id);
+          } else {
+            apiKeyRepo.updateLastUsed(record.id);
+          }
           req.tenantId = record.tenantId;
           (req as any).apiKeyAuth = true;
           return next();

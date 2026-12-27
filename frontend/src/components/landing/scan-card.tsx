@@ -1,5 +1,6 @@
 import { Check } from './primitives';
 import { progressAttrs } from '../../hooks/progressCore';
+import { pathLabelSegments } from '../../lib/visitor-labels-core';
 
 export type ScanStatus = 'idle' | 'scanning' | 'done' | 'error';
 
@@ -65,7 +66,7 @@ const idleStats = [
   { label: 'Policies found', value: '—' },
 ];
 
-function Chips({ title, items, tone = 'muted' }: { title: string; items: string[]; tone?: 'muted' | 'primary' | 'success' }) {
+function Chips({ title, items, tone = 'muted', pathItems = false }: { title: string; items: string[]; tone?: 'muted' | 'primary' | 'success'; pathItems?: boolean }) {
   if (items.length === 0) return null;
   const cls =
     tone === 'primary'
@@ -78,8 +79,16 @@ function Chips({ title, items, tone = 'muted' }: { title: string; items: string[
       <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">{title}</p>
       <div className="mt-1.5 flex flex-wrap gap-1.5">
         {items.map((item, i) => (
-          <span key={i} className={`inline-block max-w-full truncate rounded-md border px-2 py-0.5 text-xs ${cls}`} title={item}>
-            {item}
+          <span key={i} className={`inline-block max-w-full truncate rounded-md border px-2 py-0.5 text-xs ${cls}`} title={item}
+            dir={pathItems ? 'ltr' : undefined}>
+            {/* fe0553: product/service prose in a first-strong <bdi>;
+                page-path chips per-segment in an LTR run (fe0453)
+                so Arabic slugs cannot visually reverse. */}
+            {pathItems
+              ? pathLabelSegments(item).map((seg, j) => (seg.separator
+                ? <span key={j}>{seg.text}</span>
+                : <bdi key={j}>{seg.text}</bdi>))
+              : <bdi>{item}</bdi>}
           </span>
         ))}
       </div>
@@ -134,8 +143,14 @@ export function ScanCard({ status, stage, stages = [], progress, url, result, de
         )}
       </div>
 
-      <p className="mt-3 truncate font-display text-lg font-semibold">
-        {status === 'idle' ? 'https://yourcompany.com/' : url}
+      {/* fe0632: the scanned URL is visitor-typed and may carry an
+          Arabic host/path; per-segment <bdi> in an LTR run (fe0453)
+          keeps segment order = URL order instead of visually
+          swapping around the slashes. */}
+      <p className="mt-3 truncate font-display text-lg font-semibold" dir="ltr">
+        {pathLabelSegments(status === 'idle' ? 'https://yourcompany.com/' : url).map((seg, i) => (seg.separator
+          ? <span key={i}>{seg.text}</span>
+          : <bdi key={i}>{seg.text}</bdi>))}
       </p>
 
       {status === 'scanning' && (
@@ -198,8 +213,18 @@ export function ScanCard({ status, stage, stages = [], progress, url, result, de
                 />
               )}
             </div>
+            {/* fe0632: each factor its own first-strong <bdi> with
+                the ' · ' separator outside the isolates, so an
+                RTL factor (or this line under an RTL page) cannot
+                pull the separators/+pts into its level and
+                reorder the factor list. */}
             {status === 'done' && details?.readinessFactors && details.readinessFactors.length > 0 && (
-              <p className="mt-2 text-xs text-muted-foreground">Scored only from evidence found: {details.readinessFactors.join(' · ')}</p>
+              <p className="mt-2 text-xs text-muted-foreground">
+                Scored only from evidence found:{' '}
+                {details.readinessFactors.map((factor, i) => (
+                  <span key={i}>{i > 0 ? ' · ' : ''}<bdi>{factor}</bdi></span>
+                ))}
+              </p>
             )}
           </div>
 
@@ -216,8 +241,11 @@ export function ScanCard({ status, stage, stages = [], progress, url, result, de
 
       {status === 'done' && details && (
         <div className="mt-5 rounded-xl border border-success/30 bg-success/10 px-4 py-3 text-sm">
-          <span className="font-semibold text-foreground">{details.name}</span>{' '}
-          <span className="text-muted-foreground">{details.description}</span>
+          {/* fe0553: name/description are business-supplied prose;
+              separate <bdi> isolates keep an Arabic name and a
+              mixed description from reordering into each other. */}
+          <span className="font-semibold text-foreground"><bdi>{details.name}</bdi></span>{' '}
+          <span className="text-muted-foreground"><bdi>{details.description}</bdi></span>
         </div>
       )}
 
@@ -235,7 +263,20 @@ export function ScanCard({ status, stage, stages = [], progress, url, result, de
                     {pol.found ? <Check className="text-success" /> : <span className="size-4 shrink-0 text-center text-muted-foreground">—</span>}
                     <span className={pol.found ? 'text-foreground' : 'text-muted-foreground'}>
                       {pol.label}
-                      {pol.found && pol.path ? <span className="text-xs text-muted-foreground"> ({pol.path})</span> : pol.found ? '' : ' — not found'}
+                      {pol.found && pol.path ? (
+                        <span className="text-xs text-muted-foreground">
+                          {' ('}
+                          {/* Path label: per-segment bdi in an LTR run so an
+                              Arabic policy path cannot visually reverse
+                              inside the parentheses (fe0453). */}
+                          <span dir="ltr">
+                            {pathLabelSegments(pol.path).map((seg, i) => (seg.separator
+                              ? <span key={i}>{seg.text}</span>
+                              : <bdi key={i}>{seg.text}</bdi>))}
+                          </span>
+                          {')'}
+                        </span>
+                      ) : pol.found ? '' : ' — not found'}
                     </span>
                   </li>
                 ))}
@@ -250,7 +291,7 @@ export function ScanCard({ status, stage, stages = [], progress, url, result, de
                 {details.sampleQuestions.map((q, i) => (
                   <li key={i} className="flex gap-2.5">
                     <Check className="mt-0.5 text-primary" />
-                    <span>“{q}”</span>
+                    <span>“<bdi>{q}</bdi>”</span>
                   </li>
                 ))}
               </ul>
@@ -262,13 +303,13 @@ export function ScanCard({ status, stage, stages = [], progress, url, result, de
               <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">Gaps to fix</p>
               <ul className="mt-2 list-disc space-y-1.5 pl-5 text-sm text-muted-foreground">
                 {details.gaps.map((g, i) => (
-                  <li key={i}>{g}</li>
+                  <li key={i} dir="auto">{g}</li>
                 ))}
               </ul>
             </div>
           )}
 
-          <Chips title="Pages read in this preview" items={details.pages.slice(0, 8)} />
+          <Chips title="Pages read in this preview" items={details.pages.slice(0, 8)} pathItems />
         </>
       )}
 

@@ -130,7 +130,7 @@ test('WorkspaceSwitcher wiring: menu semantics, current value, keyboard', () => 
   assert.match(src, /role="menuitemradio"/, 'workspaces are a single-choice set');
   assert.match(src, /aria-checked=\{entry\.kind === 'current'\}/,
     'current workspace reaches AT, not only bold + check icon');
-  assert.match(src, /aria-label=\{`Switch workspace, currently \$\{tenant\.name\}`\}/,
+  assert.match(src, /aria-label=\{`Switch workspace, currently \\u2068\$\{tenant\.name\}\\u2069`\}/,
     'trigger names current workspace (aria-label overrode the visible name)');
   assert.match(src, /from '[^']*hooks\/menuKeyboardCore'/);
   assert.match(src, /nextEnabledMenuIndex\(/);

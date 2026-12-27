@@ -121,7 +121,7 @@ export default function LeadCaptureModal({ open, onClose, toolSlug, toolName, re
             <CheckCircle2 className="mx-auto h-12 w-12 text-[var(--color-success-600)]" aria-hidden="true" />
             <h3 className="mt-4 text-lg font-bold text-[var(--color-neutral-900)]">You&apos;re all set</h3>
             <p className="mt-2 text-sm leading-relaxed text-[var(--color-neutral-500)]">
-              We&apos;ve saved your {toolName} results{email ? ` for ${email}` : ''}. A BurFlow sales specialist may follow up
+              We&apos;ve saved your {toolName} results{email ? <> for <bdi>{email}</bdi></> : ''}. A BurFlow sales specialist may follow up
               to show how an autonomous sales agent would capture and qualify leads like this on your site — no spam, ever.
             </p>
             <button

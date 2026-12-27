@@ -73,6 +73,18 @@ function generateRefreshToken(): { token: string; hash: string; expiresAt: strin
   return { token, hash: hashToken(token), expiresAt };
 }
 
+/**
+ * Bound for each Google OAuth one-shot fetch (token exchange, userinfo)
+ * in the sign-in callback (lat1153). These were the last unbounded
+ * server-side fetches: mailer/WhatsApp/Stripe/pipeline-sync/Whop all
+ * carry AbortSignal.timeout, but a hung Google endpoint held the
+ * callback request forever. 10s each, matching the Resend/WhatsApp
+ * one-shot bound; a timeout rejects into the callback's existing
+ * catch -> ?error=google_failed, exactly like a network failure.
+ * Each fetch gets its own signal so neither eats the other's budget.
+ */
+export const GOOGLE_OAUTH_FETCH_TIMEOUT_MS = 10_000;
+
 export interface GoogleOAuthOptions {
   clientId?: string;
   clientSecret?: string;
@@ -758,6 +770,7 @@ export function createAuthRoutes(userRepo: UserRepository, tenantRepo: TenantRep
           redirect_uri: cfg.redirectUri,
           grant_type: 'authorization_code',
         }).toString(),
+        signal: AbortSignal.timeout(GOOGLE_OAUTH_FETCH_TIMEOUT_MS),
       });
       if (!tokenRes.ok) return fail('google_token_failed');
       const tokenData: any = await tokenRes.json();
@@ -765,6 +778,7 @@ export function createAuthRoutes(userRepo: UserRepository, tenantRepo: TenantRep
 
       const profileRes = await cfg.fetchFn('https://openidconnect.googleapis.com/v1/userinfo', {
         headers: { Authorization: `Bearer ${tokenData.access_token}` },
+        signal: AbortSignal.timeout(GOOGLE_OAUTH_FETCH_TIMEOUT_MS),
       });
       if (!profileRes.ok) return fail('google_profile_failed');
       const profile: any = await profileRes.json();

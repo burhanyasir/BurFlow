@@ -95,7 +95,8 @@ import { createAgentChatRoutes } from './routes/agent-chat';
 import { createWebsiteScannerRoutes } from './routes/website-scanner';
 import { createAgencyRoutes } from './routes/agency';
 import { createLeadCapturedNotifier } from './services/lead-notifier';
-import { assertStrongProductionSecret, parseTrustProxy, parseCorsOrigin, assertNoDangerousProductionFlags, requiresProductionHardening, parseStrictEnvInt, resolveMaxBodySize, resolveEmbeddingDimension, resolveEnvPath, resolveDatabasePath } from './utils/env-config';
+import { assertStrongProductionSecret, parseTrustProxy, parseCorsOrigin, assertNoDangerousProductionFlags, requiresProductionHardening, parseStrictEnvInt, resolveMaxBodySize, resolveEmbeddingDimension, resolveEnvPath, resolveDatabasePath, OPTIONAL_WARN_ENV_VARS } from './utils/env-config';
+import { markBackgroundJob } from './utils/background-jobs';
 import { countTenantKnowledgeChunks, enqueueReindexIfKnowledgeEmpty } from './utils/knowledge-chunks';
 import { scheduleBootKnowledgeHealthCheck } from './utils/boot-health-check';
 import { embeddingProviderFromEnv, configuredEmbeddingApiKey, chosenEmbeddingKeyEnv, isPlaceholderEmbeddingKey, isMalformedEmbeddingKey } from './utils/knowledge-indexing';
@@ -139,23 +140,9 @@ if (PRODUCTION_HARDENING) {
   );
 }
 
-const OPTIONAL_WARN_ENV_VARS: { key: string; purpose: string }[] = [
-  { key: 'APP_URL', purpose: 'Public URL for email links and webhook redirects — safe frontend-origin default used until set, app still starts' },
-  { key: 'PIPELINE_URL', purpose: 'Internal URL for pipeline-orchestrator sync — supervisor pins localhost default, app still starts' },
-  { key: 'WHOP_WEBHOOK_SECRET', purpose: 'Whop webhook signature verification — checkout/webhook degraded until set, app still starts' },
-  { key: 'WHOP_CHECKOUT_STARTER_MONTHLY', purpose: 'Whop checkout URL for Starter monthly — checkout/webhook degraded until set, app still starts' },
-  { key: 'WHOP_PLAN_STARTER_MONTHLY', purpose: 'Whop plan ID for Starter monthly webhook mapping — checkout/webhook degraded until set, app still starts' },
-  { key: 'WHOP_CHECKOUT_STARTER_YEARLY', purpose: 'Whop checkout URL for Starter yearly — checkout/webhook degraded until set, app still starts' },
-  { key: 'WHOP_PLAN_STARTER_YEARLY', purpose: 'Whop plan ID for Starter yearly webhook mapping — checkout/webhook degraded until set, app still starts' },
-  { key: 'WHOP_CHECKOUT_PRO_MONTHLY', purpose: 'Whop checkout URL for Pro monthly — checkout/webhook degraded until set, app still starts' },
-  { key: 'WHOP_PLAN_PRO_MONTHLY', purpose: 'Whop plan ID for Pro monthly webhook mapping — checkout/webhook degraded until set, app still starts' },
-  { key: 'WHOP_CHECKOUT_PRO_YEARLY', purpose: 'Whop checkout URL for Pro yearly — checkout/webhook degraded until set, app still starts' },
-  { key: 'WHOP_PLAN_PRO_YEARLY', purpose: 'Whop plan ID for Pro yearly webhook mapping — checkout/webhook degraded until set, app still starts' },
-  { key: 'WHOP_CHECKOUT_ADVANCED_MONTHLY', purpose: 'Whop checkout URL for Advanced monthly — checkout/webhook degraded until set, app still starts' },
-  { key: 'WHOP_PLAN_ADVANCED_MONTHLY', purpose: 'Whop plan ID for Advanced monthly webhook mapping — checkout/webhook degraded until set, app still starts' },
-  { key: 'WHOP_CHECKOUT_ADVANCED_YEARLY', purpose: 'Whop checkout URL for Advanced yearly — checkout/webhook degraded until set, app still starts' },
-  { key: 'WHOP_PLAN_ADVANCED_YEARLY', purpose: 'Whop plan ID for Advanced yearly webhook mapping — checkout/webhook degraded until set, app still starts' },
-];
+// OPTIONAL_WARN_ENV_VARS lives in utils/env-config (ops 0553) so
+// /health/detailed reports the same missing count boot warns about.
+
 
 for (const { key, purpose } of REQUIRED_ENV_VARS) {
   if (!process.env[key]) {
@@ -705,8 +692,12 @@ app.use('/api/widget/public-token', createRateLimit({
 app.use('/api/widget', guardPublicWidgetRoutes(tenantRepo, widgetConfigRepo, asyncDb), createWidgetRoutes(widgetConfigRepo, JWT_SECRET, tenantRepo, { primaryDb: db, knowledgeDb, asyncDb }, userRepo));
 
 // Protected routes
-const auth = authMiddleware(JWT_SECRET, userRepo);
-const tenantGuard = requireTenant(tenantRepo);
+// Latency-1553: dashboard auth chain (token-version + tenant +
+// membership + role) rides the async pool when wired — same fresh
+// reads, no sync-bridge freeze on every dashboard poll. Null pool
+// keeps the exact sync fallback.
+const auth = authMiddleware(JWT_SECRET, userRepo, asyncDb);
+const tenantGuard = requireTenant(tenantRepo, { asyncDb });
 
 // Blocks chat traffic once the current-month conversation count hits the plan limit
 const chatQuotaGuard = createQuotaGuard({
@@ -1050,7 +1041,7 @@ app.use('/api/analytics/order-events', createRateLimit({
   windowMs: 60_000,
   max: 300,
   keyFn: (req) => `order-feed-ip:${req.ip || 'unknown'}`,
-}), serverToServerAuth(JWT_SECRET, apiKeyRepo, tenantRepo, userRepo), tenantGuard, createRateLimit({
+}), serverToServerAuth(JWT_SECRET, apiKeyRepo, tenantRepo, userRepo, asyncDb), tenantGuard, createRateLimit({
   windowMs: 60_000,
   max: 300,
   keyFn: (req) => `order-feed-tenant:${req.tenantId || 'unknown'}`,
@@ -1115,6 +1106,7 @@ app.use((err: any, req: Request, res: Response, next: NextFunction) => {
 // ─── Graceful Shutdown ────────────────────────────────────────
 let server: ReturnType<typeof app.listen> | null = null;
 let reminderSchedulerTimer: NodeJS.Timeout | null = null;
+let autopilotSchedulerTimer: NodeJS.Timeout | null = null;
 let shuttingDown = false;
 let shutdownExitCode = 0;
 function shutdown(signal: string) {
@@ -1131,6 +1123,11 @@ function shutdown(signal: string) {
   kbIndexWorker.stop(); // Stop accepting new crawl jobs
   webhookDeliveryWorker.stop();
   if (reminderSchedulerTimer) clearInterval(reminderSchedulerTimer);
+  if (autopilotSchedulerTimer) clearInterval(autopilotSchedulerTimer);
+  markBackgroundJob('kbIndex', 'stopped');
+  markBackgroundJob('webhookDelivery', 'stopped');
+  markBackgroundJob('bookingReminders', 'stopped');
+  markBackgroundJob('autopilot', 'stopped');
   const forceExit = setTimeout(() => {
     logger.info('Forcing shutdown');
     process.exit(shutdownExitCode);
@@ -1229,20 +1226,27 @@ if (require.main === module) {
 
     try {
       webhookDeliveryWorker.start();
+      markBackgroundJob('webhookDelivery', 'running', () => webhookDeliveryWorker.isRunning());
       logger.info('Webhook delivery worker started');
     } catch (err) {
+      markBackgroundJob('webhookDelivery', 'failed_to_start');
       logger.error({ err }, 'Webhook delivery worker failed to start (non-fatal)');
     }
 
     // Hourly autopilot tick: queue due follow-ups (approval still required
     // to send) and email ROI reports whose schedule is due.
     try {
-      startAutopilotScheduler({
+      autopilotSchedulerTimer = startAutopilotScheduler({
         ...autopilotDeps,
         listTenantIds: () => (db.prepare('SELECT id FROM tenants').all() as Array<{ id: string }>).map((r) => r.id),
       });
-      logger.info('Autopilot scheduler started');
+      // Null timer = AUTOPILOT_SCHEDULER=off: disabled, not "started".
+      markBackgroundJob('autopilot', autopilotSchedulerTimer ? 'running' : 'disabled');
+      logger.info(autopilotSchedulerTimer
+        ? 'Autopilot scheduler started'
+        : 'Autopilot scheduler disabled via AUTOPILOT_SCHEDULER=off');
     } catch (err) {
+      markBackgroundJob('autopilot', 'failed_to_start');
       logger.error({ err }, 'Autopilot scheduler failed to start (non-fatal)');
     }
 
@@ -1261,6 +1265,7 @@ if (require.main === module) {
         businessNameForTenant: (tenantId) => tenantRepo.findById(tenantId)?.name,
         listTenantIds: () => (db.prepare('SELECT id FROM tenants').all() as Array<{ id: string }>).map((r) => r.id),
       });
+      markBackgroundJob('bookingReminders', reminderSchedulerTimer ? 'running' : 'disabled');
       if (reminderSchedulerTimer) {
         logger.info(
           { emailConfigured: isEmailConfigured() },
@@ -1269,14 +1274,17 @@ if (require.main === module) {
             : 'Booking reminder scheduler started but email is not configured — due reminders will be skipped and left queued');
       }
     } catch (err) {
+      markBackgroundJob('bookingReminders', 'failed_to_start');
       logger.error({ err }, 'Booking reminder scheduler failed to start (non-fatal)');
     }
 
     // Start the background KB index worker (polls kb_jobs table)
     try {
       kbIndexWorker.start();
+      markBackgroundJob('kbIndex', 'running', () => kbIndexWorker.isRunning());
       logger.info('KB index worker started');
     } catch (err) {
+      markBackgroundJob('kbIndex', 'failed_to_start');
       logger.error({ err }, 'KB index worker failed to start (non-fatal)');
     }
   });

@@ -212,6 +212,39 @@ export interface AssertPublicUrlOptions {
   lookupImpl?: DnsLookupAll;
   /** Extra/any ports beyond the scheme standard. Operator-set only. */
   allowedPorts?: number[] | 'any';
+  /**
+   * Bound on DNS resolution (ops 0953). Callers arm their fetch timer
+   * only after validation, so a hung resolver wedged a scan past
+   * every deadline (sequential due-scan tick held until restart).
+   * Timeout fails closed exactly like a resolution error.
+   */
+  dnsTimeoutMs?: number;
+}
+
+/** Default DNS bound: generous for a cold resolver, far below any
+ *  caller deadline (scanner hop 10s, crawl cap 600s). */
+export const DEFAULT_DNS_TIMEOUT_MS = 5_000;
+
+async function lookupBounded(
+  lookup: DnsLookupAll,
+  hostname: string,
+  dnsTimeoutMs?: number,
+): Promise<Array<{ address: string; family: number }>> {
+  const budgetMs = Number.isFinite(dnsTimeoutMs) && (dnsTimeoutMs as number) > 0
+    ? Math.min(30_000, Math.max(10, dnsTimeoutMs as number))
+    : DEFAULT_DNS_TIMEOUT_MS;
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([
+      lookup(hostname),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('DNS lookup timed out')), budgetMs);
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 export interface ResolvedPublicUrl {
@@ -249,7 +282,7 @@ export async function resolvePublicUrl(
     // Dev/test only: still resolve so a pinned fetch has an address set.
     if (isIP(bare)) return { url, addresses: [{ address: bare, family: isIP(bare) }] };
     try {
-      const answers = await (options.lookupImpl || defaultLookup)(bare);
+      const answers = await lookupBounded(options.lookupImpl || defaultLookup, bare, options.dnsTimeoutMs);
       if (answers.length) return { url, addresses: answers };
     } catch { /* fall through to hostname-as-address for the lookup pin */ }
     return { url, addresses: [] };
@@ -266,7 +299,7 @@ export async function resolvePublicUrl(
 
   let answers: Array<{ address: string; family: number }>;
   try {
-    answers = await (options.lookupImpl || defaultLookup)(bare);
+    answers = await lookupBounded(options.lookupImpl || defaultLookup, bare, options.dnsTimeoutMs);
   } catch {
     throw new SsrfBlockedError('Could not resolve hostname');
   }
@@ -284,4 +317,61 @@ export async function assertPublicUrl(
   options: AssertPublicUrlOptions = {},
 ): Promise<URL> {
   return (await resolvePublicUrl(rawUrl, options)).url;
+}
+
+export interface PublicUrlResolver {
+  resolve(rawUrl: string | URL): Promise<ResolvedPublicUrl>;
+}
+
+/**
+ * Per-request resolver (ops 1153): route fetchers that read several
+ * pages from one origin (preview-scan homepage + sub-pages +
+ * products feed, verify-install redirect hops) previously resolved
+ * the same hostname at every layer — route assert, per-hop assert,
+ * and fetchPublicUrl's internal resolve — so one preview scan made
+ * up to ~17 DNS lookups for one host, each a fresh transient-failure
+ * surface and up to DEFAULT_DNS_TIMEOUT_MS outside the caller's
+ * per-page fetch timer. This caches the validated address set per
+ * ORIGIN for the lifetime of one request: same-origin paths reuse
+ * it (pinning is more consistent, no mid-scan rebinding flip), a
+ * different origin (www/http->https hop) resolves fresh, concurrent
+ * same-origin resolves share one in-flight lookup, and failures are
+ * evicted so a later page can retry. Per-URL checks that an origin
+ * key cannot capture (embedded credentials) still run every call;
+ * protocol/host/port are part of the origin and were validated when
+ * the entry was created. Never share one resolver across requests:
+ * the cache is a request-scoped pin, not a DNS cache.
+ */
+export function createPublicUrlResolver(
+  options: AssertPublicUrlOptions = {},
+): PublicUrlResolver {
+  const cache = new Map<string, Promise<Array<{ address: string; family: number }>>>();
+  return {
+    async resolve(rawUrl: string | URL): Promise<ResolvedPublicUrl> {
+      let url: URL;
+      try {
+        url = typeof rawUrl === 'string' ? new URL(rawUrl) : rawUrl;
+      } catch {
+        throw new SsrfBlockedError('Invalid URL');
+      }
+      if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+        throw new SsrfBlockedError('URL must use http or https');
+      }
+      if (url.username || url.password) {
+        throw new SsrfBlockedError('URLs with embedded credentials are not allowed');
+      }
+      if (!url.hostname) throw new SsrfBlockedError('URL must include a hostname');
+      const key = url.origin;
+      let pending = cache.get(key);
+      if (!pending) {
+        pending = resolvePublicUrl(url, options).then((r) => r.addresses);
+        cache.set(key, pending);
+        pending.catch(() => {
+          if (cache.get(key) === pending) cache.delete(key);
+        });
+      }
+      const addresses = await pending;
+      return { url, addresses };
+    },
+  };
 }

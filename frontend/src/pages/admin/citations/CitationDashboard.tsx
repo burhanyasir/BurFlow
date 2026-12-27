@@ -73,24 +73,31 @@ export default function CitationDashboard() {
     ]);
     const nextErrors: Partial<Record<Section, string>> = {};
 
-    if (overviewRes.status === 'fulfilled' && overviewRes.value.ok) {
-      setOverview(await overviewRes.value.json());
+    // fe1553: ok + non-JSON body must land in the section error,
+    // not reject unhandled (SyntaxError snippet in console, loading
+    // never settles).
+    const overviewBody = overviewRes.status === 'fulfilled' && overviewRes.value.ok
+      ? await overviewRes.value.json().catch(() => null) : null;
+    if (overviewBody) {
+      setOverview(overviewBody);
     } else {
       setOverview(null);
       nextErrors.overview = 'These totals could not be loaded, so they are unavailable — not zero.';
     }
 
-    if (distRes.status === 'fulfilled' && distRes.value.ok) {
-      const body = await distRes.value.json();
-      setDistribution(body.distribution || []);
+    const distBody = distRes.status === 'fulfilled' && distRes.value.ok
+      ? await distRes.value.json().catch(() => null) : null;
+    if (distBody) {
+      setDistribution(distBody.distribution || []);
     } else {
       setDistribution([]);
       nextErrors.distribution = 'How well answers matched could not be loaded.';
     }
 
-    if (docsRes.status === 'fulfilled' && docsRes.value.ok) {
-      const body = await docsRes.value.json();
-      const sorted = (body.documents || []).sort((a: TopDocument, b: TopDocument) => b.citationCount - a.citationCount);
+    const docsBody = docsRes.status === 'fulfilled' && docsRes.value.ok
+      ? await docsRes.value.json().catch(() => null) : null;
+    if (docsBody) {
+      const sorted = (docsBody.documents || []).sort((a: TopDocument, b: TopDocument) => b.citationCount - a.citationCount);
       setTopDocs(sorted);
     } else {
       setTopDocs([]);

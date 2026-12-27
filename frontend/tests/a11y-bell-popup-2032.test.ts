@@ -76,7 +76,8 @@ test('bell popup wiring: header/status/empty/footer live outside the menu', () =
   assert.ok(bell.indexOf('All caught up — nothing needs you') < menuStart,
     'empty-state text must be outside the menu (it is not a menuitem)');
   // Footer renders after the menu closes.
-  assert.ok(bell.indexOf('Showing {visibleItems.length} of {total}') > bell.indexOf('</ul>'),
+  // hunt0553: footer qualifies capped totals ("of at least Y").
+  assert.ok(bell.indexOf('Showing {visibleItems.length} of {truncated') > bell.indexOf('</ul>'),
     '"Showing X of Y" footer must be outside/after the menu');
   // Status line announces loading -> waiting/all-caught-up/refresh-failed
   // while the popup is open; a keyboard user who arrows into an empty

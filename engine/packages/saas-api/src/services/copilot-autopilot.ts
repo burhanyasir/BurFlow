@@ -639,9 +639,24 @@ export function planFollowups(
 export function buildChannelHub(input: {
   entries: SlaEntryInput[];
   leads: Lead[];
+  /** security86: DB-side email-channel aggregates over the same
+   *  scanned lead window (LeadRepository.channelLeadSummary).
+   *  When present they replace the three lead-list reads below
+   *  byte-identically, so the /channels consumer need not page
+   *  50k leads into JS; absent (overview, structural fakes) the
+   *  lead list is read exactly as before. */
+  leadSummary?: {
+    emailCount: number;
+    queuedCount: number;
+    lastUpdatedAt: string | null;
+  };
   widgetConfig: WidgetConfig | null;
   whatsappConfigured: boolean;
   sla: ReturnType<typeof computeSla>;
+  /** True when the caller's bounded scan did not read every
+   *  conversation/lead, so channel counts cover only the newest
+   *  scanned rows and must not pose as exact (hunt0353). */
+  truncated?: boolean;
 }) {
   const { entries, leads, widgetConfig, whatsappConfigured, sla } = input;
   const byChannel = (id: 'website' | 'whatsapp') => entries.filter((e) => channelOfConversation(e.conversation) === id);
@@ -677,10 +692,16 @@ export function buildChannelHub(input: {
       status: widgetConfig?.notificationEmail || widgetConfig?.alertEmails ? 'live' : 'needs_setup',
       configured: !!(widgetConfig?.notificationEmail || widgetConfig?.alertEmails),
       detail: 'Approved follow-up drafts send by email; lead alerts use the configured notification address.',
-      conversations: leads.filter((l) => !!l.email).length,
-      waiting: leads.filter((l) => autopilotStateOf(l).status === 'queued').length,
+      conversations: input.leadSummary
+        ? input.leadSummary.emailCount
+        : leads.filter((l) => !!l.email).length,
+      waiting: input.leadSummary
+        ? input.leadSummary.queuedCount
+        : leads.filter((l) => autopilotStateOf(l).status === 'queued').length,
       breached: 0,
-      lastActivityAt: leads.map((l) => l.updatedAt).sort().slice(-1)[0] || null,
+      lastActivityAt: input.leadSummary
+        ? input.leadSummary.lastUpdatedAt
+        : leads.map((l) => l.updatedAt).sort().slice(-1)[0] || null,
     },
     {
       id: 'slack' as ChannelId, label: 'Slack alerts',
@@ -698,8 +719,14 @@ export function buildChannelHub(input: {
     },
   ];
 
-  const inbox = sla.rows
-    .filter((r) => r.status !== 'closed')
+  // dash1353: the inbox list is capped at the top 50 open rows,
+  // but `truncated` only covers the caller's scan bound — inside
+  // the scan, 60 open chats rendered as a complete-looking list
+  // of 50 while the SLA cards counted all 60. inboxTotal is the
+  // open-row count before the cap so the page can say
+  // "Showing 50 of N"; closed rows never count toward it.
+  const openRows = sla.rows.filter((r) => r.status !== 'closed');
+  const inbox = openRows
     .slice(0, 50)
     .map((row) => {
       const entry = entries.find((e) => e.conversation.id === row.conversationId);
@@ -712,7 +739,7 @@ export function buildChannelHub(input: {
       };
     });
 
-  return { channels, inbox };
+  return { channels, inbox, inboxTotal: openRows.length, truncated: input.truncated === true };
 }
 
 // ─── ROI report ──────────────────────────────────────────────────────────────
@@ -737,12 +764,37 @@ export function buildRoiReport(input: {
    *  the dry-run/scheduled-email text must say the same. Absent =
    *  "Booking requests" (clinic/unknown recorded-data rescue). */
   bookingRequestsLabel?: string;
+  /** True when the caller's bounded scan did not read every
+   *  conversation/lead (hunt0353): period counts then cover only
+   *  the newest scanned rows, so the report — dashboard, dry-run
+   *  text and scheduled email alike — must say partial, never
+   *  present the undercount as exact. */
+  truncated?: boolean;
+  /** security87: DB-side lead aggregates over the same scanned
+   *  lead window (LeadRepository.roiLeadSummary), computed at
+   *  this report's exact cutoff. When present they replace the
+   *  lead-list reads below byte-identically, so the ROI
+   *  consumers need not page 50k leads into JS; absent
+   *  (overview, structural fakes) the lead list is read
+   *  exactly as before. */
+  leadSummary?: {
+    periodLeads: number;
+    qualifiedLeads: number;
+    websiteLeads: number;
+    whatsappLeads: number;
+    bookingRequests: number;
+    queuedCount: number;
+    sentCount: number;
+  };
 }) {
   const now = input.now || new Date();
   const cutoff = now.getTime() - input.periodDays * 86_400_000;
   const entries = input.entries.filter((e) => new Date(e.conversation.startedAt).getTime() >= cutoff);
   const leads = input.leads.filter((l) => new Date(l.createdAt).getTime() >= cutoff);
   const qualified = leads.filter((l) => l.qualificationStatus === 'sales_qualified');
+  const summary = input.leadSummary;
+  const leadCount = summary ? summary.periodLeads : leads.length;
+  const qualifiedCount = summary ? summary.qualifiedLeads : qualified.length;
   // A booking belongs to the period it was requested in (sup2032),
   // same attribution as the visitor funnel's booking stage — not
   // the period its lead was created in. Filtering by lead creation
@@ -768,15 +820,17 @@ export function buildRoiReport(input: {
   });
   const handoffs = entries.filter((e) => e.conversation.sessionState === 'human_takeover' || e.conversation.takeoverAt);
   const sla = computeSla(entries, DEFAULT_AUTOPILOT_CONFIG.sla, now);
-  const queued = input.leads.filter((l) => autopilotStateOf(l).status === 'queued').length;
-  const sent = input.leads.filter((l) => autopilotStateOf(l).lastSentAt && new Date(autopilotStateOf(l).lastSentAt!).getTime() >= cutoff).length;
+  const queued = summary ? summary.queuedCount
+    : input.leads.filter((l) => autopilotStateOf(l).status === 'queued').length;
+  const sent = summary ? summary.sentCount
+    : input.leads.filter((l) => autopilotStateOf(l).lastSentAt && new Date(autopilotStateOf(l).lastSentAt!).getTime() >= cutoff).length;
 
   const missingInputs: string[] = [];
   if (!input.avgDealValue) missingInputs.push('avgDealValue');
   if (input.closeRatePct === null) missingInputs.push('closeRatePct');
   if (!input.monthlyCost) missingInputs.push('monthlyCost');
 
-  const estimatedPipeline = input.avgDealValue ? Math.round(qualified.length * input.avgDealValue) : null;
+  const estimatedPipeline = input.avgDealValue ? Math.round(qualifiedCount * input.avgDealValue) : null;
   const expectedRevenue = estimatedPipeline !== null && input.closeRatePct !== null
     ? Math.round(estimatedPipeline * (input.closeRatePct / 100)) : null;
   const periodCost = input.monthlyCost ? Math.round(input.monthlyCost * (input.periodDays / 30)) : null;
@@ -786,7 +840,9 @@ export function buildRoiReport(input: {
   const channelBreakdown = (['website', 'whatsapp'] as const).map((id) => ({
     channel: id,
     conversations: entries.filter((e) => channelOfConversation(e.conversation) === id).length,
-    leads: leads.filter((l) => (id === 'whatsapp' ? l.source === 'whatsapp' : l.source !== 'whatsapp')).length,
+    leads: summary
+      ? (id === 'whatsapp' ? summary.whatsappLeads : summary.websiteLeads)
+      : leads.filter((l) => (id === 'whatsapp' ? l.source === 'whatsapp' : l.source !== 'whatsapp')).length,
   }));
 
   return {
@@ -794,9 +850,10 @@ export function buildRoiReport(input: {
     generatedAt: now.toISOString(),
     currency: input.currency,
     conversations: entries.length,
-    leads: leads.length,
-    qualifiedLeads: qualified.length,
-    bookingRequests: input.includeBookings === false ? null : bookingRequested.length,
+    leads: leadCount,
+    qualifiedLeads: qualifiedCount,
+    bookingRequests: input.includeBookings === false ? null
+      : summary ? summary.bookingRequests : bookingRequested.length,
     bookingRequestsLabel: input.bookingRequestsLabel || 'Booking requests',
     handoffs: handoffs.length,
     // Period leads are not a subset of period conversations:
@@ -804,10 +861,10 @@ export function buildRoiReport(input: {
     // created in the period with no conversation started in it, so
     // the ratio can exceed the base. Same honesty rule as the
     // visitor funnel — null, never a >100% "conversion".
-    leadConversionPct: entries.length && leads.length <= entries.length
-      ? Math.round((leads.length / entries.length) * 100)
+    leadConversionPct: entries.length && leadCount <= entries.length
+      ? Math.round((leadCount / entries.length) * 100)
       : null,
-    qualifiedPct: leads.length ? Math.round((qualified.length / leads.length) * 100) : null,
+    qualifiedPct: leadCount ? Math.round((qualifiedCount / leadCount) * 100) : null,
     avgFirstResponseMinutes: sla.summary.avgFirstResponseMinutes,
     slaBreaches: sla.summary.breached,
     followupsQueued: queued,
@@ -818,9 +875,13 @@ export function buildRoiReport(input: {
     periodCost,
     roiPct,
     missingInputs,
-    note: missingInputs.length
+    truncated: input.truncated === true,
+    note: (missingInputs.length
       ? `Money figures need your real inputs (${missingInputs.join(', ')}) — counts above are measured, revenue is not invented.`
-      : 'Revenue is an estimate from your supplied deal value and close rate, applied to measured qualified leads.',
+      : 'Revenue is an estimate from your supplied deal value and close rate, applied to measured qualified leads.')
+      + (input.truncated === true
+        ? ' Partial report: this workspace has more conversations/leads than one scan reads, so counts cover the newest scanned rows only and may undercount the period.'
+        : ''),
   };
 }
 
@@ -829,6 +890,9 @@ export function renderRoiReportText(report: ReturnType<typeof buildRoiReport>, t
   return [
     `BurFlow ROI report — ${tenantName}`,
     `Last ${report.periodDays} days, generated ${report.generatedAt}`,
+    ...(report.truncated
+      ? ['Partial report: counts cover the newest scanned conversations/leads only and may undercount the period.']
+      : []),
     '',
     `Conversations: ${report.conversations}`,
     report.leadConversionPct === null

@@ -3,7 +3,19 @@ import { authClient } from './auth-client';
 import { API_BASE } from './api-client';
 import { storage } from './storage';
 import { invalidateBusinessKindCache } from './business-kind';
+import { SingleFlight, withTimeout } from './poll-guard-core';
 import type { AuthState, AuthUser, AuthTenant } from './auth-types';
+
+// Per-attempt bound for refreshUser's getMe (lat0553): a hung
+// cold-wake socket settles as a retryable timeout instead of
+// stalling the 4-attempt loop (and boot `loading`) forever.
+export const AUTH_REFRESH_TIMEOUT_MS = 15_000;
+
+// Bound for completeGoogleLogin's one-shot getMe (lat0632): the
+// Google callback awaits it exactly once and only its catch
+// navigates to the error page, so a hung socket spun forever.
+// Same endpoint, same 15s bound as a refresh attempt.
+export const AUTH_GOOGLE_LOGIN_TIMEOUT_MS = 15_000;
 
 interface AuthContextValue extends AuthState {
   login: (email: string, password: string) => Promise<void>;
@@ -61,41 +73,60 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     });
   }, []);
 
+  const refreshFlightRef = useRef(new SingleFlight());
+
   const refreshUser = useCallback(async () => {
     const token = storage.getToken();
     if (!token) {
       setUser(null);
       return;
     }
-    const applyUser = (data: any) => {
-      // The token decides the active workspace (e.g. after a switch);
-      // falling back to the first owned tenant would show one
-      // workspace while API calls hit another.
-      const activeId = data.currentTenantId || decodeTokenClaim(token, 'tenantId');
-      const primaryTenant = data.tenants?.find((t: any) => t.id === activeId) || data.tenants?.[0] || null;
-      setUser(
-        { ...data.user, emailVerified: data.user.emailVerified ?? false, role: decodeTokenRole(token) },
-        primaryTenant ? { id: primaryTenant.id, name: primaryTenant.name, slug: primaryTenant.slug, plan: primaryTenant.plan, subscriptionStatus: primaryTenant.subscriptionStatus } : null,
-      );
-    };
-    const isAuthError = (err: any) => {
-      const status = err?.status ?? err?.statusCode ?? err?.response?.status;
-      return status === 401 || status === 403;
-    };
-    for (let attempt = 0; attempt < 4; attempt++) {
-      try {
-        applyUser(await authClient.getMe());
-        return;
-      } catch (err: any) {
-        if (isAuthError(err)) {
-          storage.removeToken();
-          setUser(null);
+    // Boot, window-focus and explicit callers join one flight keyed
+    // by the token (lat0553): focus re-fires during a hang join the
+    // in-flight chain instead of stacking unbounded duplicates, and
+    // a new identity (login/switch mints a new token) never joins a
+    // chain started under the old one.
+    return refreshFlightRef.current.run(`refresh-user:${token}`, async () => {
+      const applyUser = (data: any) => {
+        // The token decides the active workspace (e.g. after a switch);
+        // falling back to the first owned tenant would show one
+        // workspace while API calls hit another.
+        const activeId = data.currentTenantId || decodeTokenClaim(token, 'tenantId');
+        const primaryTenant = data.tenants?.find((t: any) => t.id === activeId) || data.tenants?.[0] || null;
+        setUser(
+          { ...data.user, emailVerified: data.user.emailVerified ?? false, role: decodeTokenRole(token) },
+          primaryTenant ? { id: primaryTenant.id, name: primaryTenant.name, slug: primaryTenant.slug, plan: primaryTenant.plan, subscriptionStatus: primaryTenant.subscriptionStatus } : null,
+        );
+      };
+      const isAuthError = (err: any) => {
+        const status = err?.status ?? err?.statusCode ?? err?.response?.status;
+        return status === 401 || status === 403;
+      };
+      for (let attempt = 0; attempt < 4; attempt++) {
+        try {
+          const data = await withTimeout(AUTH_REFRESH_TIMEOUT_MS, undefined, (signal) =>
+            authClient.getMe(signal));
+          // Identity changed mid-flight (login/switch/logout): the
+          // newer session owns state now, discard this stale result.
+          if (storage.getToken() !== token) return;
+          applyUser(data);
           return;
+        } catch (err: any) {
+          if (storage.getToken() !== token) return;
+          if (isAuthError(err)) {
+            storage.removeToken();
+            setUser(null);
+            return;
+          }
+          // A timeout lands here as a retryable non-auth failure:
+          // it must never clear the session by itself.
+          if (attempt < 3) await new Promise(r => setTimeout(r, 1000 * (attempt + 1)));
         }
-        if (attempt < 3) await new Promise(r => setTimeout(r, 1000 * (attempt + 1)));
       }
-    }
-    setState(prev => ({ ...prev, loading: false }));
+      if (storage.getToken() === token) {
+        setState(prev => ({ ...prev, loading: false }));
+      }
+    });
   }, [setUser]);
 
   useEffect(() => {
@@ -163,7 +194,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const completeGoogleLogin = useCallback(async (token: string) => {
     storage.setAuthSession(token);
-    const data = await authClient.getMe();
+    // Bounded one-shot (lat0632): a timeout rejects into the
+    // callback's google_failed navigation instead of spinning
+    // forever. The stored token is deliberately left in place on
+    // failure — it may be valid, and refreshUser can still recover
+    // the session on boot/focus.
+    const data = await withTimeout(AUTH_GOOGLE_LOGIN_TIMEOUT_MS, undefined, (signal) =>
+      authClient.getMe(signal));
+    // Identity changed mid-flight (logout / another login): the
+    // newer session owns state now, discard this stale result.
+    if (storage.getToken() !== token) {
+      throw new Error('Google sign-in superseded by a newer session');
+    }
     const primaryTenant = data.tenants?.[0] || null;
     const user = { id: data.user.id, email: data.user.email, name: data.user.name, emailVerified: data.user.emailVerified ?? false, role: decodeTokenRole(token) };
     const tenant = primaryTenant ? { id: primaryTenant.id, name: primaryTenant.name, slug: primaryTenant.slug, plan: primaryTenant.plan, subscriptionStatus: primaryTenant.subscriptionStatus } : null;

@@ -1,6 +1,12 @@
 import { describe, it, expect } from 'vitest';
 import { WebsiteCrawler, parseSitemapUrl } from '../parsers/parsers';
 
+// Ops 1032: injected resolver — the default did a REAL DNS lookup for
+// *.test/*.example hosts on every fetch (allowPrivateHosts still
+// resolves to pin), eating budgets on the host resolver (scanner-p1
+// flake class, 0953).
+const fastDns = async () => [{ address: '127.0.0.1', family: 4 }];
+
 // Security P1 batch 3 (crawler side): cross-origin / scheme-downgrade
 // redirects must not be followed into the tenant knowledge base.
 // www<->apex and http->https remain allowed.
@@ -45,7 +51,7 @@ describe('crawler cross-origin redirect ingestion', () => {
     const crawler = new WebsiteCrawler();
     const docs = await crawler.crawl('https://acme.example/', 't1', {
       maxDepth: 2, maxPages: 10, useSitemap: false, respectRobotsTxt: false,
-      includeProductFeed: false, fetchImpl: makeFetch(site, fetched), allowPrivateHosts: true,
+      includeProductFeed: false, fetchImpl: makeFetch(site, fetched), allowPrivateHosts: true, dnsLookupImpl: fastDns,
     });
     expect(fetched).not.toContain('https://evil.example.net/landing');
     expect(JSON.stringify(docs)).not.toContain('EVILFOREIGNCONTENT');
@@ -77,7 +83,7 @@ describe('crawler cross-origin redirect ingestion', () => {
     const crawler = new WebsiteCrawler();
     const docs = await crawler.crawl('http://acme.example/', 't1', {
       maxDepth: 1, maxPages: 5, useSitemap: false, respectRobotsTxt: false,
-      includeProductFeed: false, fetchImpl: makeFetch(site, fetched), allowPrivateHosts: true,
+      includeProductFeed: false, fetchImpl: makeFetch(site, fetched), allowPrivateHosts: true, dnsLookupImpl: fastDns,
     });
     expect(fetched).toContain('https://www.acme.example/');
     expect(docs.length).toBeGreaterThan(0);

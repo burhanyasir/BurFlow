@@ -134,6 +134,7 @@ export default function InsightsDashboard() {
   const [history, setHistory] = useState<UsageHistoryItem[]>([]);
   const [insights, setInsights] = useState<InsightItem[]>([]);
   const [trends, setTrends] = useState<TrendItem[]>([]);
+  const [scanTruncated, setScanTruncated] = useState(false);
   const [loading, setLoading] = useState(true);
   const [errors, setErrors] = useState<Partial<Record<Section, string>>>({});
 
@@ -147,22 +148,32 @@ export default function InsightsDashboard() {
     ]);
     const nextErrors: Partial<Record<Section, string>> = {};
 
-    if (usageRes.status === 'fulfilled' && usageRes.value.ok) {
-      setUsage(await usageRes.value.json());
+    // fe1553: ok + non-JSON body must land in the section error,
+    // not reject unhandled (SyntaxError snippet in console, loading
+    // never settles).
+    const usageBody = usageRes.status === 'fulfilled' && usageRes.value.ok
+      ? await usageRes.value.json().catch(() => null) : null;
+    if (usageBody) {
+      setUsage(usageBody);
     } else {
       setUsage(null);
       nextErrors.usage = 'Current usage could not be loaded, so the figures below are unavailable — not zero.';
     }
 
-    if (historyRes.status === 'fulfilled' && historyRes.value.ok) {
-      setHistory(await historyRes.value.json());
+    const historyBody = historyRes.status === 'fulfilled' && historyRes.value.ok
+      ? await historyRes.value.json().catch(() => null) : null;
+    if (historyBody) {
+      setHistory(historyBody);
     } else {
       setHistory([]);
       nextErrors.history = 'Usage history could not be loaded.';
     }
 
-    if (insightsRes.status === 'fulfilled' && insightsRes.value.ok) {
-      const data = await insightsRes.value.json();
+    let truncated = false;
+    const data = insightsRes.status === 'fulfilled' && insightsRes.value.ok
+      ? await insightsRes.value.json().catch(() => null) : null;
+    if (data) {
+      truncated = truncated || data?.truncated === true || data?.sampled === true;
       setInsights((Array.isArray(data) ? data : data.insights || []).sort(
         (a: InsightItem, b: InsightItem) => new Date(b.dateGenerated).getTime() - new Date(a.dateGenerated).getTime(),
       ));
@@ -171,13 +182,18 @@ export default function InsightsDashboard() {
       nextErrors.insights = 'Notes from your chats could not be loaded.';
     }
 
-    if (trendsRes.status === 'fulfilled' && trendsRes.value.ok) {
-      setTrends(await trendsRes.value.json());
+    const trendsData = trendsRes.status === 'fulfilled' && trendsRes.value.ok
+      ? await trendsRes.value.json().catch(() => null) : null;
+    if (trendsData) {
+      const data = trendsData;
+      truncated = truncated || data?.truncated === true || data?.sampled === true;
+      setTrends(Array.isArray(data) ? data : data.trends || []);
     } else {
       setTrends([]);
       nextErrors.trends = 'How things are changing could not be loaded.';
     }
 
+    setScanTruncated(truncated);
     setErrors(nextErrors);
     setLoading(false);
   }, []);
@@ -206,6 +222,11 @@ export default function InsightsDashboard() {
         </div>
       ) : (
         <div className="space-y-6">
+          {scanTruncated && (
+            <div role="alert" className="rounded-2xl border border-warning/50 bg-warning/10 px-4 py-3 text-sm font-medium text-warning-600">
+              Notes and trends below cover your newest chats only — older chats are not included, so the counts are not full totals.
+            </div>
+          )}
           <Panel>
             <div className="flex flex-wrap items-center justify-between gap-3">
               <h2 className="text-lg font-bold tracking-tight">This month</h2>

@@ -2,6 +2,9 @@ import { describe, it, expect, vi } from 'vitest';
 import { isPrivateIpAddress, assertPublicUrl } from '../parsers/ssrf';
 import { WebsiteCrawler, parseSitemapUrl } from '../parsers/parsers';
 
+// Ops 1032: injected resolver — no real DNS for *.example hosts.
+const fastDns = async () => [{ address: '127.0.0.1', family: 4 }];
+
 /**
  * Batch D (deep audit P0 #5): the crawler's regex guard missed private
  * IPv6/NAT64 forms, there was no port restriction, and the total fetch
@@ -93,7 +96,7 @@ describe('crawler SSRF enforcement', () => {
     const started = Date.now();
     const docs = await crawler.crawl('https://shop.example/', 't1', {
       maxDepth: 0, maxPages: 1, useSitemap: false, respectRobotsTxt: false,
-      includeProductFeed: false, fetchImpl, allowPrivateHosts: true,
+      includeProductFeed: false, fetchImpl, allowPrivateHosts: true, dnsLookupImpl: fastDns,
       perPageTimeoutMs: 300,
     });
     expect(Date.now() - started).toBeLessThan(5000);
@@ -123,7 +126,7 @@ describe('crawler SSRF enforcement', () => {
     const crawler = new WebsiteCrawler();
     const docs = await crawler.crawl('https://shop.example/', 't1', {
       maxDepth: 0, maxPages: 1, useSitemap: false, respectRobotsTxt: false,
-      includeProductFeed: false, fetchImpl, allowPrivateHosts: true,
+      includeProductFeed: false, fetchImpl, allowPrivateHosts: true, dnsLookupImpl: fastDns,
     });
     for (const doc of docs) {
       expect(doc.content.length).toBeLessThanOrEqual(2 * 1024 * 1024);

@@ -13,6 +13,12 @@ import { requireTenant } from '../middleware/tenant';
 import { createAuthRoutes } from '../routes/auth';
 import { createWebsiteScannerRoutes } from '../routes/website-scanner';
 
+// Ops 1032: injected resolver — the default did a REAL DNS lookup for
+// *.test/*.example hosts on every fetch (allowPrivateHosts still
+// resolves to pin), eating budgets on the host resolver (scanner-p1
+// flake class, 0953).
+const fastDns = async () => [{ address: '127.0.0.1', family: 4 }];
+
 // ─── Test Setup ───────────────────────────────────────────
 
 const TEST_DB = join(__dirname, '__test_website_scanner_api__.db');
@@ -61,7 +67,7 @@ function makeApp() {
   const tenantGuard = requireTenant(tenantRepo);
   const scanner = new WebsiteScannerService(
     { scanRepo, pageRepo, kbRepo, docRepo, chunkRepo },
-    { fetchImpl: makeMockFetch(), allowPrivateHosts: true },
+    { fetchImpl: makeMockFetch(), allowPrivateHosts: true, dnsLookupImpl: fastDns },
   );
   a.use('/api/knowledge', auth, tenantGuard, createWebsiteScannerRoutes({ scanner, scanRepo, pageRepo }));
   return a;

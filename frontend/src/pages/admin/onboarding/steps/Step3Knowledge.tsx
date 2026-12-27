@@ -212,7 +212,7 @@ export function Step3Knowledge({
                     </div>
                     {f.status === 'uploading' && (
                       <div className="w-20">
-                        <Progress value={f.progress} size="sm" label={`Uploading ${f.name}`} />
+                        <Progress value={f.progress} size="sm" label={`Uploading \u2068${f.name}\u2069`} />
                       </div>
                     )}
                     {f.status === 'error' && (
