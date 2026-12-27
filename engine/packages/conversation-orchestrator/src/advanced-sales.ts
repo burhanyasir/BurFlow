@@ -8363,6 +8363,195 @@ function scopeContainsPlace(scope: string, place: string): boolean {
 }
 
 /**
+ * Sup0032 typed included-contents / in-the-box facet:
+ * "what is included in the box with the sonic headphones?"
+ * shipped price + "what else is included is not listed"
+ * beside its own listed contents line, "does it come with
+ * a charger?" shipped the price only listed ("Charger not
+ * included") and unlisted alike, a sold-separately dock
+ * was hijacked by a power-details honest, RU box/charger
+ * asks shipped price + generic included honest, and the
+ * compound price+charger half dropped. Box and named-item
+ * included asks bind the asked record's own contents line
+ * (sibling contents never bind, negated lines quoted
+ * verbatim); unpublished contents decline facet-named
+ * EN+RU. Warranty/guarantee, shipping/delivery, assembly/
+ * installation, tax/VAT, discount, trial, free-item and
+ * plan-includes shapes keep their own facets.
+ */
+export type ContentsAsk =
+  | { kind: 'box' }
+  | { kind: 'item'; item: string; head: string };
+const CONTENTS_EXCLUDE_RE = /\b(warranty|guarantee|garanti|shipping|delivery|postage|assembly|installation|tax|vat|gst|discount|trial|free|plan|plans|subscription|membership)\b/;
+const CONTENTS_ITEM_STOP = new Set(['with', 'for', 'in', 'on', 'hai', 'hain', 'kya', 'included', 'shamil', 'please', 'or', 'and', 'aur', 'the', 'a', 'an', 'it', 'this', 'that', 'sath', 'saath', 'ke', 'ki', 'ka', 'mein', 'milega', 'milegi']);
+function cleanContentsItem(raw: string): string | null {
+  const words = (raw || '').toLowerCase().replace(/[^a-z0-9 -]/g, ' ')
+    .split(/\s+/).filter(Boolean);
+  while (words.length && CONTENTS_ITEM_STOP.has(words[words.length - 1])) words.pop();
+  while (words.length && CONTENTS_ITEM_STOP.has(words[0])) words.shift();
+  const item = words.slice(0, 3).join(' ').trim();
+  if (!item || item.length < 3) return null;
+  if (CONTENTS_EXCLUDE_RE.test(item)) return null;
+  return item;
+}
+export function contentsAskOf(message: string): ContentsAsk | null {
+  const m = (message || '').toLowerCase();
+  if (CONTENTS_EXCLUDE_RE.test(m)) return null;
+  // Negated item ("charger nahi chahiye, sirf price") is a
+  // product/price turn, never a contents ask.
+  if (/\b(nahi|nahin|don'?t|do not|no need)\b[^?.]{0,20}\b(chahiye|need|want)\b/.test(m)) return null;
+  if (/\bin the box\b|\bbox mein kya\b|\bpackage contents\b|\bcontents of the (?:box|package)\b|\bwhat(?:'s| is) included\b|\bwhat comes with\b|\bkya kya shamil\b|\bbox (?:mein|me) kya\b/.test(m)) {
+    return { kind: 'box' };
+  }
+  const comeWith = m.match(/\bcomes? with (?:a |an |the )?([a-z][a-z0-9 -]{1,40}?)(?:\?|$|\bfor\b|\bwith\b|\bin\b|\bhai\b|\bkya\b)/);
+  if (comeWith) {
+    const item = cleanContentsItem(comeWith[1]);
+    if (item) return { kind: 'item', item, head: item.split(' ').pop() as string };
+  }
+  const isIncluded = m.match(/\bis (?:a |an |the )?([a-z][a-z0-9 -]{1,40}?) included\b/);
+  if (isIncluded) {
+    const item = cleanContentsItem(isIncluded[1]);
+    if (item) return { kind: 'item', item, head: item.split(' ').pop() as string };
+  }
+  // Roman Urdu: "sath charger shamil hai kya" / "charger
+  // included hai" — the item is the word(s) right before
+  // shamil/included, never the product named earlier.
+  const ruIncluded = m.match(/\b([a-z][a-z0-9 -]{1,30}?)\s+(?:shamil|included) hai\b/);
+  if (ruIncluded) {
+    const tail = ruIncluded[1].split(/\s+/).slice(-2).join(' ');
+    const item = cleanContentsItem(tail);
+    if (item) return { kind: 'item', item, head: item.split(' ').pop() as string };
+  }
+  const ruSath = m.match(/\b(?:sath|saath) ([a-z][a-z0-9 -]{1,30}?)\s+(?:milega|milegi|milta|milti)\b/);
+  if (ruSath) {
+    const item = cleanContentsItem(ruSath[1]);
+    if (item) return { kind: 'item', item, head: item.split(' ').pop() as string };
+  }
+  return null;
+}
+/** KB evidence for a contents ask: a box ask binds contents
+ *  lines; an item ask binds only lines naming that item
+ *  with an included/not-included/sold-separately status —
+ *  a sibling item's status never binds. */
+export function contentsKbRe(ask: ContentsAsk): RegExp {
+  if (ask.kind === 'box') {
+    return /\bin the box\b|\bbox (?:includes|contains)\b|\bpackage contents\b|\bcontents\s*:|\bwhat'?s included\b|\bincludes?\b[^.]{0,80}|\bcomes with\b|\bincluded\b/i;
+  }
+  const head = ask.head.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(
+    `\\b${head}s?\\b[^.]{0,80}\\b(?:included|comes? with|in the box|sold separately|separately|extra)\\b`
+    + `|\\b(?:in the box|included|comes? with)\\b[^.]{0,80}\\b${head}s?\\b`, 'i');
+}
+export function includedContentsReply(
+  message: string,
+  capability: { ordering?: boolean; booking?: boolean; trialDemo?: boolean },
+  knowledge: string,
+  language?: VisitorLanguage,
+): string | null {
+  if (capability.trialDemo) return null;
+  if (!capability.ordering && !capability.booking) return null;
+  const m = (message || '').toLowerCase();
+  const ask = contentsAskOf(m);
+  if (!ask) return null;
+  // A compound price ask keeps both halves via the compound
+  // completer's contents attribute segment; the lone facet
+  // here would drop the price half if it claimed the turn.
+  if (/\b(price|cost|how much|kitne ka|kitne ki|qeemat|keemat)\b/.test(m)) return null;
+  const ru = language === 'roman-urdu'
+    || /\b(shamil|box mein|sath|milega|kya kya)\b/.test(m);
+  const kbRe = contentsKbRe(ask);
+  const msgTerms = new Set(m.replace(/[^a-z0-9 ]/g, ' ').split(/\s+/)
+    .filter((w) => w.length > 2).map(stemTerm));
+  const scoredAsked = extractProductCards(knowledge || '', 96)
+    .map((c) => ({
+      c,
+      hits: titleTerms(c.title).map(stemTerm)
+        .filter((t) => msgTerms.has(t)).length,
+    }))
+    .filter((x) => x.hits >= 1);
+  const maxAskedHits = scoredAsked.length
+    ? Math.max(...scoredAsked.map((x) => x.hits)) : 0;
+  const askedCards = scoredAsked
+    .filter((x) => x.hits === maxAskedHits).map((x) => x.c);
+  const askedTerms = new Set(askedCards
+    .flatMap((c) => titleTerms(c.title).map(stemTerm)));
+  const askedMsgTerms = [...askedTerms].filter((t) => msgTerms.has(t));
+  const namesAsked = (terms: Set<string>) => askedMsgTerms.length > 0
+    && askedMsgTerms.every((t) => terms.has(t));
+  const allCards = extractProductCards(knowledge || '', 96);
+  const lines: string[] = [];
+  let heading = '';
+  let currentProduct = '';
+  for (const rawLine of kbLines((knowledge || ''))) {
+    const label = rawLine.match(/^\s*\[([^\]]{1,120})\]\s*/);
+    if (label) { heading = label[1]; currentProduct = ''; }
+    const productTitle = rawLine
+      .replace(/^\s*\[[^\]]{1,120}\]\s*/, '')
+      .match(/^(?:product|service|dish)\s*:\s*(.+)$/i)?.[1]?.trim();
+    if (productTitle) currentProduct = productTitle;
+    const recordTerms = new Set(titleTerms(currentProduct).map(stemTerm));
+    const ownRecord = !!currentProduct && namesAsked(recordTerms);
+    const foreignRecord = !!currentProduct && askedCards.length > 0 && !ownRecord;
+    const soleRecord = !!currentProduct && askedCards.length === 0
+      && allCards.length === 1
+      && titleTerms(allCards[0].title).map(stemTerm)
+        .every((t) => recordTerms.has(t));
+    const genericHeading = /\b(faq|policy|policies|contents|box|included)\b/i
+      .test(heading);
+    const headingTerms = new Set(heading.split(/\s+[—–|]\s+|\s+-\s+/)[0]
+      .toLowerCase().replace(/[^a-z0-9 ]/g, ' ').split(/\s+/)
+      .filter((w) => w.length > 2).map(stemTerm));
+    const headingIsAsked = namesAsked(headingTerms);
+    for (const sentence of rawLine
+      .replace(/^\s*\[[^\]]{1,120}\]\s*/, '')
+      .split(/(?<=[.!])\s+/)) {
+      const line = sentence.replace(/^[\s\-*#>]+/, '')
+        .replace(/\s+/g, ' ').trim();
+      if (line.length < 10 || line.length > 300) continue;
+      if (!kbRe.test(line)) continue;
+      if (/\b(price|order now|add to cart|sale ends)\b/i.test(line)) continue;
+      // Shipping/warranty/tax inclusion is another facet's
+      // evidence, never box contents.
+      if (/\b(shipping|delivery|postage|warranty|guarantee|tax|vat|gst)\b/i.test(line)
+        && ask.kind === 'box') continue;
+      const lineTerms = new Set(line.toLowerCase()
+        .replace(/[^a-z0-9 ]/g, ' ').split(/\s+/)
+        .filter((w) => w.length > 2).map(stemTerm));
+      const lineNamesAsked = namesAsked(lineTerms);
+      if (foreignRecord) continue;
+      if (askedCards.length > 0
+        && !genericHeading && !headingIsAsked && !lineNamesAsked
+        && !ownRecord) continue;
+      if (askedCards.length === 0 && !genericHeading && heading
+        && !soleRecord && !currentProduct) continue;
+      if (askedCards.length === 0 && currentProduct && !soleRecord
+        && !genericHeading) continue;
+      if (!lines.includes(line)) lines.push(line);
+      if (lines.length >= 2) break;
+    }
+    if (lines.length >= 2) break;
+  }
+  if (ask.kind === 'box') {
+    if (lines.length) {
+      return ru
+        ? `Box mein kya kya shamil hai, is ke baray mein yahan ye listed hai: ${lines.join(' ')}`
+        : `On what is included in the box, here is what is listed: ${lines.join(' ')}`;
+    }
+    return ru
+      ? 'Box mein kya kya shamil hai, ye tafseel yahan listed nahi hai, is liye main andaza nahi lagaunga — product page ya team se box contents confirm kar lein.'
+      : 'What is included in the box is not listed here, so I will not guess — please confirm the box contents on the product page or with the team.';
+  }
+  if (lines.length) {
+    return ru
+      ? `${ask.item} shamil hai ya nahi, is ke baray mein yahan ye listed hai: ${lines.join(' ')}`
+      : `On whether a ${ask.item} is included, here is what is listed: ${lines.join(' ')}`;
+  }
+  return ru
+    ? `${ask.item} shamil hai ya nahi, ye tafseel yahan listed nahi hai, is liye main andaza nahi lagaunga — product page ya team se confirm kar lein.`
+    : `Whether a ${ask.item} is included is not listed here, so I will not guess — please confirm on the product page or with the team.`;
+}
+
+/**
  * Gift / direct-to-recipient shipping (brain17 probe 75):
  * "vest behan ko gift, Perth address par direct bhej sakte ho?"
  * canned-declined although Australia-wide shipping was listed.
@@ -27932,9 +28121,24 @@ if (/\b(qist|qistoon|qistein|qiston|installments?|instalments?|emi)\b/.test(m)) 
     // service-scope ask naming tax ("kya aap tax filing bhi kar
     // dete hain companies ki?") is not a tax-in-price ask and
     // must never be answered as one.
+    // Fix0053: both directions were half-built. Ask side missed
+    // include/exclude/plus paraphrases ("do prices include
+    // VAT?" fell to the generic included-or-extra honest), and
+    // KB binding only matched "<tax> ... included", so the
+    // common published shapes "all prices include VAT",
+    // "inclusive of VAT at 20%", "plus VAT", "price includes
+    // GST" answered a false not-listed beside the listed line.
+    // Bind the tenant's own tax-in-price line in either word
+    // order (filing/return service lines never bind as tax
+    // evidence); unpublished status stays tax-named honest.
     if (/\b(gst|tax|vat)\b/.test(m)
-      && /\b(included|inclusive|excluded|shamil|alag|extra|added|add hota|on top|charg\w*|lagta|lagega|price|qeemat|keemat|kitna|kitni|number|rate)\b/.test(m)) {
-      const line = kbLine(/\b(gst|tax|vat)\b[^.]{0,80}\b(included|inclusive|excluded|added)\b/i);
+      && /\b(includ\w*|exclud\w*|inclusive|exclusive|shamil|alag|extra|added|add hota|on top|plus|before|without|baghair|charg\w*|lagta|lagega|price|qeemat|keemat|kitna|kitni|number|rate)\b/.test(m)
+      && !(/\btax\s+(filing|returns?|preparation|prep|advisory|consult\w*)\b/.test(m)
+        && !/\b(vat|gst)\b/.test(m))) {
+      const line = kbEverydayLines(kb).find((l) =>
+        (/\b(gst|tax|vat)\b[^.]{0,80}\b(included|inclusive|excluded|exclusive|added|extra|charged|calculated|on top)\b/i.test(l)
+          || /\b(includ\w*|exclud\w*|inclusive of|exclusive of|plus|before|after|without)\b[^.]{0,40}\b(gst|tax|vat)\b/i.test(l))
+        && !/\b(filing|returns?|preparation)\b/i.test(l)) || null;
       const bound = boundSingle();
       if (line) {
         return ru
@@ -28602,7 +28806,11 @@ const specAttrRe = /\b(ram|storage|ssd|hdd|processor|cpu|gpu|graphics|display|re
   // silently ("price + does it contain peanuts" shipped price
   // only) and a vegan half could bind a gluten line.
   const allergenFacet2053 = allergenFacetOf(msg);
-  const attrKind: 'battery' | 'sideEffect' | 'efficacy' | 'age' | 'allergen' | 'assemblyNeed' | 'care' | 'spec' | null =
+  // Sup0032: included-contents beside price is its own
+  // typed attribute — the charger/box half dropped silently
+  // beside the price answer.
+  const contentsFacet0032 = contentsAskOf(msg);
+  const attrKind: 'battery' | 'sideEffect' | 'efficacy' | 'age' | 'allergen' | 'assemblyNeed' | 'contents' | 'care' | 'spec' | null =
     (/\bbattery\b/i.test(msg)
       && /\b(kitne|kitna|how long|life|chalti|chalta|last|backup|ghante|hours?|charge)\b/i.test(msg))
       ? 'battery'
@@ -28632,11 +28840,13 @@ const specAttrRe = /\b(ram|storage|ssd|hdd|processor|cpu|gpu|graphics|display|re
               // line, label and coverage — never its sibling.
               : ((isAssemblyNeedAsk(msg) || isInstallationNeedAsk(msg))
                 ? 'assemblyNeed'
+              : (contentsFacet0032
+                ? 'contents'
               : (careMethod1832
                 ? 'care'
                 : ((/\b(specs?|specifications?|waterproof|washable|material kya|kis material)\b/i.test(msg)
                     || !!specClause)
-                  ? 'spec' : null)))))));
+                  ? 'spec' : null))))))));
   const attrClause = attrKind === 'spec' && specClause
     ? specClause
     : attrKind === 'age'
@@ -28648,6 +28858,9 @@ const specAttrRe = /\b(ram|storage|ssd|hdd|processor|cpu|gpu|graphics|display|re
     : attrKind === 'assemblyNeed'
       ? msg.split(/\b(?:aur|and|also)\b|[,;+?]/i)
         .find((c) => isAssemblyNeedAsk(c) || isInstallationNeedAsk(c))
+    : attrKind === 'contents'
+      ? msg.split(/\b(?:aur|and|also)\b|[,;+?]/i)
+        .find((c) => !!contentsAskOf(c))
     : attrKind === 'care' && careMethod1832
       ? msg.split(/\b(?:aur|and|also)\b|[,;+?]/i)
         .find((c) => careMethod1832.askRe.test(c))
@@ -28656,7 +28869,7 @@ const specAttrRe = /\b(ram|storage|ssd|hdd|processor|cpu|gpu|graphics|display|re
           .find((c) => /\b(battery|dard|pain|hurt|sensitivity|discomfort|side effects?|thanda|thandi|cool|kaam karega|effective|specs?|specifications?|waterproof|washable|material)\b/i.test(c))
         : undefined;
   const attrWord = attrClause?.match(specAttrRe)?.[1]?.toLowerCase();
-  const attrStop = new Set(['battery', 'dard', 'pain', 'hurt', 'hurts', 'sensitivity', 'discomfort', 'side', 'effect', 'effects', 'thanda', 'thandi', 'cool', 'garmi', 'garam', 'warm', 'kitne', 'kitna', 'kitni', 'ghante', 'hours', 'hour', 'chalti', 'chalta', 'chalega', 'rakhega', 'rakhta', 'rakhti', 'hota', 'hoti', 'hoga', 'hogi', 'hai', 'hain', 'kya', 'ke', 'ki', 'ka', 'ko', 'mein', 'baad', 'kutte', 'kutta', 'dog', 'my', 'the', 'a', 'an', 'does', 'do', 'will', 'it', 'is', 'are', 'how', 'long', 'last', 'life', 'charge', 'backup', 'after', 'afterwards', 'price', 'qeemat', 'bhi', 'bata', 'dein', 'kaam', 'karega', 'karta', 'effective', 'asar', 'faida', 'spec', 'specs', 'specifications', 'waterproof', 'washable', 'material', 'kis', 'heat', 'in', 'for', 'your', 'konsa', 'konsi', 'konsay', 'which', 'what', 'have', 'has', 'much', 'version', 'they', 'them', 'their', 'support', 'supports', 'supported', 'machine', 'tumble', 'dryer', 'iron', 'istri', 'bleach', 'dishwasher', 'microwave', 'oven', 'dry', 'clean', 'hand', 'safe', 'put', 'use', 'only', 'run', 'runs', 'par', 'chalte', 'operate', 'operates', 'rated', 'input', 'age', 'umar', 'suitable', 'appropriate', 'old', 'year', 'years', 'saal', 'bachay', 'bacha', 'bache', 'child', 'children', 'kid', 'kids', 'baby', 'newborn', 'toddler', 'theek', 'liye', 'treat', 'contain', 'contains', 'containing', 'allergen', 'allergens', 'allergy', 'allergic', 'peanut', 'peanuts', 'moongphali', 'gluten', 'vegan', 'vegetarian', 'dairy', 'lactose', 'egg', 'eggs', 'soy', 'soya', 'sesame', 'shellfish', 'prawn', 'prawns', 'shrimp', 'nut', 'nuts', 'free', 'anda', 'anday', 'til', 'jheenga', 'shakahari', 'assembly', 'assembled', 'installation', 'installed', 'install', 'need', 'needs', 'required', 'jorna', 'jodni', 'parega', 'paregi', 'karni', 'lagana', 'lagani', 'chahiye', 'hogi', 'khud', 'come', 'comes', 'arrive', 'arrives', 'myself', 'yourself']);
+  const attrStop = new Set(['battery', 'dard', 'pain', 'hurt', 'hurts', 'sensitivity', 'discomfort', 'side', 'effect', 'effects', 'thanda', 'thandi', 'cool', 'garmi', 'garam', 'warm', 'kitne', 'kitna', 'kitni', 'ghante', 'hours', 'hour', 'chalti', 'chalta', 'chalega', 'rakhega', 'rakhta', 'rakhti', 'hota', 'hoti', 'hoga', 'hogi', 'hai', 'hain', 'kya', 'ke', 'ki', 'ka', 'ko', 'mein', 'baad', 'kutte', 'kutta', 'dog', 'my', 'the', 'a', 'an', 'does', 'do', 'will', 'it', 'is', 'are', 'how', 'long', 'last', 'life', 'charge', 'backup', 'after', 'afterwards', 'price', 'qeemat', 'bhi', 'bata', 'dein', 'kaam', 'karega', 'karta', 'effective', 'asar', 'faida', 'spec', 'specs', 'specifications', 'waterproof', 'washable', 'material', 'kis', 'heat', 'in', 'for', 'your', 'konsa', 'konsi', 'konsay', 'which', 'what', 'have', 'has', 'much', 'version', 'they', 'them', 'their', 'support', 'supports', 'supported', 'machine', 'tumble', 'dryer', 'iron', 'istri', 'bleach', 'dishwasher', 'microwave', 'oven', 'dry', 'clean', 'hand', 'safe', 'put', 'use', 'only', 'run', 'runs', 'par', 'chalte', 'operate', 'operates', 'rated', 'input', 'age', 'umar', 'suitable', 'appropriate', 'old', 'year', 'years', 'saal', 'bachay', 'bacha', 'bache', 'child', 'children', 'kid', 'kids', 'baby', 'newborn', 'toddler', 'theek', 'liye', 'treat', 'contain', 'contains', 'containing', 'allergen', 'allergens', 'allergy', 'allergic', 'peanut', 'peanuts', 'moongphali', 'gluten', 'vegan', 'vegetarian', 'dairy', 'lactose', 'egg', 'eggs', 'soy', 'soya', 'sesame', 'shellfish', 'prawn', 'prawns', 'shrimp', 'nut', 'nuts', 'free', 'anda', 'anday', 'til', 'jheenga', 'shakahari', 'assembly', 'assembled', 'installation', 'installed', 'install', 'need', 'needs', 'required', 'jorna', 'jodni', 'parega', 'paregi', 'karni', 'lagana', 'lagani', 'chahiye', 'hogi', 'khud', 'come', 'comes', 'arrive', 'arrives', 'myself', 'yourself', 'box', 'included', 'include', 'includes', 'shamil', 'sath', 'saath', 'milega', 'milegi', 'contents', 'package', 'with']);
   const attrNamedWords = attrClause
     ? [...new Set(attrClause.toLowerCase().replace(/[^a-z ]/g, ' ').split(/\s+/)
       .filter((w) => w.length > 2 && !attrStop.has(w)))].slice(0, 3)
@@ -29698,6 +29911,8 @@ const specAttrRe = /\b(ram|storage|ssd|hdd|processor|cpu|gpu|graphics|display|re
             ? allergenFacet2053.kbRe
           : attrKind === 'assemblyNeed'
             ? needKbRe2353
+          : attrKind === 'contents' && contentsFacet0032
+            ? contentsKbRe(contentsFacet0032)
           : attrKind === 'care' && careMethod1832
             ? careMethod1832.kbRe
           : attrWord && /^(bluetooth|wi-?fi)$/i.test(attrWord)
@@ -29727,6 +29942,10 @@ const specAttrRe = /\b(ram|storage|ssd|hdd|processor|cpu|gpu|graphics|display|re
             ? `${allergenFacet2053.labelRu} ki tafseel`
           : attrKind === 'assemblyNeed'
             ? `${needWord2353 === 'installation' ? 'Installation' : 'Assembly'} karni paregi ya nahi (${needWord2353} need) ki tafseel`
+          : attrKind === 'contents' && contentsFacet0032
+            ? (contentsFacet0032.kind === 'box'
+              ? 'Box mein kya kya shamil hai, ye contents'
+              : `${contentsFacet0032.item} shamil hai ya nahi, ye`)
           : attrKind === 'care' && careMethod1832
             ? `${careMethod1832.labelRu} ki tafseel`
             : specLabel ? `${specLabel} ki tafseel` : 'Specifications ki tafseel';
@@ -29742,6 +29961,10 @@ const specAttrRe = /\b(ram|storage|ssd|hdd|processor|cpu|gpu|graphics|display|re
             ? allergenFacet2053.labelEn
           : attrKind === 'assemblyNeed'
             ? `Whether ${needWord2353} is needed`
+          : attrKind === 'contents' && contentsFacet0032
+            ? (contentsFacet0032.kind === 'box'
+              ? 'What is included in the box'
+              : `Whether a ${contentsFacet0032.item} is included`)
           : attrKind === 'care' && careMethod1832
             ? careMethod1832.labelEn
             : specLabel ? `The ${specLabel} details` : 'Specification details';
@@ -29755,7 +29978,7 @@ const specAttrRe = /\b(ram|storage|ssd|hdd|processor|cpu|gpu|graphics|display|re
     // bluetooth" binds the speaker record, sibling version
     // never quoted). Scanner KBs head blocks [Products] with
     // the thing on the Product: line, so that title binds too.
-    const thingWords1653 = (attrKind === 'allergen' || attrKind === 'assemblyNeed')
+    const thingWords1653 = (attrKind === 'allergen' || attrKind === 'assemblyNeed' || attrKind === 'contents')
       // Brain2053: the price clause names the dish ("how much
       // is the satay noodles and does it contain peanuts") —
       // thing words come from the whole ask minus facet/price
@@ -29763,9 +29986,15 @@ const specAttrRe = /\b(ram|storage|ssd|hdd|processor|cpu|gpu|graphics|display|re
       // binds beside price.
       ? [...new Set(msg.toLowerCase().replace(/[^a-z ]/g, ' ')
           .split(/\s+/)
-          .filter((w) => w.length > 2 && !attrStop.has(w)))].slice(0, 3)
+          .filter((w) => w.length > 2 && !attrStop.has(w)
+            // Sup0032: the asked item itself ("carry case
+            // included with the sonic headphones") is never
+            // the thing whose record binds — excluding it
+            // keeps the product words inside the slice.
+            && !(attrKind === 'contents' && contentsFacet0032?.kind === 'item'
+              && contentsFacet0032.item.split(' ').includes(w))))].slice(0, 3)
       : attrNamedWords.filter((w) => w !== attrWord);
-    for (const block of ((attrKind === 'care' || attrKind === 'age' || attrKind === 'allergen' || attrKind === 'assemblyNeed') ? kbBlocksHeadedProduct(kb) : kbBlocksHeaded(kb))) {
+    for (const block of ((attrKind === 'care' || attrKind === 'age' || attrKind === 'allergen' || attrKind === 'assemblyNeed' || attrKind === 'contents') ? kbBlocksHeadedProduct(kb) : kbBlocksHeaded(kb))) {
       const label = block.match(/^\s*\[([^\]]+)\]/)?.[1]?.trim() || '';
       const titleLine1653 = block.match(/^\s*(?:\[[^\]]*\]\s*)?(?:product|service|dish)\s*:\s*(.+)$/im)?.[1] || '';
       if (thingWords1653.length
@@ -29780,7 +30009,7 @@ const specAttrRe = /\b(ram|storage|ssd|hdd|processor|cpu|gpu|graphics|display|re
       if (line) { substance = /[.!?]$/.test(line) ? line : `${line}.`; break; }
     }
     if (!substance && attrNamedWords.length
-      && !((attrKind === 'care' || attrKind === 'age' || attrKind === 'allergen' || attrKind === 'assemblyNeed') && thingWords1653.length)) {
+      && !((attrKind === 'care' || attrKind === 'age' || attrKind === 'allergen' || attrKind === 'assemblyNeed' || attrKind === 'contents') && thingWords1653.length)) {
       substance = quote(new RegExp(
         `\\b(?:${attrNamedWords.join('|')})\\b[^.]{0,120}(?:${substanceRe.source})|(?:${substanceRe.source})[^.]{0,120}\\b(?:${attrNamedWords.join('|')})\\b`, 'i'));
     }
@@ -29836,6 +30065,17 @@ const specAttrRe = /\b(ram|storage|ssd|hdd|processor|cpu|gpu|graphics|display|re
               || (!substance && new RegExp(`\\b${needWord2353}\\b`, 'i').test(answer)
                 && /\b(not listed|listed nahi)\b/i.test(answer)
                 && !new RegExp(`\\b${needWord2353} charge\\b`, 'i').test(answer)))
+          : attrKind === 'contents' && contentsFacet0032
+            // Covered only by the asked contents' own listed
+            // substance quoted, or its facet-named honest when
+            // truly unpublished — a price never covers it.
+            ? ((!!substance && contentsKbRe(contentsFacet0032).test(answer)
+                && !/\b(not listed|listed nahi)\b/i.test(answer))
+              || (!substance
+                && /\b(not listed|listed nahi)\b/i.test(answer)
+                && (contentsFacet0032.kind === 'box'
+                  ? /\b(box|contents|shamil)\b/i.test(answer)
+                  : new RegExp(`\\b${contentsFacet0032.head}\\b`, 'i').test(answer))))
           : attrKind === 'care' && careMethod1832
             // Covered only by the method's own listed substance
             // quoted, or its facet-named honest when truly
@@ -34364,6 +34604,19 @@ export function verticalOutcomeTermsCompletion(
   const detailsContents2153 = boundCard2153
     && /(\bplus\b|,|\d|\binclud\w*\b)/i.test(boundCard2153.details)
     ? boundCard2153.details.replace(/\.+$/, '') : null;
+  // Fix0053: a tax-in-price ask ("is VAT included in the
+  // price", "do prices include VAT") belongs to the tax facet
+  // (everydayParaphraseReplyInner), never to contents or the
+  // generic included-vs-extra shape below — that shape
+  // appended "What is included in Sonic Headphones | Price:
+  // ... is not listed" beside the quoted tax line and owned
+  // "do prices include VAT?" with a generic honest. A real
+  // box/contents compound keeps its contents segment.
+  const taxInPriceAsk2153 = /\b(gst|tax|vat)\b/i.test(msg)
+    && /\b(includ\w*|exclud\w*|inclusive|exclusive|shamil|alag|extra|added|on top|plus|price|qeemat|keemat)\b/i.test(msg)
+    && !/\b(box|contents)\b/i.test(msg)
+    && !(/\btax\s+(filing|returns?|preparation|prep|advisory|consult\w*)\b/i.test(msg)
+      && !/\b(vat|gst)\b/i.test(msg));
   const contentsAsk2153 = (/\b(kya kya shamil|kya shamil|shamil kya)\b/i.test(msg)
     || /\bwhat(?:'s| is| does)\b[^.?!]*\binclud\w*\b/i.test(msg)
     || /\bincluded in\b/i.test(msg))
@@ -34372,7 +34625,8 @@ export function verticalOutcomeTermsCompletion(
     // "What is included in Walnut Dining Table is not
     // listed" beside the correct grand total.
     && !(/\btotal\b/i.test(msg)
-      && /\b(delivery|shipping|assembly|installation)\b/i.test(msg));
+      && /\b(delivery|shipping|assembly|installation)\b/i.test(msg))
+    && !taxInPriceAsk2153;
   const includedItems: [RegExp, string, RegExp][] = [
     // Delivery/shipping charges (brain149: "delivery charges
     // alag se hain ya price mein shamil hain" replaced listed
@@ -34464,6 +34718,9 @@ export function verticalOutcomeTermsCompletion(
       labelRu: 'Laptop le kar baith kar kaam karna aur wifi',
       labelEn: 'Sitting and working with a laptop, and wifi', noPromise: true },
     { when: /\b(shamil|includ\w*|extra charge|alag se|alag charges)\b/i.test(msg)
+        // Fix0053: tax-in-price asks are owned by the tax
+        // facet; this generic shape must not re-ask them.
+        && !taxInPriceAsk2153
         // Brain0953: a plan-limit quantity ask ("kitni
         // conversations shamil hain", "how many team members
         // does Advanced include") is a limit facet, never an
