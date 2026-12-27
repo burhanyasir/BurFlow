@@ -4505,6 +4505,27 @@ export class KbChunkRepository {
     const row = this.db.prepare('SELECT COUNT(*) as c FROM kb_chunks WHERE tenant_id = ?').get(tenantId) as any;
     return row?.c || 0;
   }
+
+  /** Strip older sale-end sentences when crawl evidences later end. */
+  purgeStaleSaleChunks(tenantId: string, incomingMax: number): number {
+    if (!incomingMax) return 0;
+    const MONTHS: Record<string, number> = { jan:1,feb:2,mar:3,apr:4,may:5,jun:6,jul:7,aug:8,sep:9,sept:9,oct:10,nov:11,dec:12 };
+    const scores = (text: string) => { const out: number[] = []; const re = /\bsale ends?\s+(?:on\s+)?(\d{1,2})\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*(?:\s+((?:19|20)\d{2}))?|\bsale ends?\s+(?:on\s+)?(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\s+(\d{1,2})(?:,?\s+((?:19|20)\d{2}))?/gi; let m: RegExpExecArray | null; while ((m = re.exec(text)) !== null) { const day=m[1]?+m[1]:+m[5]; const mon=MONTHS[(m[2]||m[4]).toLowerCase()]; const yr=m[3]?+m[3]:m[6]?+m[6]:0; if(day&&mon) out.push(yr*10000+mon*100+day); } return out; };
+    const isStale = (s: number) => (incomingMax < 300 && s >= 1100 && s < 10000) ? true : (s < 300 && incomingMax >= 1100 && incomingMax < 10000) ? false : s < incomingMax;
+    let changed = 0;
+    try {
+      const rows = this.db.prepare(`SELECT id, content FROM kb_chunks WHERE tenant_id = ? AND LOWER(content) LIKE '%sale end%'`).all(tenantId) as Array<{id:string;content:string}>;
+      for (const row of rows) {
+        if (!scores(row.content).some(isStale)) continue;
+        const cleaned = row.content.split(/(?<=[.!?])\s+|\n+/).filter((sent) => { const s=scores(sent); return !(s.length && s.every(isStale)); }).join('\n').trim();
+        if (cleaned === row.content.trim()) continue;
+        if (cleaned.length < 20) this.db.prepare('DELETE FROM kb_chunks WHERE id = ? AND tenant_id = ?').run(row.id, tenantId);
+        else this.db.prepare('UPDATE kb_chunks SET content = ? WHERE id = ? AND tenant_id = ?').run(cleaned, row.id, tenantId);
+        changed++;
+      }
+    } catch { /* best-effort */ }
+    return changed;
+  }
 }
 
 export class SignupEventRepository {

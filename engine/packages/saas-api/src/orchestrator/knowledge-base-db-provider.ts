@@ -990,7 +990,7 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
     try {
       const corpus = chunks.map((c) => c.content).join('\n');
       const saleAsk = /\b(sale|discount|offer|promo|kab khatam|khatam hogi)\b/i.test(query);
-      if (saleAsk && !/sale policy:/i.test(text)) {
+      if (saleAsk) {
         const months: Record<string, number> = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, sept: 9, oct: 10, nov: 11, dec: 12 };
         const re = /[^.!?\n]{0,60}?\bsale ends?\s+(?:on\s+)?(\d{1,2})\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*[^.!?\n]{0,60}/gi;
         let best: { score: number; sentence: string } | null = null;
@@ -1001,7 +1001,7 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
           const sentence = mm[0].trim().replace(/^[^A-Za-z]+/, '');
           if (!best || score > best.score) best = { score, sentence };
         }
-        if (best) text = `Sale policy: ${best.sentence.replace(/[.\s]+$/, '')}.\n\n${text}`;
+        if (best && !text.toLowerCase().includes(best.sentence.toLowerCase().slice(0, 40))) text = `Sale policy: ${best.sentence.replace(/[.\s]+$/, '')}.\n\n${text}`;
       }
       const qtyAsk = /\b(\d+|two|three|four|five|six|do|teen|char|chaar|paanch)\b[^?]{0,40}\b(total|how much|kitna|kitne|price|cost)\b|\b(how much|total|kitna|kitne)\b[^?]{0,40}\b(\d+|two|three|four|five|six|do|teen|char|chaar|paanch)\b/i.test(query)
         || /^how much for \d+/i.test(query.trim());
@@ -1016,7 +1016,7 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
         // Pack variant lines carry no product name; pair them
         // with their record head from the same chunk.
         const packChunks = chunks
-          .filter((c) => /variant:[^\n]*\d[- ]?pack[^\n]*price:/i.test(c.content)
+          .filter((c) => /\b\d[- ]?pack\b/i.test(c.content) && /price:/i.test(c.content)
             && terms.some((term) => c.content.toLowerCase().includes(term)))
           .slice(0, 2)
           .map((c) => this.formatChunk(c, c.content.slice(0, 1200)));

@@ -291,6 +291,42 @@ export function isFollowUpExcluded(lead: Lead, now = new Date()): boolean {
 }
 
 /**
+ * Urgency order for the follow-up queue, applied BEFORE pagination
+ * (dash0053): the page promises "most urgent first" and groups rows
+ * Overdue / Due today / Upcoming / No due date, but it can only group
+ * the page it received — paginating newest-created first buried an
+ * overdue lead behind 20 fresh no-date rows on page 2+. Dated
+ * follow-ups sort by due date ascending (most overdue first, then
+ * due today, then upcoming — the page's group order without needing
+ * the owner's timezone); the due date is the same one the page
+ * reads (CRM nextFollowUpAt, else an expired snooze's snoozedUntil).
+ * No-date leads follow, oldest activity first, as that group's hint
+ * states. Ties break on last activity, then id, so pages are stable.
+ */
+export function sortFollowUpQueue(leads: Lead[]): Lead[] {
+  const dueMs = (lead: Lead): number | null => {
+    const raw = crmOf(lead).nextFollowUpAt || followUpStateOf(lead)?.snoozedUntil || null;
+    if (!raw) return null;
+    const ms = new Date(raw).getTime();
+    return Number.isNaN(ms) ? null : ms;
+  };
+  const activityMs = (lead: Lead): number => {
+    const ms = new Date(lead.updatedAt || lead.createdAt).getTime();
+    return Number.isNaN(ms) ? 0 : ms;
+  };
+  return [...leads].sort((a, b) => {
+    const dueA = dueMs(a);
+    const dueB = dueMs(b);
+    if (dueA !== null && dueB !== null && dueA !== dueB) return dueA - dueB;
+    if (dueA !== null && dueB === null) return -1;
+    if (dueA === null && dueB !== null) return 1;
+    const byActivity = activityMs(a) - activityMs(b);
+    if (byActivity !== 0) return byActivity;
+    return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+  });
+}
+
+/**
  * Why this lead is in the follow-up queue, derived from real signals —
  * a pending booking request first, then buying intent / qualification,
  * then staleness. Never a constant placeholder.

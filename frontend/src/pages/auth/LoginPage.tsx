@@ -71,11 +71,13 @@ export default function LoginPage() {
   const googleError = new URLSearchParams(location.search).get('error');
   const googleErrorText = googleError === 'google_not_configured'
     ? 'Google sign-in is not set up yet. Please use your email and password.'
-    : googleError === 'google_account_mismatch' || googleError === 'google_account_conflict'
-      ? 'This email is linked to a different Google account. Please sign in with your email and password, or use the Google account you linked first.'
-      : googleError
-      ? 'Google sign-in did not complete. Please try again or use your email and password.'
-      : null;
+    : googleError === 'google_signup_rate_limited'
+      ? 'Too many new accounts are being created right now. Please wait a few minutes and try Google sign-in again.'
+      : googleError === 'google_account_mismatch' || googleError === 'google_account_conflict'
+        ? 'This email is linked to a different Google account. Please sign in with your email and password, or use the Google account you linked first.'
+        : googleError
+          ? 'Google sign-in did not complete. Please try again or use your email and password.'
+          : null;
 
   return (
     <AuthLayout

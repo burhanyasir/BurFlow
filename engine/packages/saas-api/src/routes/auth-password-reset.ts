@@ -2,7 +2,7 @@ import { Router, Request, Response } from 'express';
 import { UserRepository, RefreshTokenRepository, generateResetToken, hashPassword, isExpired } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger, logAuditEvent } from '@conversation-engine/logger';
 import { requireJsonObject, validateEmail, validateRequiredString, validationError, PASSWORD_MIN, PASSWORD_MAX } from '../middleware/validate';
-import { getEmailService, tokenIssuedWithinCooldown, tryClaimAuthEmailSend, releaseAuthEmailSend } from '../services/email';
+import { getEmailService, tokenIssuedWithinCooldown, tryClaimAuthEmailSend, releaseAuthEmailSend, tryConsumeAuthEmailGlobal } from '../services/email';
 import { frontendBaseUrl } from '../services/frontend-url';
 import { purgePrehijackPersistence, type PrehijackPurgeDeps } from '../services/prehijack-purge';
 
@@ -41,6 +41,14 @@ export function createPasswordResetRoutes(userRepo: UserRepository, refreshToken
       // and sends one email per request (security61).
       const claimKey = `reset:${user.id}`;
       if (!tryClaimAuthEmailSend(claimKey)) {
+        return res.json(generic);
+      }
+      // Shared global ceiling (security73): distinct-recipient
+      // floods from rotating IPs are bounded in aggregate. Generic
+      // response either way; release the per-user claim so this
+      // user is not cooldown-locked by other people's flood.
+      if (!tryConsumeAuthEmailGlobal()) {
+        releaseAuthEmailSend(claimKey);
         return res.json(generic);
       }
 

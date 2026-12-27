@@ -11,7 +11,7 @@ import { parsePagination, requireJsonObject, validationError, validateRequiredSt
 import { adminOrOwner } from '../middleware/roles';
 import { createTtlCache } from '../utils/ttl-cache';
 import { billingPeriodFromBody, approvalPeriodEnd } from '../utils/billing-period';
-import { buildSessionSummary, aggregateAnalytics, computeConversationIntel, buildLeadSummary, buildFollowUpSummary, isFollowUpExcluded } from '../services/conversation-intel';
+import { buildSessionSummary, aggregateAnalytics, computeConversationIntel, buildLeadSummary, buildFollowUpSummary, isFollowUpExcluded, sortFollowUpQueue } from '../services/conversation-intel';
 import type { KbJobQueue } from '../workers/kb-job-queue';
 import { parseCrmFilter, hasCrmFilter, matchesCrmFilter } from '../services/lead-crm';
 import type { SqlDatabase } from '@conversation-engine/saas-core';
@@ -842,9 +842,13 @@ export function createAdminRoutes(
       // Filter before paginating so total and pages describe the queue the
       // team actually sees: disqualified, completed and still-snoozed
       // leads are out (an expired snooze resurfaces by itself).
+      // Urgency-sort before paginating too (dash0053): the page groups
+      // only the rows it receives, so newest-first pagination buried
+      // overdue follow-ups behind fresh no-date rows on later pages
+      // under a "most urgent first" heading.
       const { leads } = leadRepo.searchLeads(req.tenantId!, { page: 1, limit: 1000, maxLimit: 1000 });
-      const queue = leads.filter(l =>
-        l.qualificationStatus !== 'disqualified' && !isFollowUpExcluded(l));
+      const queue = sortFollowUpQueue(leads.filter(l =>
+        l.qualificationStatus !== 'disqualified' && !isFollowUpExcluded(l)));
       const pageLeads = queue.slice((page - 1) * limit, page * limit);
       res.json({
         followups: enrichLeadsBatched(req.tenantId!, pageLeads, (conv, msgs, lead) => buildFollowUpSummary(conv, msgs, lead, kindOf(req.tenantId!))),

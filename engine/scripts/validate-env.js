@@ -1203,6 +1203,55 @@ function validateEnv(env = process.env) {
   if (get('LEGACY_ADMIN_TOKEN')) {
     warnings.push('LEGACY_ADMIN_TOKEN: set but not read by the engine services — it only gates the legacy root server and protects nothing here; engine admin/owner auth is JWT_SECRET plus OWNER_EMAIL / OWNER_PASSWORD; verify those and unset LEGACY_ADMIN_TOKEN');
   }
+  // Dead/near-miss var (ops 2232, same class as above):
+  // LEGACY_ADMIN_ALLOW_INSECURE is documented in the repo-root
+  // .env.example as a local-demo escape hatch and read only by the
+  // legacy root server.js (lib/admin-auth.js), where the exact value
+  // "true" leaves admin routes OPEN when no legacy admin token is
+  // set, but neither engine child (saas-api, pipeline-orchestrator)
+  // reads it — engine admin/owner auth is JWT_SECRET (signing) plus
+  // OWNER_EMAIL / OWNER_PASSWORD (owner login). Setting it on the
+  // engine service silently does nothing either way: "true" does not
+  // open the engine for a local demo and "false" does not harden it,
+  // while the same value in a shared env would open the legacy
+  // server. Warn by name in every env, point at the real vars,
+  // never echo the value; warning, not error (boot unblocked).
+  if (get('LEGACY_ADMIN_ALLOW_INSECURE')) {
+    warnings.push('LEGACY_ADMIN_ALLOW_INSECURE: set but not read by the engine services — it neither opens nor hardens engine admin/owner auth (JWT_SECRET plus OWNER_EMAIL / OWNER_PASSWORD); it only affects the legacy root server, where "true" leaves admin routes open when no legacy admin token is set; unset it here and never set it on a reachable host');
+  }
+  // Dead/near-miss var (ops 2353, same class as above): AGENCY_SEED
+  // is documented in the repo-root .env.example as the demo-seed
+  // switch and read only by the legacy root server.js, where the
+  // exact value "true" seeds demo agency data at boot, but neither
+  // engine child (saas-api, pipeline-orchestrator) reads it — engine
+  // demo seeding is ALLOW_DEMO_SEED (saas-api) and SEED_DEMO
+  // (pipeline-orchestrator, development/test only), both already
+  // warned on in production above. Setting it on the engine service
+  // silently does nothing either way: "true" seeds no engine demo
+  // data and "false" does not prove engine demo seeding is off,
+  // while the same "true" in a shared env would seed the legacy
+  // server. Warn by name in every env, point at the real vars,
+  // never echo the value; warning, not error (boot unblocked).
+  if (get('AGENCY_SEED')) {
+    warnings.push('AGENCY_SEED: set but not read by the engine services — it seeds no engine demo data and does not prove engine demo seeding is off (that is ALLOW_DEMO_SEED for saas-api and SEED_DEMO for the pipeline-orchestrator); it only affects the legacy root server, where "true" seeds demo agency data at boot; unset it here');
+  }
+  // Dead/near-miss var (ops sup0032, same class as above):
+  // AGENCY_DB_PATH is documented in the repo-root .env.example as
+  // the agency CRM SQLite file and read only by the legacy root
+  // lib/agency/db.js, but neither engine child (saas-api,
+  // pipeline-orchestrator) reads it — the engine database is
+  // DATABASE_URL (PostgreSQL in production) or, for the SQLite
+  // fallback, DATABASE_PATH (DB_PATH alias) defaulting to
+  // engine/data/saas.db. Setting it on the engine service silently
+  // moves nothing: an operator pointing it at a persistent volume
+  // believes the engine data lives there while the engine keeps
+  // using DATABASE_URL / its default file, and the same value in a
+  // shared env would move the legacy server's agency.db. Warn by
+  // name in every env, point at the real vars, never echo the
+  // value; warning, not error (boot unblocked).
+  if (get('AGENCY_DB_PATH')) {
+    warnings.push('AGENCY_DB_PATH: set but not read by the engine services — it moves no engine data and the path it names holds no engine database (that is DATABASE_URL in production, or DATABASE_PATH for the SQLite fallback); it only affects the legacy root server, where it sets the agency CRM SQLite file; unset it here');
+  }
   const rateMax = strictInt('RATE_LIMIT_MAX');
   if (rateMax === null || rateMax === 0) {
     errors.push('RATE_LIMIT_MAX: set but invalid — expected digits only, an integer >= 1; the API refuses to boot on this value');

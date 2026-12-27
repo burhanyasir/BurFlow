@@ -799,7 +799,14 @@ export function buildRoiReport(input: {
     bookingRequests: input.includeBookings === false ? null : bookingRequested.length,
     bookingRequestsLabel: input.bookingRequestsLabel || 'Booking requests',
     handoffs: handoffs.length,
-    leadConversionPct: entries.length ? Math.round((leads.length / entries.length) * 100) : null,
+    // Period leads are not a subset of period conversations:
+    // demo-form, manual/webhook and returning-visitor leads are
+    // created in the period with no conversation started in it, so
+    // the ratio can exceed the base. Same honesty rule as the
+    // visitor funnel — null, never a >100% "conversion".
+    leadConversionPct: entries.length && leads.length <= entries.length
+      ? Math.round((leads.length / entries.length) * 100)
+      : null,
     qualifiedPct: leads.length ? Math.round((qualified.length / leads.length) * 100) : null,
     avgFirstResponseMinutes: sla.summary.avgFirstResponseMinutes,
     slaBreaches: sla.summary.breached,
@@ -824,7 +831,9 @@ export function renderRoiReportText(report: ReturnType<typeof buildRoiReport>, t
     `Last ${report.periodDays} days, generated ${report.generatedAt}`,
     '',
     `Conversations: ${report.conversations}`,
-    `Leads captured: ${report.leads} (${report.leadConversionPct ?? '—'}% of conversations)`,
+    report.leadConversionPct === null
+      ? `Leads captured: ${report.leads}`
+      : `Leads captured: ${report.leads} (${report.leadConversionPct}% of conversations)`,
     `Sales-qualified leads: ${report.qualifiedLeads} (${report.qualifiedPct ?? '—'}% of leads)`,
     ...(report.bookingRequests === null ? [] : [`${report.bookingRequestsLabel}: ${report.bookingRequests}`]),
     `Human handoffs: ${report.handoffs}`,

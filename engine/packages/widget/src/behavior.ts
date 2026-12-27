@@ -2,7 +2,10 @@
  * Visitor behavior signals + proactive-help triggers for the widget.
  *
  * Privacy rules (enforced here and again on the server):
- * - Coarse funnel signals only: pathname (never query/hash), page type,
+ * - Coarse funnel signals only: pathname (never query/hash, and
+ *   credential/identity-shaped path segments — reset/magic-link/checkout
+ *   tokens, UUIDs, emails — redacted to `:redacted`, see
+ *   sanitizeBehaviorPath), page type,
  *   dwell/scroll buckets, a per-session sequence number + client timestamp
  *   (so the journey can be ordered), and a traffic-source bucket derived
  *   locally from the referrer's domain category / an allowlisted
@@ -218,6 +221,43 @@ export function classifyBehaviorPath(pathname: string): BehaviorPageType {
   if (/(^|\/)(pricing|plans?|preise|tarifs|prijzen|precios|prezzi|precos|preços|cennik)(\/|$)/.test(p)) return 'pricing';
   if (/(^|\/)(products?|item|shop|store|collections?|produkte?|produits?|productos?|prodott[oi]|produtos?|منتج)(\/|$)/.test(p)) return 'product';
   return 'other';
+}
+
+/**
+ * Redact credential/identity-shaped path segments before a path is
+ * sent or stored (fe2232). Query/hash were already stripped, but
+ * tenant sites put secrets IN the path — /reset-password/<token>,
+ * /magic/<jwt>, /checkout/<uuid>, /account/<email>/orders — and the
+ * raw pathname shipped that live token to BurFlow's server and into
+ * the owner's dashboard journey. Ordinary slugs are the page-from/to
+ * the owner reads, so they pass untouched: hyphenated word slugs
+ * (dog-cooling-vest-australia, summer-sale-2026, vest-2-pack) never
+ * match. A segment is redacted only when it is an email, a UUID, a
+ * JWT, a long hex string, or a long mixed letter+digit token with no
+ * word structure.
+ */
+export function sanitizeBehaviorPath(pathname: string): string {
+  const path = pathname || '/';
+  return path.split('/').map((segment) => {
+    if (!segment) return segment;
+    let decoded = segment;
+    try { decoded = decodeURIComponent(segment); } catch { /* keep raw */ }
+    if (decoded.includes('@')) return ':redacted';
+    if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(decoded)) return ':redacted';
+    if (/^eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(decoded)) return ':redacted';
+    if (/^[0-9a-f]{24,}$/i.test(decoded)) return ':redacted';
+    if (
+      decoded.length >= 24
+      && /^[A-Za-z0-9_-]+$/.test(decoded)
+      && /[A-Za-z]/.test(decoded) && /\d/.test(decoded)
+      // Word slugs separate words with hyphens and stay readable;
+      // tokens are one unbroken mixed run (a hyphen or two in a long
+      // mixed run is still token-shaped, e.g. base64url chunks).
+      && (decoded.match(/-/g) || []).length <= 2
+      && !/^[a-z]+(-[a-z]+)+(-\d+)?$/.test(decoded)
+    ) return ':redacted';
+    return segment;
+  }).join('/') || '/';
 }
 
 /** Contextual, honest help copy — questions the agent can actually answer. */
@@ -750,7 +790,10 @@ export class BehaviorTracker {
     if (this.sentCount + this.queue.length >= MAX_EVENTS) return false;
     this.seq += 1;
     storageSet(this.seqKey(), String(this.seq));
-    this.queue.push({ ...event, seq: this.seq, ts: this.now() });
+    // Single emit boundary: every event type (page/product/cart/
+    // checkout/exit/proactive/engagement) carries the redacted path,
+    // whichever caller built it from location.pathname.
+    this.queue.push({ ...event, path: sanitizeBehaviorPath(event.path), seq: this.seq, ts: this.now() });
     this.scheduleFlush();
     return true;
   }

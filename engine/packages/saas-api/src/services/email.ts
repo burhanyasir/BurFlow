@@ -305,6 +305,37 @@ export function releaseAuthEmailSend(key: string): void {
   authEmailSendClaims.delete(key);
 }
 
+/**
+ * Shared global ceiling for auth-email resends (security73). The
+ * per-IP mount limiters and the per-recipient cooldown bound one IP
+ * and one inbox, but rotating IPs against many distinct registered
+ * recipients sent unbounded forgot-password / resend-verification
+ * mail — provider quota and sender-reputation burn, one
+ * token-rotating mail per victim. Signup verification mail is
+ * already bounded by the account-creation ceiling (security71/72),
+ * so this budget covers only the resend channels, shared across
+ * all of them so alternating forgot/resend cannot double it.
+ * Claimed synchronously only when a real send is about to happen:
+ * nonexistent/verified addresses and cooldown hits consume nothing,
+ * so junk cannot burn the budget and lock out real users. A claimed
+ * slot is not refunded on provider failure — the attempt already
+ * cost quota, and refunding would reopen the flood. In-process,
+ * like the other rate limiters; single-instance deployment.
+ */
+export const AUTH_EMAIL_GLOBAL_MAX_PER_WINDOW = 120;
+export const AUTH_EMAIL_GLOBAL_WINDOW_MS = 900_000;
+const authEmailGlobalSentAt: number[] = [];
+
+export function tryConsumeAuthEmailGlobal(nowMs: number = Date.now()): boolean {
+  const cutoff = nowMs - AUTH_EMAIL_GLOBAL_WINDOW_MS;
+  while (authEmailGlobalSentAt.length > 0 && authEmailGlobalSentAt[0] <= cutoff) {
+    authEmailGlobalSentAt.shift();
+  }
+  if (authEmailGlobalSentAt.length >= AUTH_EMAIL_GLOBAL_MAX_PER_WINDOW) return false;
+  authEmailGlobalSentAt.push(nowMs);
+  return true;
+}
+
 export function sanitizeEmailSubject(value: string): string {
   return value.replace(/[\r\n]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 200);
 }
