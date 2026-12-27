@@ -278,8 +278,10 @@ export async function streamChat(options: StreamClientOptions): Promise<void> {
     cleanupTimeout();
     if (timedOut) { await fail('Response timed out'); return; }
     if (err?.name === 'AbortError') return;
-    console.error('[BurFlow Widget] Fetch error:', err);
-    await fail(err?.message || 'Network error');
+    // fe1632: generic frames only — the err object/message must
+    // not print on the tenant page or reach onError raw.
+    console.error('[BurFlow Widget] Fetch error: request failed.');
+    await fail('Network error');
     return;
   }
 
@@ -300,7 +302,9 @@ export async function streamChat(options: StreamClientOptions): Promise<void> {
       errorMsg = data?.error || errorMsg;
       if (typeof data?.code === 'string') errorCode = data.code;
     } catch {}
-    console.error('[BurFlow Widget] HTTP error:', errorMsg, 'status:', response.status);
+    // fe1632: status only in the tenant console; the JSON
+    // data.error intended copy still reaches onError untouched.
+    console.error('[BurFlow Widget] HTTP error: status', response.status);
     cleanupTimeout();
     await fail(errorMsg, response.status, errorCode);
     return;
@@ -327,7 +331,8 @@ export async function streamChat(options: StreamClientOptions): Promise<void> {
     } catch (err: any) {
       cleanupTimeout();
       if (timedOut) { await fail('Response timed out'); return; }
-      await fail(err.message || 'Failed to parse JSON response');
+      // fe1632: SyntaxError.message embeds a raw-body snippet.
+      await fail('Failed to parse JSON response');
       return;
     }
   }
@@ -341,7 +346,7 @@ export async function streamChat(options: StreamClientOptions): Promise<void> {
       : undefined;
   } catch (err: any) {
     if (err?.name !== 'AbortError') {
-      await fail(err?.message || 'Stream error');
+      await fail('Stream error');
     }
     return;
   }
@@ -429,7 +434,7 @@ export async function streamChat(options: StreamClientOptions): Promise<void> {
     if (timedOut) {
       if (!completeCalled) await fail('Response timed out');
     } else if (err?.name !== 'AbortError') {
-      await fail(err?.message || 'Stream error');
+      await fail('Stream error');
     }
   } finally {
     cleanupTimeout();

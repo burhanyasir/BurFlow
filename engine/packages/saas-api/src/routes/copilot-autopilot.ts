@@ -13,7 +13,7 @@ import { claimHeavyScan } from '../services/heavy-scan-budget';
 import { resolveTenantBusinessKind } from '../services/order-feed';
 import { recordBackgroundJobTick } from '../utils/background-jobs';
 import {
-  AutopilotConfig, DEFAULT_AUTOPILOT_CONFIG, PresenceStore, SlaEntryInput,
+  AutopilotConfig, DEFAULT_AUTOPILOT_CONFIG, FollowupRules, PresenceStore, SlaEntryInput,
   autopilotStateOf, buildChannelHub, buildCopilotDrafts, buildRoiReport,
   computeSla, consentOf, nextReportRun, planFollowups, renderRoiReportText,
   sanitizeAutopilotConfig, isNewAutopilotPlant, DraftTone,
@@ -39,12 +39,15 @@ const MAX_LEAD_SCAN = 50_000;
 // (sup1432). Same cap here, with the pre-cap total and an explicit
 // capped flag per list so a capped list never poses as complete.
 // The queue action itself is never capped — only its response.
-const FOLLOWUP_PAYLOAD_CAP = 50;
-function capFollowupList<T>(items: T[]): { items: T[]; total: number; capped: boolean } {
+// sup1632: GET /sla likewise spread computeSla whole (every row
+// up to the 5k conversation scan bound) while overview capped
+// sla.rows at 50 + rowsTotal; same helper caps it too.
+const PAYLOAD_LIST_CAP = 50;
+function capPayloadList<T>(items: T[]): { items: T[]; total: number; capped: boolean } {
   return {
-    items: items.slice(0, FOLLOWUP_PAYLOAD_CAP),
+    items: items.slice(0, PAYLOAD_LIST_CAP),
     total: items.length,
-    capped: items.length > FOLLOWUP_PAYLOAD_CAP,
+    capped: items.length > PAYLOAD_LIST_CAP,
   };
 }
 
@@ -141,7 +144,7 @@ export interface AutopilotScan {
 
 function loadEntries(
   deps: AutopilotDeps, tenantId: string,
-  opts?: { attachmentOnlyLeads?: boolean; conversationCutoffIso?: string },
+  opts?: { attachmentOnlyLeads?: boolean; conversationCutoffIso?: string; skipMessages?: boolean },
 ): { entries: SlaEntryInput[]; leads: Lead[]; scan: AutopilotScan } {
   // security88: the ROI consumers read entries only for
   // conversations started in the report period
@@ -229,9 +232,15 @@ function loadEntries(
   }
   // Batched message load, chunked at the repo's own 500-id cap;
   // structural fakes without the batch method keep the per-row read.
+  // security89: the plan/queue consumers skip this entirely and
+  // load messages only for due leads' conversations afterwards
+  // (planFollowupsNarrowed below) — up to 500 messages for each
+  // of 5,000 scanned conversations was pure burn there, since
+  // eligibility never reads messages. Overview/SLA/channels/ROI
+  // read message state over every scanned row and keep the load.
   const messagesByConversation = new Map<string, ReturnType<MessageRepository['listByConversation']>['messages']>();
   const batchMessages = typeof deps.messageRepo.listByConversations === 'function';
-  if (batchMessages) {
+  if (batchMessages && !opts?.skipMessages) {
     for (let i = 0; i < conversations.length; i += CONVERSATION_PAGE) {
       const chunk = conversations.slice(i, i + CONVERSATION_PAGE);
       for (const [id, messages] of deps.messageRepo.listByConversations(chunk.map((c) => c.id), 500)) {
@@ -241,27 +250,81 @@ function loadEntries(
   }
   const entries = conversations.map((conversation) => ({
     conversation,
-    messages: batchMessages
-      ? (messagesByConversation.get(conversation.id) || [])
-      : deps.messageRepo.listByConversation(conversation.id, 1, 500).messages,
+    messages: opts?.skipMessages
+      ? []
+      : batchMessages
+        ? (messagesByConversation.get(conversation.id) || [])
+        : deps.messageRepo.listByConversation(conversation.id, 1, 500).messages,
     lead: leadByConversation.get(conversation.id) || leadBySession.get(conversation.sessionId) || null,
   }));
   return { entries, leads, scan };
 }
 
+/**
+ * security89: plan/queue message candidate narrowing. The
+ * plan/queue consumers read messages only through
+ * deriveFollowUpReason, which planFollowups reaches only
+ * after every eligibility skip — eligibility is decided from
+ * the lead + rules alone, never from messages. So plan once
+ * with no messages to find the due set, batch-load messages
+ * only for the due leads' attached conversations (the same
+ * first-500 window the full scan read, chunked at the repo's
+ * 500-id cap; structural fakes without the batch method keep
+ * the per-row read), then plan again at the same `now` for
+ * the exact reasons. The due/excluded sets cannot differ
+ * between passes (messages feed only the reason label), so
+ * due/excluded/reason/draft output is byte-identical to the
+ * full-scan plan, while cold and excluded conversations'
+ * messages never cross into JS. Conversation ids come from
+ * this tenant's scanned entries only, so tenant isolation is
+ * exactly the full scan's. Overview keeps the full message
+ * scan (SLA/hub/ROI read every scanned row) and must agree.
+ */
+function planFollowupsNarrowed(
+  deps: AutopilotDeps,
+  entries: SlaEntryInput[],
+  leads: Lead[],
+  rules: FollowupRules,
+  now: Date,
+) {
+  const byLead = new Map(entries.filter((e) => e.lead).map((e) => [e.lead!.id, e]));
+  const items = (messagesByConversation: Map<string, SlaEntryInput['messages']>) =>
+    leads.map((lead) => {
+      const entry = byLead.get(lead.id);
+      return {
+        lead,
+        conversation: entry?.conversation || null,
+        messages: entry ? (messagesByConversation.get(entry.conversation.id) || []) : [],
+      };
+    });
+  const firstPass = planFollowups(items(new Map()), rules, now);
+  if (!firstPass.due.length) return firstPass;
+  const dueConversationIds = [...new Set(
+    firstPass.due
+      .map((item) => byLead.get(item.leadId)?.conversation.id)
+      .filter((id): id is string => Boolean(id)),
+  )];
+  const messagesByConversation = new Map<string, SlaEntryInput['messages']>();
+  if (typeof deps.messageRepo.listByConversations === 'function') {
+    for (let i = 0; i < dueConversationIds.length; i += CONVERSATION_PAGE) {
+      const chunk = dueConversationIds.slice(i, i + CONVERSATION_PAGE);
+      for (const [id, messages] of deps.messageRepo.listByConversations(chunk, 500)) {
+        messagesByConversation.set(id, messages);
+      }
+    }
+  } else {
+    for (const id of dueConversationIds) {
+      messagesByConversation.set(id, deps.messageRepo.listByConversation(id, 1, 500).messages);
+    }
+  }
+  return planFollowups(items(messagesByConversation), rules, now);
+}
+
 function queueDueFollowups(deps: AutopilotDeps, tenantId: string, actor: string, now = new Date()) {
   const config = getAutopilotConfig(deps, tenantId);
-  const { entries, leads, scan } = loadEntries(deps, tenantId);
-  const byLead = new Map(entries.filter((e) => e.lead).map((e) => [e.lead!.id, e]));
-  const plan = planFollowups(
-    leads.map((lead) => ({
-      lead,
-      conversation: byLead.get(lead.id)?.conversation || null,
-      messages: byLead.get(lead.id)?.messages || [],
-    })),
-    config.followup,
-    now,
-  );
+  // security89: messages load only for due leads' conversations.
+  const { entries, leads, scan } = loadEntries(deps, tenantId, { skipMessages: true });
+  const plan = planFollowupsNarrowed(deps, entries, leads, config.followup, now);
   // Merge-guarded queueing (bg-jobs P1-5): write only the autopilot
   // slice into FRESH metadata, aborting if the lead opted out or was
   // already queued/sent since the tick snapshot was loaded. The old
@@ -530,7 +593,7 @@ export function createCopilotAutopilotRoutes(deps: AutopilotDeps): Router {
         // dash1353: rows/inbox are top-50 capped lists; rowsTotal/
         // inboxTotal carry the pre-cap counts so the caps never
         // pose as complete (scan `truncated` is a separate bound).
-        sla: { policy: sla.policy, summary: sla.summary, rows: sla.rows.slice(0, 50), rowsTotal: sla.rows.length, truncated: scan.truncated, scan },
+        sla: { policy: sla.policy, summary: sla.summary, rows: sla.rows.slice(0, 50), rowsTotal: sla.rows.length, rowsCapped: sla.rows.length > 50, truncated: scan.truncated, scan },
         channels: hub.channels,
         inbox: hub.inbox,
         inboxTotal: hub.inboxTotal,
@@ -641,7 +704,19 @@ export function createCopilotAutopilotRoutes(deps: AutopilotDeps): Router {
     // security85: SLA reads only the attached lead's score, so
     // leads candidate-narrow DB-side (budget claim above stays).
     const { entries, scan } = loadEntries(deps, tenantId, { attachmentOnlyLeads: true });
-    res.json({ ...computeSla(entries, config.sla), truncated: scan.truncated, scan });
+    // sup1632: rows shipped whole up to the 5k conversation scan
+    // bound while overview caps at the top 50 + rowsTotal. Same
+    // cap + total + capped flag; computeSla sorts breached/
+    // at-risk/longest-waiting first so the kept rows are the most
+    // urgent, and summary/scan honesty stay pre-cap. No frontend
+    // consumer calls /sla (hub reads overview sla.summary only).
+    const sla = computeSla(entries, config.sla);
+    const rows = capPayloadList(sla.rows);
+    res.json({
+      policy: sla.policy, summary: sla.summary,
+      rows: rows.items, rowsTotal: rows.total, rowsCapped: rows.capped,
+      truncated: scan.truncated, scan,
+    });
   });
 
   router.post('/copilot/:conversationId', staff, requireJsonObject, (req: Request, res: Response) => {
@@ -715,14 +790,11 @@ export function createCopilotAutopilotRoutes(deps: AutopilotDeps): Router {
     const tenantId = req.tenantId!;
     const config = getAutopilotConfig(deps, tenantId);
     if (!claimHeavyScan(req, res)) return;
-    const { entries, leads, scan } = loadEntries(deps, tenantId);
-    const byLead = new Map(entries.filter((e) => e.lead).map((e) => [e.lead!.id, e]));
-    const plan = planFollowups(
-      leads.map((lead) => ({ lead, conversation: byLead.get(lead.id)?.conversation || null, messages: byLead.get(lead.id)?.messages || [] })),
-      config.followup,
-    );
-    const due = capFollowupList(plan.due);
-    const excluded = capFollowupList(plan.excluded);
+    // security89: messages load only for due leads' conversations.
+    const { entries, leads, scan } = loadEntries(deps, tenantId, { skipMessages: true });
+    const plan = planFollowupsNarrowed(deps, entries, leads, config.followup, new Date());
+    const due = capPayloadList(plan.due);
+    const excluded = capPayloadList(plan.excluded);
     res.json({
       rules: config.followup,
       truncated: scan.truncated,
@@ -745,14 +817,11 @@ export function createCopilotAutopilotRoutes(deps: AutopilotDeps): Router {
     }
     if (!claimHeavyScan(req, res)) return;
     if (mode === 'preview') {
-      const { entries, leads, scan } = loadEntries(deps, tenantId);
-      const byLead = new Map(entries.filter((e) => e.lead).map((e) => [e.lead!.id, e]));
-      const plan = planFollowups(
-        leads.map((lead) => ({ lead, conversation: byLead.get(lead.id)?.conversation || null, messages: byLead.get(lead.id)?.messages || [] })),
-        config.followup,
-      );
-      const due = capFollowupList(plan.due);
-      const excluded = capFollowupList(plan.excluded);
+      // security89: messages load only for due leads' conversations.
+      const { entries, leads, scan } = loadEntries(deps, tenantId, { skipMessages: true });
+      const plan = planFollowupsNarrowed(deps, entries, leads, config.followup, new Date());
+      const due = capPayloadList(plan.due);
+      const excluded = capPayloadList(plan.excluded);
       return res.json({
         mode, queued: [], queuedTotal: 0, queuedCapped: false,
         due: due.items, dueTotal: due.total, dueCapped: due.capped,
@@ -761,8 +830,8 @@ export function createCopilotAutopilotRoutes(deps: AutopilotDeps): Router {
       });
     }
     const result = queueDueFollowups(deps, tenantId, req.user!.sub);
-    const queued = capFollowupList(result.queued);
-    const excluded = capFollowupList(result.excluded);
+    const queued = capPayloadList(result.queued);
+    const excluded = capPayloadList(result.excluded);
     res.json({
       mode,
       queued: queued.items, queuedTotal: queued.total, queuedCapped: queued.capped,

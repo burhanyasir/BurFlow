@@ -33,7 +33,10 @@
  *   reschedule landing during the send await is never overwritten
  *   by the claim/outcome write, in-process or cross-process, and a
  *   sent reminder is never re-queued by a stale copy.
- * - Honest outcomes: "sent" only when the provider accepted it.
+ * - Honest outcomes: "sent" only when the provider accepted it. The
+ *   lead scan is bounded at 50k (newest-first); past the bound the
+ *   result carries truncated/scannedLeads/totalLeads and a warning is
+ *   logged, so a partial scan never poses as the whole tenant.
  * - Transient failure is not terminal: a provider rejection, error or
  *   send timeout re-queues the entry (attempts/nextAttemptAt persisted
  *   on the reminder, visible in the dashboard queue) for a bounded
@@ -51,9 +54,10 @@
 import type { Lead } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import type { EmailPayload } from './email';
-import { withSendTimeout, EmailSendTimeoutError } from './email';
+import { withSendTimeout, EmailSendTimeoutError, tryConsumeReminderEmail } from './email';
 import { dueReminders, buildReminderEmail, isOptedOut, REMINDER_GRACE_MS } from './booking-lifecycle';
 import { consentOf } from './copilot-autopilot';
+import { recordBackgroundJobTick } from '../utils/background-jobs';
 import {
   mergeLeadMetadata, mergeReminderEntry, findBookingCopy, patchBookingCopies,
   type LeadMetadataRepo,
@@ -98,28 +102,47 @@ export interface ReminderDispatchResult {
   skippedNoConsent: number;
   skippedNoEmail: number;
   skippedEmailNotConfigured: number;
+  /** Due + consented but past the reminder flood ceiling
+   *  (security77); left queued inside the grace window. */
+  skippedRateLimited: number;
+  /** Scan coverage (hunt0653): leads actually scanned vs the tenant
+   *  total. Past the 50k bound the oldest bookings are not scanned at
+   *  all — truncated says so instead of the counts posing as the
+   *  whole tenant (same honesty as the dashboard list surfaces). */
+  scannedLeads: number;
+  totalLeads: number;
+  truncated: boolean;
 }
 
 const emptyResult = (): ReminderDispatchResult => ({
   sent: 0, failed: 0, retryScheduled: 0, expired: 0,
   skippedOptOut: 0, skippedNoConsent: 0, skippedNoEmail: 0,
-  skippedEmailNotConfigured: 0,
+  skippedEmailNotConfigured: 0, skippedRateLimited: 0,
+  scannedLeads: 0, totalLeads: 0, truncated: false,
 });
 
 /** Every lead for a tenant, paged. A single page-1/limit-1000 read
  *  silently hid bookings (and their reminders) once a tenant passed
  *  1000 leads — newest-first ordering meant the oldest confirmed
  *  bookings were exactly the ones dropped. Capped at 50 pages. */
+export function scanLeadsForReminders(
+  leadRepo: ReminderDispatchDeps['leadRepo'], tenantId: string,
+): { leads: Lead[]; total: number; truncated: boolean } {
+  const all: Lead[] = [];
+  let total = 0;
+  for (let page = 1; page <= 50; page++) {
+    const result = leadRepo.searchLeads(tenantId, { page, limit: 1000, maxLimit: 1000 });
+    total = result.total;
+    all.push(...result.leads);
+    if (!result.leads.length || all.length >= total) break;
+  }
+  return { leads: all, total, truncated: total > all.length };
+}
+
 export function searchAllLeads(
   leadRepo: ReminderDispatchDeps['leadRepo'], tenantId: string,
 ): Lead[] {
-  const all: Lead[] = [];
-  for (let page = 1; page <= 50; page++) {
-    const { leads, total } = leadRepo.searchLeads(tenantId, { page, limit: 1000, maxLimit: 1000 });
-    all.push(...leads);
-    if (!leads.length || all.length >= total) break;
-  }
-  return all;
+  return scanLeadsForReminders(leadRepo, tenantId).leads;
 }
 
 function bookingCopies(lead: Lead): any[] {
@@ -190,7 +213,16 @@ async function dispatchForTenant(
   const now = deps.now ? deps.now() : new Date();
   const emailConfigured = typeof deps.emailConfigured === 'function'
     ? deps.emailConfigured() : deps.emailConfigured;
-  const leads = searchAllLeads(deps.leadRepo, tenantId);
+  const scan = scanLeadsForReminders(deps.leadRepo, tenantId);
+  const leads = scan.leads;
+  result.scannedLeads = leads.length;
+  result.totalLeads = scan.total;
+  result.truncated = scan.truncated;
+  if (scan.truncated) {
+    createContextLogger(logger).warn(
+      { tenantId, scannedLeads: leads.length, totalLeads: scan.total },
+      'Booking reminder scan truncated at the 50k bound — oldest bookings were not scanned and their due reminders were not sent');
+  }
 
   for (const lead of leads) {
     const copies = bookingCopies(lead);
@@ -276,6 +308,17 @@ async function dispatchForTenant(
           // grace window still sends it. Never claim a console
           // "send" as delivered.
           result.skippedEmailNotConfigured += 1;
+          continue;
+        }
+        // Flood ceiling (security77): slot-churn re-queues a due
+        // reminder on every reschedule, and many confirmed bookings
+        // can name one victim inbox. Claim per-recipient + global
+        // slots only now that a real send is about to happen
+        // (opt-out/no-consent/no-email/not-configured above consumed
+        // nothing); past the ceiling the entry stays queued so the
+        // grace window can still send it once the window slides.
+        if (!tryConsumeReminderEmail(payload.to, now.getTime())) {
+          result.skippedRateLimited += 1;
           continue;
         }
         // Claim before sending, persisted, so no other run (or a
@@ -429,7 +472,8 @@ export async function runReminderDispatchAllTenants(
     try {
       const r = await runReminderDispatchForTenant(deps, tenantId);
       for (const key of Object.keys(total) as Array<keyof ReminderDispatchResult>) {
-        total[key] += r[key];
+        if (key === 'truncated') total.truncated = total.truncated || r.truncated;
+        else total[key] += r[key];
       }
     } catch (err) {
       createContextLogger(logger).error({ err, tenantId }, 'Reminder dispatch tick failed for tenant');
@@ -457,13 +501,22 @@ export function startReminderScheduler(
     try {
       const r = await runReminderDispatchAllTenants(deps);
       if (r.sent || r.failed || r.retryScheduled || r.expired || r.skippedOptOut
-        || r.skippedNoConsent || r.skippedNoEmail || r.skippedEmailNotConfigured) {
+        || r.skippedNoConsent || r.skippedNoEmail || r.skippedEmailNotConfigured
+        || r.skippedRateLimited || r.truncated) {
         logger.info({ ...r }, 'Reminder dispatch tick');
       }
     } catch (err) {
       createContextLogger(logger).error({ err }, 'Reminder scheduler tick failed');
+    } finally {
+      // Tick heartbeat (ops 0632): completion only — this scheduler is
+      // not overlap-guarded, so start heartbeats would keep firing
+      // while every tick hangs and the job would never read stale.
+      recordBackgroundJobTick('bookingReminders');
     }
   };
+  // Seed heartbeat (ops 0632): a first tick that wedges must still age
+  // into stale instead of reading never-ticked forever.
+  recordBackgroundJobTick('bookingReminders');
   const boot = setTimeout(() => { void tick(); }, 30_000);
   if (boot.unref) boot.unref();
   const timer = setInterval(() => { void tick(); }, intervalMs);

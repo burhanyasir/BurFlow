@@ -1,9 +1,11 @@
 import {
-  WebhookRepository, WebhookDeliveryRepository, assertPublicUrl, fetchPublicUrl, SsrfBlockedError,
+  WebhookRepository, WebhookDeliveryRepository, resolvePublicUrl, fetchPublicUrl, SsrfBlockedError,
 } from '@conversation-engine/saas-core';
-import type { WebhookDelivery } from '@conversation-engine/saas-core';
+import type { WebhookDelivery, DnsLookupAll, ResolvedPublicUrl } from '@conversation-engine/saas-core';
 import { createLogger } from '@conversation-engine/logger';
 import { signWebhookPayload } from '../services/webhook-dispatcher';
+import { tryConsumeOutboundWebhook } from '../services/outbound-webhook-budget';
+import { recordBackgroundJobTick } from '../utils/background-jobs';
 
 const logger = createLogger('saas-api:webhook-delivery-worker');
 
@@ -29,6 +31,8 @@ export interface WebhookDeliveryDeps {
   fetchImpl?: typeof fetch;
   /** Injectable for tests. Defaults to the shared SSRF guard. */
   assertUrlImpl?: (url: string) => Promise<URL>;
+  /** Injectable DNS resolver for the default pinned path (tests). */
+  lookupImpl?: DnsLookupAll;
   timeoutMs?: number;
   batchSize?: number;
 }
@@ -39,6 +43,8 @@ export interface WebhookDeliverySummary {
   retryScheduled: number;
   terminalFailed: number;
   skipped: number;
+  /** Deferred by the security78 flood ceiling; attempt unburned. */
+  rateLimited: number;
 }
 
 const MAX_REDIRECTS = 3;
@@ -79,7 +85,7 @@ async function readBodyExcerpt(res: Response): Promise<string> {
 }
 
 async function sendOnce(
-  deps: { fetchImpl?: typeof fetch; assertUrlImpl: (url: string) => Promise<URL>; timeoutMs: number },
+  deps: { fetchImpl?: typeof fetch; assertUrlImpl?: (url: string) => Promise<URL>; lookupImpl?: DnsLookupAll; timeoutMs: number },
   url: string,
   headers: Record<string, string>,
   body: string,
@@ -95,7 +101,27 @@ async function sendOnce(
       throw new SsrfBlockedError('Webhook URL must use https');
     }
     // Re-validate every hop: a public URL may redirect to a private one.
-    const validated = await deps.assertUrlImpl(current);
+    // Ops 1353: the default path keeps the validated address set and
+    // threads it into the pinned fetch (assert-then-fetch resolved
+    // twice per hop, and the guard never honoured the operator
+    // ALLOW_PRIVATE_WEBHOOK_URLS escape hatch safe-webhook honours —
+    // only the https check above did, so a private self-hosted
+    // receiver could never actually be delivered to). An injected
+    // assertUrlImpl keeps the old URL-only contract.
+    const allowPrivateHosts = process.env.ALLOW_PRIVATE_WEBHOOK_URLS === 'true';
+    const allowedPorts = process.env.WEBHOOK_ALLOW_NONSTANDARD_PORTS === 'true' ? 'any' as const : undefined;
+    let validated: URL;
+    let resolved: ResolvedPublicUrl | undefined;
+    if (deps.assertUrlImpl) {
+      validated = await deps.assertUrlImpl(current);
+    } else {
+      resolved = await resolvePublicUrl(current, {
+        allowPrivateHosts,
+        allowedPorts,
+        lookupImpl: deps.lookupImpl,
+      });
+      validated = resolved.url;
+    }
     const controller = new AbortController();
     // The deadline covers headers AND body: clearing it once headers
     // arrive let a slow-drip body hang the worker indefinitely.
@@ -114,7 +140,10 @@ async function sendOnce(
       const res = deps.fetchImpl
         ? await deps.fetchImpl(validated.toString(), init)
         : await fetchPublicUrl(validated, init, {
-          allowedPorts: process.env.WEBHOOK_ALLOW_NONSTANDARD_PORTS === 'true' ? 'any' : undefined,
+          allowPrivateHosts,
+          allowedPorts,
+          lookupImpl: deps.lookupImpl,
+          resolved,
         });
       const location = res.headers.get('location');
       if ((res.status === 307 || res.status === 308) && location) {
@@ -149,12 +178,10 @@ export async function processPendingWebhookDeliveries(
   deps: WebhookDeliveryDeps,
 ): Promise<WebhookDeliverySummary> {
   const summary: WebhookDeliverySummary = {
-    claimed: 0, delivered: 0, retryScheduled: 0, terminalFailed: 0, skipped: 0,
+    claimed: 0, delivered: 0, retryScheduled: 0, terminalFailed: 0, skipped: 0, rateLimited: 0,
   };
   const fetchImpl = deps.fetchImpl;
-  const assertUrlImpl = deps.assertUrlImpl || ((u: string) => assertPublicUrl(u, {
-    allowedPorts: process.env.WEBHOOK_ALLOW_NONSTANDARD_PORTS === 'true' ? 'any' : undefined,
-  }));
+  const assertUrlImpl = deps.assertUrlImpl;
   const timeoutMs = deps.timeoutMs ?? 10_000;
 
   let due: WebhookDelivery[];
@@ -199,6 +226,16 @@ export async function processPendingWebhookDeliveries(
         summary.terminalFailed++;
         continue;
       }
+      // Flood ceiling (security78): claim per-target + global slots
+      // only now, when a real send is about to happen (missing /
+      // inactive / secret-less rows above consumed nothing). Past
+      // the ceiling the delivery defers with its attempt unburned —
+      // never failed, never dropped, never sent.
+      if (!tryConsumeOutboundWebhook('registered', webhook.url)) {
+        deps.deliveryRepo.deferDelivery(delivery.id, 15 * 60_000);
+        summary.rateLimited++;
+        continue;
+      }
       const timestamp = new Date().toISOString();
       const headers: Record<string, string> = {
         'Content-Type': 'application/json',
@@ -211,7 +248,7 @@ export async function processPendingWebhookDeliveries(
       };
 
       const { status, bodyText } = await sendOnce(
-        { fetchImpl, assertUrlImpl, timeoutMs },
+        { fetchImpl, assertUrlImpl, lookupImpl: deps.lookupImpl, timeoutMs },
         webhook.url,
         headers,
         delivery.payload,
@@ -269,6 +306,9 @@ export class WebhookDeliveryWorker {
     const tick = () => {
       if (this.running) return;
       this.running = true;
+      // Tick heartbeat (ops 0632): only a pass that actually begins
+      // records — a skipped overlap must not mask a wedged pass.
+      recordBackgroundJobTick('webhookDelivery');
       processPendingWebhookDeliveries(this.deps)
         .catch((err) => logger.error({ err }, 'Webhook delivery pass failed'))
         .finally(() => { this.running = false; });
@@ -281,5 +321,10 @@ export class WebhookDeliveryWorker {
   stop(): void {
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
+  }
+
+  /** Health probe (ops 0553): timer armed means the poll loop lives. */
+  isRunning(): boolean {
+    return this.timer !== null;
   }
 }

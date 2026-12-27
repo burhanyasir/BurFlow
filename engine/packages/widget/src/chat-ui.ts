@@ -2742,7 +2742,9 @@ export class ChatWidget {
       if (res.ok) this.maybeShowHandoffForm({ explicit: true });
       if (!res.ok) console.warn(`[BurFlow Widget] Talk to Human failed: HTTP ${res.status}`);
     } catch (err: any) {
-      console.warn('[BurFlow Widget] Talk to Human error:', err?.message || err);
+      // fe1632: generic frame only — err.message must not print
+      // on the tenant page (raw error material / snippet risk).
+      console.warn('[BurFlow Widget] Talk to Human error: request failed.');
       assistantMsg.content = t('human.network_error', this.config.locale);
     } finally {
       // lat2232: cleared only once the request settles, so a fast
@@ -4603,7 +4605,10 @@ export class ChatWidget {
       const remoteConfig = await response.json();
       this.applyRemoteConfig(remoteConfig);
     } catch (err: any) {
-      console.warn('[BurFlow Widget] Config fetch error:', err?.message || err, '— falling back to defaults. Check CORS / network.');
+      // fe1632: generic frame only — an ok + non-JSON config body
+      // makes response.json() throw a SyntaxError whose message
+      // embeds a raw-body snippet; never print it on tenant sites.
+      console.warn('[BurFlow Widget] Config fetch error: request failed — falling back to defaults. Check CORS / network.');
     } finally {
       // Cleared only once the attempt settles, so a fast answer
       // is never aborted afterwards. Identity check: an unmount

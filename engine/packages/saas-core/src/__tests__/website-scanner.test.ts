@@ -13,6 +13,12 @@ import {
 import { BrandExtractor } from '../services/brand-extractor';
 import { WebsiteScan } from '../types';
 
+// Ops 1032: injected resolver — the default did a REAL DNS lookup for
+// *.test/*.example hosts on every fetch (allowPrivateHosts still
+// resolves to pin), eating budgets on the host resolver (scanner-p1
+// flake class, 0953).
+const fastDns = async () => [{ address: '127.0.0.1', family: 4 }];
+
 const HOME = `<!DOCTYPE html>
 <html><head><title>Acme Home</title></head>
 <body>
@@ -91,7 +97,7 @@ function makeFetchMock(): typeof fetch {
 function makeScanner(brandExtractor?: BrandExtractor): WebsiteScannerService {
   return new WebsiteScannerService(
     { scanRepo, pageRepo, kbRepo, docRepo, chunkRepo, brandExtractor },
-    { fetchImpl: fetchMock, allowPrivateHosts: true },
+    { fetchImpl: fetchMock, allowPrivateHosts: true, dnsLookupImpl: fastDns },
   );
 }
 
@@ -292,7 +298,7 @@ describe('WebsiteScannerService', () => {
     }) as typeof fetch;
     const slowScanner = new WebsiteScannerService(
       { scanRepo, pageRepo, kbRepo, docRepo, chunkRepo },
-      { fetchImpl: slowFetch, allowPrivateHosts: true, concurrency: 1 },
+      { fetchImpl: slowFetch, allowPrivateHosts: true, dnsLookupImpl: fastDns, concurrency: 1 },
     );
     const first = slowScanner.startScan(TENANT, 'https://acme.test/', { maxDepth: 1 });
     await new Promise(r => setTimeout(r, 100));

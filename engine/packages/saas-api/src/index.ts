@@ -1041,7 +1041,7 @@ app.use('/api/analytics/order-events', createRateLimit({
   windowMs: 60_000,
   max: 300,
   keyFn: (req) => `order-feed-ip:${req.ip || 'unknown'}`,
-}), serverToServerAuth(JWT_SECRET, apiKeyRepo, tenantRepo, userRepo), tenantGuard, createRateLimit({
+}), serverToServerAuth(JWT_SECRET, apiKeyRepo, tenantRepo, userRepo, asyncDb), tenantGuard, createRateLimit({
   windowMs: 60_000,
   max: 300,
   keyFn: (req) => `order-feed-tenant:${req.tenantId || 'unknown'}`,

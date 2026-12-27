@@ -3,8 +3,8 @@ import * as https from 'https';
 import { isIP } from 'net';
 import { Readable } from 'stream';
 import * as zlib from 'zlib';
-import { resolvePublicUrl, SsrfBlockedError } from './ssrf-guard';
-import type { AssertPublicUrlOptions } from './ssrf-guard';
+import { resolvePublicUrl, SsrfBlockedError, isPrivateHostname, isPrivateIpAddress, isAllowedUrlPort } from './ssrf-guard';
+import type { AssertPublicUrlOptions, ResolvedPublicUrl } from './ssrf-guard';
 
 /**
  * Fetch a user-supplied URL with the connection pinned to the addresses
@@ -27,7 +27,18 @@ import type { AssertPublicUrlOptions } from './ssrf-guard';
  * keeps its timer armed until the body is consumed.
  */
 
-export interface FetchPublicUrlOptions extends AssertPublicUrlOptions {}
+export interface FetchPublicUrlOptions extends AssertPublicUrlOptions {
+  /**
+   * Address set already validated by resolvePublicUrl /
+   * createPublicUrlResolver for this exact origin (ops 1153).
+   * Threading it avoids a second DNS resolution inside the fetch —
+   * the assert-then-fetch sequence previously resolved twice per
+   * hop, so a transient DNS failure on the redundant lookup killed
+   * fetches of healthy sites. Fail-closed: an origin mismatch or a
+   * private address in the set throws instead of fetching.
+   */
+  resolved?: ResolvedPublicUrl;
+}
 
 function normaliseHeaders(init?: RequestInit): Record<string, string> {
   const out: Record<string, string> = {};
@@ -72,7 +83,40 @@ export async function fetchPublicUrl(
     // forward signed payloads cross-origin. Callers follow manually.
     throw new Error('fetchPublicUrl: redirect must be manual');
   }
-  const { url, addresses } = await resolvePublicUrl(rawUrl, options);
+  let url: URL;
+  let addresses: Array<{ address: string; family: number }>;
+  if (options.resolved) {
+    try {
+      url = typeof rawUrl === 'string' ? new URL(rawUrl) : rawUrl;
+    } catch {
+      throw new SsrfBlockedError('Invalid URL');
+    }
+    if (options.resolved.url.origin !== url.origin) {
+      throw new SsrfBlockedError('Resolved address set does not match the fetch URL origin');
+    }
+    if (url.username || url.password) {
+      throw new SsrfBlockedError('URLs with embedded credentials are not allowed');
+    }
+    if (!options.allowPrivateHosts) {
+      if (!isAllowedUrlPort(url, options.allowedPorts)) {
+        throw new SsrfBlockedError('URL port is not allowed');
+      }
+      if (isPrivateHostname(url.hostname)) {
+        throw new SsrfBlockedError('Local and private network addresses are not allowed');
+      }
+      if (!options.resolved.addresses.length) {
+        throw new SsrfBlockedError('Resolved address set is empty');
+      }
+      for (const answer of options.resolved.addresses) {
+        if (isPrivateIpAddress(answer.address)) {
+          throw new SsrfBlockedError('Hostname resolves to a private network address');
+        }
+      }
+    }
+    addresses = options.resolved.addresses;
+  } else {
+    ({ url, addresses } = await resolvePublicUrl(rawUrl, options));
+  }
   const hostname = url.hostname.replace(/^\[|\]$/g, '');
   const isHttps = url.protocol === 'https:';
   const port = url.port ? Number(url.port) : (isHttps ? 443 : 80);

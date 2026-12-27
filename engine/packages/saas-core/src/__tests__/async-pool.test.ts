@@ -111,13 +111,15 @@ describe('PgPoolDatabase — bridge parity', () => {
     await db.close();
   });
 
-  it('passes timeoutMs as query_timeout and omits it by default', async () => {
+  it('passes timeoutMs as query_timeout and applies the lat1432 default when omitted', async () => {
     const fake = makeFakePool();
     const db = new PgPoolDatabase('postgresql://unused', { poolFactory: () => fake.pool });
     await db.query('SELECT 1', [], { timeoutMs: 2000 });
     await db.query('SELECT 1');
+    await db.query('SELECT 1', [], { timeoutMs: null });
     expect(fake.queries[0].query_timeout).toBe(2000);
-    expect(fake.queries[1].query_timeout).toBeUndefined();
+    expect(fake.queries[1].query_timeout).toBe(5000);
+    expect(fake.queries[2].query_timeout).toBeUndefined();
     await db.close();
   });
 

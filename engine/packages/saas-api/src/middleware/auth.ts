@@ -587,13 +587,20 @@ export function publicChatAuth(secret: string, apiKeyRepo?: ApiKeyRepository, te
     if (apiKey && apiKeyRepo) {
       const prefix = apiKey.slice(0, 11);
       try {
-        const record = apiKeyRepo.findByPrefix(prefix);
+        // Async-pool twin when wired (latency-1632): same SQL/freshness
+        // (revoked/expired excluded next request, no cache), no
+        // sync-bridge block. Null pool = exact sync fallback.
+        const record = asyncDb && typeof apiKeyRepo.findByPrefixAsync === 'function'
+          ? await apiKeyRepo.findByPrefixAsync(asyncDb, prefix)
+          : apiKeyRepo.findByPrefix(prefix);
         // findByPrefix already excludes revoked/expired keys; the explicit
         // fail-closed expiry check keeps this path correct even if a
         // different repository implementation returns a dead record.
         if (record && !isApiKeyExpired(record.expiresAt) && verifyApiKey(apiKey, record.keyHash)) {
           if (tenantRepo) {
-            const tenant = resolveTenant(tenantRepo, record.tenantId);
+            const tenant = asyncDb
+              ? await resolveTenantAsync(asyncDb, tenantRepo, record.tenantId)
+              : resolveTenant(tenantRepo, record.tenantId);
             if (!tenant || !isServableTenant(tenant)) {
               return res.status(403).json({ error: 'Tenant is not active' });
             }
@@ -616,7 +623,11 @@ export function publicChatAuth(secret: string, apiKeyRepo?: ApiKeyRepository, te
               code: 'API_KEY_PERMISSION_DENIED',
             });
           }
-          apiKeyRepo.updateLastUsed(record.id);
+          if (asyncDb && typeof apiKeyRepo.updateLastUsedAsync === 'function') {
+            await apiKeyRepo.updateLastUsedAsync(asyncDb, record.id);
+          } else {
+            apiKeyRepo.updateLastUsed(record.id);
+          }
           req.tenantId = record.tenantId;
           return next();
         }
@@ -637,13 +648,15 @@ export function publicChatAuth(secret: string, apiKeyRepo?: ApiKeyRepository, te
  * purchases into a store's funnel. API-key callers are marked
  * `req.apiKeyAuth` so role gates can tell them from JWT users.
  */
-export function serverToServerAuth(secret: string, apiKeyRepo?: ApiKeyRepository, tenantRepo?: TenantRepository, userRepo?: TokenVersionLookup) {
-  return (req: Request, res: Response, next: NextFunction) => {
+export function serverToServerAuth(secret: string, apiKeyRepo?: ApiKeyRepository, tenantRepo?: TenantRepository, userRepo?: TokenVersionLookup, asyncDb?: AsyncSqlDatabase | null) {
+  return async (req: Request, res: Response, next: NextFunction) => {
     const authHeader = req.headers.authorization;
     if (authHeader?.startsWith('Bearer ')) {
       const payload = verifyTokenWithAlg(authHeader.slice(7), secret);
       if (payload && payload.tenantId) {
-        const version = checkTokenVersion(payload, userRepo);
+        // Async-pool twin when wired (latency-1632): revocation still
+        // applies on the next request; null pool = exact sync check.
+        const version = await checkTokenVersionAsync(payload, userRepo, asyncDb);
         if (version === 'unavailable') {
           return res.status(503).json({ error: 'Session check unavailable' });
         }
@@ -665,10 +678,14 @@ export function serverToServerAuth(secret: string, apiKeyRepo?: ApiKeyRepository
     if (apiKey && apiKeyRepo) {
       const prefix = apiKey.slice(0, 11);
       try {
-        const record = apiKeyRepo.findByPrefix(prefix);
+        const record = asyncDb && typeof apiKeyRepo.findByPrefixAsync === 'function'
+          ? await apiKeyRepo.findByPrefixAsync(asyncDb, prefix)
+          : apiKeyRepo.findByPrefix(prefix);
         if (record && !isApiKeyExpired(record.expiresAt) && verifyApiKey(apiKey, record.keyHash)) {
           if (tenantRepo) {
-            const tenant = resolveTenant(tenantRepo, record.tenantId);
+            const tenant = asyncDb
+              ? await resolveTenantAsync(asyncDb, tenantRepo, record.tenantId)
+              : resolveTenant(tenantRepo, record.tenantId);
             if (!tenant || !isServableTenant(tenant)) {
               return res.status(403).json({ error: 'Tenant is not active' });
             }
@@ -684,7 +701,11 @@ export function serverToServerAuth(secret: string, apiKeyRepo?: ApiKeyRepository
               code: 'API_KEY_PERMISSION_DENIED',
             });
           }
-          apiKeyRepo.updateLastUsed(record.id);
+          if (asyncDb && typeof apiKeyRepo.updateLastUsedAsync === 'function') {
+            await apiKeyRepo.updateLastUsedAsync(asyncDb, record.id);
+          } else {
+            apiKeyRepo.updateLastUsed(record.id);
+          }
           req.tenantId = record.tenantId;
           (req as any).apiKeyAuth = true;
           return next();

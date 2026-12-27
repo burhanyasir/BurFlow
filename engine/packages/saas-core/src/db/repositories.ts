@@ -190,10 +190,40 @@ export class UserRepository {
   }
 }
 
+/**
+ * Owned-workspace count cap (security79): workspace creation had no
+ * bound — POST /api/tenants and POST /api/agency/workspaces (children
+ * are owned by the agency owner) minted a fresh workspace per call
+ * behind only the per-IP limiter, and every workspace carries fresh
+ * per-tenant allowances (free-plan quotas, API keys, webhooks, team
+ * seats, mail budgets), multiplying every per-tenant ceiling from
+ * one free account. 20 owned workspaces is far above real use (one
+ * business, a few brands, a starting agency roster; same ceiling as
+ * the security58 webhook/API-key caps). Enforced synchronously in
+ * create() — count and insert have no await between them — so no
+ * caller can bypass; routes surface ResourceLimitError as a 400.
+ * Deleting a workspace frees a slot. createIdempotent below stays
+ * exempt: one deterministic id per user cannot multiply, and Google
+ * first-sign-in provisioning must never lock the owner out.
+ */
+export const MAX_WORKSPACES_PER_OWNER = 20;
+
 export class TenantRepository {
   constructor(private db: SqlDatabase) {}
 
+  countByOwner(ownerId: string): number {
+    const row = this.db.prepare(
+      'SELECT COUNT(*) as c FROM tenants WHERE owner_id = ?',
+    ).get(ownerId) as any;
+    return Number(row?.c ?? 0);
+  }
+
   create(data: { name: string; ownerId: string; parentTenantId?: string; customDomain?: string; website?: string; industry?: string; notificationEmail?: string }): Tenant {
+    if (this.countByOwner(data.ownerId) >= MAX_WORKSPACES_PER_OWNER) {
+      throw new ResourceLimitError(
+        `An account can own at most ${MAX_WORKSPACES_PER_OWNER} workspaces. Delete an unused workspace before creating another.`,
+      );
+    }
     return this.insertTenant(data, generateId(), false).tenant;
   }
 
@@ -303,6 +333,20 @@ export class TenantRepository {
     return !!row;
   }
 
+  /** Async-pool twin of hasTenantAccess (latency-1553): same SQL/params,
+   *  equally fresh (no cache) — the JWT tenant guard runs it on every
+   *  dashboard request, where the sync bridge froze the event loop. */
+  async hasTenantAccessAsync(asyncDb: AsyncSqlDatabase, tenantId: string, userId: string): Promise<boolean> {
+    const row = await asyncDb.get(
+      `SELECT 1 AS ok FROM tenants WHERE id = ? AND owner_id = ?
+       UNION ALL
+       SELECT 1 AS ok FROM team_members WHERE tenant_id = ? AND user_id = ?
+       LIMIT 1`,
+      [tenantId, userId, tenantId, userId],
+    );
+    return !!row;
+  }
+
   /**
    * The user's actual role in a tenant: 'owner' for the tenant owner,
    * otherwise their team_members role, otherwise null. JWTs must carry
@@ -322,6 +366,21 @@ export class TenantRepository {
     // claiming 'owner' for anyone else is legacy data (invited/promoted
     // as owner, or a transfer that never updated owner_id) and must not
     // mint a second owner — cap it at admin.
+    return member.role === 'owner' ? 'admin' : member.role;
+  }
+
+  /** Async-pool twin of roleForUser (latency-1553): same queries/order
+   *  and owner-cap, equally fresh — demotion still applies on the very
+   *  next request, just without the sync-bridge block. */
+  async roleForUserAsync(asyncDb: AsyncSqlDatabase, tenantId: string, userId: string): Promise<TeamRole | null> {
+    const tenant = await asyncDb.get('SELECT owner_id FROM tenants WHERE id = ?', [tenantId]) as any;
+    if (!tenant) return null;
+    if (tenant.owner_id === userId) return 'owner';
+    const member = await asyncDb.get(
+      'SELECT role FROM team_members WHERE tenant_id = ? AND user_id = ?',
+      [tenantId, userId],
+    ) as any;
+    if (!member?.role) return null;
     return member.role === 'owner' ? 'admin' : member.role;
   }
 
@@ -581,6 +640,24 @@ export class ApiKeyRepository {
     this.db.prepare('UPDATE tenant_api_keys SET last_used_at = ? WHERE id = ?').run(new Date().toISOString(), id);
   }
 
+  /** Async-pool twin of findByPrefix (latency-1632): verbatim SQL and
+   *  the same fail-closed expiry judgement, equally fresh (revoked/
+   *  expired still excluded on the very next request, no cache) —
+   *  the API-key auth branch runs it per request, where the sync
+   *  bridge froze the event loop. */
+  async findByPrefixAsync(asyncDb: AsyncSqlDatabase, prefix: string): Promise<TenantApiKey | null> {
+    const row = await asyncDb.get('SELECT * FROM tenant_api_keys WHERE key_prefix = ? AND revoked_at IS NULL', [prefix]) as any;
+    if (!row || isApiKeyExpired(row.expires_at)) return null;
+    return this.mapRow(row);
+  }
+
+  /** Async-pool twin of updateLastUsed (latency-1632): verbatim SQL.
+   *  This write runs on EVERY API-key-authenticated request, so on
+   *  the sync bridge it blocked the loop even when reads were cached. */
+  async updateLastUsedAsync(asyncDb: AsyncSqlDatabase, id: string): Promise<void> {
+    await asyncDb.run('UPDATE tenant_api_keys SET last_used_at = ? WHERE id = ?', [new Date().toISOString(), id]);
+  }
+
   revoke(id: string, tenantId?: string): boolean {
     if (tenantId) {
       const result = this.db.prepare('UPDATE tenant_api_keys SET revoked_at = ? WHERE id = ? AND tenant_id = ? AND revoked_at IS NULL')
@@ -753,6 +830,48 @@ export class ConversationRepository {
       `SELECT c.*, (SELECT m.content FROM messages m WHERE m.conversation_id = c.id ORDER BY m.sequence_number DESC LIMIT 1) as last_message FROM conversations c ${whereClause} ORDER BY c.started_at DESC LIMIT ? OFFSET ?`
     ).all(...params, limit, (page - 1) * limit) as any[];
     return { conversations: rows.map(r => ({ ...this.mapRow(r), lastMessage: r.last_message || undefined })), total };
+  }
+
+  /**
+   * Period-started conversations over the newest `scanLimit`
+   * window (security88): the ROI consumers read entries only
+   * for conversations started in the report period
+   * (buildRoiReport filters on startedAt first), yet paging
+   * the newest 5,000 conversations and batch-loading up to
+   * 500 messages for each was pure burn on a cold tenant.
+   * Only rows inside the same window the paged scan read
+   * (security83/85/86/87 window join) with started_at at or
+   * after the report's exact cutoff cross into JS — started_at
+   * is written as ISO text by the only insert path, so the
+   * string cutoff is the JS Date cutoff, and buildRoiReport
+   * re-applies it exact. `scanned` is the window size the
+   * period filter considered, exactly what the paged scan
+   * reported, so scan/truncated stay identical; a
+   * conversation older than the window counts for nothing,
+   * exactly as the full scan. Tenant-scoped throughout.
+   */
+  listPeriodInWindow(
+    tenantId: string,
+    scanLimit: number,
+    cutoffIso: string,
+  ): { conversations: Conversation[]; total: number; scanned: number } {
+    const total = (this.db.prepare('SELECT COUNT(*) as c FROM conversations WHERE tenant_id = ?').get(tenantId) as any).c;
+    const rows = this.db.prepare(
+      `SELECT c.* FROM conversations c
+       JOIN (
+         SELECT id FROM conversations
+         WHERE tenant_id = ?
+         ORDER BY started_at DESC
+         LIMIT ?
+       ) AS conversation_window ON conversation_window.id = c.id
+       WHERE c.tenant_id = ? AND c.started_at >= ?
+       ORDER BY c.started_at DESC`,
+    ).all(tenantId, scanLimit, tenantId, cutoffIso) as any[];
+    return {
+      conversations: rows.map((r) => this.mapRow(r)),
+      total,
+      scanned: Math.min(total, scanLimit),
+    };
   }
 
   endConversation(id: string): Conversation | null {
@@ -963,6 +1082,21 @@ export class MessageRepository {
       'SELECT * FROM messages WHERE conversation_id = ? ORDER BY sequence_number ASC LIMIT ? OFFSET ?'
     ).all(conversationId, limit, (page - 1) * limit) as any[];
     return { messages: rows.map(r => this.mapRow(r)), total };
+  }
+
+  /**
+   * Latest-window variant (sup1432): the last `limit` messages in
+   * sequence order, with the full total. Page 1 of
+   * listByConversation is the OLDEST window, so a consumer that
+   * reasons about "the last message" (copilot drafts: topic,
+   * waitingOn) silently went stale past `limit` messages.
+   */
+  listLatestByConversation(conversationId: string, limit = 500): { messages: Message[]; total: number } {
+    const total = (this.db.prepare('SELECT COUNT(*) as c FROM messages WHERE conversation_id = ?').get(conversationId) as any).c;
+    const rows = this.db.prepare(
+      'SELECT * FROM messages WHERE conversation_id = ? ORDER BY sequence_number DESC LIMIT ?'
+    ).all(conversationId, limit) as any[];
+    return { messages: rows.map(r => this.mapRow(r)).reverse(), total };
   }
 
   /**
@@ -3189,6 +3323,20 @@ export class WebhookDeliveryRepository {
     return result.changes > 0;
   }
 
+  /**
+   * Release a claimed delivery back to pending for a later pass
+   * without burning an attempt (security78 flood deferral: the send
+   * never happened, so it must not count toward max_attempts or be
+   * recorded as a failure). Only a row still in 'delivering' moves.
+   */
+  deferDelivery(id: string, delayMs: number): boolean {
+    const nextRetry = new Date(Date.now() + Math.max(0, delayMs)).toISOString();
+    const result = this.db.prepare(
+      "UPDATE webhook_deliveries SET status = 'pending', next_retry_at = ? WHERE id = ? AND status = 'delivering'",
+    ).run(nextRetry, id);
+    return result.changes > 0;
+  }
+
   /** Terminal failure (non-retryable response, inactive/missing webhook, SSRF block). */
   markTerminalFailed(id: string, responseCode?: number, responseBody?: string): void {
     const now = new Date().toISOString();
@@ -3776,6 +3924,31 @@ export class LeadRepository {
     return row ? this.mapRow(row) : null;
   }
 
+  /**
+   * Candidate leads whose metadata JSON carries `"id":<bookingId>`
+   * (security81). Bookings live inside lead metadata, so a
+   * single-booking lookup used to page the whole tenant into JS
+   * (1000 rows at a time, metadata parsed per row) — a nonexistent
+   * id forced that full scan on every request. This tenant-scoped
+   * LIKE needle (same shape as kb_chunks deleteBySourceUrl) keeps
+   * the scan inside the DB and returns only candidate rows; the
+   * caller MUST verify each candidate exactly (the needle can
+   * match an unrelated metadata field) and fall back to the exact
+   * paged scan on a miss, since legacy metadata with different
+   * JSON spacing will not match the needle. LIKE metacharacters
+   * in the id are escaped so `%`/`_` in an id stay literal.
+   */
+  findBookingCandidates(tenantId: string, bookingId: string, limit = 50): Lead[] {
+    const needle = `"id":${JSON.stringify(bookingId)}`
+      .replace(/[\\%_]/g, (c) => '\\' + c);
+    const rows = this.db.prepare(
+      `SELECT * FROM leads
+       WHERE tenant_id = ? AND metadata LIKE ? ESCAPE '\\'
+       ORDER BY created_at DESC LIMIT ?`,
+    ).all(tenantId, `%${needle}%`, Math.max(1, Math.min(limit, 500))) as any[];
+    return rows.map((r) => this.mapRow(r));
+  }
+
   findBySession(tenantId: string, sessionId: string): Lead | null {
     const row = this.db.prepare('SELECT * FROM leads WHERE tenant_id = ? AND session_id = ? ORDER BY created_at DESC LIMIT 1')
       .get(tenantId, sessionId) as any;
@@ -3815,6 +3988,210 @@ export class LeadRepository {
     const row = this.db.prepare('SELECT * FROM leads WHERE tenant_id = ? AND LOWER(email) = ? ORDER BY created_at DESC LIMIT 1')
       .get(tenantId, normalized) as any;
     return row ? this.mapRow(row) : null;
+  }
+
+  /**
+   * Candidate leads that can attach to a scanned conversation set
+   * (security85): conversation_id in the scanned ids OR session_id
+   * in the scanned sessions, drawn only from the newest
+   * `scanLimit` leads — the same window a paged findByTenant scan
+   * to that bound would read (security83 window join). The SLA
+   * consumer discards the lead list and reads only the attached
+   * lead's score, so paging 50k leads with metadata into JS to
+   * attach scores to at most 5k conversations was pure burn;
+   * only attachable rows cross now. Returned newest-first
+   * (created_at DESC, the findByTenant order) so the caller's
+   * map-overwrite winner is unchanged, plus the tenant total so
+   * scanned/total/truncated honesty needs no second read. Ids
+   * are chunked at the repo's 500 bound; a lead matching both
+   * arms (or two chunks) is returned once.
+   */
+  findCandidatesForConversations(
+    tenantId: string,
+    conversationIds: string[],
+    sessionIds: string[],
+    scanLimit: number,
+  ): { leads: Lead[]; total: number } {
+    const total = (this.db.prepare('SELECT COUNT(*) as c FROM leads WHERE tenant_id = ?').get(tenantId) as any).c;
+    const byId = new Map<string, Lead>();
+    const arms: Array<{ column: string; ids: string[] }> = [
+      { column: 'conversation_id', ids: [...new Set(conversationIds.filter(Boolean))] },
+      { column: 'session_id', ids: [...new Set(sessionIds.filter(Boolean))] },
+    ];
+    for (const { column, ids } of arms) {
+      for (let i = 0; i < ids.length; i += 500) {
+        const chunk = ids.slice(i, i + 500);
+        const rows = this.db.prepare(
+          `SELECT l.* FROM leads l
+           JOIN (
+             SELECT id FROM leads
+             WHERE tenant_id = ?
+             ORDER BY created_at DESC
+             LIMIT ?
+           ) AS lead_window ON lead_window.id = l.id
+           WHERE l.tenant_id = ? AND l.${column} IN (${chunk.map(() => '?').join(', ')})
+           ORDER BY l.created_at DESC`,
+        ).all(tenantId, scanLimit, tenantId, ...chunk) as any[];
+        for (const row of rows) {
+          if (!byId.has(row.id)) byId.set(row.id, this.mapRow(row));
+        }
+      }
+    }
+    // Chunked arms return per-chunk newest-first; restore the one
+    // global newest-first order the paged scan produced.
+    const leads = [...byId.values()]
+      .sort((a, b) => (a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : 0));
+    return { leads, total };
+  }
+
+  /**
+   * Email-channel lead aggregates over the newest `scanLimit`
+   * window (security86): the /channels consumer reads the lead
+   * list only for count-with-email, count autopilot-queued and
+   * max updated_at over the same window the paged scan read
+   * (security83/85 window join), so paging 50k leads with
+   * metadata into JS for three aggregates was pure burn.
+   * Email/updated_at are plain columns — the aggregate is
+   * exact (empty-string email is falsy in JS and excluded;
+   * updated_at is written as ISO text, so MAX is the string
+   * sort's last element). Queued lives in the metadata JSON:
+   * only rows whose metadata text contains the literal
+   * 'queued' cross into JS (a true queued status always
+   * carries that literal — every app write is JSON.stringify,
+   * legacy spacing/key-order/nesting included) and each
+   * candidate is verified by exact parse, so nested decoys,
+   * note text and capitalised variants never count. A lead
+   * older than the window counts for nothing, exactly as the
+   * full scan. Tenant-scoped throughout.
+   */
+  channelLeadSummary(
+    tenantId: string,
+    scanLimit: number,
+  ): { emailCount: number; queuedCount: number; lastUpdatedAt: string | null } {
+    const windowJoin = `JOIN (
+             SELECT id FROM leads
+             WHERE tenant_id = ?
+             ORDER BY created_at DESC
+             LIMIT ?
+           ) AS lead_window ON lead_window.id = l.id`;
+    const agg = this.db.prepare(
+      `SELECT
+         SUM(CASE WHEN l.email IS NOT NULL AND l.email <> '' THEN 1 ELSE 0 END) AS email_count,
+         MAX(l.updated_at) AS last_updated_at
+       FROM leads l
+       ${windowJoin}
+       WHERE l.tenant_id = ?`,
+    ).get(tenantId, scanLimit, tenantId) as any;
+    const candidates = this.db.prepare(
+      `SELECT l.metadata FROM leads l
+       ${windowJoin}
+       WHERE l.tenant_id = ? AND l.metadata LIKE '%queued%'`,
+    ).all(tenantId, scanLimit, tenantId) as any[];
+    let queuedCount = 0;
+    for (const row of candidates) {
+      const metadata = row.metadata ? JSON.parse(row.metadata) : {};
+      const state = metadata?.autopilot;
+      if (state && typeof state === 'object' && state.status === 'queued') {
+        queuedCount += 1;
+      }
+    }
+    return {
+      emailCount: Number(agg?.email_count ?? 0),
+      queuedCount,
+      lastUpdatedAt: agg?.last_updated_at || null,
+    };
+  }
+
+  /**
+   * ROI-report lead aggregates over the newest `scanLimit`
+   * window (security87): the ROI consumers (report, dry-run,
+   * scheduled/manual send) read the lead list only for
+   * period-cohort counts plus three metadata arms over the
+   * same window the paged scan read (security83/85/86 window
+   * join), so paging 50k leads with metadata into JS for a
+   * 7-day report was pure burn. Cohort/qualified/source are
+   * plain columns — the aggregate is exact (created_at is
+   * written as ISO text, so the string cutoff is the JS
+   * Date cutoff; website = period minus whatsapp, matching
+   * source !== 'whatsapp'). Booking/queued/sent live in the
+   * metadata JSON: only rows whose metadata text contains
+   * 'booking', 'queued' or 'lastSentAt' cross into JS (a true
+   * hit always carries its literal — every app write is
+   * JSON.stringify, legacy spacing/key-order/nesting
+   * included) and each candidate is verified by exact parse
+   * replicating buildRoiReport, so nested decoys, note text,
+   * declined/cancelled and pre-period requests never count.
+   * A lead older than the window counts for nothing, exactly
+   * as the full scan. Tenant-scoped throughout.
+   */
+  roiLeadSummary(
+    tenantId: string,
+    scanLimit: number,
+    cutoffIso: string,
+  ): {
+    periodLeads: number;
+    qualifiedLeads: number;
+    websiteLeads: number;
+    whatsappLeads: number;
+    bookingRequests: number;
+    queuedCount: number;
+    sentCount: number;
+  } {
+    const windowJoin = `JOIN (
+             SELECT id FROM leads
+             WHERE tenant_id = ?
+             ORDER BY created_at DESC
+             LIMIT ?
+           ) AS lead_window ON lead_window.id = l.id`;
+    const agg = this.db.prepare(
+      `SELECT
+         SUM(CASE WHEN l.created_at >= ? THEN 1 ELSE 0 END) AS period_leads,
+         SUM(CASE WHEN l.created_at >= ?
+                   AND l.qualification_status = 'sales_qualified' THEN 1 ELSE 0 END) AS qualified_leads,
+         SUM(CASE WHEN l.created_at >= ?
+                   AND l.source = 'whatsapp' THEN 1 ELSE 0 END) AS whatsapp_leads
+       FROM leads l
+       ${windowJoin}
+       WHERE l.tenant_id = ?`,
+    ).get(cutoffIso, cutoffIso, cutoffIso, tenantId, scanLimit, tenantId) as any;
+    const candidates = this.db.prepare(
+      `SELECT l.metadata, l.created_at FROM leads l
+       ${windowJoin}
+       WHERE l.tenant_id = ?
+         AND (l.metadata LIKE '%booking%'
+              OR l.metadata LIKE '%queued%'
+              OR l.metadata LIKE '%lastSentAt%')`,
+    ).all(tenantId, scanLimit, tenantId) as any[];
+    const cutoff = new Date(cutoffIso).getTime();
+    let bookingRequests = 0;
+    let queuedCount = 0;
+    let sentCount = 0;
+    for (const row of candidates) {
+      const metadata = (row.metadata ? JSON.parse(row.metadata) : {}) as Record<string, any>;
+      const requests = Array.isArray(metadata.bookingRequests)
+        ? metadata.bookingRequests : metadata.booking ? [metadata.booking] : [];
+      if (requests.some((b: any) => {
+        if (!['requested', 'confirmed', 'completed', 'no_show'].includes(b?.status)) return false;
+        const at = typeof b.requestedAt === 'string' && b.requestedAt ? b.requestedAt : row.created_at;
+        return new Date(at).getTime() >= cutoff;
+      })) bookingRequests += 1;
+      const state = metadata?.autopilot;
+      if (state && typeof state === 'object') {
+        if (state.status === 'queued') queuedCount += 1;
+        if (state.lastSentAt && new Date(state.lastSentAt).getTime() >= cutoff) sentCount += 1;
+      }
+    }
+    const periodLeads = Number(agg?.period_leads ?? 0);
+    const whatsappLeads = Number(agg?.whatsapp_leads ?? 0);
+    return {
+      periodLeads,
+      qualifiedLeads: Number(agg?.qualified_leads ?? 0),
+      websiteLeads: periodLeads - whatsappLeads,
+      whatsappLeads,
+      bookingRequests,
+      queuedCount,
+      sentCount,
+    };
   }
 
   findByTenant(tenantId: string, page = 1, limit = 20): { leads: Lead[]; total: number } {

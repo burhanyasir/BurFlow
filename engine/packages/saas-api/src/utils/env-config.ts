@@ -315,6 +315,36 @@ function normalizeProofValue(raw: string | undefined): string {
   return v;
 }
 
+/**
+ * Optional env vars whose absence degrades a feature with a safe
+ * default: boot warns loudly (index.ts, production hardening only)
+ * instead of bricking the API. One home so /health/detailed can report
+ * the same missing count after boot (ops 0553) — count only, the
+ * names/values never leave the process on that unauthenticated route.
+ */
+export const OPTIONAL_WARN_ENV_VARS: { key: string; purpose: string }[] = [
+  { key: 'APP_URL', purpose: 'Public URL for email links and webhook redirects — safe frontend-origin default used until set, app still starts' },
+  { key: 'PIPELINE_URL', purpose: 'Internal URL for pipeline-orchestrator sync — supervisor pins localhost default, app still starts' },
+  { key: 'WHOP_WEBHOOK_SECRET', purpose: 'Whop webhook signature verification — checkout/webhook degraded until set, app still starts' },
+  { key: 'WHOP_CHECKOUT_STARTER_MONTHLY', purpose: 'Whop checkout URL for Starter monthly — checkout/webhook degraded until set, app still starts' },
+  { key: 'WHOP_PLAN_STARTER_MONTHLY', purpose: 'Whop plan ID for Starter monthly webhook mapping — checkout/webhook degraded until set, app still starts' },
+  { key: 'WHOP_CHECKOUT_STARTER_YEARLY', purpose: 'Whop checkout URL for Starter yearly — checkout/webhook degraded until set, app still starts' },
+  { key: 'WHOP_PLAN_STARTER_YEARLY', purpose: 'Whop plan ID for Starter yearly webhook mapping — checkout/webhook degraded until set, app still starts' },
+  { key: 'WHOP_CHECKOUT_PRO_MONTHLY', purpose: 'Whop checkout URL for Pro monthly — checkout/webhook degraded until set, app still starts' },
+  { key: 'WHOP_PLAN_PRO_MONTHLY', purpose: 'Whop plan ID for Pro monthly webhook mapping — checkout/webhook degraded until set, app still starts' },
+  { key: 'WHOP_CHECKOUT_PRO_YEARLY', purpose: 'Whop checkout URL for Pro yearly — checkout/webhook degraded until set, app still starts' },
+  { key: 'WHOP_PLAN_PRO_YEARLY', purpose: 'Whop plan ID for Pro yearly webhook mapping — checkout/webhook degraded until set, app still starts' },
+  { key: 'WHOP_CHECKOUT_ADVANCED_MONTHLY', purpose: 'Whop checkout URL for Advanced monthly — checkout/webhook degraded until set, app still starts' },
+  { key: 'WHOP_PLAN_ADVANCED_MONTHLY', purpose: 'Whop plan ID for Advanced monthly webhook mapping — checkout/webhook degraded until set, app still starts' },
+  { key: 'WHOP_CHECKOUT_ADVANCED_YEARLY', purpose: 'Whop checkout URL for Advanced yearly — checkout/webhook degraded until set, app still starts' },
+  { key: 'WHOP_PLAN_ADVANCED_YEARLY', purpose: 'Whop plan ID for Advanced yearly webhook mapping — checkout/webhook degraded until set, app still starts' },
+];
+
+/** How many optional-warn vars are unset/blank right now (boot parity). */
+export function optionalEnvMissingCount(env: NodeJS.ProcessEnv = process.env): number {
+  return OPTIONAL_WARN_ENV_VARS.filter(({ key }) => !env[key]).length;
+}
+
 export const DEFAULT_APP_VERSION = '1.0.0';
 
 export function resolveAppVersion(env: NodeJS.ProcessEnv = process.env): string {

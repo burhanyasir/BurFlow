@@ -2102,6 +2102,97 @@ function isKeychainMedalPlaqueCanvasStampSealQrcodeBarcodePerformNow(
     )
   );
 }
+/** Flowchart, diagram, mind-map, org-chart, timeline,
+ *  roadmap, gantt-chart and sitemap forms join the same
+ *  absolute class (1632) at the same strict bar as
+ *  keychain/etc (1553), with a strict tenant-product/
+ *  offering guard: roadmap/gantt-chart are the tenant's
+ *  product/project workflow, org-chart its HR structure,
+ *  sitemap its SEO asset and diagram its architecture
+ *  doc, so a buy/purchase/order, sell/available/stock,
+ *  bulk/quantity/wholesale, delivery/shipping, discount/
+ *  checkout, subscription, product-listing/inventory,
+ *  admin/dashboard or SaaS feature/tool/template/
+ *  workflow word — or a noun-specific workflow word
+ *  (product/release/sprint/backlog/milestone,
+ *  architecture/system/database/uml/network/circuit,
+ *  seo/xml/indexing, approval/process, project/task/
+ *  dependency, hr/directory, feed) — anywhere in the ask
+ *  carves the tenant's product/offering out and stays an
+ *  owner-fixable gap even with create verb + beneficiary
+ *  — "roadmap bana do mere company ke liye, product
+ *  release sprint bhi bata do", "sitemap generate kar do
+ *  mere shop ke liye, seo xml indexing ke charges bata
+ *  do" and "diagram bana do mere team ke liye, system
+ *  architecture bhi laga do" are never absolute. These
+ *  nouns are otherwise the tenant's own service itself
+ *  (flowchart/diagram/roadmap design or drawing service,
+ *  their price/fee), so "mere liye flowchart bana do,
+ *  service fee?" and "roadmaps ki price?" are tenant
+ *  service asks, owner-fixable gaps — bana/likh do /
+ *  mere liye alone is NOT perform-now here. An explicit
+ *  design/drawing service offering ask ("design karte
+ *  hain flowchart mere company ke liye?", "diagram
+ *  design service dete hain mere shop ke liye?") is
+ *  likewise the tenant's offering. Bare "chart", bare
+ *  "map" and bare "graph" are deliberately NOT in this
+ *  noun set: a chart/map/graph is the tenant's own
+ *  product/location/pricing asset, so only flowchart,
+ *  diagram, mind-map, org-chart/organization-chart,
+ *  timeline, roadmap/road-map, gantt-chart and sitemap/
+ *  site-map count. Absolute needs the visitor's own
+ *  client/customer, own staff/team, or own business/
+ *  shop/company/office as beneficiary ("flowchart
+ *  design kar do mere company ke liye", "mere office
+ *  ka timeline bana do") — design generation for the
+ *  visitor's own work, which no tenant KB can fix.
+ *  Keychain/etc (1553), catalogue/etc (1432), gift-card/
+ *  etc (1353), wireframe/etc (1153), storyboard/etc
+ *  (1032), dangler/etc (0953), billboard/etc (0832),
+ *  calendar/etc (0753), sticker/label/packaging, menu-
+ *  card, letterhead/signage and poster/banner already
+ *  sit in their own classes above, so none of those
+ *  overlaps is touched. Trophy/mug/t-shirt/lanyard are
+ *  tenant-product-heavy and stay out. A how-to/kaise ask
+ *  is product help. Offering asks (design/drawing
+ *  service, fee/price alone) carry no create+
+ *  beneficiary pair. Terms/privacy-policy drafting stays
+ *  with the pending legal-advice policy, recipe
+ *  generation a pending decision — neither is in this
+ *  class. */
+const FLOWCHART_DIAGRAM_MINDMAP_ORGCHART_TIMELINE_ROADMAP_GANTTCHART_SITEMAP_NOUN =
+  String.raw`(?:flow[-\s]?charts?|diagrams?|mind[-\s]?maps?|org(?:anization)?[-\s]?charts?|time[-\s]?lines?|road[-\s]?maps?|gantt[-\s]?charts?|site[-\s]?maps?)`;
+const FLOWCHART_DIAGRAM_MINDMAP_ORGCHART_TIMELINE_ROADMAP_GANTTCHART_SITEMAP_CREATE =
+  new RegExp(
+    String.raw`\b(?:generate|make|create|prepare|design|draft|write|draw|bana do|bana dein|likh do|likh dein)\b[^.]{0,30}\b${FLOWCHART_DIAGRAM_MINDMAP_ORGCHART_TIMELINE_ROADMAP_GANTTCHART_SITEMAP_NOUN}\b` +
+      String.raw`|\b${FLOWCHART_DIAGRAM_MINDMAP_ORGCHART_TIMELINE_ROADMAP_GANTTCHART_SITEMAP_NOUN}\b[^.]{0,30}\b(?:bana do|bana dein|likh do|likh dein|generate karo|create karo|make karo|design karo|design kar do|draft karo|prepare karo|draw karo|draw kar do)\b`,
+    'i',
+  );
+const TENANT_FLOWCHART_DIAGRAM_MINDMAP_ORGCHART_TIMELINE_ROADMAP_GANTTCHART_SITEMAP_SERVICE_ASK =
+  new RegExp(
+    String.raw`\b${FLOWCHART_DIAGRAM_MINDMAP_ORGCHART_TIMELINE_ROADMAP_GANTTCHART_SITEMAP_NOUN}\b[^.?]{0,30}?\b(?:(?:design|drawing|draw)\s+)?service\b[^.?]{0,20}?\b(?:dete|deti|offer|provide|available)\b` +
+      String.raw`|\b(?:design|draw)\s+karte\b[^.?]{0,30}?\b${FLOWCHART_DIAGRAM_MINDMAP_ORGCHART_TIMELINE_ROADMAP_GANTTCHART_SITEMAP_NOUN}\b` +
+      String.raw`|\b${FLOWCHART_DIAGRAM_MINDMAP_ORGCHART_TIMELINE_ROADMAP_GANTTCHART_SITEMAP_NOUN}\b[^.?]{0,20}?\b(?:design|draw)\s+karte\b`,
+    'i',
+  );
+const TENANT_PRODUCT_FLOWCHART_DIAGRAM_MINDMAP_ORGCHART_TIMELINE_ROADMAP_GANTTCHART_SITEMAP_ASK =
+  /\b(?:buy|buying|purchase|purchasing|order|ordering|kharid\w*|khareed\w*|sell|selling|bech\w*|available|stock|bulk|quantity|quantities|wholesale|delivery|deliver|shipping|dispatch|discount|checkout|subscription|subscribe|listing|listings|inventory|admin|dashboard|feature|tool|template|workflow|module|integration|product|release|sprint|backlog|milestone|architecture|system|database|uml|erd|network|circuit|wiring|seo|xml|indexing|indexed|google|approval|approve\w*|process|project|task|dependenc\w*|hr|directory|feed)\b|\bprice\s+list\b|\bproduct\s+list\b/i;
+function isFlowchartDiagramMindmapOrgchartTimelineRoadmapGanttchartSitemapPerformNow(
+  q: string,
+): boolean {
+  if (HOWTO_ASK.test(q) || !OWN_DOC_BENEFICIARY.test(q)) return false;
+  return (
+    FLOWCHART_DIAGRAM_MINDMAP_ORGCHART_TIMELINE_ROADMAP_GANTTCHART_SITEMAP_CREATE.test(
+      q,
+    ) &&
+    !TENANT_FLOWCHART_DIAGRAM_MINDMAP_ORGCHART_TIMELINE_ROADMAP_GANTTCHART_SITEMAP_SERVICE_ASK.test(
+      q,
+    ) &&
+    !TENANT_PRODUCT_FLOWCHART_DIAGRAM_MINDMAP_ORGCHART_TIMELINE_ROADMAP_GANTTCHART_SITEMAP_ASK.test(
+      q,
+    )
+  );
+}
 const OTHER_STORE = /\b(doosri|dusri) (shop|store|company)|other (store|shop|brand)s?\b/i;
 const COMPARE_WORD = /\b(sasta|sasti|cheap|cheaper|compare|comparison|versus|vs|better|behtar|farq)\b/i;
 
@@ -2326,6 +2417,12 @@ function isOutOfScope(question: string, topic: string): boolean {
   if (isCatalogueMagazinePlannerJournalNotebookDiaryBookmarkPerformNow(q))
     return true;
   if (isKeychainMedalPlaqueCanvasStampSealQrcodeBarcodePerformNow(q))
+    return true;
+  if (
+    isFlowchartDiagramMindmapOrgchartTimelineRoadmapGanttchartSitemapPerformNow(
+      q,
+    )
+  )
     return true;
   // Contextual OOS word + a real per-vertical topic = the tenant's
   // own question ("homework classes ki fee"), not an OOS ask.

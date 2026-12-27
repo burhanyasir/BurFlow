@@ -9,6 +9,12 @@ import {
 import { WebsiteScannerService } from '../services/website-scanner';
 import { WebsiteScan } from '../types';
 
+// Ops 1032: injected resolver — the default did a REAL DNS lookup for
+// *.test/*.example hosts on every fetch (allowPrivateHosts still
+// resolves to pin), eating budgets on the host resolver (scanner-p1
+// flake class, 0953).
+const fastDns = async () => [{ address: '127.0.0.1', family: 4 }];
+
 // Security P1 batch 3: a page/sitemap/products.json on the tenant site
 // that 30x-redirects cross-origin (parked domain, compromised page,
 // affiliate bounce) must not have the foreign site's content ingested
@@ -82,7 +88,7 @@ beforeEach(() => {
 function makeScanner(fetchImpl: typeof fetch) {
   return new WebsiteScannerService(
     { scanRepo, pageRepo, kbRepo, docRepo, chunkRepo } as any,
-    { fetchImpl, allowPrivateHosts: true } as any,
+    { fetchImpl, allowPrivateHosts: true, dnsLookupImpl: fastDns } as any,
   );
 }
 

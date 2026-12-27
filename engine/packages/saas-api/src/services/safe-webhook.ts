@@ -1,4 +1,4 @@
-import { assertPublicUrl, fetchPublicUrl } from '@conversation-engine/saas-core';
+import { resolvePublicUrl, fetchPublicUrl } from '@conversation-engine/saas-core';
 import type { DnsLookupAll } from '@conversation-engine/saas-core';
 
 /**
@@ -105,11 +105,14 @@ export async function postWebhookJson(
     // public names that resolve to private addresses.
     const allowedPorts = process.env.WEBHOOK_ALLOW_NONSTANDARD_PORTS === 'true'
       ? 'any' as const : undefined;
-    const validated = await assertPublicUrl(currentUrl, {
+    // Ops 1353: keep the validated address set and thread it into
+    // the pinned fetch — assert-then-fetch resolved twice per hop.
+    const resolved = await resolvePublicUrl(currentUrl, {
       allowPrivateHosts,
       lookupImpl: options.lookupImpl,
       allowedPorts,
     });
+    const validated = resolved.url;
 
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -127,6 +130,7 @@ export async function postWebhookJson(
           allowPrivateHosts,
           lookupImpl: options.lookupImpl,
           allowedPorts,
+          resolved,
         });
 
       if (res.status === 307 || res.status === 308) {

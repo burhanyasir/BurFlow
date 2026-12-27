@@ -9,7 +9,7 @@ export { rewritePlaceholders } from './db/pg/placeholder';
 export type { RewrittenSql } from './db/pg/placeholder';
 export { PgDatabase } from './db/pg/pg-database';
 export type { PgDatabaseOptions } from './db/pg/pg-database';
-export { PgPoolDatabase } from './db/pg/pg-pool';
+export { PgPoolDatabase, DEFAULT_QUERY_TIMEOUT_MS } from './db/pg/pg-pool';
 export type { PgPoolOptions, PgPoolLike, PgPoolClientLike } from './db/pg/pg-pool';
 export { AsyncSqliteDatabase } from './db/async-sqlite';
 export type { AsyncSqliteOptions } from './db/async-sqlite';
@@ -38,7 +38,7 @@ export {
   TeamMemberRepository, InvitationRepository, ActivityRepository,
   AuditLogRepository, EnhancedApiKeyRepository,
   WebhookRepository, WebhookDeliveryRepository,
-  MAX_WEBHOOKS_PER_TENANT, MAX_API_KEYS_PER_TENANT, ResourceLimitError,
+  MAX_WEBHOOKS_PER_TENANT, MAX_API_KEYS_PER_TENANT, MAX_WORKSPACES_PER_OWNER, ResourceLimitError,
   UptimeRepository, SecurityStatusRepository, IncidentRepository,
   ComplianceDocumentRepository, DpaRepository, SubprocessorRepository,
   TopicResponseTemplateRepository,
@@ -72,11 +72,12 @@ export {
 } from './services/website-scanner';
 export type {
   CrawlPage, ScannerOptions, ScanStartOptions, ScannerDeps, CrawlDetailedResult,
+  DueScanProgress, DueScanProgressCallback,
 } from './services/website-scanner';
 export { BrandExtractor } from './services/brand-extractor';
 export { linearRemoveHtmlComments } from './services/structured-data';
-export { assertPublicUrl, resolvePublicUrl, isPrivateHostname, isPrivateIpAddress, isAllowedUrlPort, isAllowedRedirectTarget, SsrfBlockedError } from './services/ssrf-guard';
-export type { AssertPublicUrlOptions, DnsLookupAll, ResolvedPublicUrl } from './services/ssrf-guard';
+export { assertPublicUrl, resolvePublicUrl, createPublicUrlResolver, isPrivateHostname, isPrivateIpAddress, isAllowedUrlPort, isAllowedRedirectTarget, SsrfBlockedError } from './services/ssrf-guard';
+export type { AssertPublicUrlOptions, DnsLookupAll, ResolvedPublicUrl, PublicUrlResolver } from './services/ssrf-guard';
 export { fetchPublicUrl } from './services/safe-fetch';
 export type { FetchPublicUrlOptions } from './services/safe-fetch';
 export type { BrandExtractorOptions } from './services/brand-extractor';

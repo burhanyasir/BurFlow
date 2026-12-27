@@ -111,6 +111,74 @@ const MAX_EVENTS_PER_BATCH = 20;
 const MAX_PATH_LENGTH = 200;
 const SESSION_KEY_RE = /^[A-Za-z0-9_-]{8,128}$/;
 
+/** One unbroken run inside a segment that is credential-shaped on
+ *  its own: UUID, long hex, long mixed letter+digit token, or a
+ *  long digit run (phone / order id). Word slugs separate words
+ *  with hyphens and stay readable; tokens are one mixed run (a
+ *  hyphen or two in a long mixed run is still token-shaped). */
+function credentialShapedPart(part: string): boolean {
+  if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(part)) return true;
+  if (/^[0-9a-f]{24,}$/i.test(part)) return true;
+  // Decimal digits in any script (Arabic-Indic ٠١٢٣… included):
+  // a phone/order run does not stop being one in the visitor's
+  // own numerals, and the stored form now keeps Unicode letters.
+  if (/\p{Nd}{7,}/u.test(part)) return true;
+  return part.length >= 24
+    && /\p{L}/u.test(part) && /\p{Nd}/u.test(part)
+    && (part.match(/-/g) || []).length <= 2
+    && !/^[\p{L}\p{M}]+(-[\p{L}\p{M}]+)+(-\p{Nd}+)?$/u.test(part);
+}
+
+/**
+ * Strip parameter syntax from one decoded path segment (fe0232),
+ * or return null when the segment must be redacted whole. A
+ * credential that IS the segment was already caught (fe2232/
+ * fe0032), but a credential carried as a parameter VALUE inside a
+ * segment bypassed every whole-segment shape check: matrix params
+ * (/account;jsessionid=<hex>), key=value (/reset/token=<hex>),
+ * encoded query/fragment delimiters (/vest%3Ftoken%3D<hex>,
+ * /magic%23access_token%3D<jwt>) and separator-prefixed tokens
+ * (/reset/token:<hex>, /reset%2F<hex>) were stored verbatim.
+ * Query/fragment/matrix tails are parameters, never page identity,
+ * so everything from the first ? # ; or & is dropped; a bare
+ * key=value tail drops its value; any credential-shaped sub-run
+ * behind any separator, an email, or a sensitive key with a short
+ * value (token:abc123) redacts the segment. Mirrored in the widget
+ * twin sanitizeBehaviorPath — keep both in step.
+ */
+function stripSegmentParameters(decoded: string): string | null {
+  const cut = decoded.split(/[?#;&]/)[0];
+  if (!cut) return null;
+  if (/@/.test(cut)) return null;
+  if (/\p{Nd}{7,}/u.test(cut.replace(/[\s().+-]/g, ''))) return null;
+  if (/^eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(cut)) return null;
+  const parts = cut.split(/[^\p{L}\p{M}\p{N}_-]+/u).filter(Boolean);
+  if (parts.some(credentialShapedPart)) return null;
+  if (/^(token|access[-_]?token|refresh[-_]?token|session|sessionid|jsessionid|auth|api[-_]?key|apikey|secret|password|passwd|otp|code|key|signature|sig|email|phone|username)[^A-Za-z0-9_-]/i.test(cut)) return null;
+  const bare = cut.split('=')[0];
+  return bare || null;
+}
+
+/**
+ * One canonical stored form for a slug segment (fe0432), mirrored
+ * in the widget twin sanitizeBehaviorPath — keep both in step.
+ * The widget used to emit the raw percent-encoded segment while
+ * ingest decoded it and dashed every non-ASCII character, so an
+ * Arabic cart stored as /----- : unreadable in the dashboard and
+ * colliding with every other Arabic page of the same length.
+ * Both twins now converge on the decoded Unicode slug: NFC (so
+ * composed/decomposed accents from different platforms are one
+ * page), letters/marks/numbers in any script kept, ZWNJ/ZWJ kept
+ * (ordinary orthography in Persian/Urdu/Indic slugs), everything
+ * else — spaces, controls, bidi overrides that could spoof the
+ * dashboard reading — dashed. Segment capped at 80 code points.
+ */
+function canonicalSlugSegment(bare: string): string {
+  const cleaned = bare.normalize('NFC')
+    .replace(/[^\p{L}\p{M}\p{N}\-._~!$&'()*+,;=:@\u200C\u200D]/gu, '-');
+  return Array.from(cleaned).slice(0, 80).join('');
+}
+
 /**
  * Pathname only, with anything that could identify a person removed:
  * query/hash dropped, email-like, long-digit (phone / order id) and
@@ -122,7 +190,9 @@ const SESSION_KEY_RE = /^[A-Za-z0-9_-]{8,128}$/;
  * /magic/<jwt> would otherwise store the live token verbatim for the
  * owner dashboard top-paths/journey. Ordinary hyphenated word slugs
  * (dog-cooling-vest-australia, summer-sale-2026, vest-2-pack) never
- * match and pass untouched.
+ * match and pass untouched; localized slugs store in the decoded
+ * Unicode form above, so /السلة and /zamówienie read as themselves
+ * and distinct pages never collapse into one dash row.
  */
 export function sanitizePath(raw: unknown): string {
   if (typeof raw !== 'string' || !raw) return '/';
@@ -139,33 +209,20 @@ export function sanitizePath(raw: unknown): string {
   path = path
     .split('/')
     .map((segment) => {
+      if (!segment) return segment;
       let decoded = segment;
       try {
         decoded = decodeURIComponent(segment);
       } catch {
         /* keep raw segment */
       }
-      if (/@/.test(decoded)) return ':redacted';
-      if (/\d{7,}/.test(decoded.replace(/[\s().+-]/g, ''))) return ':redacted';
-      if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(decoded)) return ':redacted';
-      if (/^eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(decoded)) return ':redacted';
-      if (/^[0-9a-f]{24,}$/i.test(decoded)) return ':redacted';
-      if (
-        decoded.length >= 24
-        && /^[A-Za-z0-9_-]+$/.test(decoded)
-        && /[A-Za-z]/.test(decoded) && /\d/.test(decoded)
-        // Word slugs separate words with hyphens and stay readable;
-        // tokens are one unbroken mixed run (a hyphen or two in a
-        // long mixed run is still token-shaped, e.g. base64url).
-        && (decoded.match(/-/g) || []).length <= 2
-        && !/^[a-z]+(-[a-z]+)+(-\d+)?$/.test(decoded)
-      ) return ':redacted';
-      // Keep URL-safe slug characters only.
-      return decoded.replace(/[^A-Za-z0-9\-._~!$&'()*+,;=:@]/g, '-').slice(0, 80);
+      const bare = stripSegmentParameters(decoded);
+      if (bare === null) return ':redacted';
+      return canonicalSlugSegment(bare);
     })
     .join('/');
   path = path.replace(/\/{2,}/g, '/');
-  return path.slice(0, MAX_PATH_LENGTH) || '/';
+  return Array.from(path).slice(0, MAX_PATH_LENGTH).join('') || '/';
 }
 
 export function classifyPageType(path: string): VisitorPageType {
@@ -175,7 +232,8 @@ export function classifyPageType(path: string): VisitorPageType {
   // localized store slug must classify identically on both sides.
   let decoded = path;
   try { decoded = decodeURIComponent(decoded); } catch { /* keep raw */ }
-  const p = decoded.toLowerCase();
+  // NFC so a decomposed zamówienie matches the composed slug list.
+  const p = decoded.normalize('NFC').toLowerCase();
   if (p === '/' || p === '') return 'home';
   if (/(^|\/)(checkout|check-out|kasse|commande|afrekenen|finalizar-compra|cassa|zamowienie|zamówienie|إتمام-الشراء)(\/|$)/.test(p)) return 'checkout';
   if (/(^|\/)(cart|basket|bag|warenkorb|panier|winkelwagen|winkelmand|carrito|carrello|carrinho|koszyk|السلة)(\/|$)/.test(p)) return 'cart';
@@ -475,10 +533,32 @@ export interface EngagementFunnelStage {
 }
 export interface EngagementFunnel {
   stages: EngagementFunnelStage[];
-  /** True when the bounded recorded-stage scan hit its cap. */
+  /**
+   * True when the bounded recorded-stage lead scan (newest 5000
+   * leads created or updated in the window) cut leads off, so the
+   * booking/purchase recorded counts are partial. The lead stage
+   * itself is an exact COUNT(*) and is never partial. Order-feed
+   * truncation is separate: orderFeed.truncated (dash0753 — the two
+   * caps used to merge into this one boolean, so the owner could
+   * not tell which count was partial, and no scanned/total shipped).
+   */
   recordedTruncated: boolean;
-  /** True when the bounded sequential-event scan hit its cap. */
+  /** Leads actually scanned for the recorded booking/purchase counts. */
+  recordedScannedLeads: number;
+  /** Leads matching the scan predicate (created or updated in-window). */
+  recordedTotalLeads: number;
+  /**
+   * True when the bounded sequential-event scan (newest 20,000
+   * funnel-step events) actually cut events off, so the in-order
+   * page-view/open/message counts are partial (hunt0953 — the flag
+   * used to be rows >= cap, so exactly 20,000 flagged truncated
+   * when nothing was cut, and no scanned/total shipped).
+   */
   sequentialTruncated: boolean;
+  /** Funnel-step events actually scanned for the sequential counts. */
+  sequentialScannedEvents: number;
+  /** Funnel-step events matching the exact scan predicate. */
+  sequentialTotalEvents: number;
   note: string;
 }
 
@@ -526,9 +606,28 @@ export interface VisitorFunnelSummary {
    * and an unknown kind (recorded-data rescue) get the full funnel.
    */
   sequentialFunnel: SequentialFunnelStage[];
-  /** True when a bounded event scan hit its cap; counts may undercount. */
+  /**
+   * True when the bounded sequential-event scan (newest 20,000
+   * funnel-step events) actually cut events off (total > scanned,
+   * hunt0953); the sequential/engagement step counts may
+   * undercount. Exactly at the cap nothing was cut, so no flag.
+   */
   sequentialTruncated: boolean;
+  /** Funnel-step events actually scanned for the sequential counts. */
+  sequentialScannedEvents: number;
+  /** Funnel-step events matching the exact scan predicate. */
+  sequentialTotalEvents: number;
+  /**
+   * True when the bounded journey scan (newest 20,000
+   * page_view/page_exit events) actually cut events off
+   * (total > scanned, hunt0953); entry/exit/journey counts may
+   * undercount. Exactly at the cap nothing was cut, so no flag.
+   */
   journeysTruncated: boolean;
+  /** Page view/exit events actually scanned for entry/exit/journeys. */
+  journeysScannedEvents: number;
+  /** Page view/exit events matching the exact scan predicate. */
+  journeysTotalEvents: number;
   engagementFunnel: EngagementFunnel;
   /**
    * Store order-feed aggregate for the window, or null for a known
@@ -544,6 +643,21 @@ export interface VisitorFunnelSummary {
    *  are omitted for known booking/SaaS kinds, as they are from
    *  entryPages/exitPages/topJourneys. */
   topPaths: { path: string; pageType: string; views: number; sessions: number }[];
+  /**
+   * True when the bounded topPaths aggregate (1,000 most-viewed
+   * raw path/page-type groups, before redaction merging) actually
+   * cut groups off (total > scanned, sup1032); a page split
+   * across many address variants may show fewer views than it
+   * really got or miss the ranking. Exactly at the cap nothing
+   * was cut, so no flag. The top-10 cut itself is presentation
+   * under a "Most viewed pages" heading, not truncation.
+   */
+  topPathsTruncated: boolean;
+  /** Raw path/page-type groups actually scanned for topPaths. */
+  topPathsScannedGroups: number;
+  /** Raw path/page-type groups matching the exact aggregate
+   *  predicate, commerce gate included. */
+  topPathsTotalGroups: number;
   /** Where sessions came from (source bucket on page_view). */
   sources: VisitorSourceStat[];
   /** First page viewed per session. */
@@ -582,6 +696,9 @@ export interface VisitorFunnelSummary {
   dailySessions: { date: string; sessions: number; pageViews: number }[];
   privacyNote: string;
 }
+
+/** Cap for the journey and sequential event scans (hunt0953). */
+const VISITOR_EVENT_SCAN_LIMIT = 20_000;
 
 export const FUNNEL_PRIVACY_NOTE =
   'Aggregate only: coarse page types, sanitized paths and source buckets with hashed ephemeral sessions. No names, contacts, referrer URLs, fingerprints, replay, or per-visitor records.';
@@ -698,25 +815,64 @@ export function getVisitorFunnelSummary(
   // LIMIT now applies to the tenant's own pages. Legacy rows
   // without a page type cannot be proven commerce and stay, as on
   // the dwell surface.
-  const topPaths = (
-    db
-      .prepare(
-        `SELECT ${pathExpr} AS path, ${pageTypeExpr} AS page_type, COUNT(*) AS views,
-                COUNT(DISTINCT ${sessionExpr}) AS sessions
-         FROM analytics_events
+  // Read-side redaction (fe0353): rows stored before the widget/
+  // ingest path fixes (fe2232/fe0032/fe0232) still hold raw
+  // credential/parameter-token/email paths, and returning them
+  // verbatim kept surfacing live tokens in the owner dashboard for
+  // the whole window. Re-apply sanitizePath to every stored path
+  // surfaced here and in the journey rows below. Token variants are
+  // one raw group each, so fetch wide and merge rows that redact to
+  // the same page before the top-10 cut — merging after a LIMIT 10
+  // let distinct pre-fix tokens crowd the tenant's own pages out.
+  // Merged sessions sum the per-variant distinct counts (exact when
+  // variants belong to different visitors, the reset/magic case).
+  // The LIMIT 1000 bounds raw groups before that merge, so past
+  // 1,000 distinct groups a variant-split page can undercount or
+  // miss the ranking with no sign anything was cut (sup1032, the
+  // dash0753/sup0832/hunt0953 class in aggregate shape). Count
+  // the exact grouped predicate — commerce gate included, so a
+  // booking/SaaS tenant's gated pages are in neither scanned nor
+  // total — and flag truncated only when total > scanned.
+  const topPathsGate = mayRecordOrders
+    ? ''
+    : `AND COALESCE(${pageTypeExpr}, 'other') NOT IN ('product', 'cart', 'checkout')`;
+  const topPathsTotalGroups = Number((db
+    .prepare(
+      `SELECT COUNT(*) AS c FROM (
+         SELECT 1 FROM analytics_events
          WHERE tenant_id = ? AND event = 'visitor_page_view' AND occurred_at >= ?
-           ${mayRecordOrders ? '' : `AND COALESCE(${pageTypeExpr}, 'other') NOT IN ('product', 'cart', 'checkout')`}
-         GROUP BY path, page_type
-         ORDER BY views DESC, path ASC
-         LIMIT 10`,
-      )
-      .all(tenantId, since) as any[]
-  ).map((row) => ({
-    path: String(row.path || '/'),
-    pageType: String(row.page_type || 'other'),
-    views: Number(row.views) || 0,
-    sessions: Number(row.sessions) || 0,
-  }));
+           ${topPathsGate}
+         GROUP BY ${pathExpr}, ${pageTypeExpr}
+       ) AS top_path_groups`,
+    )
+    .get(tenantId, since) as any)?.c) || 0;
+  const topPathsRows = db
+    .prepare(
+      `SELECT ${pathExpr} AS path, ${pageTypeExpr} AS page_type, COUNT(*) AS views,
+              COUNT(DISTINCT ${sessionExpr}) AS sessions
+       FROM analytics_events
+       WHERE tenant_id = ? AND event = 'visitor_page_view' AND occurred_at >= ?
+         ${topPathsGate}
+       GROUP BY path, page_type
+       ORDER BY views DESC, path ASC
+       LIMIT 1000`,
+    )
+    .all(tenantId, since) as any[];
+  const topPathsScannedGroups = topPathsRows.length;
+  const topPathsTruncated = topPathsTotalGroups > topPathsScannedGroups;
+  const topPathsByPage = new Map<string, { path: string; pageType: string; views: number; sessions: number }>();
+  for (const row of topPathsRows) {
+    const path = sanitizePath(row.path);
+    const pageType = String(row.page_type || 'other');
+    const key = `${path}\n${pageType}`;
+    const entry = topPathsByPage.get(key) || { path, pageType, views: 0, sessions: 0 };
+    entry.views += Number(row.views) || 0;
+    entry.sessions += Number(row.sessions) || 0;
+    topPathsByPage.set(key, entry);
+  }
+  const topPaths = [...topPathsByPage.values()]
+    .sort((a, b) => b.views - a.views || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
+    .slice(0, 10);
 
   const totalSessions = currentWindow.totalSessions;
 
@@ -784,6 +940,18 @@ export function getVisitorFunnelSummary(
   // primary key (batches can land out of order); occurred_at breaks ties
   // for legacy events without seq. Bounded scan of the newest rows keeps
   // this aggregate cheap on either dialect without window functions.
+  // Total over the exact scan predicate, so scanned/total is
+  // honest and exactly-at-cap is not flagged truncated when
+  // nothing was cut (hunt0953, the dash0753/sup0832 class). The
+  // journey scan carries no own-signal gate — commerce legs are
+  // marked '…' below — so the count carries none either.
+  const journeysTotalEvents = Number((db
+    .prepare(
+      `SELECT COUNT(*) AS c FROM analytics_events
+       WHERE tenant_id = ? AND event IN ('visitor_page_view', 'visitor_page_exit')
+         AND occurred_at >= ?`,
+    )
+    .get(tenantId, since) as any)?.c) || 0;
   const journeyRows = db
     .prepare(
       `SELECT event, occurred_at, ${sessionExpr} AS session, ${pathExpr} AS path,
@@ -792,7 +960,7 @@ export function getVisitorFunnelSummary(
        WHERE tenant_id = ? AND event IN ('visitor_page_view', 'visitor_page_exit')
          AND occurred_at >= ?
        ORDER BY occurred_at DESC
-       LIMIT 20000`,
+       LIMIT ${VISITOR_EVENT_SCAN_LIMIT}`,
     )
     .all(tenantId, since) as any[];
   interface JourneyStep { path: string; pageType: string; seq: number; at: string }
@@ -803,7 +971,11 @@ export function getVisitorFunnelSummary(
     if (!session) continue;
     const seqNum = Number(row.seq);
     const step: JourneyStep = {
-      path: String(row.path || '/'),
+      // fe0353: entry/exit/journey legs get the same read-side
+      // redaction as topPaths — a pre-fix stored token path must
+      // not surface here either. Sanitizing both views and exits
+      // keeps return-leg matching on the redacted page identity.
+      path: sanitizePath(row.path),
       pageType: String(row.page_type || 'other'),
       seq: Number.isFinite(seqNum) && seqNum > 0 ? seqNum : Number.MAX_SAFE_INTEGER,
       at: String(row.occurred_at || ''),
@@ -915,7 +1087,8 @@ export function getVisitorFunnelSummary(
     const journey = collapsed.join(' → ');
     journeyCounts.set(journey, (journeyCounts.get(journey) || 0) + 1);
   }
-  const journeysTruncated = journeyRows.length >= 20000;
+  const journeysScannedEvents = journeyRows.length;
+  const journeysTruncated = journeysTotalEvents > journeysScannedEvents;
   const topJourneys = [...journeyCounts.entries()]
     .map(([journey, sessions]) => ({ journey, sessions }))
     .sort((a, b) => b.sessions - a.sessions || (a.journey < b.journey ? -1 : 1))
@@ -929,6 +1102,16 @@ export function getVisitorFunnelSummary(
   // does not count. The engagement funnel below stays strict
   // in-order (visit -> open -> message).
   const seqStageTypes = [...new Set([...SEQUENTIAL_FUNNEL_STAGES, ...ENGAGEMENT_SEQUENTIAL_STAGES])];
+  // Total over the exact scan predicate — own-signal gate included,
+  // so a booking/SaaS tenant's gated commerce steps are in neither
+  // scanned nor total (hunt0953, the dash0753/sup0832 class).
+  const sequentialTotalEvents = Number((db
+    .prepare(
+      `SELECT COUNT(*) AS c FROM analytics_events
+       WHERE tenant_id = ? AND occurred_at >= ? ${ownSignalFilter}
+         AND event IN (${seqStageTypes.map((t) => `'visitor_${t}'`).join(', ')})`,
+    )
+    .get(tenantId, since) as any)?.c) || 0;
   const seqRows = db
     .prepare(
       `SELECT event, occurred_at, ${sessionExpr} AS session, ${seqExpr} AS seq
@@ -936,7 +1119,7 @@ export function getVisitorFunnelSummary(
        WHERE tenant_id = ? AND occurred_at >= ? ${ownSignalFilter}
          AND event IN (${seqStageTypes.map((t) => `'visitor_${t}'`).join(', ')})
        ORDER BY occurred_at DESC
-       LIMIT 20000`,
+       LIMIT ${VISITOR_EVENT_SCAN_LIMIT}`,
     )
     .all(tenantId, since) as any[];
   const seqBySession = new Map<string, { type: string; seq: number; at: string }[]>();
@@ -952,7 +1135,8 @@ export function getVisitorFunnelSummary(
     });
     seqBySession.set(session, list);
   }
-  const sequentialTruncated = seqRows.length >= 20000;
+  const sequentialScannedEvents = seqRows.length;
+  const sequentialTruncated = sequentialTotalEvents > sequentialScannedEvents;
   const sequentialCounts = SEQUENTIAL_FUNNEL_STAGES.map(() => 0);
   const engagementCounts = ENGAGEMENT_SEQUENTIAL_STAGES.map(() => 0);
   for (const events of seqBySession.values()) {
@@ -1009,13 +1193,24 @@ export function getVisitorFunnelSummary(
   let recordedLeadCount = 0;
   let recordedBookingCount = 0;
   let recordedPurchaseCount = 0;
-  let recordedTruncated = false;
+  let recordedScannedLeads = 0;
+  let recordedTotalLeads = 0;
   try {
     const leadTotal = db
       .prepare('SELECT COUNT(*) AS c FROM leads WHERE tenant_id = ? AND created_at >= ?')
       .get(tenantId, since) as any;
     recordedLeadCount = Number(leadTotal?.c) || 0;
     const RECORDED_SCAN_LIMIT = 5000;
+    // Total over the exact scan predicate, so scanned/total is
+    // honest and exactly-at-cap is not flagged truncated when
+    // nothing was cut (the old rows >= limit check did that).
+    const scanTotal = db
+      .prepare(
+        `SELECT COUNT(*) AS c FROM leads
+         WHERE tenant_id = ? AND (created_at >= ? OR updated_at >= ?)`,
+      )
+      .get(tenantId, since, since) as any;
+    recordedTotalLeads = Number(scanTotal?.c) || 0;
     const leadRows = db
       .prepare(
         `SELECT id, metadata, created_at FROM leads
@@ -1023,7 +1218,7 @@ export function getVisitorFunnelSummary(
          ORDER BY created_at DESC LIMIT ${RECORDED_SCAN_LIMIT}`,
       )
       .all(tenantId, since, since) as any[];
-    recordedTruncated = leadRows.length >= RECORDED_SCAN_LIMIT;
+    recordedScannedLeads = leadRows.length;
     for (const row of leadRows) {
       let metadata: any = {};
       try { metadata = typeof row.metadata === 'string' ? JSON.parse(row.metadata) : (row.metadata || {}); } catch { metadata = {}; }
@@ -1093,8 +1288,12 @@ export function getVisitorFunnelSummary(
           }]
         : []),
     ],
-    recordedTruncated: recordedTruncated || (orderFeedSummary?.truncated ?? false),
+    recordedTruncated: recordedTotalLeads > recordedScannedLeads,
+    recordedScannedLeads,
+    recordedTotalLeads,
     sequentialTruncated,
+    sequentialScannedEvents,
+    sequentialTotalEvents,
     note: businessKind === 'store'
       ? 'Page view, widget open and first message are in-order steps on the same anonymous visitor session. Lead and purchase are recorded counts in the same window — they cannot be joined to an anonymous session, so no sequential conversion is shown for them. Purchase counts orders reported to the store order feed plus leads with recorded revenue that no feed order already references.'
       : mayRecordOrders
@@ -1107,6 +1306,12 @@ export function getVisitorFunnelSummary(
         orders: orderFeedSummary.orders,
         revenueByCurrency: orderFeedSummary.revenueByCurrency,
         truncated: orderFeedSummary.truncated,
+        // sup0832: scanned/total for both bounded order scans, so
+        // the owner note names the coverage instead of a bare flag.
+        scannedEvents: orderFeedSummary.scannedEvents,
+        totalEvents: orderFeedSummary.totalEvents,
+        preWindowScannedEvents: orderFeedSummary.preWindowScannedEvents,
+        preWindowTotalEvents: orderFeedSummary.preWindowTotalEvents,
       }
     : null;
 
@@ -1230,11 +1435,18 @@ export function getVisitorFunnelSummary(
     // get an empty funnel server-side, not just hidden rows.
     sequentialFunnel: mayRecordOrders ? sequentialFunnel : [],
     sequentialTruncated,
+    sequentialScannedEvents,
+    sequentialTotalEvents,
     journeysTruncated,
+    journeysScannedEvents,
+    journeysTotalEvents,
     engagementFunnel,
     orderFeed,
     ...(comparison ? { comparison } : {}),
     topPaths,
+    topPathsTruncated,
+    topPathsScannedGroups,
+    topPathsTotalGroups,
     sources,
     entryPages,
     exitPages,
