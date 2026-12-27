@@ -113,8 +113,16 @@ const SESSION_KEY_RE = /^[A-Za-z0-9_-]{8,128}$/;
 
 /**
  * Pathname only, with anything that could identify a person removed:
- * query/hash dropped, email-like and long-digit (phone / order id) path
- * segments replaced, length capped. Returns '/' for unusable input.
+ * query/hash dropped, email-like, long-digit (phone / order id) and
+ * credential-shaped path segments replaced, length capped. Returns
+ * '/' for unusable input. Credential shapes mirror the widget twin
+ * sanitizeBehaviorPath (fe2232): the widget redacts before emit, but
+ * ingest must not trust that — a pre-fe2232 cached widget or tampered
+ * client sending /reset-password/<hex>, /checkout/<uuid> or
+ * /magic/<jwt> would otherwise store the live token verbatim for the
+ * owner dashboard top-paths/journey. Ordinary hyphenated word slugs
+ * (dog-cooling-vest-australia, summer-sale-2026, vest-2-pack) never
+ * match and pass untouched.
  */
 export function sanitizePath(raw: unknown): string {
   if (typeof raw !== 'string' || !raw) return '/';
@@ -139,6 +147,19 @@ export function sanitizePath(raw: unknown): string {
       }
       if (/@/.test(decoded)) return ':redacted';
       if (/\d{7,}/.test(decoded.replace(/[\s().+-]/g, ''))) return ':redacted';
+      if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(decoded)) return ':redacted';
+      if (/^eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(decoded)) return ':redacted';
+      if (/^[0-9a-f]{24,}$/i.test(decoded)) return ':redacted';
+      if (
+        decoded.length >= 24
+        && /^[A-Za-z0-9_-]+$/.test(decoded)
+        && /[A-Za-z]/.test(decoded) && /\d/.test(decoded)
+        // Word slugs separate words with hyphens and stay readable;
+        // tokens are one unbroken mixed run (a hyphen or two in a
+        // long mixed run is still token-shaped, e.g. base64url).
+        && (decoded.match(/-/g) || []).length <= 2
+        && !/^[a-z]+(-[a-z]+)+(-\d+)?$/.test(decoded)
+      ) return ':redacted';
       // Keep URL-safe slug characters only.
       return decoded.replace(/[^A-Za-z0-9\-._~!$&'()*+,;=:@]/g, '-').slice(0, 80);
     })
