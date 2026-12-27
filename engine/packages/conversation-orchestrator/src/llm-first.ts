@@ -11,8 +11,9 @@
 // capture, safety intercepts which run before this route).
 //
 // Safety rails, in order:
-//  1. Feature flag BURFLOW_LLM_FIRST (default OFF) — old route is the
-//     rollback, A/B by flipping one env var.
+//  1. Feature flag BURFLOW_LLM_FIRST (default ON since Burhan order
+//     2026-12-27 "flag ON karke test karo") — old route is the
+//     rollback: set BURFLOW_LLM_FIRST=off to disable.
 //  2. Context is tenant-scoped retrieval only, tool-page records
 //     filtered, size-bounded, typed price/policy lines first.
 //  3. Strict numeric verifier: every money amount, percent, date and
@@ -27,7 +28,9 @@
 //     cached reply can never cross tenants or survive a KB change.
 
 export function llmFirstEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  return /^(1|true|yes|on)$/i.test((env.BURFLOW_LLM_FIRST || '').trim());
+  const v = (env.BURFLOW_LLM_FIRST || '').trim();
+  if (!v) return true; // default ON (Burhan 2026-12-27); explicit off rolls back
+  return /^(1|true|yes|on)$/i.test(v);
 }
 
 export type ExactRouteReason =

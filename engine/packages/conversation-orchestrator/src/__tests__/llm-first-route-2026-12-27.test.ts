@@ -235,7 +235,7 @@ describe('old route vs llm-first battery', () => {
     const oldTimes: number[] = []; const newTimes: number[] = [];
 
     for (const c of CASES) {
-      delete process.env.BURFLOW_LLM_FIRST;
+      process.env.BURFLOW_LLM_FIRST = 'off';
       __setLlmFirstCallerForTests(null);
       llmFirstCacheClear();
       let t0 = Date.now();
