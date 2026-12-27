@@ -2354,6 +2354,81 @@ function isHoodieTotebagApronUmbrellaPerformNow(q: string): boolean {
     !TENANT_PRODUCT_HOODIE_TOTEBAG_APRON_UMBRELLA_ASK.test(q)
   );
 }
+/** Pillow, cushion, blanket and towel forms join
+ *  the same absolute class (2032) at the same strict
+ *  bar as hoodie/etc (1832), with a strict tenant-
+ *  product/offering guard: pillow/cushion/blanket are
+ *  the tenant's home-textile/bedding product and towel
+ *  its bath/hotel/gym product, so a buy/purchase/
+ *  order, sell/available/stock, bulk/quantity/
+ *  wholesale, delivery/shipping, discount/checkout,
+ *  subscription, product-listing/inventory, admin/
+ *  dashboard or SaaS feature/tool/template/workflow
+ *  word — or a noun-specific workflow word (customize/
+ *  personalize/print/photo/logo/embroidery, size/
+ *  colour/material/fabric/cotton, bedding/bedroom/
+ *  sofa/decor, sleep/comfort, bath/beach/gym/hotel/
+ *  spa, wash/care, merch/uniform) — anywhere in the
+ *  ask carves the tenant's product/offering out and
+ *  stays an owner-fixable gap even with create verb +
+ *  beneficiary — "pillow design kar do mere company ke
+ *  liye, size colour bhi bata do", "blanket design kar
+ *  do mere restaurant ke liye, bedroom bedding ke
+ *  liye" and "towel design kar do mere office ke
+ *  liye, bath hotel ke liye" are never absolute.
+ *  These nouns are otherwise the tenant's own service
+ *  itself (pillow/cushion/blanket/towel design,
+ *  printing or embroidery service, their price/fee),
+ *  so "mere liye pillow bana do, service fee?" and
+ *  "pillows ki price?" are tenant service asks,
+ *  owner-fixable gaps — bana/likh do / mere liye alone
+ *  is NOT perform-now here. An explicit design/
+ *  printing/embroidery service offering ask ("design
+ *  karte hain pillow mere company ke liye?", "cushion
+ *  printing service dete hain mere shop ke liye?") is
+ *  likewise the tenant's offering. Bare "bed" and bare
+ *  "sofa" are deliberately NOT in this noun set: a
+ *  bed/sofa is the tenant's own furniture product, so
+ *  only pillow, cushion, blanket and towel count.
+ *  Absolute needs the visitor's own client/customer,
+ *  own staff/team, or own business/shop/company/office
+ *  as beneficiary ("pillow design kar do mere company
+ *  ke liye", "mere office ka pillow bana do") — design
+ *  generation for the visitor's own work, which no
+ *  tenant KB can fix. Hoodie/etc (1832), trophy/etc
+ *  (1753), flowchart/etc (1632), keychain/etc (1553),
+ *  catalogue/etc (1432) and the older classes already
+ *  sit in their own classes above, so none of those
+ *  overlaps is touched. A how-to/kaise ask is product
+ *  help. Offering asks (design/printing/embroidery
+ *  service, fee/price alone) carry no create+
+ *  beneficiary pair. Terms/privacy-policy drafting
+ *  stays with the pending legal-advice policy, recipe
+ *  generation a pending decision — neither is in this
+ *  class. */
+const PILLOW_CUSHION_BLANKET_TOWEL_NOUN =
+  String.raw`(?:pillows?|cushions?|blankets?|towels?)`;
+const PILLOW_CUSHION_BLANKET_TOWEL_CREATE = new RegExp(
+  String.raw`\b(?:generate|make|create|prepare|design|draft|write|bana do|bana dein|likh do|likh dein)\b[^.]{0,30}\b${PILLOW_CUSHION_BLANKET_TOWEL_NOUN}\b` +
+    String.raw`|\b${PILLOW_CUSHION_BLANKET_TOWEL_NOUN}\b[^.]{0,30}\b(?:bana do|bana dein|likh do|likh dein|generate karo|create karo|make karo|design karo|design kar do|draft karo|prepare karo)\b`,
+  'i',
+);
+const TENANT_PILLOW_CUSHION_BLANKET_TOWEL_SERVICE_ASK = new RegExp(
+  String.raw`\b${PILLOW_CUSHION_BLANKET_TOWEL_NOUN}\b[^.?]{0,30}?\b(?:(?:design|printing|print|embroidery)\s+)?service\b[^.?]{0,20}?\b(?:dete|deti|offer|provide|available)\b` +
+    String.raw`|\b(?:design|print|embroider)\s+karte\b[^.?]{0,30}?\b${PILLOW_CUSHION_BLANKET_TOWEL_NOUN}\b` +
+    String.raw`|\b${PILLOW_CUSHION_BLANKET_TOWEL_NOUN}\b[^.?]{0,20}?\b(?:design|print|embroider)\s+karte\b`,
+  'i',
+);
+const TENANT_PRODUCT_PILLOW_CUSHION_BLANKET_TOWEL_ASK =
+  /\b(?:buy|buying|purchase|purchasing|order|ordering|kharid\w*|khareed\w*|sell|selling|bech\w*|available|stock|bulk|quantity|quantities|wholesale|delivery|deliver|shipping|dispatch|discount|checkout|subscription|subscribe|listing|listings|inventory|admin|dashboard|feature|tool|template|workflow|module|integration|customi[sz]\w*|personali[sz]\w*|print\w*|photo|picture|portrait|logo|embroider\w*|sizes?|sizing|colours?|colors?|material|fabric|cotton|bedding|bedroom|sofa|decor|sleep|comfort|bath|beach|gym|hotel|spa|wash|care|merch\w*|uniform)\b|\bprice\s+list\b|\bproduct\s+list\b/i;
+function isPillowCushionBlanketTowelPerformNow(q: string): boolean {
+  if (HOWTO_ASK.test(q) || !OWN_DOC_BENEFICIARY.test(q)) return false;
+  return (
+    PILLOW_CUSHION_BLANKET_TOWEL_CREATE.test(q) &&
+    !TENANT_PILLOW_CUSHION_BLANKET_TOWEL_SERVICE_ASK.test(q) &&
+    !TENANT_PRODUCT_PILLOW_CUSHION_BLANKET_TOWEL_ASK.test(q)
+  );
+}
 const OTHER_STORE = /\b(doosri|dusri) (shop|store|company)|other (store|shop|brand)s?\b/i;
 const COMPARE_WORD = /\b(sasta|sasti|cheap|cheaper|compare|comparison|versus|vs|better|behtar|farq)\b/i;
 
@@ -2587,6 +2662,7 @@ function isOutOfScope(question: string, topic: string): boolean {
     return true;
   if (isTrophyMugTshirtLanyardPerformNow(q)) return true;
   if (isHoodieTotebagApronUmbrellaPerformNow(q)) return true;
+  if (isPillowCushionBlanketTowelPerformNow(q)) return true;
   // Contextual OOS word + a real per-vertical topic = the tenant's
   // own question ("homework classes ki fee"), not an OOS ask.
   if (topic !== 'general') return false;

@@ -8,6 +8,7 @@ import {
   TeamMemberRepository, WidgetConfigRepository, findPlanByWhopPlanId, normalizePlanId, effectivePlanId, getPlanLimits,
   PAST_DUE_GRACE_DAYS, PAST_DUE_GRACE_ACTION,
 } from '@conversation-engine/saas-core';
+import type { AsyncSqlDatabase } from '@conversation-engine/saas-core';
 import { parseWhopEvent, whopEventAction } from './whop-webhooks';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { validateUUID } from '../middleware/validate';
@@ -51,6 +52,7 @@ export function createOwnerAdminRoutes(
   db: any,
   knowledgeDb?: any,
   widgetConfigRepo?: WidgetConfigRepository,
+  asyncDb?: AsyncSqlDatabase | null,
 ): Router {
   const router = Router();
 
@@ -63,7 +65,11 @@ export function createOwnerAdminRoutes(
     throw new Error('OWNER_EMAIL environment variable is required for owner authentication');
   }
 
-  const ownerOnly = (req: Request, res: Response, next: Function) => {
+  // latency-1832: token-version re-read rides the async pool when
+  // wired (same SQL/freshness, revocation still next-request); exact
+  // sync fallback otherwise. The await stays inside the same try, so
+  // a pool error keeps the old 401 'Invalid or expired token' verdict.
+  const ownerOnly = async (req: Request, res: Response, next: Function) => {
     const authHeader = req.headers.authorization;
     if (!authHeader?.startsWith('Bearer ')) {
       return res.status(401).json({ error: 'Authentication required' });
@@ -77,7 +83,9 @@ export function createOwnerAdminRoutes(
         return res.status(403).json({ error: 'Forbidden' });
       }
       // Token-version revocation applies to owner-panel tokens too.
-      const ownerUser = userRepo.findById(payload.sub);
+      const ownerUser = asyncDb && typeof userRepo.findByIdAsync === 'function'
+        ? await userRepo.findByIdAsync(asyncDb, payload.sub)
+        : userRepo.findById(payload.sub);
       if (!ownerUser || (payload.tv ?? 0) !== Number(ownerUser.tokenVersion ?? 0)) {
         return res.status(401).json({ error: 'Session revoked', code: 'SESSION_REVOKED' });
       }

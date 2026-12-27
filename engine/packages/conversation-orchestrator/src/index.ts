@@ -16,6 +16,10 @@ export * from './conversation-memory';
 export * from './conversation-planner';
 export * from './conversation-validator';
 export { processConversationBrain, resolveBrainProvider, usableBrainApiKey, usableModelName, type BrainKeyProvider } from './conversation-brain';
+export {
+  llmFirstEnabled, classifyRoute, boundContext, verifyNumericClaims,
+} from './llm-first';
+export type { RouteDecision, ExactRouteReason, VerifyResult } from './llm-first';
 export { detectCrisis, CRISIS_REPLY_EN, CRISIS_REPLY_ROMAN_URDU, CRISIS_REPLY_URDU } from './crisis-intercept';
 export type { CrisisDetection, CrisisCategory, CrisisLanguage } from './crisis-intercept';
 export type { BrainInput, BrainOutput } from './conversation-brain';

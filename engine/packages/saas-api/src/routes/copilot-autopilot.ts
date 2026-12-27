@@ -5,6 +5,7 @@ import {
 } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { staffOrAbove, adminOrOwner } from '../middleware/roles';
+import type { AsyncSqlDatabase } from '@conversation-engine/saas-core';
 import { createRateLimit } from '../middleware/rate-limit';
 import { requireJsonObject, validateUUID } from '../middleware/validate';
 import { getEmailService, EmailPayload, tryConsumeFollowupEmail, tryConsumeRoiEmail } from '../services/email';
@@ -72,6 +73,7 @@ export interface AutopilotDeps {
   userRepo?: UserRepository;
   sendEmail?: (payload: EmailPayload) => Promise<boolean | void>;
   whatsappConfiguredFor?: (tenantId: string) => boolean;
+  asyncDb?: AsyncSqlDatabase | null;
 }
 
 function settingsOf(tenantRepo: TenantRepository, tenantId: string): Record<string, any> {
@@ -275,7 +277,7 @@ function loadEntries(
   if (batchMessages && !opts?.skipMessages && !summarize) {
     for (let i = 0; i < conversations.length; i += CONVERSATION_PAGE) {
       const chunk = conversations.slice(i, i + CONVERSATION_PAGE);
-      for (const [id, messages] of deps.messageRepo.listByConversations(chunk.map((c) => c.id), 500)) {
+      for (const [id, messages] of deps.messageRepo.listByConversations(chunk.map((c) => c.id), 500, tenantId)) {
         messagesByConversation.set(id, messages);
       }
     }
@@ -286,7 +288,8 @@ function loadEntries(
       ? []
       : batchMessages
         ? (messagesByConversation.get(conversation.id) || [])
-        : deps.messageRepo.listByConversation(conversation.id, 1, 500).messages,
+        : deps.messageRepo.listByConversation(conversation.id, 1, 500).messages
+            .filter((m) => m.tenantId === tenantId),
     lead: leadByConversation.get(conversation.id) || leadBySession.get(conversation.sessionId) || null,
     ...(summarize
       ? {
@@ -317,13 +320,21 @@ function loadEntries(
  * due/excluded/reason/draft output is byte-identical to the
  * full-scan plan, while cold and excluded conversations'
  * messages never cross into JS. Conversation ids come from
- * this tenant's scanned entries only, so tenant isolation is
- * exactly the full scan's. Overview plans through here too
- * since security90 (its SLA/hub/ROI panels read message
- * summaries) and must agree.
+ * this tenant's scanned entries only. Overview plans through
+ * here too since security90 (its SLA/hub/ROI panels read
+ * message summaries) and must agree.
+ *
+ * security92: ids alone did not isolate tenants — the batch
+ * load matched conversation_id only, so a planted
+ * cross-tenant message row inside this tenant's conversation
+ * fed deriveFollowUpReason (turn-count reason flip). The
+ * loader is tenant-scoped now (batch SQL tenant_id, per-row
+ * structural-fake fallback filtered in JS), matching
+ * security90's summaries and security91's last_message.
  */
 function planFollowupsNarrowed(
   deps: AutopilotDeps,
+  tenantId: string,
   entries: SlaEntryInput[],
   leads: Lead[],
   rules: FollowupRules,
@@ -350,13 +361,14 @@ function planFollowupsNarrowed(
   if (typeof deps.messageRepo.listByConversations === 'function') {
     for (let i = 0; i < dueConversationIds.length; i += CONVERSATION_PAGE) {
       const chunk = dueConversationIds.slice(i, i + CONVERSATION_PAGE);
-      for (const [id, messages] of deps.messageRepo.listByConversations(chunk, 500)) {
+      for (const [id, messages] of deps.messageRepo.listByConversations(chunk, 500, tenantId)) {
         messagesByConversation.set(id, messages);
       }
     }
   } else {
     for (const id of dueConversationIds) {
-      messagesByConversation.set(id, deps.messageRepo.listByConversation(id, 1, 500).messages);
+      messagesByConversation.set(id, deps.messageRepo.listByConversation(id, 1, 500).messages
+        .filter((m) => m.tenantId === tenantId));
     }
   }
   return planFollowups(items(messagesByConversation), rules, now);
@@ -366,7 +378,7 @@ function queueDueFollowups(deps: AutopilotDeps, tenantId: string, actor: string,
   const config = getAutopilotConfig(deps, tenantId);
   // security89: messages load only for due leads' conversations.
   const { entries, leads, scan } = loadEntries(deps, tenantId, { skipMessages: true });
-  const plan = planFollowupsNarrowed(deps, entries, leads, config.followup, now);
+  const plan = planFollowupsNarrowed(deps, tenantId, entries, leads, config.followup, now);
   // Merge-guarded queueing (bg-jobs P1-5): write only the autopilot
   // slice into FRESH metadata, aborting if the lead opted out or was
   // already queued/sent since the tick snapshot was loaded. The old
@@ -578,8 +590,8 @@ export function startAutopilotScheduler(
 export function createCopilotAutopilotRoutes(deps: AutopilotDeps): Router {
   const router = Router();
   const presence = deps.presenceStore || new PresenceStore();
-  const staff = staffOrAbove(deps.tenantRepo);
-  const admin = adminOrOwner(deps.tenantRepo);
+  const staff = staffOrAbove(deps.tenantRepo, deps.asyncDb);
+  const admin = adminOrOwner(deps.tenantRepo, deps.asyncDb);
 
   // security60: a manual ROI report run emails up to 10
   // admin-chosen recipients from BurFlow's own mailer on every
@@ -628,7 +640,7 @@ export function createCopilotAutopilotRoutes(deps: AutopilotDeps): Router {
         sla,
         truncated: scan.truncated,
       });
-      const plan = planFollowupsNarrowed(deps, entries, leads, config.followup, new Date());
+      const plan = planFollowupsNarrowed(deps, tenantId, entries, leads, config.followup, new Date());
       const presenceList = presence.list(tenantId);
       const cappedPresence = capPayloadList(presenceList);
       res.json({
@@ -862,7 +874,7 @@ export function createCopilotAutopilotRoutes(deps: AutopilotDeps): Router {
     if (!claimHeavyScan(req, res)) return;
     // security89: messages load only for due leads' conversations.
     const { entries, leads, scan } = loadEntries(deps, tenantId, { skipMessages: true });
-    const plan = planFollowupsNarrowed(deps, entries, leads, config.followup, new Date());
+    const plan = planFollowupsNarrowed(deps, tenantId, entries, leads, config.followup, new Date());
     const due = capPayloadList(plan.due);
     const excluded = capPayloadList(plan.excluded);
     res.json({
@@ -889,7 +901,7 @@ export function createCopilotAutopilotRoutes(deps: AutopilotDeps): Router {
     if (mode === 'preview') {
       // security89: messages load only for due leads' conversations.
       const { entries, leads, scan } = loadEntries(deps, tenantId, { skipMessages: true });
-      const plan = planFollowupsNarrowed(deps, entries, leads, config.followup, new Date());
+      const plan = planFollowupsNarrowed(deps, tenantId, entries, leads, config.followup, new Date());
       const due = capPayloadList(plan.due);
       const excluded = capPayloadList(plan.excluded);
       return res.json({

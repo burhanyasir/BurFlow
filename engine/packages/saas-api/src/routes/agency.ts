@@ -2,6 +2,7 @@ import { Router, Request, Response } from 'express';
 import { TenantRepository, TeamMemberRepository, WidgetConfigRepository, UserRepository, generateToken, ResourceLimitError } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { adminOrOwner } from '../middleware/roles';
+import type { AsyncSqlDatabase } from '@conversation-engine/saas-core';
 import { isSafeImageUrl, isHexColor, customCssError } from '../utils/branding-validation';
 import { initialAllowedDomains, invalidateWidgetAuthCache } from '../middleware/auth';
 
@@ -15,6 +16,7 @@ export interface AgencyRouteDeps {
   widgetConfigRepo?: WidgetConfigRepository;
   teamRepo?: TeamMemberRepository;
   userRepo?: UserRepository;
+  asyncDb?: AsyncSqlDatabase | null;
 }
 
 function serializeWorkspace(t: any) {
@@ -29,7 +31,7 @@ function serializeWorkspace(t: any) {
   };
 }
 
-export function createAgencyRoutes({ tenantRepo, jwtSecret, widgetConfigRepo, teamRepo, userRepo }: AgencyRouteDeps): Router {
+export function createAgencyRoutes({ tenantRepo, jwtSecret, widgetConfigRepo, teamRepo, userRepo, asyncDb }: AgencyRouteDeps): Router {
   // Pre-hijack gate (security49): customDomain is a globally-unique
   // domain claim with no ownership proof. An unverified account
   // (possibly a squatter on the mailbox owner's email, holding a full
@@ -49,7 +51,15 @@ export function createAgencyRoutes({ tenantRepo, jwtSecret, widgetConfigRepo, te
   });
   const router = Router();
 
-  const adminOnly = adminOrOwner(tenantRepo);
+  const adminOnly = adminOrOwner(tenantRepo, asyncDb);
+
+  // Latency sup-2032: handler-body role reads ride the async pool
+  // when wired (same pattern as subscription-requests/support);
+  // exact sync fallback otherwise. No cache: demotion/removal in
+  // either workspace still bites on the next request.
+  const roleForUser = async (tenantId: string, userId: string) => asyncDb && typeof tenantRepo.roleForUserAsync === 'function'
+    ? tenantRepo.roleForUserAsync(asyncDb, tenantId, userId)
+    : tenantRepo.roleForUser(tenantId, userId);
 
   // List workspaces the caller may switch to. Children are listed only
   // for admin/owner of the current workspace; the parent is returned
@@ -57,9 +67,9 @@ export function createAgencyRoutes({ tenantRepo, jwtSecret, widgetConfigRepo, te
   // member must not learn the agency workspace's name/slug/domain, and
   // a non-admin member still needs the parent entry to switch back
   // instead of being trapped in the client workspace.
-  router.get('/workspaces', (req: Request, res: Response) => {
+  router.get('/workspaces', async (req: Request, res: Response) => {
     try {
-      const role = tenantRepo.roleForUser(req.tenantId!, req.user!.sub);
+      const role = await roleForUser(req.tenantId!, req.user!.sub);
       const isAdmin = role === 'admin' || role === 'owner';
       const workspaces = isAdmin
         ? tenantRepo.findSubTenantsByParentId(req.tenantId!)
@@ -162,7 +172,7 @@ export function createAgencyRoutes({ tenantRepo, jwtSecret, widgetConfigRepo, te
   //    current (agency) workspace; switching back to a parent or
   //    across to a sibling only requires membership there, so a
   //    viewer/support member is never trapped in a client workspace.
-  router.post('/switch-workspace', (req: Request, res: Response) => {
+  router.post('/switch-workspace', async (req: Request, res: Response) => {
     try {
       const { subTenantId } = req.body || {};
       if (!subTenantId || typeof subTenantId !== 'string' || subTenantId.length > 128) {
@@ -183,12 +193,12 @@ export function createAgencyRoutes({ tenantRepo, jwtSecret, widgetConfigRepo, te
         return res.status(403).json({ error: 'Workspace does not belong to this agency' });
       }
       if (isChild) {
-        const currentRole = tenantRepo.roleForUser(req.tenantId!, req.user!.sub);
+        const currentRole = await roleForUser(req.tenantId!, req.user!.sub);
         if (currentRole !== 'admin' && currentRole !== 'owner') {
           return res.status(403).json({ error: 'Admin access required' });
         }
       }
-      const targetRole = tenantRepo.roleForUser(sub.id, req.user!.sub);
+      const targetRole = await roleForUser(sub.id, req.user!.sub);
       if (!targetRole) {
         return res.status(403).json({ error: 'You are not a member of that workspace' });
       }

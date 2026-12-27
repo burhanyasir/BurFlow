@@ -75,6 +75,13 @@ export class UserRepository {
     return row ? this.mapRow(row) : null;
   }
 
+  /** Async-pool twin of findByEmail (latency-1832): same SQL, same
+   *  normalisation, same mapRow — owner login off the sync bridge. */
+  async findByEmailAsync(asyncDb: AsyncSqlDatabase, email: string): Promise<User | null> {
+    const row = await asyncDb.get('SELECT * FROM users WHERE lower(email) = ?', [email.trim().toLowerCase()]);
+    return row ? this.mapRow(row) : null;
+  }
+
   update(id: string, data: Partial<Pick<User, 'name' | 'avatarUrl' | 'emailVerified' | 'passwordHash' | 'googleSub'>> & { verificationToken?: string | null; verificationTokenExpiry?: string | null; resetToken?: string | null; resetTokenExpiry?: string | null; }): User | null {
     const sets: string[] = [];
     const vals: any[] = [];
@@ -914,14 +921,19 @@ export class ConversationRepository {
     // referencing the `last_activity_at` output alias — PostgreSQL cannot
     // resolve an output alias inside an ORDER BY expression (SQLite can), so
     // the alias form would fail on the PG backend.
+    // security93: all three subqueries are tenant-scoped (the
+    // security91 pattern) — a planted cross-tenant message row
+    // inside this tenant's active conversation must not become
+    // its lastMessage/lastActivityAt in the agent inbox, nor
+    // float it up the last-activity ordering.
     const rows = this.db.prepare(
       `SELECT c.*,
-        (SELECT m.content FROM messages m WHERE m.conversation_id = c.id ORDER BY m.sequence_number DESC LIMIT 1) as last_message,
-        (SELECT m.created_at FROM messages m WHERE m.conversation_id = c.id ORDER BY m.sequence_number DESC LIMIT 1) as last_activity_at
+        (SELECT m.content FROM messages m WHERE m.conversation_id = c.id AND m.tenant_id = c.tenant_id ORDER BY m.sequence_number DESC LIMIT 1) as last_message,
+        (SELECT m.created_at FROM messages m WHERE m.conversation_id = c.id AND m.tenant_id = c.tenant_id ORDER BY m.sequence_number DESC LIMIT 1) as last_activity_at
        FROM conversations c
        WHERE c.tenant_id = ? AND c.status = 'active'
        ORDER BY COALESCE(
-         (SELECT m.created_at FROM messages m WHERE m.conversation_id = c.id ORDER BY m.sequence_number DESC LIMIT 1),
+         (SELECT m.created_at FROM messages m WHERE m.conversation_id = c.id AND m.tenant_id = c.tenant_id ORDER BY m.sequence_number DESC LIMIT 1),
          c.started_at
        ) DESC
        LIMIT ?`
@@ -1137,16 +1149,22 @@ export class MessageRepository {
    * Batch variant of listByConversation for dashboard aggregates: one
    * query for many conversations instead of N+1. Per-conversation cap
    * is applied in JS (portable across SQLite/PostgreSQL); callers must
-   * bound the conversation id list themselves.
+   * bound the conversation id list themselves. When `tenantId` is
+   * given (security92 plan/queue due-message loader), rows are
+   * scoped to that tenant, so a planted cross-tenant message inside
+   * the tenant's conversation never surfaces and the per-conversation
+   * window still fills with the tenant's own messages. Callers that
+   * omit it keep the previous unscoped behaviour.
    */
-  listByConversations(conversationIds: string[], perConversationLimit = 500): Map<string, Message[]> {
+  listByConversations(conversationIds: string[], perConversationLimit = 500, tenantId?: string): Map<string, Message[]> {
     const out = new Map<string, Message[]>();
     const ids = [...new Set(conversationIds.filter(Boolean))].slice(0, 500);
     if (ids.length === 0) return out;
+    const tenantClause = tenantId ? ' AND tenant_id = ?' : '';
     const rows = this.db.prepare(
-      `SELECT * FROM messages WHERE conversation_id IN (${ids.map(() => '?').join(', ')})
+      `SELECT * FROM messages WHERE conversation_id IN (${ids.map(() => '?').join(', ')})${tenantClause}
        ORDER BY conversation_id ASC, sequence_number ASC`,
-    ).all(...ids) as any[];
+    ).all(...ids, ...(tenantId ? [tenantId] : [])) as any[];
     for (const row of rows) {
       const list = out.get(row.conversation_id) || [];
       if (list.length < perConversationLimit) list.push(this.mapRow(row));

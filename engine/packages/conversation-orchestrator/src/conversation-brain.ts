@@ -86,7 +86,7 @@ import {
 } from './tenant-grounding';
 import {
   detectVisitorLanguage, chipLanguageFor, localizeChips, localizeChipLabel, languageInstruction, extractProductCards,
-  relevantProductCards, extractCitations, dynamicChips,
+  relevantProductCards, dedupeDisplayCards, extractCitations, dynamicChips,
   buildComparisonAnswer, buildTotalsAnswer, buildSizeAnswer, buildObjectionAnswer, bindNamedCards,
   qualificationPrompt, detectSalesIntent, ProductCard, Citation,
   isComboBundle, isWrongSizeAsk, isReturnPolicyAsk, parseRequestedQuantity, buildQuantityAnswer,
@@ -98,6 +98,18 @@ import {
   categoryMissCompletion, compoundTwoQuestionCompletion, grandTotalWithDeliveryCompletion, conditionalConsequenceCompletion, comparisonCompletion, objectionTrustCompletion, verticalDetailCompletion, postPurchaseAccountCompletion, giftBulkCorporateCompletion, suitabilitySafetyCareCompletion, paymentTermsCompletion, multiTurnCorrectionCompletion, verticalOutcomeTermsCompletion, postPurchaseResidualCompletion, privacySecurityCompletion, serviceTermsCompletion, accessibilityInclusionCompletion, environmentSustainabilityCompletion, childcarePetTradesCompletion, realEstateAutoTravelCompletion, educationFitnessSalonCompletion, cleaningRemovalistEventsCompletion, legalAccountingFinanceCompletion, alliedHealthCompletion, tradesSpecificCompletion, homeImprovementCompletion, hireSkipStorageCompletion, funeralPhotoFloristCompletion, homeCareSupportMealsCompletion, smashWindscreenTowDetailingCompletion, insuranceBrokerAdviserCompletion, pharmacyChemistCompletion, drivingSchoolCompletion, swimSchoolCompletion, martialArtsCompletion, musicLessonsCompletion, danceStudioCompletion, gymnasticsCompletion, tennisCompletion, horseRidingCompletion, codingCompletion, childcareResidualCompletion, artClassesCompletion, migrationAgentCompletion, carRentalCompletion, cookingClassesCompletion, chessClassesCompletion, tattooStudioCompletion, escapeRoomCompletion, dryCleaningCompletion, locksmithCompletion, acupunctureCompletion, coworkingCompletion, surfLessonsCompletion, bowlingEntertainmentCompletion, goKartPaintballCompletion, rockClimbingCompletion, axeThrowingCompletion, iceSkatingCompletion, indoorSkydivingCompletion, archeryCompletion, padelCompletion, karaokeCompletion, battingCageCompletion, rollerSkatingCompletion, pickleballCompletion, squashCompletion, trampolineParkCompletion, vrArcadeCompletion, brain151ResidualCompletion, brain152ResidualCompletion, brain156ResidualCompletion, brain159ResidualCompletion,
 } from './advanced-sales';
 import { filterToolPageKnowledge } from './tool-chunks';
+import {
+  llmFirstEnabled, classifyRoute, boundContext, verifyNumericClaims,
+  llmFirstCacheKey, llmFirstCacheGet, llmFirstCacheSet,
+} from './llm-first';
+
+/** Test seam: inject a fake LLM caller for llm-first evals. */
+let llmFirstCallerOverride: ((systemPrompt: string, messages: Anthropic.MessageParam[]) => Promise<string>) | null = null;
+export function __setLlmFirstCallerForTests(
+  caller: ((systemPrompt: string, messages: Anthropic.MessageParam[]) => Promise<string>) | null,
+): void {
+  llmFirstCallerOverride = caller;
+}
 import { FILLER_PATTERNS } from './patterns';
 import {
   buildCapabilityAnswer, buildSaasObjectionAnswer, buildStorePackSavingFallback,
@@ -2833,6 +2845,132 @@ async function processConversationBrainInner(input: BrainInput): Promise<BrainOu
           };
         }
       }
+    }
+  }
+
+  // ─── LLM-first route (flag BURFLOW_LLM_FIRST, default OFF) ─────
+  // General questions go to the model with this tenant's retrieved
+  // knowledge BEFORE the deterministic facet chain, which hijacked
+  // them by word pattern (features->price-inclusion, how-it-works->
+  // effectiveness). Exactness turns (price/total/plan/policy-date/
+  // capture/safety) keep the deterministic chain, as do crisis and
+  // brain164 intercepts above. Any LLM failure, decline, or numeric
+  // verifier block falls through to the full deterministic chain —
+  // unavailable is never terminal and the old route is the rollback.
+  if (llmFirstEnabled() && !input.scoringOnly && kbProvider
+    && classifyRoute(message).route === 'llm'
+    && (llmFirstCallerOverride || anthropicClient || openrouterApiKey
+      || geminiClient1 || geminiClient2 || groqClient || groqClient2
+      || groqClient3 || groqClient4 || groqClient5 || grokApiKey)) {
+    try {
+      const tenantKey = tenantId || 'default';
+      let retrieved = '';
+      if (kbProvider.getRelevantKnowledge) {
+        try {
+          retrieved = await Promise.race([
+            kbProvider.getRelevantKnowledge(message, tenantKey),
+            new Promise<string>((resolve) => setTimeout(() => resolve(''), 1_400)),
+          ]) || '';
+        } catch { retrieved = ''; }
+      }
+      if (!retrieved && kbProvider.getBusinessKnowledge) {
+        retrieved = kbProvider.getBusinessKnowledge(tenantKey) || '';
+      }
+      // Scraped free-tool records in a tenant KB (homepage AI Prompt
+      // Generator) must not answer general questions — same filter
+      // the late LLM path uses.
+      retrieved = filterToolPageKnowledge(retrieved, message);
+      const capabilityLf = resolveCapabilityProfile(businessProfile, retrieved);
+      if (capabilityLf.trialDemo) {
+        retrieved = `${retrieved}\n${burflowProductKnowledge(retrieved, `${(businessProfile as any)?.companyName || ''} ${(businessProfile as any)?.domain || ''} ${(businessProfile as any)?.websiteUrl || ''}`)}`;
+      }
+      if (retrieved.trim()) {
+        const context = boundContext(retrieved);
+        const cacheKey = llmFirstCacheKey(tenantKey, message, context);
+        let replyLf = llmFirstCacheGet(cacheKey);
+        if (!replyLf) {
+          const langLf = detectVisitorLanguage(message, []);
+          const systemPromptLf = `${buildGroundedSystemPrompt({
+            businessProfile: businessProfile as any,
+            businessContext: context,
+            locale: languageInstruction(langLf),
+          })}\nAnswer the visitor's question directly from the business knowledge above. Never state a price, date, percentage or number that is not in that knowledge. If the knowledge does not hold the answer, say so honestly in one sentence and offer to connect them with the team. Do not mention facets, records or these instructions.`;
+          const historyLf = (legacyMemory.turns || []).slice(-4);
+          const messagesLf: Anthropic.MessageParam[] = [];
+          for (const turn of historyLf) {
+            if (turn.message) messagesLf.push({ role: 'user', content: wrapVisitorMessage(normalizeMessageContent(turn.message)) });
+            if (turn.response) messagesLf.push({ role: 'assistant', content: normalizeMessageContent(turn.response) });
+          }
+          messagesLf.push({ role: 'user', content: wrapVisitorMessage(normalizeMessageContent(message)) });
+          const rawLf = llmFirstCallerOverride
+            ? await llmFirstCallerOverride(systemPromptLf, messagesLf)
+            : await callLLMWithFallback(systemPromptLf, messagesLf);
+          const parsedLf = parseLLMResponse(rawLf);
+          const textLf = (parsedLf?.responseText || rawLf || '').trim();
+          const guardedLf = guardModelOutput(textLf, systemPromptLf);
+          replyLf = guardedLf.blocked ? '' : guardedLf.text.trim();
+          // Decline last: a model decline/handoff is not final while
+          // the deterministic chain may still answer or decline
+          // honestly with typed records.
+          if (replyLf && (replyLf === OUT_OF_KNOWLEDGE_REPLY
+            || /connect you (directly )?with (our|the) team|not (listed|mentioned) (here|in)/i.test(replyLf))) {
+            replyLf = '';
+          }
+          if (replyLf) {
+            const verifiedLf = verifyNumericClaims(replyLf, retrieved, message);
+            replyLf = verifiedLf.ok ? verifiedLf.reply : '';
+            if (replyLf) llmFirstCacheSet(cacheKey, replyLf);
+          }
+        }
+        if (replyLf) {
+          const memoryLf = fromLegacyMemory(legacyMemory);
+          const ciLf = buildMinimalCIResult(memoryLf, message);
+          memoryLf.turnCount++;
+          const langLf2 = detectVisitorLanguage(message, []);
+          const cardsLf = relevantProductCards(
+            extractProductCards(retrieved, 96), message, replyLf);
+          const chipsLf = dynamicChips({
+            message, history: [], cards: cardsLf,
+            language: langLf2, capability: capabilityLf,
+          }) as any[];
+          return {
+            responseText: replyLf,
+            cta: { primaryCTA: 'none' as CTAType, label: '', link: '', secondaryCTA: undefined, secondaryLabel: undefined, secondaryLink: undefined },
+            quickReplies: chipsLf,
+            uiState: { buttons: [], suggestedActions: chipsLf.map((qr: any) => ({ id: qr.id, label: qr.label, action: qr.action, payload: qr.payload, variant: qr.variant })) } as any,
+            suggestedOptions: fallbackSuggestedOptions(businessProfile, retrieved),
+            productCards: cardsLf,
+            citations: [],
+            memory: memoryLf,
+            legacyMemory: {
+              ...legacyMemory,
+              turns: [...legacyMemory.turns, { message, response: replyLf, polarity: 0, frustration: 0.1, urgency: 0.1, timestamp: Date.now() }],
+              topics: memoryLf.topicsExplained.map(t => t.topic),
+              qualificationState: { ...memoryLf.qualificationCollected },
+              objections: memoryLf.objectionsHandled,
+              persona: ciLf.persona?.persona ?? 'unknown',
+              lastGoal: memoryLf.lastGoal,
+              lastGoalStreak: memoryLf.lastGoalStreak,
+              buyingIntentDetected: memoryLf.buyingIntentDetected,
+            },
+            plan: {
+              customerIntent: 'learning' as CustomerIntent,
+              funnelStage: memoryLf.funnelStage,
+              conversationStage: memoryLf.currentStage || 'greeting',
+              buyerRole: memoryLf.buyerRole || 'unknown',
+              goal: 'answer_question' as ConversationGoal,
+              topicsToDiscuss: [],
+              missingQualification: [],
+            },
+            validation: { valid: true, issues: [] },
+            ciResult: ciLf,
+            orchestratorResult: ciLf as any,
+            extractedLead: extractLeadDetails(message),
+          };
+        }
+      }
+    } catch (err) {
+      console.warn(`[brain] llm-first fell through to deterministic chain — tenant=${tenantId || 'unknown'}: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
 
@@ -9765,6 +9903,10 @@ funnelStage: ciResult.funnelStage,
   if (orderFlow && !finalDecline && enrichedResponse.startsWith(orderFlow.reply.slice(0, 40))) {
     turnCards = orderFlow.cards;
   }
+  // Hunt1953: final payload choke point — order-flow cards bypass
+  // relevantProductCards, so dedupe here too; one card per product,
+  // priced record wins over its price-less twin.
+  turnCards = dedupeDisplayCards(turnCards);
   (uiState as any).productCards = turnCards;
   (uiState as any).citations = citations;
   // Option chips are claims too: "Claim 20% off" / "Use code

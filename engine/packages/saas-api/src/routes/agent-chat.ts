@@ -254,7 +254,7 @@ export function createAgentChatRoutes(
     res.on('close', onClose);
   });
 
-  // GET /api/sessions/:id/messages — full thread history for a session
+  // GET /api/sessions/:id/messages — latest 500 thread messages for a session
   router.get('/:id/messages', staffOrAbove(), (req: Request, res: Response) => {
     const err = validateUUID(req.params.id, 'id');
     if (err) return res.status(400).json({ error: err.message, field: err.field });
@@ -266,7 +266,13 @@ export function createAgentChatRoutes(
       return res.status(404).json({ error: 'Session not found' });
     }
 
-    const { messages, total } = messageRepo.listByConversation(id, 1, 500);
+    // dash2032: page 1 at limit 500 is the OLDEST 500 (sequence ASC),
+    // so past 500 messages the agent thread view went stale and the
+    // latest turns never showed. Read the latest 500, scoped to the
+    // own tenant so a planted cross-tenant row never surfaces and
+    // total stays the full own-tenant count (total > messages.length
+    // remains the truncation signal; the inbox renders messages only).
+    const { messages, total } = messageRepo.listLatestByConversation(id, 500, req.tenantId!);
     return res.json({
       sessionId: conversation.sessionId,
       conversationId: conversation.id,

@@ -543,7 +543,12 @@ function priceRoleAt(text: string, index: number, end: number): PriceRole {
   if (/^\s*(was|were)\b[^.]{0,20}\b(old|previous|original)\b/.test(after)) return 'was';
   const markers: Array<[PriceRole, RegExp]> = [
     ['was', /\b(compare[- ]at(?: price)?|was|rrp|original(?:ly)?(?: price)?|previously|down from|reduced from|list price|retail price|old price)\b/g],
-    ['saving', /\b(sav(?:e|es|ing|ings)|discount of|bachat)\b/g],
+    // Sup2032: a percent-save ("Annual billing (save 17%):
+    // Basic $190, ... per year") is not an amount-saving
+    // marker — it role-tagged every listed yearly amount
+    // 'saving' and the verifier killed the annual-discount
+    // answer for quoting them as prices.
+    ['saving', /\b(sav(?:e|es|ing|ings)(?!\s*\d+(?:\.\d+)?\s*%)|discount of(?!\s*\d+(?:\.\d+)?\s*%)|bachat)\b/g],
     ['threshold', /\b(free shipping|shipping|delivery|orders?|spend|spending|minimum|min\.?|threshold|qualifying|eligible|checkout)\b[^,]{0,28}\b(over|above|at least|of)\b|\b(over|above|under|below|at least|more than|less than)\s*$/g],
     // "down from A$89.95" is a was-price, not a from-price.
     ['from', /\b(starting at|starts at|as low as)\s*$|(?<!\bdown\s+)(?<!\breduced\s+)\bfrom\s*$/g],
@@ -1335,12 +1340,12 @@ function hasUngroundedNonPriceClaim(reply: string, kbRaw: string): boolean {
     // "discount of 90%", "saving 90%", "off by 90%" and "90% saving"
     // fell between this check and the generic-percent exemption below
     // (which assumes a save/discount/off neighbour was verified here).
-    for (const m of s.matchAll(/(\d+(?:\.\d+)?)\s*%\s*(?:off|discount|cheaper|less|saving|savings)\b|\b(?:save|saving|savings|discount|off)(?:\s+(?:of|by))?\s+(\d+(?:\.\d+)?)\s*%/g)) {
+    for (const m of s.matchAll(/(\d+(?:\.\d+)?)\s*%\s*(?:off|discount|cheaper|less|saving|savings)\b|\b(?:saves?|saving|savings|discount|off)(?:\s+(?:of|by))?\s+(\d+(?:\.\d+)?)\s*%/g)) {
       if (isNegatedClaim(sentence, m.index ?? 0)) continue;
       const pct = parseFloat(m[1] || m[2]);
       const inKb = kbHasNonNegated(new RegExp(
-        `(?<![\\d.])${pct}(?:\\.0+)?\\s*%[^.]{0,30}\\b(off|discount|sale|save|saving)\\b`
-        + `|\\b(off|discount|sale|save|saving)\\b[^.]{0,30}(?<![\\d.])${pct}(?:\\.0+)?\\s*%`, 'i'));
+        `(?<![\\d.])${pct}(?:\\.0+)?\\s*%[^.]{0,30}\\b(off|discount|sale|saves?|saving|savings)\\b`
+        + `|\\b(off|discount|sale|saves?|saving|savings)\\b[^.]{0,30}(?<![\\d.])${pct}(?:\\.0+)?\\s*%`, 'i'));
       let derivedPct = false;
       if (!inKb) {
         // Same product unit only: a vest compare-at paired with a
@@ -2104,18 +2109,72 @@ export function replaceUngroundedPlatformSpeech(reply: string, knowledge: string
       for (const m of kb.matchAll(re)) out.add(parseFloat(m[1].replace(/,/g, '')));
       return [...out].filter((v) => v > 0);
     };
-    const derivedAnnual = (claim: PriceMention): boolean => {
-      if (!/\b(annual|yearly|saal|saving|bachat)\b/i.test(verifyReply)) return false;
-      for (const monthlyAmt of periodBoundAmounts('month')) {
-        const yearAtMonthly = monthlyAmt * 12;
-        if (yearAtMonthly.toFixed(2) === claim.amount) return true;
-        for (const yearlyAmt of periodBoundAmounts('year')) {
-          const saving = yearAtMonthly - yearlyAmt;
-          if (saving > 0 && saving.toFixed(2) === claim.amount) return true;
+    // Sup2032: the same annual arithmetic family also prints
+    // the per-month equivalent of the yearly price ("$278/year
+    // ($23.17/month)") — that derived equiv was the sole
+    // verifier kill on the annual-discount chip payload
+    // ("Tell me about annual discounts" canned-declined beside
+    // listed yearly records while the facet-composed twin,
+    // running after this verifier, shipped). Yearly amounts
+    // also bind in list form ("Annual billing: Starter $278,
+    // Pro $470, Advanced $950 per year" — only the tail amount
+    // is period-bound), and a listed annual percent-save
+    // derives the yearly figure itself. All three stay bound
+    // to period-bound monthly amounts + annual evidence in
+    // the tenant's own knowledge; nothing bare derives.
+    const annualYearlyAmounts = (): number[] => {
+      const out = new Set(periodBoundAmounts('year'));
+      for (const seg of kb.split(/[.\n]/)) {
+        if (!/\b(annual|yearly|annually)\b/i.test(seg)) continue;
+        if (!/\b(per year|yearly|annually)\b|\/\s*year\b/i.test(seg)) continue;
+        for (const m of seg.matchAll(/(?:A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)\s?(\d[\d,]*(?:\.\d{1,2})?)(\s*\/\s*(?:month|mo)\b)?/gi)) {
+          if (!m[2]) out.add(parseFloat(m[1].replace(/,/g, '')));
         }
       }
-      return false;
+      return [...out].filter((v) => v > 0);
     };
+    const annualPctListed = (() => {
+      const hit = kb.match(/\b(?:annual|yearly|annually)\b[^.\n]{0,80}?\bsaves?\s*(\d+(?:\.\d+)?)\s*%/i)
+        || kb.match(/\bsaves?\s*(\d+(?:\.\d+)?)\s*%[^.\n]{0,80}?\b(?:annual|yearly|annually)\b/i)
+        || kb.match(/\b(\d+(?:\.\d+)?)\s*%\s*(?:off|discount|saving)[^.\n]{0,60}?\b(?:annual|yearly|annually)\b/i)
+        || kb.match(/\b(?:annual|yearly|annually)\b[^.\n]{0,60}?\b(\d+(?:\.\d+)?)\s*%\s*(?:off|discount|saving)/i);
+      const pct = hit ? Number(hit[1]) : null;
+      return pct !== null && pct > 0 && pct < 100 ? pct : null;
+    })();
+    const annualDerived = ((): { all: Set<string>; equiv: Set<string> } => {
+      const all = new Set<string>();
+      const equiv = new Set<string>();
+      const yearlyAmts = annualYearlyAmounts();
+      for (const yearlyAmt of yearlyAmts) {
+        const eq = (yearlyAmt / 12).toFixed(2);
+        equiv.add(eq);
+        all.add(eq);
+      }
+      for (const monthlyAmt of periodBoundAmounts('month')) {
+        const yearAtMonthly = monthlyAmt * 12;
+        all.add(yearAtMonthly.toFixed(2));
+        for (const yearlyAmt of yearlyAmts) {
+          const saving = yearAtMonthly - yearlyAmt;
+          if (saving > 0) all.add(saving.toFixed(2));
+        }
+        if (annualPctListed !== null) {
+          const yearlyPct = Math.round(yearAtMonthly * (1 - annualPctListed / 100) * 100) / 100;
+          all.add(yearlyPct.toFixed(2));
+          const savingPct = yearAtMonthly - yearlyPct;
+          if (savingPct > 0) all.add(savingPct.toFixed(2));
+          const eqPct = (yearlyPct / 12).toFixed(2);
+          equiv.add(eqPct);
+          all.add(eqPct);
+        }
+      }
+      return { all, equiv };
+    })();
+    const derivedAnnual = (claim: PriceMention): boolean =>
+      /\b(annual|yearly|annually|saal|salana|saving|bachat|discount)\b/i.test(verifyReply)
+      && annualDerived.all.has(claim.amount);
+    const derivedAnnualEquiv = (claim: PriceMention): boolean =>
+      /\b(annual|yearly|annually|saal|salana|saving|bachat|discount)\b/i.test(verifyReply)
+      && annualDerived.equiv.has(claim.amount);
     const grounded = (claim: PriceMention): boolean =>
       kbMentions.some((m) => m.amount === claim.amount
         && roleOk(claim.role, m.role)
@@ -2205,7 +2264,12 @@ export function replaceUngroundedPlatformSpeech(reply: string, knowledge: string
         // listed yearly price) inherits the year period: "the
         // annual saving is $238 a year" is the same arithmetic
         // derivedAnnual already grounds, not a new period claim.
-        const annualPeriodOk = unitWord === 'year' && derivedAnnual(claim);
+        // The yearly/12 equivalent inherits the month period the
+        // same way ("$278/year ($23.17/month)", sup2032) — only
+        // the equiv amount, never a saving/total relabelled
+        // monthly.
+        const annualPeriodOk = (unitWord === 'year' && derivedAnnual(claim))
+          || (unitWord === 'month' && derivedAnnualEquiv(claim));
         if (!kbPeriod.test(kb) && !diffPeriodOk && !annualPeriodOk) return OUT_OF_KNOWLEDGE_REPLY;
       }
       const qty = tail.match(

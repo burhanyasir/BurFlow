@@ -798,7 +798,7 @@ if (knowledgeQualityEnabled() && asyncDb) {
     auth,
     tenantGuard,
     tenantAccessGuard: enforceTenantAccess(),
-    ownerGate: adminOrOwner(tenantRepo),
+    ownerGate: adminOrOwner(tenantRepo, asyncDb),
     asyncDb,
     kbWriter: createKbWriter({
       db,
@@ -882,17 +882,17 @@ app.use('/api/chat', createChatMountIpLimiter(), createChatConcurrencyCap(), pub
 app.use('/api/webhooks/whop', createWhopWebhookRoutes({ subRepo, tenantRepo, userRepo, invoiceRepo, paymentRepo, eventRepo, customerRepo }));
 app.use('/api/sessions', auth, tenantGuard, createAgentChatRoutes(conversationRepo, messageRepo, sessionHandoff, leadRepo, handoffRepo));
 app.use('/api/billing', createRateLimit({ windowMs: 60_000, max: 60 }));
-app.use('/api/billing', auth, tenantGuard, createBillingRoutes(subRepo, tenantRepo, invoiceRepo, paymentRepo, eventRepo, conversationRepo, usageRepo, docRepo));
+app.use('/api/billing', auth, tenantGuard, createBillingRoutes(subRepo, tenantRepo, invoiceRepo, paymentRepo, eventRepo, conversationRepo, usageRepo, docRepo, asyncDb));
 // Dedicated admin limiter: the dashboard polls sessions + analytics every 15s
 // (≈8 req/min per tenant); 300 req/min/IP leaves ample headroom without
 // exposing admin routes to public traffic.
 app.use('/api/admin', createRateLimit({ windowMs: 60_000, max: 300 }));
-app.use('/api/admin', auth, tenantGuard, createAdminRoutes(userRepo, tenantRepo, conversationRepo, usageRepo, kbRepo, docRepo, apiKeyRepo, analyticsRepo, subRepo, messageRepo, leadRepo, handoffRepo, kbJobQueue, { primaryDb: db, knowledgeDb }));
+app.use('/api/admin', auth, tenantGuard, createAdminRoutes(userRepo, tenantRepo, conversationRepo, usageRepo, kbRepo, docRepo, apiKeyRepo, analyticsRepo, subRepo, messageRepo, leadRepo, handoffRepo, kbJobQueue, { primaryDb: db, knowledgeDb, asyncDb }));
 
 // Owner-only admin panel — full control over tenants, plans, subscriptions
 app.use('/api/owner', createRateLimit({ windowMs: 60_000, max: 300 }));
-app.use('/api/owner/auth', createOwnerAuthRoutes(userRepo, tenantRepo, JWT_SECRET));
-app.use('/api/owner', createOwnerAdminRoutes(userRepo, tenantRepo, conversationRepo, usageRepo, kbRepo, docRepo, apiKeyRepo, analyticsRepo, subRepo, messageRepo, leadRepo, handoffRepo, teamMemberRepo, JWT_SECRET, signupEventRepo, db, knowledgeDb || db, widgetConfigRepo));
+app.use('/api/owner/auth', createOwnerAuthRoutes(userRepo, tenantRepo, JWT_SECRET, asyncDb));
+app.use('/api/owner', createOwnerAdminRoutes(userRepo, tenantRepo, conversationRepo, usageRepo, kbRepo, docRepo, apiKeyRepo, analyticsRepo, subRepo, messageRepo, leadRepo, handoffRepo, teamMemberRepo, JWT_SECRET, signupEventRepo, db, knowledgeDb || db, widgetConfigRepo, asyncDb));
 
 // Subscription request routes — users request plans, owner approves
 app.use('/api/billing/requests', createSubscriptionRequestRoutes(userRepo, tenantRepo, subRepo, JWT_SECRET, db, asyncDb));
@@ -908,7 +908,7 @@ app.use('/api/admin/action-inbox', auth, tenantGuard, createActionInboxRoutes(db
 // Customer Activation routes
 app.use('/api/admin', auth, tenantGuard, createActivationRoutes(
   unansweredRepo, clusterRepo, suggestionRepo, citationRepo, insightsRepo,
-  tenantRepo, usageRepo, subRepo, conversationRepo, messageRepo, db,
+  tenantRepo, usageRepo, subRepo, conversationRepo, messageRepo, db, asyncDb,
 ));
 
 // Website Scanner routes
@@ -926,6 +926,7 @@ app.use('/api/agency', auth, tenantGuard, createAgencyRoutes({
   widgetConfigRepo,
   teamRepo: teamMemberRepo,
   userRepo,
+  asyncDb,
 }));
 
 // Knowledge pipeline routes (protected)
@@ -972,7 +973,7 @@ app.get('/api/knowledge/crawl-jobs', auth, tenantGuard, (req: Request, res: Resp
 
 // Onboarding routes
 const onboardingDeps = { onboardingRepo, conversationRepo, messageRepo, usageRepo, docRepo };
-app.use('/api/onboarding', auth, tenantGuard, createOnboardingRoutes(onboardingRepo, conversationRepo, messageRepo, usageRepo, docRepo, userRepo, JWT_SECRET, kbRepo, widgetConfigRepo, tenantRepo));
+app.use('/api/onboarding', auth, tenantGuard, createOnboardingRoutes(onboardingRepo, conversationRepo, messageRepo, usageRepo, docRepo, userRepo, JWT_SECRET, kbRepo, widgetConfigRepo, tenantRepo, asyncDb));
 
 // ─── Enterprise Routes ──────────────────────────────────────────
 
@@ -1055,7 +1056,7 @@ app.use('/api/analytics', createRateLimit({ windowMs: 60_000, max: 300, keyFn: (
 app.use('/api/analytics', auth, tenantGuard, createAnalyticsRoutes(analyticsService, db));
 
 // Copilot drafts, SLA + presence, follow-up autopilot, channel hub, ROI reports
-const autopilotDeps = { tenantRepo, conversationRepo, messageRepo, leadRepo, widgetConfigRepo, db, userRepo };
+const autopilotDeps = { tenantRepo, conversationRepo, messageRepo, leadRepo, widgetConfigRepo, db, userRepo, asyncDb };
 app.use('/api/autopilot', createRateLimit({ windowMs: 60_000, max: 300, keyFn: (req) => `autopilot:${req.ip || 'unknown'}` }));
 app.use('/api/autopilot', auth, tenantGuard, createCopilotAutopilotRoutes(autopilotDeps));
 

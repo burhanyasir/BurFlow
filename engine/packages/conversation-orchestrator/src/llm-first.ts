@@ -1,0 +1,277 @@
+// LLM-first route (2026-12-27, Burhan delegated route decision).
+//
+// Why: the deterministic facet chain hijacks general questions into
+// whichever facet pattern matches a word first (features-included ->
+// price-inclusion, how-does-it-work -> effectiveness, 3-vest total ->
+// bundle dump, annual answer + contradictory caveat). Each ship fixes
+// one shape and the next wording breaks in a new shape. General
+// questions now go to the LLM with the tenant's own retrieved
+// knowledge; deterministic code keeps only exactness-critical turns
+// (price/total/pack maths, plan pricing, policy dates, booking/lead
+// capture, safety intercepts which run before this route).
+//
+// Safety rails, in order:
+//  1. Feature flag BURFLOW_LLM_FIRST (default OFF) — old route is the
+//     rollback, A/B by flipping one env var.
+//  2. Context is tenant-scoped retrieval only, tool-page records
+//     filtered, size-bounded, typed price/policy lines first.
+//  3. Strict numeric verifier: every money amount, percent, date and
+//     unit-bound number in the reply must exist in the tenant KB (or
+//     the visitor's own message, or be a sum/difference/product of two
+//     KB numbers). Unverified sentence is stripped; if nothing
+//     substantive remains the turn falls through to the deterministic
+//     chain. Invented numbers never ship.
+//  4. LLM failure/timeout/decline falls through to the deterministic
+//     chain — unavailable is never the terminal reply.
+//  5. Tenant-scoped answer cache (tenant + message + KB hash), so a
+//     cached reply can never cross tenants or survive a KB change.
+
+export function llmFirstEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return /^(1|true|yes|on)$/i.test((env.BURFLOW_LLM_FIRST || '').trim());
+}
+
+export type ExactRouteReason =
+  | 'quantity-total'
+  | 'price'
+  | 'plan-pricing'
+  | 'policy-date'
+  | 'capture-flow'
+  | 'safety';
+
+export interface RouteDecision {
+  route: 'llm' | 'exact';
+  reason?: ExactRouteReason;
+}
+
+const NUM_WORD = '(?:\\d+|one|two|three|four|five|six|seven|eight|nine|ten|do|teen|char|paanch|panch|chhe|saat|aath|nau|das)';
+
+/**
+ * Exactness classifier. Deliberately narrow: only turns where a
+ * deterministic typed record is strictly safer than a model answer.
+ * Everything else is a general question for the LLM.
+ */
+export function classifyRoute(rawMessage: string): RouteDecision {
+  const m = ` ${String(rawMessage || '').toLowerCase().replace(/\s+/g, ' ')} `;
+
+  // Safety / emergency wording keeps deterministic intercepts.
+  if (/\b(emergency|urgent help|bleeding|unconscious|overheat|heat ?stroke|choking|poison|suicid|self.?harm)\b/.test(m)) {
+    return { route: 'exact', reason: 'safety' };
+  }
+
+  // Booking / demo / order / lead capture imperatives complete behind
+  // the chat deterministically. "How does booking work?" is a general
+  // question and stays LLM.
+  if (/\b(book|schedule|reserve)\s+(a|an|the|my)\b/.test(m)
+    || /\b(i want|i'd like|mujhe|chahiye)\b[^.?!]{0,40}\b(book|appointment|demo|order)\b/.test(m)
+    || /\b(appointment|demo|booking)\s+(book|chahiye|karna|karo|kar do)\b/.test(m)
+    || /\border\s+(karna|karo|kar do|now|place)\b/.test(m)
+    || /\b(place|confirm)\s+(an?\s+)?order\b/.test(m)) {
+    return { route: 'exact', reason: 'capture-flow' };
+  }
+
+  // Quantity / pack / total maths: typed pack records + cheapest-combo
+  // DP own these; a model must never do the arithmetic freehand.
+  if (new RegExp(`\\b${NUM_WORD}\\b[^.?!]{0,40}\\b(total|kitna|kitne|price|cost|hoga|hogi|pack)\\b`).test(m)
+    || /\b(total|grand total|altogether|combined)\b[^.?!]{0,30}\b(kitna|how much|price|cost)\b/.test(m)
+    || /\b(kitna|how much)\b[^.?!]{0,30}\b(total|altogether)\b/.test(m)
+    || new RegExp(`\\b${NUM_WORD}[- ]pack\\b`).test(m)) {
+    return { route: 'exact', reason: 'quantity-total' };
+  }
+
+  // Plan pricing / annual maths: typed plan records, exact savings.
+  if (/\b(pricing plans?|plan prices?|annual|annually|yearly|salana|monthly plans?|per month|bachat|saving)\b/.test(m)
+    && /\b(plan|price|pricing|cost|kitna|kitni|bachat|saving|annual|yearly|monthly|salana)\b/.test(m)) {
+    return { route: 'exact', reason: 'plan-pricing' };
+  }
+
+  // Named price asks.
+  if (/\b(how much|price|cost|qeemat|keemat|rate)\b/.test(m)
+    || /\bkitn[aei]\s+(ka|ki|ke|paisa|paise|rupay|dollar)\b/.test(m)
+    || /\b(kitna|kitni)\s+(hai|hoga|hogi|lagega)\b/.test(m)) {
+    return { route: 'exact', reason: 'price' };
+  }
+
+  // Policy dates / deadlines: typed sale/policy record owns the date.
+  if (/\b(sale|offer|discount|promo)\b[^.?!]{0,40}\b(end|ends|ending|expire|expiry|khatam|last date|till|until|kab tak)\b/.test(m)
+    || /\b(kab|when)\b[^.?!]{0,30}\b(khatam|end|expire)\b/.test(m)
+    || /\b(last date|expiry date|deadline)\b/.test(m)) {
+    return { route: 'exact', reason: 'policy-date' };
+  }
+
+  return { route: 'llm' };
+}
+
+// ─── Context bounding ─────────────────────────────────────────────
+
+export const LLM_FIRST_CONTEXT_MAX_CHARS = 12_000;
+
+/**
+ * Bound retrieved context for cost/latency. Typed price/policy lines
+ * survive first, then the head of the ranked retrieval (already
+ * relevance-ordered by the provider).
+ */
+export function boundContext(knowledge: string, maxChars = LLM_FIRST_CONTEXT_MAX_CHARS): string {
+  const kb = String(knowledge || '');
+  if (kb.length <= maxChars) return kb;
+  const lines = kb.split('\n');
+  const typed = lines.filter((l) => /^\s*(price|compare at|policy|shipping|delivery|return|refund|exchange|warranty|sale|offer)\b/i.test(l)
+    || /\b(price|aud|usd|eur|gbp)\s*[:$€£]?\s*\d/i.test(l));
+  const typedBlock = typed.join('\n').slice(0, Math.floor(maxChars / 3));
+  const rest = kb.slice(0, maxChars - typedBlock.length - 2);
+  return typedBlock ? `${typedBlock}\n${rest}` : rest;
+}
+
+// ─── Strict numeric verifier ──────────────────────────────────────
+
+function numbersIn(text: string): number[] {
+  const out: number[] = [];
+  for (const match of String(text || '').matchAll(/\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+\.\d+|\d+/g)) {
+    const n = Number(match[0].replace(/,/g, ''));
+    if (Number.isFinite(n)) out.push(n);
+  }
+  return out;
+}
+
+function derivedFrom(a: number, kbNumbers: number[]): boolean {
+  // Sum / difference / small product of two KB numbers (annual saving
+  // 348-278=70, pack total 99.95+59.95, 12 monthly payments 29*12).
+  // Calendar constants (12 months) are not tenant facts.
+  for (const x of kbNumbers) {
+    if (Math.abs(x * 12 - a) < 0.011 || Math.abs(x / 12 - a) < 0.011) return true;
+    for (const y of kbNumbers) {
+      if (Math.abs(x + y - a) < 0.011) return true;
+      if (Math.abs(Math.abs(x - y) - a) < 0.011) return true;
+      if (y <= 12 && Math.abs(x * y - a) < 0.011) return true;
+    }
+  }
+  return false;
+}
+
+export interface VerifyResult {
+  ok: boolean;
+  reply: string;
+  strippedSentences: number;
+  unverified: string[];
+}
+
+const MONTHS = 'january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec';
+
+/**
+ * Every money amount, percent, calendar date and unit-bound number in
+ * the reply must be grounded in the tenant KB or the visitor's own
+ * message (or derived arithmetic of KB numbers). Bare small integers
+ * (step/list counts) are allowed. Unverified sentences are stripped;
+ * ok=false when nothing substantive remains.
+ */
+export function verifyNumericClaims(reply: string, kb: string, visitorMessage = ''): VerifyResult {
+  const kbNumbers = numbersIn(kb);
+  const allowed = new Set([...kbNumbers, ...numbersIn(visitorMessage)]);
+  const kbLower = String(kb || '').toLowerCase();
+  const unverified: string[] = [];
+
+  const grounded = (n: number): boolean =>
+    allowed.has(n) || derivedFrom(n, kbNumbers);
+
+  const sentences = String(reply || '').split(/(?<=[.!?])\s+|\n+/).filter((s) => s.trim());
+  const kept: string[] = [];
+  let stripped = 0;
+
+  for (const sentence of sentences) {
+    let bad: string | null = null;
+
+    // Money amounts.
+    for (const match of sentence.matchAll(/(?:A\$|US\$|NZ\$|CA\$|\$|€|£|AUD|USD|EUR|GBP|PKR|Rs\.?)\s?(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+\.\d+|\d+)/gi)) {
+      const n = Number(match[1].replace(/,/g, ''));
+      if (!grounded(n)) { bad = match[0]; break; }
+    }
+    // Percents.
+    if (!bad) {
+      for (const match of sentence.matchAll(/(\d+(?:\.\d+)?)\s?%/g)) {
+        if (!grounded(Number(match[1]))) { bad = match[0]; break; }
+      }
+    }
+    // Calendar dates: "31 Dec", "December 31", ISO.
+    if (!bad) {
+      const dateRe = new RegExp(`\\b(\\d{1,2})\\s+(${MONTHS})\\b|\\b(${MONTHS})\\s+(\\d{1,2})\\b|\\b(\\d{4})-(\\d{2})-(\\d{2})\\b`, 'gi');
+      for (const match of sentence.matchAll(dateRe)) {
+        const frag = match[0].toLowerCase().replace(/\s+/g, ' ');
+        const day = match[1] || match[4] || match[7];
+        const month = (match[2] || match[3] || '').slice(0, 3);
+        const inKb = kbLower.includes(frag)
+          || (month && new RegExp(`\\b${day}\\s+${month}`).test(kbLower))
+          || (month && new RegExp(`\\b${month}[a-z]*\\s+${day}\\b`).test(kbLower))
+          || kbLower.includes(match[0].toLowerCase());
+        if (!inKb) { bad = match[0]; break; }
+      }
+    }
+    // Unit-bound numbers (durations, sizes, weights, counts that a
+    // customer acts on).
+    if (!bad) {
+      for (const match of sentence.matchAll(/(\d+(?:\.\d+)?)\s?(days?|business days?|hours?|hrs?|minutes?|mins?|weeks?|months?|years?|kg|g|cm|mm|inches|inch|litres?|liters?|ml|conversations?|messages?|users?|seats?|team members?|din|ghante|haftay|mahine|saal)\b/gi)) {
+        // 12 months is a calendar constant, not a tenant fact.
+        if (Number(match[1]) === 12 && /month|mahine/i.test(match[2])) continue;
+        if (!grounded(Number(match[1]))) { bad = match[0]; break; }
+      }
+    }
+    // Bare large/decimal numbers not covered above.
+    if (!bad) {
+      for (const match of sentence.matchAll(/\d+\.\d+|\d{3,}/g)) {
+        const n = Number(match[0]);
+        if (!grounded(n)) { bad = match[0]; break; }
+      }
+    }
+
+    if (bad) {
+      stripped++;
+      unverified.push(bad);
+    } else {
+      kept.push(sentence.trim());
+    }
+  }
+
+  const cleaned = kept.join(' ').trim();
+  return {
+    ok: cleaned.length >= 40,
+    reply: cleaned,
+    strippedSentences: stripped,
+    unverified,
+  };
+}
+
+// ─── Tenant-scoped answer cache ───────────────────────────────────
+
+const CACHE_TTL_MS = 10 * 60 * 1000;
+const CACHE_MAX = 500;
+const answerCache = new Map<string, { reply: string; at: number }>();
+
+function hashText(text: string): string {
+  let h = 5381;
+  for (let i = 0; i < text.length; i++) h = ((h << 5) + h + text.charCodeAt(i)) >>> 0;
+  return h.toString(36);
+}
+
+export function llmFirstCacheKey(tenantId: string, message: string, kb: string): string {
+  return `${tenantId}|${hashText(kb)}|${message.trim().toLowerCase().replace(/\s+/g, ' ')}`;
+}
+
+export function llmFirstCacheGet(key: string, now = Date.now()): string | null {
+  const hit = answerCache.get(key);
+  if (!hit) return null;
+  if (now - hit.at > CACHE_TTL_MS) {
+    answerCache.delete(key);
+    return null;
+  }
+  return hit.reply;
+}
+
+export function llmFirstCacheSet(key: string, reply: string, now = Date.now()): void {
+  if (answerCache.size >= CACHE_MAX) {
+    const oldest = answerCache.keys().next().value;
+    if (oldest) answerCache.delete(oldest);
+  }
+  answerCache.set(key, { reply, at: now });
+}
+
+export function llmFirstCacheClear(): void {
+  answerCache.clear();
+}

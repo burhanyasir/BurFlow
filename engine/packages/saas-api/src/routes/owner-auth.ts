@@ -1,6 +1,7 @@
 import { Router, Request, Response } from 'express';
 import jwt from 'jsonwebtoken';
 import { UserRepository, TenantRepository, comparePassword, isValidBcryptHash } from '@conversation-engine/saas-core';
+import type { AsyncSqlDatabase } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { configuredOwnerEmail } from '../utils/owner-email';
 
@@ -11,7 +12,18 @@ export function createOwnerAuthRoutes(
   userRepo: UserRepository,
   tenantRepo: TenantRepository,
   jwtSecret: string,
+  asyncDb?: AsyncSqlDatabase | null,
 ): Router {
+  // latency-1832: manual-JWT gate reads ride the async pool when
+  // wired (same SQL/freshness, revocation still next-request); exact
+  // sync fallback otherwise. Catch verdicts below are unchanged, so
+  // a pool error lands in the same 401/500 the sync throw produced.
+  const findUserById = async (id: string) => asyncDb && typeof userRepo.findByIdAsync === 'function'
+    ? userRepo.findByIdAsync(asyncDb, id)
+    : userRepo.findById(id);
+  const findUserByEmail = async (email: string) => asyncDb && typeof userRepo.findByEmailAsync === 'function'
+    ? userRepo.findByEmailAsync(asyncDb, email)
+    : userRepo.findByEmail(email);
   const router = Router();
 
   // Trimmed like OWNER_EMAIL and both mail stacks: a whitespace-
@@ -40,7 +52,7 @@ export function createOwnerAuthRoutes(
     throw new Error('OWNER_PASSWORD must be a complete bcrypt hash of the owner password (60 chars, $2b$<cost 04-31>$...), not plaintext or a truncated paste (see engine/.env.example)');
   }
 
-  router.post('/login', (req: Request, res: Response) => {
+  router.post('/login', async (req: Request, res: Response) => {
     try {
       const { email, password } = req.body;
 
@@ -52,7 +64,7 @@ export function createOwnerAuthRoutes(
         return res.status(403).json({ error: 'Forbidden' });
       }
 
-      const user = userRepo.findByEmail(OWNER_EMAIL);
+      const user = await findUserByEmail(OWNER_EMAIL);
       if (!user) {
         createContextLogger(logger).info({ email }, 'Owner login failed - unknown email');
         return res.status(401).json({ error: 'Invalid credentials' });
@@ -101,7 +113,7 @@ export function createOwnerAuthRoutes(
     }
   });
 
-  router.get('/me', (req: Request, res: Response) => {
+  router.get('/me', async (req: Request, res: Response) => {
     const authHeader = req.headers.authorization;
     if (!authHeader?.startsWith('Bearer ')) {
       return res.status(401).json({ error: 'Not authenticated' });
@@ -114,7 +126,7 @@ export function createOwnerAuthRoutes(
       if (!OWNER_EMAIL || typeof payload.email !== 'string' || payload.email.trim().toLowerCase() !== OWNER_EMAIL) {
         return res.status(403).json({ error: 'Forbidden' });
       }
-      const user = userRepo.findById(payload.sub);
+      const user = await findUserById(payload.sub);
       // A deleted owner account must not keep reporting a live identity
       // from stale claims (owner-admin already 401s this token).
       if (!user || (payload.tv ?? 0) !== Number(user.tokenVersion ?? 0)) {

@@ -11,6 +11,7 @@ import { computeInsightOverview, computeInsightTrends } from '../services/conver
 import { resolveTenantBusinessKind } from '../services/order-feed';
 import { validateUUID, requireJsonObject, isValidEntityId } from '../middleware/validate';
 import { adminOrOwner } from '../middleware/roles';
+import type { AsyncSqlDatabase } from '@conversation-engine/saas-core';
 import { scanTenantConversations, messagesByConversationChunked, CONVERSATION_SCAN_BOUND } from '../services/conversation-scan';
 
 const logger = createLogger('saas-api:activation');
@@ -58,10 +59,11 @@ export function createActivationRoutes(
   messageRepo: MessageRepository,
   // Optional raw db for per-kind owner wording; absent = unknown.
   db?: any,
+  asyncDb?: AsyncSqlDatabase | null,
 ): Router {
   const router = Router();
 
-  const adminOnly = adminOrOwner(tenantRepo);
+  const adminOnly = adminOrOwner(tenantRepo, asyncDb);
 
   // ── Unanswered Questions ──
 
