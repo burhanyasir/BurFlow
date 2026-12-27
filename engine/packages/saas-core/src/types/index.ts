@@ -151,6 +151,24 @@ export interface Message {
   createdAt: string;
 }
 
+/**
+ * Per-conversation message summary over the first-500 sequence
+ * window (security90): everything the overview/SLA/channel/ROI
+ * aggregates read from a conversation's messages, without
+ * loading the messages themselves. Timestamps are ISO text as
+ * stored; the preview is the last visitor message's first 140
+ * characters (the inbox slice), null when there is none.
+ */
+export interface ConversationMessageSummary {
+  messageCount: number;
+  firstVisitorAt: string | null;
+  firstReplyAt: string | null;
+  lastRole: Message['role'] | null;
+  lastVisitorAt: string | null;
+  lastVisitorPreview: string | null;
+  maxCreatedAt: string | null;
+}
+
 export interface UsageRecord {
   id: string;
   tenantId: string;

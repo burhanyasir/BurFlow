@@ -36,12 +36,19 @@ export async function ownerFetchJson<T>(
   try {
     const res = await fetch(url, { ...init, signal });
     if (res.status === 204) return {} as T;
+    // fe1753: clone before json() consumes the body — a text() read
+    // after a failed json() always rejects on a real Response, so
+    // emptiness was always '' and a 200 non-JSON body returned fake
+    // {} success. The clone carries the actual body; responses
+    // without clone (test stubs) keep the old read.
+    let probe: Response | null = null;
+    try { probe = typeof res.clone === 'function' ? res.clone() : null; } catch { probe = null; }
     let body: any;
     try {
       body = await res.json();
     } catch (err: any) {
       if (signal?.aborted || err?.name === 'AbortError') throw err;
-      const text = await res.text().catch(() => '');
+      const text = await (probe ?? res).text().catch(() => '');
       if (res.ok && !text) return {} as T;
       // fe1432/fe1553: raw non-JSON body never joins the displayed
       // message — and neither does the JSON SyntaxError, whose

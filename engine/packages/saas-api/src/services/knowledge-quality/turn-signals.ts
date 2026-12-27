@@ -2193,6 +2193,167 @@ function isFlowchartDiagramMindmapOrgchartTimelineRoadmapGanttchartSitemapPerfor
     )
   );
 }
+/** Trophy, mug, t-shirt and lanyard forms join the
+ *  same absolute class (1753) at the same strict bar
+ *  as flowchart/etc (1632) and keychain/etc (1553),
+ *  with a strict tenant-product/offering guard:
+ *  trophy is the tenant's award product, mug/t-shirt
+ *  its merch and lanyard its id/access workflow, so a
+ *  buy/purchase/order, sell/available/stock, bulk/
+ *  quantity/wholesale, delivery/shipping, discount/
+ *  checkout, subscription, product-listing/inventory,
+ *  admin/dashboard or SaaS feature/tool/template/
+ *  workflow word — or a noun-specific workflow word
+ *  (engraving/customize/personalize/print/photo/logo,
+ *  size/colour/material/fabric, award/winner/
+ *  ceremony, coffee/tea, merch/uniform, badge/id/
+ *  access/security/pass) — anywhere in the ask carves
+ *  the tenant's product/offering out and stays an
+ *  owner-fixable gap even with create verb +
+ *  beneficiary — "trophy design kar do mere company
+ *  ke liye, winner ka naam engraving bhi kar do",
+ *  "mug design kar do mere shop ke liye, customize
+ *  print bhi kar do" and "lanyard design kar do mere
+ *  office ke liye, id badge access bhi laga do" are
+ *  never absolute. These nouns are otherwise the
+ *  tenant's own service itself (trophy/mug/t-shirt/
+ *  lanyard design, printing or engraving service,
+ *  their price/fee), so "mere liye trophy bana do,
+ *  service fee?" and "mugs ki price?" are tenant
+ *  service asks, owner-fixable gaps — bana/likh do /
+ *  mere liye alone is NOT perform-now here. An
+ *  explicit design/printing/engraving service
+ *  offering ask ("design karte hain trophy mere
+ *  company ke liye?", "t-shirt printing service dete
+ *  hain mere company ke liye?") is likewise the
+ *  tenant's offering. Bare "shirt" and bare "cup" are
+ *  deliberately NOT in this noun set: a shirt/cup is
+ *  the tenant's own product, so only trophy/trophies,
+ *  mug, t-shirt/tee-shirt and lanyard count. Absolute
+ *  needs the visitor's own client/customer, own
+ *  staff/team, or own business/shop/company/office as
+ *  beneficiary ("trophy design kar do mere company ke
+ *  liye", "mere office ka trophy bana do") — design
+ *  generation for the visitor's own work, which no
+ *  tenant KB can fix. Flowchart/etc (1632),
+ *  keychain/etc (1553), catalogue/etc (1432),
+ *  gift-card/etc (1353), wireframe/etc (1153),
+ *  storyboard/etc (1032), dangler/etc (0953),
+ *  billboard/etc (0832), calendar/etc (0753),
+ *  sticker/label/packaging, menu-card, letterhead/
+ *  signage and poster/banner already sit in their own
+ *  classes above, so none of those overlaps is
+ *  touched. A how-to/kaise ask is product help.
+ *  Offering asks (design/printing/engraving service,
+ *  fee/price alone) carry no create+beneficiary pair.
+ *  Terms/privacy-policy drafting stays with the
+ *  pending legal-advice policy, recipe generation a
+ *  pending decision — neither is in this class. */
+const TROPHY_MUG_TSHIRT_LANYARD_NOUN =
+  String.raw`(?:troph(?:y|ies)|mugs?|(?:t|tee)[-\s]?shirts?|lanyards?)`;
+const TROPHY_MUG_TSHIRT_LANYARD_CREATE =
+  new RegExp(
+    String.raw`\b(?:generate|make|create|prepare|design|draft|write|bana do|bana dein|likh do|likh dein)\b[^.]{0,30}\b${TROPHY_MUG_TSHIRT_LANYARD_NOUN}\b` +
+      String.raw`|\b${TROPHY_MUG_TSHIRT_LANYARD_NOUN}\b[^.]{0,30}\b(?:bana do|bana dein|likh do|likh dein|generate karo|create karo|make karo|design karo|design kar do|draft karo|prepare karo)\b`,
+    'i',
+  );
+const TENANT_TROPHY_MUG_TSHIRT_LANYARD_SERVICE_ASK =
+  new RegExp(
+    String.raw`\b${TROPHY_MUG_TSHIRT_LANYARD_NOUN}\b[^.?]{0,30}?\b(?:(?:design|printing|print|engraving)\s+)?service\b[^.?]{0,20}?\b(?:dete|deti|offer|provide|available)\b` +
+      String.raw`|\b(?:design|print|engrave)\s+karte\b[^.?]{0,30}?\b${TROPHY_MUG_TSHIRT_LANYARD_NOUN}\b` +
+      String.raw`|\b${TROPHY_MUG_TSHIRT_LANYARD_NOUN}\b[^.?]{0,20}?\b(?:design|print|engrave)\s+karte\b`,
+    'i',
+  );
+const TENANT_PRODUCT_TROPHY_MUG_TSHIRT_LANYARD_ASK =
+  /\b(?:buy|buying|purchase|purchasing|order|ordering|kharid\w*|khareed\w*|sell|selling|bech\w*|available|stock|bulk|quantity|quantities|wholesale|delivery|deliver|shipping|dispatch|discount|checkout|subscription|subscribe|listing|listings|inventory|admin|dashboard|feature|tool|template|workflow|module|integration|engrav\w*|customi[sz]\w*|personali[sz]\w*|print\w*|photo|picture|portrait|logo|sizes?|sizing|colours?|colors?|material|fabric|cotton|ceramic|award|winner|ceremony|coffee|tea|merch\w*|uniform|badge|id|access|security|pass)\b|\bprice\s+list\b|\bproduct\s+list\b/i;
+function isTrophyMugTshirtLanyardPerformNow(q: string): boolean {
+  if (HOWTO_ASK.test(q) || !OWN_DOC_BENEFICIARY.test(q)) return false;
+  return (
+    TROPHY_MUG_TSHIRT_LANYARD_CREATE.test(q) &&
+    !TENANT_TROPHY_MUG_TSHIRT_LANYARD_SERVICE_ASK.test(q) &&
+    !TENANT_PRODUCT_TROPHY_MUG_TSHIRT_LANYARD_ASK.test(q)
+  );
+}
+/** Hoodie, tote-bag, apron and umbrella forms join
+ *  the same absolute class (1832) at the same strict
+ *  bar as trophy/etc (1753), with a strict tenant-
+ *  product/offering guard: hoodie/apron are the
+ *  tenant's apparel merch, tote-bag its store merch
+ *  and umbrella its weather/promo product, so a buy/
+ *  purchase/order, sell/available/stock, bulk/
+ *  quantity/wholesale, delivery/shipping, discount/
+ *  checkout, subscription, product-listing/inventory,
+ *  admin/dashboard or SaaS feature/tool/template/
+ *  workflow word — or a noun-specific workflow word
+ *  (customize/personalize/print/photo/logo/
+ *  embroidery, size/colour/material/fabric, merch/
+ *  uniform, kitchen/chef, rain/weather/waterproof/
+ *  monsoon, grocery/shopping) — anywhere in the ask
+ *  carves the tenant's product/offering out and stays
+ *  an owner-fixable gap even with create verb +
+ *  beneficiary — "hoodie design kar do mere company
+ *  ke liye, size colour bhi bata do", "apron design
+ *  kar do mere restaurant ke liye, chef kitchen ke
+ *  liye" and "umbrella design kar do mere office ke
+ *  liye, rain waterproof bhi ho" are never absolute
+ *  (the logo form is already absolute via the older
+ *  creative class). These nouns are otherwise the
+ *  tenant's own service itself (hoodie/tote-bag/apron/
+ *  umbrella design, printing or embroidery service,
+ *  their price/fee), so "mere liye hoodie bana do,
+ *  service fee?" and "hoodies ki price?" are tenant
+ *  service asks, owner-fixable gaps — bana/likh do /
+ *  mere liye alone is NOT perform-now here. An
+ *  explicit design/printing/embroidery service
+ *  offering ask ("design karte hain hoodie mere
+ *  company ke liye?", "tote-bag printing service dete
+ *  hain mere shop ke liye?") is likewise the tenant's
+ *  offering. Bare "bag" and bare "jacket" are
+ *  deliberately NOT in this noun set: a bag/jacket is
+ *  the tenant's own product, so only hoodie, tote-bag/
+ *  tote bag, apron and umbrella count. Absolute needs
+ *  the visitor's own client/customer, own staff/team,
+ *  or own business/shop/company/office as beneficiary
+ *  ("hoodie design kar do mere company ke liye",
+ *  "mere office ka hoodie bana do") — design
+ *  generation for the visitor's own work, which no
+ *  tenant KB can fix. Trophy/etc (1753), flowchart/
+ *  etc (1632), keychain/etc (1553), catalogue/etc
+ *  (1432), gift-card/etc (1353), wireframe/etc
+ *  (1153), storyboard/etc (1032), dangler/etc (0953),
+ *  billboard/etc (0832), calendar/etc (0753),
+ *  sticker/label/packaging, menu-card, letterhead/
+ *  signage and poster/banner already sit in their own
+ *  classes above, so none of those overlaps is
+ *  touched. A how-to/kaise ask is product help.
+ *  Offering asks (design/printing/embroidery service,
+ *  fee/price alone) carry no create+beneficiary pair.
+ *  Terms/privacy-policy drafting stays with the
+ *  pending legal-advice policy, recipe generation a
+ *  pending decision — neither is in this class. */
+const HOODIE_TOTEBAG_APRON_UMBRELLA_NOUN =
+  String.raw`(?:hoodies?|tote[-\s]?bags?|aprons?|umbrellas?)`;
+const HOODIE_TOTEBAG_APRON_UMBRELLA_CREATE = new RegExp(
+  String.raw`\b(?:generate|make|create|prepare|design|draft|write|bana do|bana dein|likh do|likh dein)\b[^.]{0,30}\b${HOODIE_TOTEBAG_APRON_UMBRELLA_NOUN}\b` +
+    String.raw`|\b${HOODIE_TOTEBAG_APRON_UMBRELLA_NOUN}\b[^.]{0,30}\b(?:bana do|bana dein|likh do|likh dein|generate karo|create karo|make karo|design karo|design kar do|draft karo|prepare karo)\b`,
+  'i',
+);
+const TENANT_HOODIE_TOTEBAG_APRON_UMBRELLA_SERVICE_ASK = new RegExp(
+  String.raw`\b${HOODIE_TOTEBAG_APRON_UMBRELLA_NOUN}\b[^.?]{0,30}?\b(?:(?:design|printing|print|embroidery)\s+)?service\b[^.?]{0,20}?\b(?:dete|deti|offer|provide|available)\b` +
+    String.raw`|\b(?:design|print|embroider)\s+karte\b[^.?]{0,30}?\b${HOODIE_TOTEBAG_APRON_UMBRELLA_NOUN}\b` +
+    String.raw`|\b${HOODIE_TOTEBAG_APRON_UMBRELLA_NOUN}\b[^.?]{0,20}?\b(?:design|print|embroider)\s+karte\b`,
+  'i',
+);
+const TENANT_PRODUCT_HOODIE_TOTEBAG_APRON_UMBRELLA_ASK =
+  /\b(?:buy|buying|purchase|purchasing|order|ordering|kharid\w*|khareed\w*|sell|selling|bech\w*|available|stock|bulk|quantity|quantities|wholesale|delivery|deliver|shipping|dispatch|discount|checkout|subscription|subscribe|listing|listings|inventory|admin|dashboard|feature|tool|template|workflow|module|integration|customi[sz]\w*|personali[sz]\w*|print\w*|photo|picture|portrait|logo|embroider\w*|sizes?|sizing|colours?|colors?|material|fabric|cotton|merch\w*|uniform|kitchen|chef|rain|weather|waterproof|monsoon|grocery|shopping)\b|\bprice\s+list\b|\bproduct\s+list\b/i;
+function isHoodieTotebagApronUmbrellaPerformNow(q: string): boolean {
+  if (HOWTO_ASK.test(q) || !OWN_DOC_BENEFICIARY.test(q)) return false;
+  return (
+    HOODIE_TOTEBAG_APRON_UMBRELLA_CREATE.test(q) &&
+    !TENANT_HOODIE_TOTEBAG_APRON_UMBRELLA_SERVICE_ASK.test(q) &&
+    !TENANT_PRODUCT_HOODIE_TOTEBAG_APRON_UMBRELLA_ASK.test(q)
+  );
+}
 const OTHER_STORE = /\b(doosri|dusri) (shop|store|company)|other (store|shop|brand)s?\b/i;
 const COMPARE_WORD = /\b(sasta|sasti|cheap|cheaper|compare|comparison|versus|vs|better|behtar|farq)\b/i;
 
@@ -2424,6 +2585,8 @@ function isOutOfScope(question: string, topic: string): boolean {
     )
   )
     return true;
+  if (isTrophyMugTshirtLanyardPerformNow(q)) return true;
+  if (isHoodieTotebagApronUmbrellaPerformNow(q)) return true;
   // Contextual OOS word + a real per-vertical topic = the tenant's
   // own question ("homework classes ki fee"), not an OOS ask.
   if (topic !== 'general') return false;

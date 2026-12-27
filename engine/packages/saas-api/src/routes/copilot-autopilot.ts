@@ -1,7 +1,7 @@
 import { Router, Request, Response } from 'express';
 import {
   TenantRepository, ConversationRepository, MessageRepository, LeadRepository,
-  WidgetConfigRepository, Lead, UserRepository,
+  WidgetConfigRepository, Lead, UserRepository, ConversationMessageSummary,
 } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { staffOrAbove, adminOrOwner } from '../middleware/roles';
@@ -39,6 +39,12 @@ const MAX_LEAD_SCAN = 50_000;
 // (sup1432). Same cap here, with the pre-cap total and an explicit
 // capped flag per list so a capped list never poses as complete.
 // The queue action itself is never capped — only its response.
+// hunt1753: the presence team list likewise shipped whole on
+// overview + POST/GET /presence (the POST is the hub's 30s poll)
+// with no total; same helper caps it, with the pre-cap online
+// count alongside so "Team online" never reads the capped list.
+// PresenceStore.list sorts online-first, so the kept rows are the
+// people available now.
 // sup1632: GET /sla likewise spread computeSla whole (every row
 // up to the 5k conversation scan bound) while overview capped
 // sla.rows at 50 + rowsTotal; same helper caps it too.
@@ -144,7 +150,10 @@ export interface AutopilotScan {
 
 function loadEntries(
   deps: AutopilotDeps, tenantId: string,
-  opts?: { attachmentOnlyLeads?: boolean; conversationCutoffIso?: string; skipMessages?: boolean },
+  opts?: {
+    attachmentOnlyLeads?: boolean; conversationCutoffIso?: string;
+    skipMessages?: boolean; messageSummaries?: boolean;
+  },
 ): { entries: SlaEntryInput[]; leads: Lead[]; scan: AutopilotScan } {
   // security88: the ROI consumers read entries only for
   // conversations started in the report period
@@ -172,7 +181,13 @@ function loadEntries(
     scannedConversations = result.scanned;
   } else {
     for (let page = 1; conversations.length < MAX_CONVERSATION_SCAN; page++) {
-      const result = deps.conversationRepo.listByTenant(tenantId, page, CONVERSATION_PAGE);
+      // security91: entries never read lastMessage (message facts
+      // come from summaries / the due-only loader), so the scan
+      // does not drag 5,000 fat last-message bodies into JS.
+      const result = deps.conversationRepo.listByTenant(
+        tenantId, page, CONVERSATION_PAGE, undefined, undefined,
+        { includeLastMessage: false },
+      );
       totalConversations = result.total;
       conversations.push(...result.conversations);
       if (!result.conversations.length || conversations.length >= totalConversations) break;
@@ -236,11 +251,28 @@ function loadEntries(
   // load messages only for due leads' conversations afterwards
   // (planFollowupsNarrowed below) — up to 500 messages for each
   // of 5,000 scanned conversations was pure burn there, since
-  // eligibility never reads messages. Overview/SLA/channels/ROI
-  // read message state over every scanned row and keep the load.
+  // eligibility never reads messages.
+  // security90: overview/SLA/channels/ROI read only summary
+  // facts per conversation (first-visitor/first-reply/last/
+  // last-visitor+preview/max time), so they load one summary
+  // row per conversation over the same first-500 window
+  // instead of the full messages; overview's plan goes
+  // through planFollowupsNarrowed like plan/queue. Structural
+  // fakes without the summary method keep the full load.
+  const summarize = opts?.messageSummaries === true && !opts?.skipMessages
+    && typeof deps.messageRepo.summarizeByConversations === 'function';
+  const summariesByConversation = new Map<string, ConversationMessageSummary>();
+  if (summarize) {
+    for (let i = 0; i < conversations.length; i += CONVERSATION_PAGE) {
+      const chunk = conversations.slice(i, i + CONVERSATION_PAGE);
+      for (const [id, summary] of deps.messageRepo.summarizeByConversations(tenantId, chunk.map((c) => c.id), 500)) {
+        summariesByConversation.set(id, summary);
+      }
+    }
+  }
   const messagesByConversation = new Map<string, ReturnType<MessageRepository['listByConversation']>['messages']>();
   const batchMessages = typeof deps.messageRepo.listByConversations === 'function';
-  if (batchMessages && !opts?.skipMessages) {
+  if (batchMessages && !opts?.skipMessages && !summarize) {
     for (let i = 0; i < conversations.length; i += CONVERSATION_PAGE) {
       const chunk = conversations.slice(i, i + CONVERSATION_PAGE);
       for (const [id, messages] of deps.messageRepo.listByConversations(chunk.map((c) => c.id), 500)) {
@@ -250,12 +282,21 @@ function loadEntries(
   }
   const entries = conversations.map((conversation) => ({
     conversation,
-    messages: opts?.skipMessages
+    messages: opts?.skipMessages || summarize
       ? []
       : batchMessages
         ? (messagesByConversation.get(conversation.id) || [])
         : deps.messageRepo.listByConversation(conversation.id, 1, 500).messages,
     lead: leadByConversation.get(conversation.id) || leadBySession.get(conversation.sessionId) || null,
+    ...(summarize
+      ? {
+          messageSummary: summariesByConversation.get(conversation.id) || {
+            messageCount: 0, firstVisitorAt: null, firstReplyAt: null,
+            lastRole: null, lastVisitorAt: null, lastVisitorPreview: null,
+            maxCreatedAt: null,
+          },
+        }
+      : {}),
   }));
   return { entries, leads, scan };
 }
@@ -277,8 +318,9 @@ function loadEntries(
  * full-scan plan, while cold and excluded conversations'
  * messages never cross into JS. Conversation ids come from
  * this tenant's scanned entries only, so tenant isolation is
- * exactly the full scan's. Overview keeps the full message
- * scan (SLA/hub/ROI read every scanned row) and must agree.
+ * exactly the full scan's. Overview plans through here too
+ * since security90 (its SLA/hub/ROI panels read message
+ * summaries) and must agree.
  */
 function planFollowupsNarrowed(
   deps: AutopilotDeps,
@@ -379,6 +421,9 @@ function loadRoiEntries(deps: AutopilotDeps, tenantId: string, periodDays: numbe
   const { entries, leads, scan } = loadEntries(deps, tenantId, {
     ...(narrow ? { attachmentOnlyLeads: true } : {}),
     conversationCutoffIso: cutoffIso,
+    // security90: the report reads messages only through
+    // computeSla's summary facts.
+    messageSummaries: true,
   });
   const leadSummary = narrow
     ? deps.leadRepo.roiLeadSummary(tenantId, MAX_LEAD_SCAN, cutoffIso)
@@ -570,7 +615,11 @@ export function createCopilotAutopilotRoutes(deps: AutopilotDeps): Router {
       // cheap presence heartbeat polls), so the bound cannot
       // break a legit owner. Same claim on every scan route below.
       if (!claimHeavyScan(req, res)) return;
-      const { entries, leads, scan } = loadEntries(deps, tenantId);
+      // security90: SLA/hub/ROI panels read summary facts only;
+      // the follow-up plan loads messages only for due leads
+      // (planFollowupsNarrowed, security89) — no full message
+      // scan on the hub load.
+      const { entries, leads, scan } = loadEntries(deps, tenantId, { messageSummaries: true });
       const sla = computeSla(entries, config.sla);
       const hub = buildChannelHub({
         entries, leads,
@@ -579,16 +628,17 @@ export function createCopilotAutopilotRoutes(deps: AutopilotDeps): Router {
         sla,
         truncated: scan.truncated,
       });
-      const byLead = new Map(entries.filter((e) => e.lead).map((e) => [e.lead!.id, e]));
-      const plan = planFollowups(
-        leads.map((lead) => ({ lead, conversation: byLead.get(lead.id)?.conversation || null, messages: byLead.get(lead.id)?.messages || [] })),
-        config.followup,
-      );
+      const plan = planFollowupsNarrowed(deps, entries, leads, config.followup, new Date());
+      const presenceList = presence.list(tenantId);
+      const cappedPresence = capPayloadList(presenceList);
       res.json({
         config,
         truncated: scan.truncated,
         scan,
-        presence: presence.list(tenantId),
+        presence: cappedPresence.items,
+        presenceTotal: cappedPresence.total,
+        presenceOnlineTotal: presenceList.filter((p) => p.status !== 'offline').length,
+        presenceCapped: cappedPresence.capped,
         presenceNote: 'Presence is live heartbeat data; it resets when the API restarts.',
         // dash1353: rows/inbox are top-50 capped lists; rowsTotal/
         // inboxTotal carry the pre-cap counts so the caps never
@@ -690,11 +740,26 @@ export function createCopilotAutopilotRoutes(deps: AutopilotDeps): Router {
       status: req.body.status,
       activeConversations: req.body.activeConversations,
     });
-    res.json({ presence: entry, team: presence.list(tenantId) });
+    const teamList = presence.list(tenantId);
+    const cappedTeam = capPayloadList(teamList);
+    res.json({
+      presence: entry,
+      team: cappedTeam.items,
+      teamTotal: cappedTeam.total,
+      teamOnlineTotal: teamList.filter((p) => p.status !== 'offline').length,
+      teamCapped: cappedTeam.capped,
+    });
   });
 
   router.get('/presence', staff, (req: Request, res: Response) => {
-    res.json({ team: presence.list(req.tenantId!) });
+    const teamList = presence.list(req.tenantId!);
+    const cappedTeam = capPayloadList(teamList);
+    res.json({
+      team: cappedTeam.items,
+      teamTotal: cappedTeam.total,
+      teamOnlineTotal: teamList.filter((p) => p.status !== 'offline').length,
+      teamCapped: cappedTeam.capped,
+    });
   });
 
   router.get('/sla', staff, (req: Request, res: Response) => {
@@ -703,7 +768,10 @@ export function createCopilotAutopilotRoutes(deps: AutopilotDeps): Router {
     if (!claimHeavyScan(req, res)) return;
     // security85: SLA reads only the attached lead's score, so
     // leads candidate-narrow DB-side (budget claim above stays).
-    const { entries, scan } = loadEntries(deps, tenantId, { attachmentOnlyLeads: true });
+    // security90: messages narrow to per-conversation summaries.
+    const { entries, scan } = loadEntries(deps, tenantId, {
+      attachmentOnlyLeads: true, messageSummaries: true,
+    });
     // sup1632: rows shipped whole up to the 5k conversation scan
     // bound while overview caps at the top 50 + rowsTotal. Same
     // cap + total + capped flag; computeSla sorts breached/
@@ -767,9 +835,11 @@ export function createCopilotAutopilotRoutes(deps: AutopilotDeps): Router {
     // fakes without either method keep the full scan.
     const narrow = typeof deps.leadRepo.findCandidatesForConversations === 'function'
       && typeof deps.leadRepo.channelLeadSummary === 'function';
-    const { entries, leads, scan } = loadEntries(
-      deps, tenantId, narrow ? { attachmentOnlyLeads: true } : undefined,
-    );
+    const { entries, leads, scan } = loadEntries(deps, tenantId, {
+      ...(narrow ? { attachmentOnlyLeads: true } : {}),
+      // security90: hub/SLA read summary facts only.
+      messageSummaries: true,
+    });
     const sla = computeSla(entries, config.sla);
     res.json({
       ...buildChannelHub({

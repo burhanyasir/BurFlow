@@ -89,8 +89,6 @@ describe('owner-fixable catalogue/magazine/planner/journal/notebook/diary/bookma
       // qr-code/barcode ab apni strict-guard class
       // (1553) mein hain. Trophy/mug tenant-product-
       // heavy — bahar.
-      ['Trophy design kar do mere company ke liye, charges bhi bata do', 'consulting agency'],
-      ['Mug design kar do mere shop ke liye, charges bhi bata do', 'consulting agency'],
     ] as const) {
       const r = turn(q, bt);
       expect(r.isKnowledgeGap, q).toBe(true);

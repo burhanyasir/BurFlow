@@ -14,7 +14,7 @@ import jwt from 'jsonwebtoken';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { requireJsonObject, validateRequiredString, validationError, LABEL_MAX } from '../middleware/validate';
 import { createRateLimit } from '../middleware/rate-limit';
-import { authMiddleware, isDemoSeedAllowed, invalidateWidgetAuthCache, checkTokenVersion } from '../middleware/auth';
+import { authMiddleware, isDemoSeedAllowed, invalidateWidgetAuthCache, checkTokenVersionAsync } from '../middleware/auth';
 import { DEMO_TENANT_IDS } from '../middleware/tenant';
 import { getWidgetSecret, mintWidgetToken, verifyWidgetTokenPayload, WidgetTokenPayload } from '../utils/widget-token';
 import { resolveCapabilityProfile, optionAllowedForCapability } from '@conversation-engine/conversation-orchestrator';
@@ -825,11 +825,16 @@ export function createWidgetRoutes(
   // an attacker inbox/Slack/webhook. Branding/onboarding fields stay
   // open; only non-empty notification targets require a verified
   // email. Clearing targets (empty value) is always allowed.
-  const unverifiedNotificationTarget = (req: Request, data: Record<string, unknown>): boolean => {
+  const unverifiedNotificationTarget = async (req: Request, data: Record<string, unknown>): Promise<boolean> => {
     const setsTarget = ['notificationEmail', 'slackWebhookUrl', 'customWebhookUrl', 'alertEmails']
       .some((k) => typeof data[k] === 'string' && (data[k] as string).trim() !== '');
     if (!setsTarget || !userRepo || !req.user?.sub) return false;
-    try { return !userRepo.findById(req.user.sub)?.emailVerified; } catch { return true; }
+    try {
+      const user = asyncDb && typeof userRepo.findByIdAsync === 'function'
+        ? await userRepo.findByIdAsync(asyncDb, req.user.sub)
+        : userRepo.findById(req.user.sub);
+      return !user?.emailVerified;
+    } catch { return true; }
   };
   const rejectUnverifiedTarget = (res: Response) => res.status(403).json({
     error: 'Verify your email address before setting lead notification targets. Check your inbox for the verification link.',
@@ -850,7 +855,7 @@ export function createWidgetRoutes(
     if (!clean.startsWith('*.')) clean = clean.split(':')[0];
     return clean.replace(/\.$/, '');
   };
-  const unverifiedAllowedDomainPlant = (req: Request, tenantId: string, data: Record<string, unknown>): boolean => {
+  const unverifiedAllowedDomainPlant = async (req: Request, tenantId: string, data: Record<string, unknown>): Promise<boolean> => {
     if (!Array.isArray(data.allowedDomains) || !userRepo || !req.user?.sub) return false;
     const stored = new Set(
       (widgetConfigRepo.get(tenantId)?.allowedDomains || []).map(normalizeDomainEntry),
@@ -858,7 +863,12 @@ export function createWidgetRoutes(
     const addsNew = (data.allowedDomains as unknown[])
       .some((d) => { const n = normalizeDomainEntry(d); return n !== '' && !stored.has(n); });
     if (!addsNew) return false;
-    try { return !userRepo.findById(req.user.sub)?.emailVerified; } catch { return true; }
+    try {
+      const user = asyncDb && typeof userRepo.findByIdAsync === 'function'
+        ? await userRepo.findByIdAsync(asyncDb, req.user.sub)
+        : userRepo.findById(req.user.sub);
+      return !user?.emailVerified;
+    } catch { return true; }
   };
   const rejectUnverifiedDomain = (res: Response) => res.status(403).json({
     error: 'Verify your email address before adding widget embed domains. Check your inbox for the verification link.',
@@ -1111,36 +1121,47 @@ export function createWidgetRoutes(
 // Effective dashboard role: database role wins over the JWT claim, so
   // a viewer/support member holding an older owner-stamped token still
   // cannot mint widget tokens or reconfigure the widget.
-  function effectiveRole(req: Request): string {
+  // Latency-1753: DB role via the async pool when wired (verbatim SQL,
+  // equally fresh — demotion still next-request); sync fallback otherwise.
+  async function effectiveRole(req: Request): Promise<string> {
     const claimed = req.user?.role || '';
     if (!req.user?.sub || !tenantRepo) return claimed;
     const tenantId = req.tenantId || req.user.tenantId;
     if (!tenantId) return claimed;
     try {
-      return tenantRepo.roleForUser(tenantId, req.user.sub) || 'viewer';
+      const role = asyncDb && typeof tenantRepo.roleForUserAsync === 'function'
+        ? await tenantRepo.roleForUserAsync(asyncDb, tenantId, req.user.sub)
+        : tenantRepo.roleForUser(tenantId, req.user.sub);
+      return role || 'viewer';
     } catch {
       // Fail closed: an unverifiable role is not the claimed admin role.
       return 'viewer';
     }
   }
 
-  function tryJwtAuth(req: Request): string | null {
+  const findByOwner = async (ownerId: string) => tenantRepo && asyncDb && typeof tenantRepo.findByOwnerAsync === 'function'
+    ? tenantRepo.findByOwnerAsync(asyncDb, ownerId)
+    : tenantRepo!.findByOwner(ownerId);
+
+  async function tryJwtAuth(req: Request): Promise<string | null> {
     if (!jwtSecret) return null;
     const header = req.headers.authorization;
     if (!header?.startsWith('Bearer ')) return null;
     const payload = (() => { try { return jwt.verify(header.slice(7), jwtSecret, { algorithms: ['HS256'] }) as any; } catch { return null; } })();
     if (!payload || !payload.tenantId) return null;
     // Revoked dashboard tokens must not keep config/snippet access.
-    if (primaryDb && checkTokenVersion(payload, new UserRepository(primaryDb)) !== 'ok') return null;
+    // Latency-1753: token-version read via the async pool when wired.
+    const versionRepo = userRepo ?? (primaryDb ? new UserRepository(primaryDb) : undefined);
+    if (versionRepo && await checkTokenVersionAsync(payload, versionRepo, asyncDb) !== 'ok') return null;
     req.user = payload;
     req.tenantId = payload.tenantId;
     return payload.tenantId;
   }
 
-  router.post('/token', widgetAuth || ((_req, _res, next) => next()), requireJsonObject, (req: Request, res: Response) => {
+  router.post('/token', widgetAuth || ((_req, _res, next) => next()), requireJsonObject, async (req: Request, res: Response) => {
     try {
       const allowed = ['admin', 'owner'];
-      if (!req.user || !allowed.includes(effectiveRole(req))) {
+      if (!req.user || !allowed.includes(await effectiveRole(req))) {
         return res.status(403).json({ error: 'Insufficient permissions' });
       }
 
@@ -1148,7 +1169,7 @@ export function createWidgetRoutes(
       // Never trust a body-provided tenantId without verifying ownership.
       if (!req.tenantId) {
         if (tenantRepo) {
-          const tenants = tenantRepo.findByOwner(req.user.sub);
+          const tenants = await findByOwner(req.user.sub);
           if (tenants.length > 0) req.tenantId = tenants[0].id;
         }
       }
@@ -1156,7 +1177,7 @@ export function createWidgetRoutes(
       // If a specific tenantId was requested via query or body, verify ownership
       const requestedTenantId = (req.query.tenantId as string) || (req.body as any)?.tenantId;
       if (requestedTenantId && tenantRepo) {
-        const userTenants = tenantRepo.findByOwner(req.user.sub);
+        const userTenants = await findByOwner(req.user.sub);
         const owns = userTenants.some((t) => t.id === requestedTenantId);
         if (!owns) {
           return res.status(403).json({ error: 'You do not have access to this tenant' });
@@ -1337,7 +1358,7 @@ export function createWidgetRoutes(
 
   router.get('/config', async (req: Request, res: Response) => {
     try {
-      let tenantId: string | null = tryJwtAuth(req);
+      let tenantId: string | null = await tryJwtAuth(req);
       if (!tenantId) {
         const token = (req.query.token as string) || req.get('x-widget-token');
         if (!token) {
@@ -1505,15 +1526,15 @@ export function createWidgetRoutes(
   // GET /owner-config — owner/admin only. The public config surface
   // deliberately never carries the allowlist, so the dashboard editor
   // reads its security fields here (Bearer JWT, DB role checked).
-  router.get('/owner-config', widgetAuth || ((_req, _res, next) => next()), (req: Request, res: Response) => {
+  router.get('/owner-config', widgetAuth || ((_req, _res, next) => next()), async (req: Request, res: Response) => {
     try {
       const allowed = ['admin', 'owner'];
-      if (!req.user || !allowed.includes(effectiveRole(req))) {
+      if (!req.user || !allowed.includes(await effectiveRole(req))) {
         return res.status(403).json({ error: 'Insufficient permissions' });
       }
       if (!req.tenantId) {
         if (tenantRepo) {
-          const tenants = tenantRepo.findByOwner(req.user.sub);
+          const tenants = await findByOwner(req.user.sub);
           if (tenants.length > 0) req.tenantId = tenants[0].id;
         }
       }
@@ -1532,16 +1553,16 @@ export function createWidgetRoutes(
     }
   });
 
-  router.put('/config', widgetAuth || ((_req, _res, next) => next()), requireJsonObject, (req: Request, res: Response) => {
+  router.put('/config', widgetAuth || ((_req, _res, next) => next()), requireJsonObject, async (req: Request, res: Response) => {
     try {
       const allowed = ['admin', 'owner'];
-      if (!req.user || !allowed.includes(effectiveRole(req))) {
+      if (!req.user || !allowed.includes(await effectiveRole(req))) {
         return res.status(403).json({ error: 'Insufficient permissions' });
       }
       // Owner JWTs may not carry tenantId. Resolve from first owned tenant — never from request body.
       if (!req.tenantId) {
         if (tenantRepo) {
-          const tenants = tenantRepo.findByOwner(req.user.sub);
+          const tenants = await findByOwner(req.user.sub);
           if (tenants.length > 0) req.tenantId = tenants[0].id;
         }
       }
@@ -1554,8 +1575,8 @@ export function createWidgetRoutes(
       if (!result.ok) {
         return res.status(400).json({ error: result.error });
       }
-      if (unverifiedNotificationTarget(req, result.data)) return rejectUnverifiedTarget(res);
-      if (unverifiedAllowedDomainPlant(req, req.tenantId, result.data)) return rejectUnverifiedDomain(res);
+      if (await unverifiedNotificationTarget(req, result.data)) return rejectUnverifiedTarget(res);
+      if (await unverifiedAllowedDomainPlant(req, req.tenantId, result.data)) return rejectUnverifiedDomain(res);
       // Merge, never replace, the stored business profile: a partial
       // owner payload must not wipe scan-derived type/prompt fields.
       if (result.data.businessProfile) {
@@ -1573,16 +1594,16 @@ export function createWidgetRoutes(
     }
   });
 
-  router.patch('/config', widgetAuth || ((_req, _res, next) => next()), requireJsonObject, (req: Request, res: Response) => {
+  router.patch('/config', widgetAuth || ((_req, _res, next) => next()), requireJsonObject, async (req: Request, res: Response) => {
     try {
       const allowed = ['admin', 'owner'];
-      if (!req.user || !allowed.includes(effectiveRole(req))) {
+      if (!req.user || !allowed.includes(await effectiveRole(req))) {
         return res.status(403).json({ error: 'Insufficient permissions' });
       }
       if (!req.tenantId) {
         // Only resolve from DB — never accept tenantId from request body
         if (tenantRepo) {
-          const tenants = tenantRepo.findByOwner(req.user.sub);
+          const tenants = await findByOwner(req.user.sub);
           if (tenants.length > 0) req.tenantId = tenants[0].id;
         }
       }
@@ -1594,8 +1615,8 @@ export function createWidgetRoutes(
       if (!result.ok) {
         return res.status(400).json({ error: result.error });
       }
-      if (unverifiedNotificationTarget(req, result.data)) return rejectUnverifiedTarget(res);
-      if (unverifiedAllowedDomainPlant(req, req.tenantId, result.data)) return rejectUnverifiedDomain(res);
+      if (await unverifiedNotificationTarget(req, result.data)) return rejectUnverifiedTarget(res);
+      if (await unverifiedAllowedDomainPlant(req, req.tenantId, result.data)) return rejectUnverifiedDomain(res);
       // Merge, never replace, the stored business profile: a partial
       // owner payload must not wipe scan-derived type/prompt fields.
       if (result.data.businessProfile) {
@@ -1627,7 +1648,7 @@ export function createWidgetRoutes(
     try {
       if (!req.user?.sub) return res.status(401).json({ error: 'Authentication required' });
       // Server-side fetch on demand is an admin action, not a viewer one.
-      if (!['admin', 'owner'].includes(effectiveRole(req))) {
+      if (!['admin', 'owner'].includes(await effectiveRole(req))) {
         return res.status(403).json({ error: 'Insufficient permissions' });
       }
       const { url, tenantId: requested } = (req.body as any) || {};
@@ -1635,9 +1656,11 @@ export function createWidgetRoutes(
       let tenant: any = null;
       if (tenantRepo) {
         const key = typeof requested === 'string' && requested ? requested : req.tenantId;
-        if (key) tenant = tenantRepo.findById(key) || tenantRepo.findBySlug(key);
+        if (key) tenant = asyncDb && typeof tenantRepo.findByIdOrSlugAsync === 'function'
+          ? await tenantRepo.findByIdOrSlugAsync(asyncDb, key)
+          : tenantRepo.findById(key) || tenantRepo.findBySlug(key);
         if (!tenant) {
-          const owned = tenantRepo.findByOwner(req.user.sub);
+          const owned = await findByOwner(req.user.sub);
           tenant = owned[0] || null;
         }
         if (!tenant) return res.status(404).json({ error: 'Tenant not found' });
@@ -1726,9 +1749,9 @@ export function createWidgetRoutes(
     }
   });
 
-  router.get('/snippet', (req: Request, res: Response) => {
+  router.get('/snippet', async (req: Request, res: Response) => {
     try {
-      let tenantId: string | null = tryJwtAuth(req);
+      let tenantId: string | null = await tryJwtAuth(req);
       if (!tenantId) {
         const token = (req.query.token as string) || req.get('x-widget-token'); // header preferred: query tokens land in access logs (security32)
         if (!token) {
@@ -1766,7 +1789,11 @@ export function createWidgetRoutes(
       // install check) require data-tenant-id="<slug>", so emitting the
       // internal tenant id produced a working widget that onboarding
       // reported as not installed.
-      const snippetTenant: any = tenantRepo ? (tenantRepo.findById(tenantId) || tenantRepo.findBySlug(tenantId)) : null;
+      const snippetTenant: any = tenantRepo
+        ? (asyncDb && typeof tenantRepo.findByIdOrSlugAsync === 'function'
+          ? await tenantRepo.findByIdOrSlugAsync(asyncDb, tenantId)
+          : tenantRepo.findById(tenantId) || tenantRepo.findBySlug(tenantId))
+        : null;
       const safeTenantId = esc(snippetTenant?.slug || tenantId);
       const safeApiUrl = esc(apiUrl);
       const snippet = `<!-- BurFlow Widget -->
@@ -1791,9 +1818,9 @@ export function createWidgetRoutes(
   // GET /context — Returns top knowledge snippets for the widget (public, rate-limited)
   // Used by the widget UI to surface contextual starter content.
   // Auth: same as /config — accepts a JWT (admin/owner) or a widget token (?token=...).
-  router.get('/context', (req: Request, res: Response) => {
+  router.get('/context', async (req: Request, res: Response) => {
     try {
-      let tenantId: string | null = tryJwtAuth(req);
+      let tenantId: string | null = await tryJwtAuth(req);
       if (!tenantId) {
         const token = (req.query.token as string) || req.get('x-widget-token'); // header preferred: query tokens land in access logs (security32)
         if (!token) {
