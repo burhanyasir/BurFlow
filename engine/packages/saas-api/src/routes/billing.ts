@@ -2,8 +2,8 @@ import { Router, Request, Response } from 'express';
 import { SubscriptionRepository, TenantRepository, InvoiceRepository, PaymentRepository, BillingEventRepository, getPlanConfig, getTierById, WHOP_TIERS, WHOP_TRIAL_DAYS, getTierWhopPlanId, isWhopConfigured, whopCheckoutConfigState, whopVariantId, effectivePlanId, normalizePlanId, pastDueGraceEndsAt, ConversationRepository, UsageRepository, KbDocumentRepository } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { requireJsonObject, validationError, validateRequiredEnum, VALID_SUBSCRIPTION_PLANS } from '../middleware/validate';
-import { adminOrOwner, ownerOnly, effectiveRole } from '../middleware/roles';
-import type { SubscriptionPlan } from '@conversation-engine/saas-core';
+import { adminOrOwner, ownerOnly, effectiveRoleAsync } from '../middleware/roles';
+import type { AsyncSqlDatabase, SubscriptionPlan } from '@conversation-engine/saas-core';
 import { billingPeriodFromBody } from '../utils/billing-period';
 
 const logger = createLogger('saas-api:billing');
@@ -31,12 +31,13 @@ export function createBillingRoutes(
   conversationRepo: ConversationRepository,
   usageRepo: UsageRepository,
   docRepo: KbDocumentRepository,
+  asyncDb?: AsyncSqlDatabase | null,
 ): Router {
   const router = Router();
   // Billing mutations are admin/owner work; cancelling or resuming the
   // subscription is owner-only. Viewers/support must never move money.
-  const billingAdmin = adminOrOwner(tenantRepo);
-  const billingOwner = ownerOnly(tenantRepo);
+  const billingAdmin = adminOrOwner(tenantRepo, asyncDb);
+  const billingOwner = ownerOnly(tenantRepo, asyncDb);
   // Whop is the sole billing provider (checkout links + webhooks).
 
   function planDisplay(planId: string): { name: string; features: string[] } {
@@ -84,7 +85,7 @@ export function createBillingRoutes(
     }
   });
 
-  router.get('/current', (req: Request, res: Response) => {
+  router.get('/current', async (req: Request, res: Response) => {
     try {
       const sub = subRepo.findByTenant(req.tenantId!);
       // Entitlement, not the stored row: a cancelled/expired/paused or
@@ -97,6 +98,10 @@ export function createBillingRoutes(
       const conversationsUsed = usageRepo.getCurrentMonthConversations(req.tenantId!);
       const documentsUsed = docRepo.countByStatus(req.tenantId!).total;
       const tier = getTierById(planId);
+      // latency-1832: one async-pool role read (was two sync-bridge
+      // effectiveRole calls); same fail-closed verdict, fresher.
+      const isBillingAdmin = ['owner', 'admin'].includes(
+        await effectiveRoleAsync(req, tenantRepo, asyncDb));
       res.json({
         planId,
         storedPlan: normalizePlanId(sub?.plan),
@@ -111,8 +116,8 @@ export function createBillingRoutes(
         interval: 'month',
         status: sub?.status || 'active',
         // Membership identifiers are billing-admin data, not viewer data.
-        whopMembershipId: ['owner', 'admin'].includes(effectiveRole(req, tenantRepo)) ? (sub?.paddleSubscriptionId || null) : null,
-        paddleSubscriptionId: ['owner', 'admin'].includes(effectiveRole(req, tenantRepo)) ? (sub?.paddleSubscriptionId || null) : null,
+        whopMembershipId: isBillingAdmin ? (sub?.paddleSubscriptionId || null) : null,
+        paddleSubscriptionId: isBillingAdmin ? (sub?.paddleSubscriptionId || null) : null,
         currentPeriodStart: sub?.currentPeriodStart || null,
         currentPeriodEnd: sub?.currentPeriodEnd || null,
         trialEnd: sub?.trialEnd || null,

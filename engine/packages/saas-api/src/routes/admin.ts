@@ -14,7 +14,7 @@ import { billingPeriodFromBody, approvalPeriodEnd } from '../utils/billing-perio
 import { buildSessionSummary, aggregateAnalytics, computeConversationIntel, buildLeadSummary, buildFollowUpSummary, isFollowUpExcluded, sortFollowUpQueue } from '../services/conversation-intel';
 import type { KbJobQueue } from '../workers/kb-job-queue';
 import { parseCrmFilter, hasCrmFilter, matchesCrmFilter, scanLeadsForCrmFilter, scanAllLeadsPaged } from '../services/lead-crm';
-import type { SqlDatabase } from '@conversation-engine/saas-core';
+import type { AsyncSqlDatabase, SqlDatabase } from '@conversation-engine/saas-core';
 import { deleteKnowledgeEverywhere } from '../utils/knowledge-indexing';
 import { resolveTenantBusinessKind, intentWordForKind } from '../services/order-feed';
 import { isConfiguredOwnerEmail } from '../utils/owner-email';
@@ -118,7 +118,7 @@ export function createAdminRoutes(
   leadRepo: LeadRepository,
   handoffReqRepo: HandoffRequestRepository,
   kbJobQueue?: KbJobQueue,
-  knowledgeDeps?: { primaryDb: SqlDatabase; knowledgeDb?: SqlDatabase },
+  knowledgeDeps?: { primaryDb: SqlDatabase; knowledgeDb?: SqlDatabase; asyncDb?: AsyncSqlDatabase | null },
 ): Router {
   const router = Router();
   // Per-kind owner wording (intentLabel parity): resolve from the raw
@@ -130,7 +130,7 @@ export function createAdminRoutes(
   // Workspace owner OR admin (DB role wins). Previously tenant-owner
   // only, which 403'd invited admins on Home/Results/Knowledge/Leads
   // even though the UI shows those pages to admins.
-  const adminOnly = adminOrOwner(tenantRepo);
+  const adminOnly = adminOrOwner(tenantRepo, knowledgeDeps?.asyncDb);
 
   // Cross-tenant platform operations (listing every tenant, activating any
   // tenant's plan) are NOT workspace-admin actions: every fresh signup owns

@@ -4,6 +4,7 @@ import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { authMiddleware, isDemoSeedAllowed, allowedDomainsForWebsite, appOriginDomain, invalidateWidgetAuthCache } from '../middleware/auth';
 import { requireJsonObject, validateRequiredString, validationError } from '../middleware/validate';
 import { adminOrOwner } from '../middleware/roles';
+import type { AsyncSqlDatabase } from '@conversation-engine/saas-core';
 import { normalizeWebsiteUrl } from '../utils/website-url';
 import { isBoundedJsonObject } from '../utils/bounded-json';
 import { canonicalBusinessType } from '@conversation-engine/conversation-orchestrator';
@@ -61,6 +62,7 @@ export function createOnboardingRoutes(
   kbRepo?: KnowledgeBaseRepository,
   widgetConfigRepo?: WidgetConfigRepository,
   tenantRepo?: TenantRepository,
+  asyncDb?: AsyncSqlDatabase | null,
 ): Router {
   const router = Router();
   const auth = authMiddleware(jwtSecret, userRepo);
@@ -68,7 +70,7 @@ export function createOnboardingRoutes(
   // allowlist), so they are admin/owner only. The gate re-reads the DB
   // role when a tenant repo is available because the inner auth above
   // re-stamps req.user from the raw JWT claim.
-  const adminGate = adminOrOwner(tenantRepo);
+  const adminGate = adminOrOwner(tenantRepo, asyncDb);
 
   router.get('/progress', auth, (req: Request, res: Response) => {
     if (!req.user) return res.status(401).json({ error: 'Not authenticated' });

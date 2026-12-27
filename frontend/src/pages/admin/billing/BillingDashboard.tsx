@@ -11,6 +11,7 @@ import { progressAttrs } from '../../../hooks/progressCore';
 import { Check, CreditCard, FileText, MessageSquare, RefreshCw, Zap, AlertTriangle, Clock, Send, Inbox } from 'lucide-react';
 import { openWhopCheckout } from '../../../lib/whop';
 import { planIntentFromSearchParams, planDisplayName } from '../../../lib/plan-intent';
+import { scheduledBillingChangeOrNull } from '../dashboard/dashboardMetrics';
 
 const NAV_ITEMS: NavItem[] = [
   { label: 'Dashboard', href: '/dashboard' },
@@ -34,7 +35,7 @@ interface Plan {
   whopCheckoutUrls?: { monthly: string; yearly: string };
   features: string[]; limits: PlanLimits;
 }
-interface CurrentSubscription { planId: string; storedPlan?: string; entitled?: boolean; whopMembershipId?: string | null; planName: string; status: string; currentPeriodStart: string; currentPeriodEnd: string; trialEnd: string | null; cancelledAt: string | null; pastDueGraceEndsAt?: string | null; onTrial: boolean; daysLeftInTrial: number | null; conversationsLimit: number; conversationsUsed: number; documentsLimit: number; documentsUsed: number; teamMembers: number; features: string[]; }
+interface CurrentSubscription { planId: string; storedPlan?: string; entitled?: boolean; whopMembershipId?: string | null; planName: string; status: string; currentPeriodStart: string; currentPeriodEnd: string; trialEnd: string | null; cancelledAt: string | null; pastDueGraceEndsAt?: string | null; cancelAtPeriodEnd?: boolean; scheduledChangeAction?: string | null; scheduledChangeAt?: string | null; onTrial: boolean; daysLeftInTrial: number | null; conversationsLimit: number; conversationsUsed: number; documentsLimit: number; documentsUsed: number; teamMembers: number; features: string[]; }
 interface UsageRecord { date: string; conversations: number; messages: number; documentsUploaded: number; }
 interface PendingRequest { id: string; plan: string; billingPeriod: string; status: string; createdAt: string; }
 
@@ -241,7 +242,15 @@ export default function BillingDashboard() {
   };
 
   const statusLabel = (sub: CurrentSubscription): string => {
-    if (sub.onTrial || sub.status === 'trialing') return `${sub.daysLeftInTrial ?? 0} days left in trial`;
+    // A scheduled cancellation must never read as a plain active /
+    // trial plan (twin of the Executive dashboard ops1832 fix).
+    const scheduled = scheduledBillingChangeOrNull(sub);
+    const suffix = scheduled?.kind === 'cancel'
+      ? ' — cancellation scheduled'
+      : scheduled?.kind === 'unknown'
+        ? ' — scheduled change (details unavailable)'
+        : '';
+    if (sub.onTrial || sub.status === 'trialing') return `${sub.daysLeftInTrial ?? 0} days left in trial${suffix}`;
     // Honest label for every stored status — unknown states must not
     // render as "Active".
     const labels: Record<string, string> = {
@@ -249,7 +258,7 @@ export default function BillingDashboard() {
       expired: 'Expired', paused: 'Paused', incomplete: 'Payment incomplete',
       unpaid: 'Unpaid', trialing: 'Trialing',
     };
-    return labels[sub.status] || sub.status.replace(/_/g, ' ');
+    return `${labels[sub.status] || sub.status.replace(/_/g, ' ')}${suffix}`;
   };
 
   const fmtDate = (iso: string | null | undefined) => {
@@ -258,8 +267,15 @@ export default function BillingDashboard() {
     return Number.isNaN(d.getTime()) ? null : d.toLocaleDateString();
   };
   const isOwner = user?.role === 'owner';
-  const canCancel = !!currentSub && currentSub.planId !== 'free'
+  const scheduledChange = scheduledBillingChangeOrNull(currentSub);
+  const cancelScheduled = scheduledChange?.kind === 'cancel';
+  // Already cancelling: offering Cancel again would misstate the
+  // state. Undo is real only through Whop (the resume route 409s a
+  // non-Whop active plan to the Whop portal), so no fake undo
+  // button without a Whop membership.
+  const canCancel = !!currentSub && !cancelScheduled && currentSub.planId !== 'free'
     && ['active', 'trialing', 'past_due'].includes(currentSub.status);
+  const canUndoCancel = cancelScheduled && !!currentSub?.whopMembershipId;
   const canResume = !!currentSub && currentSub.status === 'cancelled';
   const usageBar = currentSub
     ? progressAttrs(
@@ -361,10 +377,23 @@ export default function BillingDashboard() {
                 {fmtDate(currentSub.trialEnd) && currentSub.onTrial && (
                   <div className="flex flex-wrap gap-x-2"><dt className="font-semibold text-foreground">Trial ends:</dt><dd>{fmtDate(currentSub.trialEnd)}</dd></div>
                 )}
-                {fmtDate(currentSub.currentPeriodEnd) && (
+                {cancelScheduled ? (
+                  <div className="flex flex-wrap gap-x-2">
+                    <dt className="font-semibold text-foreground">Plan ends (cancellation scheduled):</dt>
+                    <dd>{scheduledChange.kind === 'cancel' && fmtDate(scheduledChange.endsAt)
+                      ? `${fmtDate(scheduledChange.endsAt)} — it will not renew. You keep your plan until then.`
+                      : 'At the end of the current period — it will not renew. The exact end date is unavailable here.'}</dd>
+                  </div>
+                ) : fmtDate(currentSub.currentPeriodEnd) && (
                   <div className="flex flex-wrap gap-x-2">
                     <dt className="font-semibold text-foreground">{currentSub.status === 'cancelled' || currentSub.status === 'expired' ? 'Period ended:' : 'Current period ends / renews:'}</dt>
                     <dd>{fmtDate(currentSub.currentPeriodEnd)}</dd>
+                  </div>
+                )}
+                {scheduledChange?.kind === 'unknown' && (
+                  <div className="flex flex-wrap gap-x-2">
+                    <dt className="font-semibold text-foreground">Scheduled change:</dt>
+                    <dd>{scheduledChange.action.replace(/_/g, ' ')}{fmtDate(scheduledChange.at) ? ` on ${fmtDate(scheduledChange.at)}` : ''} — details unavailable here; contact support if this is unexpected.</dd>
                   </div>
                 )}
                 {fmtDate(currentSub.cancelledAt) && (
@@ -384,14 +413,22 @@ export default function BillingDashboard() {
                     {billingAction === 'cancel' ? 'Cancelling…' : currentSub.whopMembershipId ? 'Cancel in Whop' : 'Cancel subscription'}
                   </DashButton>
                 )}
+                {canUndoCancel && (
+                  <DashButton variant="primary" onClick={() => handleBillingAction('resume')} disabled={billingAction !== null || !isOwner}>
+                    {billingAction === 'resume' ? 'Opening…' : 'Undo cancellation in Whop'}
+                  </DashButton>
+                )}
                 {canResume && (
                   <DashButton variant="primary" onClick={() => handleBillingAction('resume')} disabled={billingAction !== null || !isOwner}>
                     {billingAction === 'resume' ? 'Resuming…' : currentSub.whopMembershipId ? 'Resume in Whop' : 'Resume subscription'}
                   </DashButton>
                 )}
               </div>
-              {(canCancel || canResume) && !isOwner && (
+              {(canCancel || canResume || canUndoCancel) && !isOwner && (
                 <p className="mt-3 text-xs text-muted-foreground">Only the business owner can cancel or resume the subscription.</p>
+              )}
+              {cancelScheduled && !canUndoCancel && (
+                <p className="mt-3 text-xs text-muted-foreground">To keep your plan instead, the business owner can undo this cancellation in Whop, or contact support.</p>
               )}
             </Panel>
           </>

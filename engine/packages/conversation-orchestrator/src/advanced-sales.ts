@@ -2168,9 +2168,43 @@ export function coolingDurationBinding(
  * Proof-of-purchase / photo-proof-for-refund shapes keep
  * their own facets. */
 export type EfficacyAskKind = 'proof' | 'soft';
+
+/** Fix1925: what-it-does / how-it-works / features-included
+ * is ONE capability class on every tenant (live homepage
+ * 2026-12-27: the dyn_features chip payload "What does it do
+ * and what features are included?" false-honest declined as
+ * an included-vs-extra charge ask binding the trial line,
+ * and "How does it work?" answered as effectiveness binding
+ * the tenant's own scraped free-tool record). Capability
+ * asks answer from the tenant's listed offering/capability
+ * record (featuresReply); the price-inclusion facet fires
+ * only on a real included-in-price/extra-charge question
+ * about a named thing, and effectiveness only on a real
+ * proof/effective/actually-work question. */
+export function capabilityAskOf(message: string): boolean {
+  const m = (message || '').toLowerCase();
+  if (!m) return false;
+  // A real proof word keeps the effectiveness facet even
+  // beside capability wording ("how does it work, is it
+  // actually effective?").
+  if (/\b(effective|efficacy|proof|proven)\b/.test(m)
+    || /\b(actually|really|waqai)\b[^?]{0,30}\b(work|works|kaam)\b/.test(m)) return false;
+  return /\bwhat does (it|this|that) do\b/.test(m)
+    || /\bhow does (it|this|that) (work|learn)\b/.test(m)
+    || /\bhow does\b[^?]{0,40}\bwork\b/.test(m)
+    || /\b(what|which)\b[^?]{0,40}\b(features?|capabilit\w*|services?)\b[^?]{0,30}\b(included|shamil|offered|available)\b/.test(m)
+    || /\b(features?|services?)\b[^?]{0,30}\b(included|shamil)\b/.test(m)
+    || /\bwhat (is|are) included\b/.test(m)
+    || /\b(kya|kia)\s+(karta|karti|karte|karty)\s+(hai|hain|ho)\b/.test(m)
+    || /\b(kaise|kase|kaisay)\s+(kaam|kam)\s+(karta|karti|karte|karty)\s+(hai|hain|ho)\b/.test(m);
+}
+
 export function efficacyAskOf(message: string): EfficacyAskKind | null {
   const m = (message || '').toLowerCase();
   if (!m) return null;
+  // Fix1925: "how does it work" is capability, never proof —
+  // the does-it-work pattern below matched inside it.
+  if (capabilityAskOf(m)) return null;
   if (/\bproof\s+of\s+(purchase|address|identity|payment|delivery)\b/.test(m)
     || /\bphoto\s+proof\b/.test(m)) return null;
   // Widget/accessibility compatibility ("screen reader ke
@@ -2696,6 +2730,104 @@ export function mergeProductCard(existing: ProductCard, incoming: ProductCard): 
   return existing;
 }
 
+/**
+ * Hunt1953: display-card dedupe for the card payload. Live, the
+ * same product rendered twice in one card row — a price-less
+ * record (SEO/prose chunk, URL only) beside its priced labelled
+ * twin — because every merge/dedupe key on the payload path was
+ * the exact title, and the twins carry title variants ("Cooling
+ * Vest Harness" vs "Dog Cooling Vest Harness", descriptor/geo
+ * suffixes). Two records are the same display card only when the
+ * product URL matches (query/hash/trailing slash ignored) or the
+ * base title matches, AND their explicit forms are compatible:
+ * a pack/bundle form never merges with the single, pack sizes
+ * never merge with each other, and two different explicit sizes
+ * stay separate variant cards. Distinct products whose titles
+ * merely overlap (vest vs vest harness vs vest+bundle) have
+ * different bases/URLs and never merge. The priced/richest record
+ * wins the first occurrence's slot; the loser only fills missing
+ * url/image/variant fields. Inputs are never mutated.
+ */
+export function dedupeDisplayCards(cards: ProductCard[], limit = Infinity): ProductCard[] {
+  const normUrl = (url?: string): string => (url || '').trim().toLowerCase()
+    .replace(/^https?:\/\//, '').replace(/^www\./, '')
+    .split(/[?#]/)[0].replace(/\/+$/, '');
+  const sizeOf = (title: string): string => {
+    const m = title.match(/\b(xxxs|xxs|xs|xl|xxl|xxxl|small|medium|large)\b/i)
+      || title.match(/[-–—(]\s*(s|m|l)\s*\)?\s*$/i);
+    return m ? m[1].toLowerCase() : '';
+  };
+  const identity = (card: ProductCard) => ({
+    card,
+    url: normUrl(card.url),
+    base: baseProductTitle(card.title || ''),
+    pack: packSizeOf(card.title || ''),
+    bundle: isBundleForm(card.title || ''),
+    size: sizeOf(card.title || ''),
+    // Richness only decides twin arbitration; defer it until a
+    // twin actually collides (hot path: relevantProductCards).
+    score: -1,
+  });
+  const scoreOf = (id: Id): number => {
+    if (id.score < 0) id.score = (id.card.price ? 100 : 0) + cardRichness(id.card);
+    return id.score;
+  };
+  type Id = ReturnType<typeof identity>;
+  const sameCard = (a: Id, b: Id): boolean => {
+    // Explicit forms must agree: single vs pack/bundle, pack size,
+    // and explicit size are variant identity, never duplicates.
+    if (a.bundle !== b.bundle) return false;
+    if (a.pack && b.pack && a.pack !== b.pack) return false;
+    if (!!a.pack !== !!b.pack) return false;
+    if (a.size && b.size && a.size !== b.size) return false;
+    if (!!a.base && a.base === b.base) return true;
+    if (!a.url || a.url !== b.url) return false;
+    // A shared collection/home URL is not product identity: the
+    // URL's last segment must name a term both titles carry
+    // ("/products/cooling-vest-harness" for both harness twins),
+    // or distinct products filed under one collection page would
+    // collapse into one card.
+    const slugTerms = new Set((a.url.split('/').pop() || '')
+      .split(/[^a-z0-9]+/).filter((t) => t.length > 2));
+    if (!slugTerms.size) return false;
+    const inTitle = (base: string) => base.split(' ').some((t) => slugTerms.has(t));
+    return inTitle(a.base) && inTitle(b.base);
+  };
+  const slots: Id[] = [];
+  for (const card of cards || []) {
+    if (!card?.title) continue;
+    const id = identity(card);
+    const slot = slots.findIndex((s) => sameCard(s, id));
+    if (slot < 0) {
+      // Past the display limit a non-twin can never render; a
+      // later twin of a shown slot still merges above.
+      if (slots.length < limit) slots.push(id);
+      continue;
+    }
+    const current = slots[slot];
+    const [winner, loser] = scoreOf(id) > scoreOf(current) ? [id, current] : [current, id];
+    const merged: ProductCard = { ...winner.card };
+    merged.price = winner.card.price || loser.card.price;
+    merged.url = winner.card.url || loser.card.url;
+    merged.imageUrl = winner.card.imageUrl || loser.card.imageUrl;
+    if (!merged.compareAtPrice && loser.card.compareAtPrice
+      && loser.card.price && loser.card.price === merged.price) {
+      merged.compareAtPrice = loser.card.compareAtPrice;
+    }
+    const variants = [...new Set([...(winner.card.variants || []), ...(loser.card.variants || [])])];
+    if (variants.length) merged.variants = variants.slice(0, 8);
+    const variantPrices = [...(winner.card.variantPrices || [])];
+    for (const vp of loser.card.variantPrices || []) {
+      if (!variantPrices.some((v) => v.variant === vp.variant && v.price === vp.price)) {
+        variantPrices.push(vp);
+      }
+    }
+    if (variantPrices.length) merged.variantPrices = variantPrices;
+    slots[slot] = { ...winner, card: merged, url: normUrl(merged.url) };
+  }
+  return slots.map((s) => s.card);
+}
+
 /** Lat0832: compiled per-base-title negation pattern (pure function
  *  of the exact base title, i-flag only so test() is stateless),
  *  bounded FIFO. relevantProductCards compiled one per card per
@@ -2828,25 +2960,22 @@ export function relevantProductCards(
         || hitTerms.some((t) => (termCards.get(t) || 0) <= Math.max(1, cards.length / 2))
         || cards.length === 1;
     });
-  const ordered: ProductCard[] = [];
-  // Lat0832: first-wins title dedupe via Set — the O(n^2)
-  // ordered.some(title.toLowerCase() === ...) scan was 34.6% self
-  // in profile (bound+scored can hold the whole catalogue;
-  // slice(0,3) happens only after the loop).
-  const orderedTitles = new Set<string>();
-  for (const card of [...bound, ...scored.map((s) => s.card)]) {
-    const titleLower = card.title.toLowerCase();
-    if (!orderedTitles.has(titleLower)) {
-      orderedTitles.add(titleLower);
+  // Hunt1953: exact-title first-wins dedupe let a price-less twin
+  // under a title variant render beside (or shadow) its priced
+  // record. Identity dedupe (same product URL / same base title,
+  // compatible form) keeps one card per product, priced record
+  // winning the first slot, before the 3-card slice so a freed
+  // slot fills with the next distinct product.
+  const ordered = dedupeDisplayCards([...bound, ...scored.map((s) => s.card)], 3)
+    .map((card) => {
       // Narrow the card price to the form asked for: a single-vest
       // ask must not headline the A$59.95–A$99.95 variant range,
       // and a 2-pack ask headlines the pack variant price.
       const formPrice = formPriceOf(card, message);
-      ordered.push(formPrice && formPrice !== card.price
+      return formPrice && formPrice !== card.price
         ? { ...card, price: formPrice, compareAtPrice: undefined }
-        : card);
-    }
-  }
+        : card;
+    });
   return ordered.slice(0, 3);
 }
 
@@ -4352,6 +4481,11 @@ export function featuresReply(
     || /\bkya\s+(kar|ker)\s+(sakte|saktay|sakta|sakti)\s+(ho|hai|hain)\b/.test(m)
     || /\b(aap|ap|tum)\s+(kya|kia)\s+(karte|karty|karta|karti)\s+(ho|hai|hain)\b/.test(m)
     || /\b(kya|kia)\s+(features?|services?)\s+(hain|hai|milti|milte|dete|deti)\b/.test(m)
+    // Fix1925: "features included hain kya" / "kya features
+    // shamil hain" is the same capability class; the answer
+    // is still only this tenant's evidenced offering lines.
+    || /\b(features?|services?)\b[^?]*\b(included|shamil)\b/.test(m)
+    || /\b(kya|kia)\b[^?]*\b(features?|services?)\b[^?]*\b(shamil|included)\b/.test(m)
     // Roman Urdu how-it-works ("ye kaise kaam karta hai?" canned
     // decline live 2026-12-19) is the same capability class as
     // English "how does it work" above. Stores excluded: a named
@@ -11231,7 +11365,7 @@ export function saasCapabilityReply(
   // AND yearly prices for the named plan; no listed yearly price
   // is said plainly beside the monthly-rate arithmetic, never an
   // invented annual discount. Generic for every plan tenant.
-  const annualShape = (/\b(annual|yearly|saalana|salana)\b/.test(m)
+  const annualShape = (/\b(annual|annually|yearly|saalana|salana)\b/.test(m)
     // "saal bhar" only beside a named plan: a contract-discount
     // ask ("2 saal ka contract, discount") is not an annual
     // price ask (brain31).
@@ -11271,8 +11405,8 @@ export function saasCapabilityReply(
     // figures compute from it, never a not-listed denial
     // beside the table it just produced (live 13:53 #1).
     const annualPct = (() => {
-      const hit = kb.match(/\b(?:annual|yearly|annually)\b[^.\n]{0,80}?\bsave\s*(\d+(?:\.\d+)?)\s*%/i)
-        || kb.match(/\bsave\s*(\d+(?:\.\d+)?)\s*%[^.\n]{0,80}?\b(?:annual|yearly|annually)\b/i)
+      const hit = kb.match(/\b(?:annual|yearly|annually)\b[^.\n]{0,80}?\bsaves?\s*(\d+(?:\.\d+)?)\s*%/i)
+        || kb.match(/\bsaves?\s*(\d+(?:\.\d+)?)\s*%[^.\n]{0,80}?\b(?:annual|yearly|annually)\b/i)
         || kb.match(/\b(\d+(?:\.\d+)?)\s*%\s*(?:off|discount|saving)[^.\n]{0,60}?\b(?:annual|yearly|annually)\b/i)
         || kb.match(/\b(?:annual|yearly|annually)\b[^.\n]{0,60}?\b(\d+(?:\.\d+)?)\s*%\s*(?:off|discount|saving)/i);
       const pct = hit ? Number(hit[1]) : null;
@@ -11504,6 +11638,18 @@ const TITLE_STOP = new Set([
 const TITLE_MEMO_MAX = 4096;
 const titleTermsCache = new Map<string, string[]>();
 const baseTitleCache = new Map<string, string>();
+const normTitleCache = new Map<string, string>();
+
+/** Title normalized the way bind messages are (sup2032): pure
+ *  function of the title, same bounded memo as titleTerms. */
+function normalizedTitleOf(title: string): string {
+  const hit = normTitleCache.get(title);
+  if (hit !== undefined) return hit;
+  const norm = title.toLowerCase()
+    .replace(/[^a-z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim();
+  titleMemoSet(normTitleCache, title, norm);
+  return norm;
+}
 
 // Lat0632: titleMemoGet wrapper removed — it was a one-line
 // Map.get that V8 did not inline at this call volume and cost
@@ -11991,6 +12137,28 @@ function bindNamedCardsUncached(cards: ProductCard[], message: string): ProductC
   // fresh RegExp construction for every card).
   const sizeTok = m.match(/\b(xs|s|m|l|xl|xxl|small|medium|large)\b/)?.[1];
   const sizeRe = sizeTok ? new RegExp(`\\b${sizeTok}\\b`, 'i') : null;
+  // Sup2032 explicit-form precedence: visitor ne pack size ya
+  // bundle naam se manga ho to usi family ka wrong-form card
+  // (single / doosra pack size) pehle bind nahi hona chahiye —
+  // "vest 3-pack order" single A$59.95 bind kar raha tha kyunke
+  // exact-title +3 sirf single ko milta tha (m normalized hai,
+  // "2 pack", title mein hyphen). Form-matching card pool mein
+  // ho tab hi demotion; negated form ("not the bundle") par nahi.
+  const formNegated = /\b(not|no|never|nahi|nahin)\b[^.!?]{0,24}\b(bundle|combo|pack)\b/i
+    .test(message);
+  const wantsPackSize = formNegated ? null : packSizeOf(message);
+  const offersPackSize = (card: ProductCard, n: number): boolean =>
+    packSizeOf(card.title) === n
+    || (card.variantPrices || []).some((vp) => packSizeOf(vp.variant) === n)
+    || (card.variants || []).some((v) => packSizeOf(v) === n);
+  const exactPackBases = wantsPackSize
+    ? new Set(priced.filter((c) => offersPackSize(c, wantsPackSize))
+      .map((c) => baseProductTitle(c.title)))
+    : new Set<string>();
+  const comboBaseTokens = wantsCombo && !formNegated
+    ? priced.filter((c) => isComboBundle(c.title))
+      .map((c) => new Set(baseProductTitle(c.title).split(' ').filter(Boolean)))
+    : [];
   const scored = priced.map((card, index) => {
     const terms = termsList[index];
     let score = 0;
@@ -12005,7 +12173,12 @@ function bindNamedCardsUncached(cards: ProductCard[], message: string): ProductC
         }
       }
     }
-    if (m.includes(card.title.toLowerCase())) score += 3;
+    // Exact title, normalized like m (sup2032): raw title check
+    // "Dog Cooling Vest 2-Pack" ko kabhi match nahi karta tha
+    // kyunke m mein hyphen space ban chuka hota hai, is liye
+    // exact-title bonus hamesha single form ko milta tha.
+    const normTitle = normalizedTitleOf(card.title);
+    if (normTitle && m.includes(normTitle)) score += 3;
     // Named size token (brain27: "XL mat mangwana hai" stopped
     // binding once the full catalogue pool carried three mats —
     // XL is a title-stop term, so every mat tied on "mat"): the
@@ -12035,6 +12208,15 @@ function bindNamedCardsUncached(cards: ProductCard[], message: string): ProductC
     // pack-only product (bandana 2-pack) still headlines. A
     // variant-pack product is the product itself — no demotion.
     if (!wantsPack && packSizeOf(card.title)) score -= 0.25;
+    // Sup2032: explicit pack size / bundle manga gaya aur usi
+    // family ka form-matching card pool mein hai — wrong-form
+    // card (single, doosra pack size, standalone jab bundle
+    // manga) named product ke peeche rahe, pehle bind na ho.
+    if (hits >= 2 && wantsPackSize && exactPackBases.has(base)
+      && !offersPackSize(card, wantsPackSize)) score -= 4;
+    if (hits >= 2 && comboBaseTokens.length && !isComboBundle(card.title)
+      && base && comboBaseTokens.some((toks) =>
+        base.split(' ').every((t) => toks.has(t)))) score -= 4;
     return { card, index, score, hits, ratio: terms.length ? hits / terms.length : 0 };
   }).filter((s) => s.hits >= 1 && (s.ratio >= 0.34 || s.score >= 0.9));
   // A two-term name ("cooling vest") must not bind a one-term
@@ -18418,7 +18600,16 @@ export function buildProductOrderFlow(input: {
   }
   if (!order && /\b(wash|care|clean|ingredients?|material|colou?rs?|warranty|guarantee)\b/i.test(message)) return null;
 
-  const cards = dedupeCards((input.cards || []).filter((c) => c.title && (c.price || c.url)));
+  // Sup2032 (hunt1953 next candidate): pool dedupeCards first-wins
+  // tha — price-less twin pehle ho to priced twin pool se gir jata
+  // tha, named binding priced-only hai is liye reply bina price
+  // ask-product par girta tha (card settle par dedupe ho jata tha,
+  // reply text nahi). Usi key (base|bundle) se 2-pack/3-pack aur
+  // XL/M size variants bhi ek slot mein collapse hotay thay.
+  // dedupeDisplayCards: priced/richest twin jeet-ta hai, pack size
+  // / bundle / explicit size kabhi merge nahi, vest vs harness
+  // alag base/URL se alag rehte hain.
+  const cards = dedupeDisplayCards((input.cards || []).filter((c) => c.title && (c.price || c.url)));
   // Named product: this message first, then the conversation (a
   // bare "buy this" / "order karna hai" inherits the product the
   // visitor was just looking at).
@@ -30289,7 +30480,14 @@ const specAttrRe = /\b(ram|storage|ssd|hdd|processor|cpu|gpu|graphics|display|re
         // is a limit facet, never a spec attribute — reading
         // it as spec shipped "advanced plan team ki tafseel
         // listed nahi" beside the pricing dump live.
-        && !/\b(price|cost|qeemat|keemat|rate|fee|kharcha|charge|warranty|guarantee|garanti|time|din|der|dair|ghante|delivery|shipping|conversations?|users?|seats?|logon|sizes?|colours?|colors?|rang|stock|piece|pieces|visits?|sessions?|classes|appointments?|team|members?|knowledge|bases?|documents?|plans?)\b/i.test(c))));
+        // Hunt1953: same class, billing/saving quantity
+        // ("annual billing mein kitni bachat hogi") — the
+        // annual facet computes the saving from typed
+        // monthly+annual records, but reading the clause as
+        // spec appended "annual billing bachat ki tafseel
+        // yahan listed nahi hai" under the exact figures
+        // (live PR #239; EN/par wordings never hit mein).
+        && !/\b(price|cost|qeemat|keemat|rate|fee|kharcha|charge|warranty|guarantee|garanti|time|din|der|dair|ghante|delivery|shipping|conversations?|users?|seats?|logon|sizes?|colours?|colors?|rang|stock|piece|pieces|visits?|sessions?|classes|appointments?|team|members?|knowledge|bases?|documents?|plans?|annual|annually|yearly|salana|billing|bachat|saving|discount|monthly|mahina|subscription|offer|off)\b/i.test(c))));
   const specClause = specClauseOf(msg);
   // Sup1832: care-method asks are their own typed attribute
   // kind — washable was a spec word with a garbled label and
@@ -33144,7 +33342,7 @@ const specAttrRe = /\b(ram|storage|ssd|hdd|processor|cpu|gpu|graphics|display|re
   // monthly price for the named plan; else honest.
   {
     const annualAsk0953 = /\b(annual|yearly|salana|saal bhar|per year)\b/i.test(ask)
-      && /\b(bachat|saving|save|billing|price|rate|kitni|kitna|total)\b/i.test(ask);
+      && /\b(bachat|saving|save|billing|price|rate|kitni|kitna|kitne|bach|paisay|paise|total)\b/i.test(ask);
     if (annualAsk0953) {
       const plan0953 = ask.match(/\b(Free|Starter|Basic|Essential|Pro|Professional|Advanced|Growth|Team|Business|Plus|Premium|Scale|Enterprise)\b/i)?.[1];
       let segment0953: string | null = null;
@@ -35396,9 +35594,17 @@ export function giftBulkCorporateCompletion(
   // listed yearly price; otherwise honest beside monthly
   // billing + listed monthly prices. Multi-year contract
   // shapes stay with their existing honest answer.
-  if ((/\bsaal ka plan\b|\byearly\b|\bannual\b/i.test(msg))
+  // Hunt1953: salana + saving words ("salana plan lene se
+  // kitne paisay bach jayenge") is the same annual-saving
+  // ask — without it, it fell to an absent-price honest
+  // beside listed yearly records. A bare salana rate ask
+  // keeps its existing period-price path (brain0753: no
+  // 12x monthly total beside the yearly price).
+  if ((/\bsaal ka plan\b|\byearly\b|\bannual\b|\bannually\b/i.test(msg)
+      || (/\b(salana|saal bhar)\b/i.test(msg)
+        && /\b(bach|bachat|saving|save|paisay|paise|discount)\b/i.test(msg)))
     && !/\b(do|2|two|teen|3)\s*(saal|year)/i.test(msg)
-    && /\b(rate|padega|bachega|saving|save|price|kitna|mahine|monthly|per month|discount|billing|upfront|offer)\b/i.test(msg)) {
+    && /\b(rate|padega|bachega|bachat|bach|saving|save|price|kitna|kitni|kitne|paisay|paise|mahine|monthly|per month|discount|billing|upfront|offer)\b/i.test(msg)) {
     // Generic plan names, not only BurFlow's (brain149: a
     // tenant's listed "Basic plan $190/year" was replaced by
     // a false not-listed dodge because Basic was unknown).
@@ -35434,8 +35640,8 @@ export function giftBulkCorporateCompletion(
     // compute from the listed percent and monthly prices,
     // and the percent itself is stated, never denied after.
     const annualPct = (() => {
-      const hit = kb.match(/\b(?:annual|yearly|annually)\b[^.\n]{0,80}?\bsave\s*(\d+(?:\.\d+)?)\s*%/i)
-        || kb.match(/\bsave\s*(\d+(?:\.\d+)?)\s*%[^.\n]{0,80}?\b(?:annual|yearly|annually)\b/i)
+      const hit = kb.match(/\b(?:annual|yearly|annually)\b[^.\n]{0,80}?\bsaves?\s*(\d+(?:\.\d+)?)\s*%/i)
+        || kb.match(/\bsaves?\s*(\d+(?:\.\d+)?)\s*%[^.\n]{0,80}?\b(?:annual|yearly|annually)\b/i)
         || kb.match(/\b(\d+(?:\.\d+)?)\s*%\s*(?:off|discount|saving)[^.\n]{0,60}?\b(?:annual|yearly|annually)\b/i)
         || kb.match(/\b(?:annual|yearly|annually)\b[^.\n]{0,60}?\b(\d+(?:\.\d+)?)\s*%\s*(?:off|discount|saving)/i);
       const pct = hit ? Number(hit[1]) : null;
@@ -36688,6 +36894,16 @@ export function verticalOutcomeTermsCompletion(
       labelRu: 'Laptop le kar baith kar kaam karna aur wifi',
       labelEn: 'Sitting and working with a laptop, and wifi', noPromise: true },
     { when: /\b(shamil|includ\w*|extra charge|alag se|alag charges)\b/i.test(msg)
+        // Fix1925: a capability ask ("what does it do and
+        // what features are included", "what features are
+        // included") is answered from the listed offering
+        // record, never this included-vs-extra shape — it
+        // false-honest declined and bound the trial line. A
+        // named included item, an explicit extra-charge
+        // wording, or a bound card's box contents keep it.
+        && !(capabilityAskOf(msg) && !includedItem
+          && !(contentsAsk2153 && boundCard2153)
+          && !/\b(extra|alag)\s+(charge|charges|cost)\b/i.test(msg))
         // Fix0053: tax-in-price asks are owned by the tax
         // facet; this generic shape must not re-ask them.
         && !taxInPriceAsk2153

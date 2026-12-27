@@ -1,6 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
 import { isConfiguredOwnerEmail } from '../utils/owner-email';
-import type { TenantRepository } from '@conversation-engine/saas-core';
+import type { AsyncSqlDatabase, TenantRepository } from '@conversation-engine/saas-core';
 
 /**
  * Team-role authorization gates.
@@ -54,37 +54,87 @@ export function effectiveRole(req: Request, tenantRepo?: TenantRepository): stri
   return typeof user.role === 'string' ? user.role : '';
 }
 
+/**
+ * Async-pool twin of effectiveRole (latency-1832): identical verdicts,
+ * order and fail-closed viewer on lookup error, but the membership
+ * re-read rides roleForUserAsync instead of freezing the event loop
+ * on the sync bridge. No cache added — a demotion/removal still
+ * applies on the very next request. Exact sync fallback when no pool
+ * is wired or the repo has no async twin (structural fakes, SQLite).
+ */
+export async function effectiveRoleAsync(
+  req: Request,
+  tenantRepo?: TenantRepository,
+  asyncDb?: AsyncSqlDatabase | null,
+): Promise<string> {
+  const user: any = req.user;
+  if (!user?.sub) return '';
+  if (isOwnerPanelUser(user)) return 'owner';
+  const tenantId = req.tenantId || user.tenantId;
+  if (tenantRepo && tenantId) {
+    if (!asyncDb || typeof tenantRepo.roleForUserAsync !== 'function') {
+      return effectiveRole(req, tenantRepo);
+    }
+    try {
+      const role = await tenantRepo.roleForUserAsync(asyncDb, tenantId, user.sub) || 'viewer';
+      user.role = role;
+      return role;
+    } catch {
+      // Fail closed: a role we cannot verify is not an admin role.
+      user.role = 'viewer';
+      return 'viewer';
+    }
+  }
+  return typeof user.role === 'string' ? user.role : '';
+}
+
 export function requireRoles(
   roles: readonly string[],
   tenantRepo?: TenantRepository,
+  asyncDb?: AsyncSqlDatabase | null,
 ) {
-  return (req: Request, res: Response, next: NextFunction) => {
+  const deny = (res: Response) => {
+    const error = roles.length === 1 && roles[0] === 'owner'
+      ? 'Owner access required'
+      : roles.includes('admin')
+        ? 'Admin access required'
+        : 'Insufficient permissions';
+    return res.status(403).json({ error });
+  };
+  // No pool (or no async twin on a structural fake): the exact
+  // synchronous middleware as before, timing included.
+  if (!asyncDb || !tenantRepo || typeof tenantRepo.roleForUserAsync !== 'function') {
+    return (req: Request, res: Response, next: NextFunction) => {
+      if (!req.user) {
+        return res.status(401).json({ error: 'Authentication required' });
+      }
+      if (!roles.includes(effectiveRole(req, tenantRepo))) return deny(res);
+      next();
+    };
+  }
+  return async (req: Request, res: Response, next: NextFunction) => {
     if (!req.user) {
       return res.status(401).json({ error: 'Authentication required' });
     }
-    if (!roles.includes(effectiveRole(req, tenantRepo))) {
-      const error = roles.length === 1 && roles[0] === 'owner'
-        ? 'Owner access required'
-        : roles.includes('admin')
-          ? 'Admin access required'
-          : 'Insufficient permissions';
-      return res.status(403).json({ error });
-    }
+    // effectiveRoleAsync never rejects on a lookup error (viewer,
+    // fail-closed), so this async middleware cannot leak an Express 4
+    // unhandled rejection from the role read.
+    if (!roles.includes(await effectiveRoleAsync(req, tenantRepo, asyncDb))) return deny(res);
     next();
   };
 }
 
 /** Owner or admin: configuration, keys, webhooks, knowledge, billing. */
-export function adminOrOwner(tenantRepo?: TenantRepository) {
-  return requireRoles(ADMIN_OR_OWNER, tenantRepo);
+export function adminOrOwner(tenantRepo?: TenantRepository, asyncDb?: AsyncSqlDatabase | null) {
+  return requireRoles(ADMIN_OR_OWNER, tenantRepo, asyncDb);
 }
 
 /** Workspace owner only: ownership transfer, billing cancellation. */
-export function ownerOnly(tenantRepo?: TenantRepository) {
-  return requireRoles(OWNER_ONLY, tenantRepo);
+export function ownerOnly(tenantRepo?: TenantRepository, asyncDb?: AsyncSqlDatabase | null) {
+  return requireRoles(OWNER_ONLY, tenantRepo, asyncDb);
 }
 
 /** Owner, admin or support_agent: customer-facing write actions. */
-export function staffOrAbove(tenantRepo?: TenantRepository) {
-  return requireRoles(STAFF_OR_ABOVE, tenantRepo);
+export function staffOrAbove(tenantRepo?: TenantRepository, asyncDb?: AsyncSqlDatabase | null) {
+  return requireRoles(STAFF_OR_ABOVE, tenantRepo, asyncDb);
 }

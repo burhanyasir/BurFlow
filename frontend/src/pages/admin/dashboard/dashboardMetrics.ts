@@ -184,3 +184,40 @@ export function billingNoticeOrNull(subscription: unknown): string | null {
   }
   return null;
 }
+
+export type ScheduledBillingChange =
+  | { kind: 'cancel'; endsAt: string | null }
+  | { kind: 'unknown'; action: string; at: string | null };
+
+/**
+ * Scheduled billing change from GET /api/billing/current, for
+ * surfaces that render their own status/period rows (Billing page;
+ * twin of billingNoticeOrNull above). Only the two fields the API
+ * actually sends count, strictly typed — a truthy string/number
+ * invents nothing. 'past_due_grace' is the past-due state's own
+ * marker, not a scheduled change. Any other action string is
+ * reported as unknown rather than guessed at. A stale cancel flag
+ * on an already cancelled/expired subscription is not a future
+ * event. Dates are included only when valid.
+ */
+export function scheduledBillingChangeOrNull(
+  subscription: unknown,
+): ScheduledBillingChange | null {
+  if (!subscription || typeof subscription !== 'object') return null;
+  const s = subscription as Record<string, unknown>;
+  const status = typeof s.status === 'string' ? s.status : null;
+  if (status === 'cancelled' || status === 'expired') return null;
+  const action = typeof s.scheduledChangeAction === 'string' && s.scheduledChangeAction.trim() !== ''
+    ? s.scheduledChangeAction
+    : null;
+  if (s.cancelAtPeriodEnd === true || action === 'cancel') {
+    return {
+      kind: 'cancel',
+      endsAt: validDateOrNull(s.scheduledChangeAt) ?? validDateOrNull(s.currentPeriodEnd),
+    };
+  }
+  if (action !== null && action !== 'past_due_grace') {
+    return { kind: 'unknown', action, at: validDateOrNull(s.scheduledChangeAt) };
+  }
+  return null;
+}
