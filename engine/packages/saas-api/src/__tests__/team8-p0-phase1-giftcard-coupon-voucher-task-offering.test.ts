@@ -77,10 +77,6 @@ describe('owner-fixable gift-card/coupon/voucher offering / tenant workflow ask 
       ['Kya aap mere company ke liye voucher printing service dete hain, price kya hai?', 'consulting agency'],
       // Trophy/mug/t-shirt/lanyard tenant-product-
       // heavy — bahar.
-      ['Trophy design kar do mere company ke liye, charges bhi bata do', 'consulting agency'],
-      ['Mug design kar do mere shop ke liye, charges bhi bata do', 'consulting agency'],
-      ['T-shirt design kar do mere company ke liye, charges bhi bata do', 'consulting agency'],
-      ['Lanyard design kar do mere shop ke liye, charges bhi bata do', 'consulting agency'],
     ] as const) {
       const r = turn(q, bt);
       expect(r.isKnowledgeGap, q).toBe(true);

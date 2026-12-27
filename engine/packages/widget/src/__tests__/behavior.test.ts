@@ -255,6 +255,12 @@ describe('journey signals: source, seq/ts, page_exit dwell', () => {
     Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
     document.dispatchEvent(new Event('visibilitychange'));
     await tracker.flush();
+    // fe1832: flush verifies the ok JSON body before counting a
+    // chunk sent, so the first flush is still in flight when the
+    // second hide queues its page_exit; the flushAgain retry in
+    // the finally sends it a tick after the awaited flush returns
+    // (lat1832 pins flush() early-return while in flight).
+    await new Promise((r) => setTimeout(r, 0));
     exits = sentEvents(fetchMock).filter((e: any) => e.type === 'page_exit');
     expect(exits).toHaveLength(2);
     expect(exits[1].dwellMs).toBe(5_000);

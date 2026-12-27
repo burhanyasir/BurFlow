@@ -194,7 +194,7 @@ export default function AutopilotHubPage() {
         <StatCard icon={<AlarmClock className="size-4" />} label="Reply target missed" value={countOrNull(sla.breached)?.toString() ?? '—'} hint={data?.config?.sla?.firstResponseMinutes != null ? `First reply target: ${data.config.sla.firstResponseMinutes} minutes` : 'No reply target set'} />
         <StatCard icon={<Timer className="size-4" />} label="Waiting too long / waiting" value={countOrNull(sla.atRisk) == null && countOrNull(sla.waiting) == null ? '—' : `${sla.atRisk ?? '—'} / ${sla.waiting ?? '—'}`} hint={countOrNull(sla.unassignedWaiting) == null ? 'Assignment not measured' : `${sla.unassignedWaiting} not assigned to anyone`} />
         <StatCard icon={<Radio className="size-4" />} label="Average first reply" value={sla.avgFirstResponseMinutes == null ? '—' : `${sla.avgFirstResponseMinutes} min`} hint={sla.firstResponseWithinTargetPct == null ? 'No measured replies yet' : `${sla.firstResponseWithinTargetPct}% within the target`} />
-        <StatCard icon={<Users className="size-4" />} label="Team online" value={String((data?.presence || []).filter((p: any) => p.status !== 'offline').length)} hint="People available now" />
+        <StatCard icon={<Users className="size-4" />} label="Team online" value={String(data?.presenceOnlineTotal ?? (data?.presence || []).filter((p: any) => p.status !== 'offline').length)} hint="People available now" />
       </div>
 
       <Panel className="mt-6">
@@ -222,6 +222,11 @@ export default function AutopilotHubPage() {
             Team: {(data.presence as any[]).map((p, i) => (
               <span key={i}>{i > 0 ? ' · ' : ''}<bdi>{p.name || 'Team member'}</bdi>{` (${plainStatus(p.status).toLowerCase()})`}</span>
             ))}
+            {/* hunt1753: presence list is top-50 capped; name the
+                hidden remainder instead of posing as the whole team. */}
+            {data.presenceCapped === true && typeof data.presenceTotal === 'number' && (
+              <span>{` · and ${data.presenceTotal - data.presence.length} more`}</span>
+            )}
           </p>
         )}
       </Panel>

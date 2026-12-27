@@ -265,16 +265,18 @@ describe('security89 — plan/queue message candidate narrowing', () => {
     expect(stats.msgChars).toBeLessThan(2000);
   });
 
-  it('overview keeps the full message scan and agrees on due/excluded counts', async () => {
+  it('overview agrees on due/excluded counts without the full message scan', async () => {
     resetStats();
     const res = await request('/api/autopilot/overview', tokenA);
     expect(res.status).toBe(200);
     expect(res.body.followups.dueTotal).toBe(6);
     expect(res.body.followups.excludedCount).toBe(4);
     expect(reasonsOf(res.body.followups.due)).toEqual(EXPECTED_REASONS);
-    // Overview SLA/hub/ROI panels read every scanned row:
-    // full message scan retained in this slice.
-    expect(stats.msgRows).toBeGreaterThanOrEqual(3000);
+    // security90 narrowed overview: SLA/hub/ROI panels read
+    // per-conversation message summaries and the plan loads
+    // only due conversations' messages (29 rows), so the
+    // full message scan this slice retained is gone.
+    expect(stats.msgRows).toBeLessThanOrEqual(DUE_MSG_ROWS + 5);
   });
 
   it('queue: exact due set queued, only due messages load', async () => {

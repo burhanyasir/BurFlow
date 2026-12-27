@@ -1,5 +1,5 @@
 import type { AsyncSqlDatabase, SqlDatabase } from './types';
-import { User, Tenant, TenantApiKey, Conversation, Message, UsageRecord, TenantSettings, KnowledgeBase, KbDocument, OnboardingProgress, OnboardingStatus, WidgetConfig, RefreshToken, AnalyticsEvent, Subscription, SubscriptionPlan, Invoice, Payment, BillingEvent, PaddleCustomer, UnansweredQuestion, UnansweredQuestionCluster, KnowledgeSuggestion, CitationAnalytics, ConversationInsights, UnansweredQuestionStats, UsageAlert, TeamMember, Invitation, ActivityEvent, AuditLogEntry, EnhancedApiKey, ApiKeyPermission, ApiKeyUsageStats, Webhook, WebhookDelivery, UptimeHistory, SecurityStatus, Incident, ComplianceDocument, DpaDocument, Subprocessor, TopicResponseTemplate, TeamRole, WebhookEvent, SecurityStatusType, IncidentSeverity, IncidentStatus, Lead, QualificationStatus, BuyingIntentLevel, LeadSource, SessionState, SessionNote, WebsiteScan, ScannedPage, ScanStatus, ScanCrawlMode, ScanSchedule, ScannedPageStatus } from '../types';
+import { User, Tenant, TenantApiKey, Conversation, Message, ConversationMessageSummary, UsageRecord, TenantSettings, KnowledgeBase, KbDocument, OnboardingProgress, OnboardingStatus, WidgetConfig, RefreshToken, AnalyticsEvent, Subscription, SubscriptionPlan, Invoice, Payment, BillingEvent, PaddleCustomer, UnansweredQuestion, UnansweredQuestionCluster, KnowledgeSuggestion, CitationAnalytics, ConversationInsights, UnansweredQuestionStats, UsageAlert, TeamMember, Invitation, ActivityEvent, AuditLogEntry, EnhancedApiKey, ApiKeyPermission, ApiKeyUsageStats, Webhook, WebhookDelivery, UptimeHistory, SecurityStatus, Incident, ComplianceDocument, DpaDocument, Subprocessor, TopicResponseTemplate, TeamRole, WebhookEvent, SecurityStatusType, IncidentSeverity, IncidentStatus, Lead, QualificationStatus, BuyingIntentLevel, LeadSource, SessionState, SessionNote, WebsiteScan, ScannedPage, ScanStatus, ScanCrawlMode, ScanSchedule, ScannedPageStatus } from '../types';
 import { generateId, hashPassword, generateApiKey, slugify, hashToken, isApiKeyExpired, normalizeApiKeyExpiry } from '../auth';
 import { randomBytes } from 'crypto';
 
@@ -433,6 +433,14 @@ export class TenantRepository {
     return rows.map(r => this.mapRow(r));
   }
 
+  /** Async-pool twin of findByOwner (latency-1753): verbatim SQL and
+   *  row order, equally fresh — widget/support auth tenant resolution
+   *  without the sync-bridge block. */
+  async findByOwnerAsync(asyncDb: AsyncSqlDatabase, ownerId: string): Promise<Tenant[]> {
+    const rows = await asyncDb.query('SELECT * FROM tenants WHERE owner_id = ?', [ownerId]) as any[];
+    return rows.map(r => this.mapRow(r));
+  }
+
   /** Tenants the user belongs to as a team member (not owner). */
   findByMember(userId: string): Tenant[] {
     const rows = this.db.prepare(
@@ -807,7 +815,10 @@ export class ConversationRepository {
     return out;
   }
 
-  listByTenant(tenantId: string, page = 1, limit = 20, status?: string, q?: string): { conversations: (Conversation & { lastMessage?: string })[]; total: number } {
+  listByTenant(
+    tenantId: string, page = 1, limit = 20, status?: string, q?: string,
+    opts?: { includeLastMessage?: boolean },
+  ): { conversations: (Conversation & { lastMessage?: string })[]; total: number } {
     let whereClause = 'WHERE c.tenant_id = ?';
     const params: any[] = [tenantId];
     if (status) {
@@ -820,14 +831,28 @@ export class ConversationRepository {
       // LOWER() on both sides keeps matching case-insensitive on
       // PostgreSQL as well as SQLite; LIKE metacharacters are escaped
       // so a literal % or _ in the query cannot widen the match.
+      // security91: the EXISTS is tenant-scoped too — a planted
+      // cross-tenant message row inside this tenant's conversation
+      // must not make it match the other tenant's text.
       const pattern = `%${term.replace(/[\\%_]/g, '\\$&')}%`;
       whereClause += ` AND (LOWER(c.session_id) LIKE LOWER(?) ESCAPE '\\'
-        OR EXISTS (SELECT 1 FROM messages sm WHERE sm.conversation_id = c.id AND LOWER(sm.content) LIKE LOWER(?) ESCAPE '\\'))`;
+        OR EXISTS (SELECT 1 FROM messages sm WHERE sm.conversation_id = c.id AND sm.tenant_id = c.tenant_id AND LOWER(sm.content) LIKE LOWER(?) ESCAPE '\\'))`;
       params.push(pattern, pattern);
     }
     const total = (this.db.prepare(`SELECT COUNT(*) as c FROM conversations c ${whereClause}`).get(...params) as any).c;
+    // security91: the last_message subquery drags the full
+    // latest-message body of every row into JS. The heavy
+    // consumers (autopilot loadEntries paging 5,000, the
+    // analytics scan, admin sessions, count-only callers)
+    // never read it, so they opt out; the staff list and
+    // export keep it. Either way the subquery is
+    // tenant-scoped: a planted cross-tenant row never
+    // becomes this tenant's lastMessage.
+    const lastMessageSelect = opts?.includeLastMessage === false
+      ? ''
+      : `, (SELECT m.content FROM messages m WHERE m.conversation_id = c.id AND m.tenant_id = c.tenant_id ORDER BY m.sequence_number DESC LIMIT 1) as last_message`;
     const rows = this.db.prepare(
-      `SELECT c.*, (SELECT m.content FROM messages m WHERE m.conversation_id = c.id ORDER BY m.sequence_number DESC LIMIT 1) as last_message FROM conversations c ${whereClause} ORDER BY c.started_at DESC LIMIT ? OFFSET ?`
+      `SELECT c.*${lastMessageSelect} FROM conversations c ${whereClause} ORDER BY c.started_at DESC LIMIT ? OFFSET ?`
     ).all(...params, limit, (page - 1) * limit) as any[];
     return { conversations: rows.map(r => ({ ...this.mapRow(r), lastMessage: r.last_message || undefined })), total };
   }
@@ -1090,12 +1115,21 @@ export class MessageRepository {
    * listByConversation is the OLDEST window, so a consumer that
    * reasons about "the last message" (copilot drafts: topic,
    * waitingOn) silently went stale past `limit` messages.
+   * When `tenantId` is given (dash1832 takeover summary), rows and
+   * total are scoped to that tenant, so a planted cross-tenant
+   * message inside the conversation never surfaces and the window
+   * still fills with the tenant's own latest messages. Callers
+   * that omit it keep the previous unscoped behaviour.
    */
-  listLatestByConversation(conversationId: string, limit = 500): { messages: Message[]; total: number } {
-    const total = (this.db.prepare('SELECT COUNT(*) as c FROM messages WHERE conversation_id = ?').get(conversationId) as any).c;
+  listLatestByConversation(conversationId: string, limit = 500, tenantId?: string): { messages: Message[]; total: number } {
+    const tenantClause = tenantId ? ' AND tenant_id = ?' : '';
+    const scopeParams = tenantId ? [tenantId] : [];
+    const total = (this.db.prepare(
+      `SELECT COUNT(*) as c FROM messages WHERE conversation_id = ?${tenantClause}`,
+    ).get(conversationId, ...scopeParams) as any).c;
     const rows = this.db.prepare(
-      'SELECT * FROM messages WHERE conversation_id = ? ORDER BY sequence_number DESC LIMIT ?'
-    ).all(conversationId, limit) as any[];
+      `SELECT * FROM messages WHERE conversation_id = ?${tenantClause} ORDER BY sequence_number DESC LIMIT ?`,
+    ).all(conversationId, ...scopeParams, limit) as any[];
     return { messages: rows.map(r => this.mapRow(r)).reverse(), total };
   }
 
@@ -1117,6 +1151,113 @@ export class MessageRepository {
       const list = out.get(row.conversation_id) || [];
       if (list.length < perConversationLimit) list.push(this.mapRow(row));
       out.set(row.conversation_id, list);
+    }
+    return out;
+  }
+
+  /**
+   * Per-conversation message summary for the overview/SLA/
+   * channel/ROI aggregates (security90): those consumers read
+   * only first-visitor time, first-reply time (first
+   * non-visitor message in sequence order at/after the first
+   * visitor message — computeSla's exact rule), last role,
+   * last-visitor time + 140-char preview, max message time
+   * and the window count, yet batch-loaded up to 500 full
+   * messages for each of 5,000 scanned conversations. One
+   * summary row per conversation crosses into JS now, over
+   * the same first-`perConversationLimit` sequence window
+   * listByConversations read (a message past the window
+   * counts for nothing, exactly as the full load).
+   * created_at is written as ISO text by the only insert
+   * path, so the string threshold/MAX are the JS Date/string
+   * comparisons. substr(content, 1, 140) then the caller's
+   * slice(0, 140) is the original slice (prefix property,
+   * astral characters included). Tenant-scoped in both the
+   * conversation join and the message rows: a planted
+   * cross-tenant message inside this tenant's conversation,
+   * which the unscoped batch load silently counted, never
+   * counts here. Ids are chunked at the repo's 500 bound;
+   * conversations with no messages are absent from the map.
+   */
+  summarizeByConversations(
+    tenantId: string,
+    conversationIds: string[],
+    perConversationLimit = 500,
+  ): Map<string, ConversationMessageSummary> {
+    const out = new Map<string, ConversationMessageSummary>();
+    const ids = [...new Set(conversationIds.filter(Boolean))];
+    for (let i = 0; i < ids.length; i += 500) {
+      const chunk = ids.slice(i, i + 500);
+      const rows = this.db.prepare(
+        `WITH windowed AS (
+           SELECT m.conversation_id, m.role, m.content, m.created_at, m.sequence_number,
+             ROW_NUMBER() OVER (
+               PARTITION BY m.conversation_id ORDER BY m.sequence_number ASC
+             ) AS rn
+           FROM messages m
+           JOIN conversations c ON c.id = m.conversation_id AND c.tenant_id = ?
+           WHERE m.tenant_id = ?
+             AND m.conversation_id IN (${chunk.map(() => '?').join(', ')})
+         ),
+         capped AS (
+           SELECT * FROM windowed WHERE rn <= ?
+         ),
+         ranked AS (
+           SELECT *,
+             ROW_NUMBER() OVER (
+               PARTITION BY conversation_id ORDER BY sequence_number DESC
+             ) AS rn_desc,
+             ROW_NUMBER() OVER (
+               PARTITION BY conversation_id, (role = 'user')
+               ORDER BY sequence_number ASC
+             ) AS role_rn,
+             ROW_NUMBER() OVER (
+               PARTITION BY conversation_id, (role = 'user')
+               ORDER BY sequence_number DESC
+             ) AS role_rn_desc
+           FROM capped
+         ),
+         message_summary AS (
+           SELECT conversation_id,
+             COUNT(*) AS message_count,
+             MAX(created_at) AS max_created_at,
+             MAX(CASE WHEN role = 'user' AND role_rn = 1 THEN created_at END) AS first_visitor_at,
+             MAX(CASE WHEN rn_desc = 1 THEN role END) AS last_role,
+             MAX(CASE WHEN role = 'user' AND role_rn_desc = 1 THEN created_at END) AS last_visitor_at,
+             MAX(CASE WHEN role = 'user' AND role_rn_desc = 1
+                      THEN substr(content, 1, 140) END) AS last_visitor_preview
+           FROM ranked
+           GROUP BY conversation_id
+         ),
+         first_reply AS (
+           SELECT w.conversation_id, w.created_at AS first_reply_at,
+             ROW_NUMBER() OVER (
+               PARTITION BY w.conversation_id ORDER BY w.sequence_number ASC
+             ) AS reply_rn
+           FROM capped w
+           JOIN message_summary s ON s.conversation_id = w.conversation_id
+           WHERE w.role <> 'user'
+             AND s.first_visitor_at IS NOT NULL
+             AND w.created_at >= s.first_visitor_at
+         )
+         SELECT s.conversation_id, s.message_count, s.max_created_at,
+           s.first_visitor_at, s.last_role, s.last_visitor_at,
+           s.last_visitor_preview, r.first_reply_at
+         FROM message_summary s
+         LEFT JOIN first_reply r
+           ON r.conversation_id = s.conversation_id AND r.reply_rn = 1`,
+      ).all(tenantId, tenantId, ...chunk, perConversationLimit) as any[];
+      for (const row of rows) {
+        out.set(row.conversation_id, {
+          messageCount: Number(row.message_count ?? 0),
+          firstVisitorAt: row.first_visitor_at || null,
+          firstReplyAt: row.first_reply_at || null,
+          lastRole: row.last_role || null,
+          lastVisitorAt: row.last_visitor_at || null,
+          lastVisitorPreview: row.last_visitor_preview ?? null,
+          maxCreatedAt: row.max_created_at || null,
+        });
+      }
     }
     return out;
   }

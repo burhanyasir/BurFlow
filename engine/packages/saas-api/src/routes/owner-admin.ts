@@ -122,7 +122,9 @@ export function createOwnerAdminRoutes(
       let tenants = result.tenants.map(tenant => {
         const s = subRepo.findByTenant(tenant.id);
         const owner = userRepo.findById(tenant.ownerId);
-        const convs = conversationRepo.listByTenant(tenant.id, 1, 1);
+        const convs = conversationRepo.listByTenant(
+          tenant.id, 1, 1, undefined, undefined, { includeLastMessage: false },
+        ); // security91: count only
         const teamCount = teamMemberRepo.findByTenant(tenant.id).length;
         const kbCount = kbRepo.listByTenant(tenant.id).length;
         const leads = leadRepo.findByTenant(tenant.id, 1, 1);
@@ -195,7 +197,9 @@ export function createOwnerAdminRoutes(
       const kbs = kbRepo.listByTenant(tenantId);
       const docs = docRepo.listByTenant(tenantId);
       const docStatus = docRepo.countByStatus(tenantId);
-      const convs = conversationRepo.listByTenant(tenantId, 1, 1);
+      const convs = conversationRepo.listByTenant(
+        tenantId, 1, 1, undefined, undefined, { includeLastMessage: false },
+      ); // security91: count only
       const activeConvs = conversationRepo.listActiveByTenant(tenantId);
       const currentUsage = usageRepo.getCurrentMonthConversations(tenantId);
       const usageHistory = usageRepo.listByTenant(tenantId, 1, 12);

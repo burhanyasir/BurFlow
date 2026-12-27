@@ -1,4 +1,4 @@
-import type { Conversation, Lead, Message, WidgetConfig } from '@conversation-engine/saas-core';
+import type { Conversation, ConversationMessageSummary, Lead, Message, WidgetConfig } from '@conversation-engine/saas-core';
 import { computeConversationIntel, deriveFollowUpReason, isFollowUpExcluded } from './conversation-intel';
 
 /**
@@ -228,7 +228,12 @@ export class PresenceStore {
       if (age > PRESENCE_TTL_MS * 4) { agents.delete(entry.agentId); continue; }
       out.push(age > PRESENCE_TTL_MS ? { ...entry, status: 'offline' } : entry);
     }
-    return out.sort((a, b) => a.agentId.localeCompare(b.agentId));
+    // hunt1753: online first (then agentId) so the routes' top-50
+    // payload cap keeps the people available now instead of 50
+    // offline rows that happen to sort first by agentId.
+    return out.sort((a, b) =>
+      Number(a.status === 'offline') - Number(b.status === 'offline')
+      || a.agentId.localeCompare(b.agentId));
   }
 }
 
@@ -389,6 +394,14 @@ export interface SlaEntryInput {
   conversation: Conversation;
   messages: Message[];
   lead: Lead | null;
+  /** security90: DB-side summary over the same first-500
+   *  message window (MessageRepository.summarizeByConversations).
+   *  When present, computeSla/buildChannelHub read it instead
+   *  of `messages` byte-identically, so the overview/SLA/
+   *  channels/ROI consumers need not batch-load up to 500 full
+   *  messages per scanned conversation; absent (structural
+   *  fakes) the message list is read exactly as before. */
+  messageSummary?: ConversationMessageSummary;
 }
 
 export interface SlaRow {
@@ -404,21 +417,27 @@ export interface SlaRow {
 }
 
 export function computeSla(entries: SlaEntryInput[], policy: SlaPolicy, now = new Date()) {
-  const rows: SlaRow[] = entries.map(({ conversation, messages, lead }) => {
-    const sorted = [...messages].sort((a, b) => a.sequenceNumber - b.sequenceNumber);
+  const rows: SlaRow[] = entries.map(({ conversation, messages, lead, messageSummary }) => {
+    const sorted = messageSummary
+      ? []
+      : [...messages].sort((a, b) => a.sequenceNumber - b.sequenceNumber);
     const firstVisitor = sorted.find((m) => m.role === 'user');
     const firstReply = firstVisitor
       ? sorted.find((m) => m.role !== 'user' && new Date(m.createdAt).getTime() >= new Date(firstVisitor.createdAt).getTime())
       : undefined;
-    const firstResponseMinutes = firstVisitor && firstReply
-      ? Math.max(0, Math.round((new Date(firstReply.createdAt).getTime() - new Date(firstVisitor.createdAt).getTime()) / 60000))
+    const firstVisitorAt = messageSummary ? messageSummary.firstVisitorAt : firstVisitor?.createdAt || null;
+    const firstReplyAt = messageSummary ? messageSummary.firstReplyAt : firstReply?.createdAt || null;
+    const firstResponseMinutes = firstVisitorAt && firstReplyAt
+      ? Math.max(0, Math.round((new Date(firstReplyAt).getTime() - new Date(firstVisitorAt).getTime()) / 60000))
       : null;
     const last = sorted[sorted.length - 1];
     const lastVisitor = [...sorted].reverse().find((m) => m.role === 'user');
+    const lastRole = messageSummary ? messageSummary.lastRole : last?.role || null;
+    const lastVisitorAt = messageSummary ? messageSummary.lastVisitorAt : lastVisitor?.createdAt || null;
     const closed = conversation.sessionState === 'closed' || conversation.status === 'ended';
-    const waiting = !closed && last?.role === 'user';
-    const waitingMinutes = waiting && lastVisitor
-      ? Math.max(0, Math.round((now.getTime() - new Date(lastVisitor.createdAt).getTime()) / 60000))
+    const waiting = !closed && lastRole === 'user';
+    const waitingMinutes = waiting && lastVisitorAt
+      ? Math.max(0, Math.round((now.getTime() - new Date(lastVisitorAt).getTime()) / 60000))
       : null;
     const status: SlaRow['status'] = closed
       ? 'closed'
@@ -438,7 +457,7 @@ export function computeSla(entries: SlaEntryInput[], policy: SlaPolicy, now = ne
       firstResponseMinutes,
       assignedAgentId: conversation.assignedAgentId || null,
       leadScore: lead?.leadScore ?? null,
-      lastVisitorMessageAt: lastVisitor?.createdAt || null,
+      lastVisitorMessageAt: lastVisitorAt,
     };
   });
 
@@ -661,7 +680,9 @@ export function buildChannelHub(input: {
   const { entries, leads, widgetConfig, whatsappConfigured, sla } = input;
   const byChannel = (id: 'website' | 'whatsapp') => entries.filter((e) => channelOfConversation(e.conversation) === id);
   const lastActivity = (list: SlaEntryInput[]) => {
-    const times = list.flatMap((e) => e.messages.map((m) => m.createdAt));
+    const times = list.flatMap((e) => e.messageSummary
+      ? (e.messageSummary.maxCreatedAt ? [e.messageSummary.maxCreatedAt] : [])
+      : e.messages.map((m) => m.createdAt));
     return times.length ? times.sort().slice(-1)[0] : null;
   };
   const slaFor = (id: 'website' | 'whatsapp') => sla.rows.filter((r) => r.channel === id);
@@ -730,12 +751,15 @@ export function buildChannelHub(input: {
     .slice(0, 50)
     .map((row) => {
       const entry = entries.find((e) => e.conversation.id === row.conversationId);
-      const lastVisitor = entry ? [...entry.messages].reverse().find((m) => m.role === 'user') : undefined;
+      const lastVisitor = entry && !entry.messageSummary
+        ? [...entry.messages].reverse().find((m) => m.role === 'user') : undefined;
       return {
         ...row,
         visitorName: entry?.lead?.name || null,
         visitorEmail: entry?.lead?.email || null,
-        preview: lastVisitor ? lastVisitor.content.slice(0, 140) : null,
+        preview: entry?.messageSummary
+          ? (entry.messageSummary.lastVisitorPreview?.slice(0, 140) ?? null)
+          : lastVisitor ? lastVisitor.content.slice(0, 140) : null,
       };
     });
 

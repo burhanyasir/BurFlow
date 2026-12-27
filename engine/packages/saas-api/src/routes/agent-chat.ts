@@ -317,7 +317,11 @@ export function createAgentChatRoutes(
     });
 
     const lead = leadRepo?.findBySession(req.tenantId!, conversation.sessionId) ?? null;
-    const { messages: recentMessages } = messageRepo.listByConversation(updated.id, 1, 5);
+    // dash1832: page 1 at limit 5 is the OLDEST five (sequence ASC),
+    // so past five messages summary.lastMessages handed the agent
+    // the start of the thread. Read the latest five, scoped to the
+    // own tenant so a planted cross-tenant row never surfaces.
+    const { messages: recentMessages } = messageRepo.listLatestByConversation(updated.id, 5, req.tenantId!);
 
     const summary = {
       lastMessages: recentMessages.map((m) => ({
