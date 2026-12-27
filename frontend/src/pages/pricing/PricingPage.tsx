@@ -8,6 +8,7 @@ import { cn } from '../../utils/cn';
 import { SITE_URL } from '../../lib/site';
 import { storage } from '../../lib/storage';
 import { API_BASE } from '../../lib/api-client';
+import { publicFetchJson } from '../../lib/public-fetch-core';
 import { openWhopCheckout } from '../../lib/whop';
 import { parsePlanIntent, signupPathForPlan } from '../../lib/plan-intent';
 import { BURFLOW_PLANS, ANNUAL_SAVINGS_PERCENT } from '../../lib/plans';
@@ -45,8 +46,7 @@ export default function PricingPage() {
   const [serverCheckoutConfigured, setServerCheckoutConfigured] = useState<boolean | null>(null);
   useEffect(() => {
     let cancelled = false;
-    fetch(`${API_BASE}/public/billing-config`)
-      .then(res => (res.ok ? res.json() : null))
+    publicFetchJson<{ checkoutConfigured?: unknown }>(`${API_BASE}/public/billing-config`)
       .then(data => {
         if (!cancelled && data && typeof data.checkoutConfigured === 'boolean') {
           setServerCheckoutConfigured(data.checkoutConfigured);

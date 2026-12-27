@@ -59,15 +59,24 @@ export interface AgentMessageResponse {
   sender: 'agent';
 }
 
+/**
+ * Bound for the inbox's 3s poll reads (lat0232): generous for a small
+ * JSON list/thread on a waking instance, finite so a hung socket
+ * settles and the next tick retries instead of stacking hung GETs
+ * until the connection pool starves takeover/send. Mutations below
+ * deliberately carry no client timeout.
+ */
+export const AGENT_POLL_TIMEOUT_MS = 10_000;
+
 /** Active sessions for the agent inbox. */
 export async function fetchSessions(tenantId?: string): Promise<{ sessions: AgentSession[]; total: number }> {
   const qs = tenantId ? `?tenantId=${encodeURIComponent(tenantId)}` : '';
-  return apiClient.get<{ sessions: AgentSession[]; total: number }>(`/sessions${qs}`);
+  return apiClient.get<{ sessions: AgentSession[]; total: number }>(`/sessions${qs}`, { timeoutMs: AGENT_POLL_TIMEOUT_MS });
 }
 
 /** Full message thread for a session. */
 export async function fetchMessages(sessionConversationId: string): Promise<AgentThread> {
-  return apiClient.get<AgentThread>(`/sessions/${sessionConversationId}/messages`);
+  return apiClient.get<AgentThread>(`/sessions/${sessionConversationId}/messages`, { timeoutMs: AGENT_POLL_TIMEOUT_MS });
 }
 
 /** Take control of a session (AI responses are suppressed while active). */

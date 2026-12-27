@@ -13,8 +13,9 @@
 #      https://<app>.onrender.com/api/webhooks/whop (payment.succeeded,
 #      membership.activated, membership.deactivated) and copy its ws_ secret
 #      into WHOP_WEBHOOK_SECRET below.
-#   2. Set frontend/vercel.json's rewrite to point at https://<app>.onrender.com
-#      and add VITE_WHOP_CHECKOUT_* purchase URLs to the Vercel build env.
+#   2. Set frontend/vercel.json's rewrite to point at https://<app>.onrender.com.
+#      Checkout URLs are server-issued per tenant (WHOP_* below); static
+#      VITE_WHOP_CHECKOUT_* links are never read — do not set them.
 
 services:
   - type: web

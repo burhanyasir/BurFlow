@@ -4,6 +4,7 @@ import { ArrowRight, FileText, ListChecks, MessageSquare, Send, Sparkles } from 
 import { getToolBySlug } from '../../data/toolsData';
 import { GenericToolWrapper } from './GenericToolWrapper';
 import { track } from '../../lib/analytics';
+import { fetchBoundedUrlText } from '../../lib/tools/bounded-url-fetch-core';
 
 const tool = getToolBySlug('ai-chat-with-website')!;
 
@@ -125,13 +126,14 @@ export default function AiChatWithWebsitePage() {
       let body = content;
       if (body.length === 0 && hasUrl) {
         try {
-          const res = await fetch(url.trim(), { mode: 'cors' });
-          const html = await res.text();
-          body = extractBodyText(html);
+          // Bounded (lat1032): hung/endless third-party body settles
+          // into the CORS message below instead of spinning forever.
+          const res = await fetchBoundedUrlText(url.trim());
+          body = extractBodyText(res.text);
         } catch {
           pushMessage(
             'ai',
-            `${label}: I couldn't fetch ${url.trim()} directly — that site blocks cross-origin requests from the browser. Paste its text on the left and I'll analyze it instantly (works offline, too).`
+            `\u2068${label}\u2069: I couldn't fetch \u2068${url.trim()}\u2069 directly — that site blocks cross-origin requests from the browser. Paste its text on the left and I'll analyze it instantly (works offline, too).`
           );
           return;
         }

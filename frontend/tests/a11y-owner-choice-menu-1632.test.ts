@@ -102,9 +102,9 @@ test('owner menu wiring: trigger state, radio options, tenant + current value na
   assert.match(src, /role="menu"/, 'option list must be a menu');
   assert.match(src, /role="menuitemradio"/, 'options are a single-choice set');
   assert.match(src, /aria-checked=\{isCurrent\}/, 'current option must reach AT');
-  assert.match(src, /ariaLabel=\{`Plan for \$\{t\.name\}, currently \$\{planLabel\(t\.plan\)\}`\}/,
+  assert.match(src, /ariaLabel=\{`Plan for \\u2068\$\{t\.name\}\\u2069, currently \$\{planLabel\(t\.plan\)\}`\}/,
     'every row said only "Plan": trigger must name tenant + current plan');
-  assert.match(src, /ariaLabel=\{`Status for \$\{t\.name\}, currently \$\{statusLabel\(t\.subscriptionStatus\)\}`\}/,
+  assert.match(src, /ariaLabel=\{`Status for \\u2068\$\{t\.name\}\\u2069, currently \$\{statusLabel\(t\.subscriptionStatus\)\}`\}/,
     'every row said only "Status": trigger must name tenant + current status');
 });
 
