@@ -19,6 +19,50 @@ import { localFallbackAnswer } from './local-fallback';
 const HUMAN_REQUEST_TIMEOUT_MS = 30_000;
 
 /**
+ * lat2353: handoff-submit bound, same class as lat2232. Submit
+ * sets handoffSubmitting (and aria-disables the button), both
+ * released only in the fetch's finally — a cold-wake socket that
+ * never answers left the lead form stuck "submitting" with no
+ * honest error and the latch blocking every retry for the whole
+ * session. 30s gives a waking backend generous time while
+ * keeping the wait bounded; the abort takes the existing
+ * network-error path, which keeps the form and typed values.
+ */
+const HANDOFF_SUBMIT_TIMEOUT_MS = 30_000;
+
+/**
+ * lat0032: remote-config bound, same hung-socket class. The
+ * config poll ticks every ~45-75s and called fetchRemoteConfig
+ * unconditionally with no timeout and no in-flight guard, so a
+ * cold-wake socket that never answers piled another hung
+ * GET /api/widget/config onto the browser's per-host connection
+ * pool every tick — enough hung sockets starve the visitor's
+ * actual chat/history requests queued behind them. 30s gives a
+ * waking backend generous time while keeping each attempt
+ * bounded (and under the shortest poll delay); the in-flight
+ * guard in fetchRemoteConfig keeps concurrency at one, and
+ * unmount aborts the attempt instead of leaving it hung.
+ */
+const CONFIG_FETCH_TIMEOUT_MS = 30_000;
+
+/**
+ * lat0053: history-poll bound, same hung-socket class. The
+ * operator-message poll used the one long-lived
+ * agentPollController signal with no per-attempt timeout, and
+ * the self-rescheduling tick awaits it before scheduling the
+ * next poll — a cold-wake / silently-dropped socket that never
+ * answers killed operator-message polling for the whole session
+ * (failure backoff never engaged; SSE was the only cover), and
+ * every visibilitychange return stacked another concurrent
+ * history fetch on top. 15s is generous for a small JSON poll
+ * (healthy answer is sub-second) while keeping the attempt
+ * bounded; the abort counts as a failure, so the existing
+ * backoff + retry loop takes over. Single-flight in
+ * pollForAgentMessages keeps concurrency at one.
+ */
+const HISTORY_POLL_TIMEOUT_MS = 15_000;
+
+/**
  * IME composition Enter (Team4 2026-12-26 12:32): visitors type in any
  * language; CJK visitors compose with an IME where Enter CONFIRMS the
  * candidate — it is not "send". Enter-to-submit handlers must ignore
@@ -702,9 +746,18 @@ export class ChatWidget {
   /** Polls GET /api/chat/history for operator messages during a human takeover. */
   private agentPollTimer: ReturnType<typeof setTimeout> | null = null;
   private agentPollController: AbortController | null = null;
+  /** lat0053: the one in-flight history poll, if any — the tick
+   *  and visibilitychange returns join it instead of stacking a
+   *  second (potentially hung) history socket. */
+  private agentPollInFlight: Promise<boolean> | null = null;
   private agentPollFailures = 0;
   private sseConnected = false;
   private configPollTimer: ReturnType<typeof setTimeout> | null = null;
+  /** lat0032: the one in-flight remote-config fetch, if any —
+   *  poll ticks / token refreshes join it instead of piling a
+   *  second hung socket onto the connection pool. */
+  private configFetchInFlight: Promise<void> | null = null;
+  private configFetchController: AbortController | null = null;
   private boundVisibilityPoll = (): void => {
     // Returning to the tab: catch up on operator messages immediately
     // instead of waiting out the hidden-tab poll delay.
@@ -1243,10 +1296,21 @@ export class ChatWidget {
     this.takeoverEventsSubscribed = false;
     this.agentPollController?.abort();
     this.agentPollController = null;
+    // lat0053: the abort above propagates to the in-flight
+    // attempt through its linked controller; drop the join
+    // handle so a remount starts a fresh poll instead of
+    // joining the dying one.
+    this.agentPollInFlight = null;
     if (this.placeholderInterval) { clearInterval(this.placeholderInterval); this.placeholderInterval = null; }
     if (this.autoOpenTimer) { clearTimeout(this.autoOpenTimer); this.autoOpenTimer = null; }
     if (this.agentPollTimer) { clearTimeout(this.agentPollTimer); this.agentPollTimer = null; }
     if (this.configPollTimer) { clearTimeout(this.configPollTimer); this.configPollTimer = null; }
+    // lat0032: abort (don't abandon) an in-flight config fetch —
+    // a hung socket otherwise outlives the widget and can apply
+    // stale branding to the page after teardown.
+    this.configFetchController?.abort();
+    this.configFetchController = null;
+    this.configFetchInFlight = null;
     if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', this.boundVisibilityPoll);
     this.teardownVisualViewport();
     this.restoreKeyboardBox();
@@ -1610,12 +1674,47 @@ export class ChatWidget {
     return true;
   }
 
-  private async pollForAgentMessages(): Promise<boolean> {
+  private pollForAgentMessages(): Promise<boolean> {
+    // lat0053: join the in-flight attempt instead of starting a
+    // concurrent one — visibilitychange returns used to stack a
+    // fresh history fetch on top of a hung one every tab flip.
+    if (this.agentPollInFlight) return this.agentPollInFlight;
+    const run = this.pollForAgentMessagesOnce();
+    this.agentPollInFlight = run;
+    const clear = () => {
+      if (this.agentPollInFlight === run) this.agentPollInFlight = null;
+    };
+    void run.then(clear, clear);
+    return run;
+  }
+
+  private async pollForAgentMessagesOnce(): Promise<boolean> {
     const sessionId = this.config.sessionId;
     // Empty apiUrl means same-origin — relative /api/... URLs resolve against
     // the page origin (Vite proxy in dev, nginx in prod).
     const apiUrl = this.config.apiUrl;
     if (!sessionId) return true;
+
+    // lat0053: per-attempt controller, bounded by
+    // HISTORY_POLL_TIMEOUT_MS and linked to the long-lived
+    // agentPollController so unmount still aborts the attempt.
+    // Without the bound, one hung socket froze the tick's await
+    // and operator-message polling died for the session.
+    const parent = this.agentPollController;
+    const controller = typeof AbortController !== 'undefined'
+      ? new AbortController()
+      : undefined;
+    let onParentAbort: (() => void) | undefined;
+    if (controller && parent) {
+      if (parent.signal.aborted) controller.abort();
+      else {
+        onParentAbort = () => controller.abort();
+        parent.signal.addEventListener('abort', onParentAbort, { once: true });
+      }
+    }
+    const timer = controller
+      ? setTimeout(() => controller.abort(), HISTORY_POLL_TIMEOUT_MS)
+      : undefined;
 
     try {
       const headers: Record<string, string> = { Accept: 'application/json' };
@@ -1628,7 +1727,7 @@ export class ChatWidget {
       if (this.config.widgetToken) headers['x-widget-token'] = this.config.widgetToken;
 
       const url = `${apiUrl}/api/chat/history?after=${this.lastAgentSeq}`;
-      const res = await fetch(url, { headers, signal: this.agentPollController?.signal });
+      const res = await fetch(url, { headers, signal: controller?.signal ?? parent?.signal });
       if (!res?.ok || typeof res.json !== 'function') return false;
       const data = await res.json();
       const incoming: Array<{ id: string; content: string; sequenceNumber: number; createdAt: string }> = data?.messages || [];
@@ -1643,8 +1742,19 @@ export class ChatWidget {
       }
       return true;
     } catch {
-      // Silent — polling must never throw on the page.
+      // Silent — polling must never throw on the page. A timeout
+      // abort lands here too and counts as a failure, so the
+      // tick's backoff engages instead of polling dying.
       return false;
+    } finally {
+      // Cleared only once the attempt settles, so a fast answer
+      // is never aborted afterwards; unlink from the parent so
+      // settled attempts do not accumulate abort listeners on
+      // the long-lived controller.
+      if (timer) clearTimeout(timer);
+      if (onParentAbort && parent) {
+        parent.signal.removeEventListener('abort', onParentAbort);
+      }
     }
   }
 
@@ -2374,6 +2484,12 @@ export class ChatWidget {
       const errEl = this.handoffEl?.querySelector('.cw-handoff-error') as HTMLElement | null;
       if (errEl) { errEl.textContent = t(key, this.config.locale); errEl.style.display = 'block'; }
     };
+    const controller = typeof AbortController !== 'undefined'
+      ? new AbortController()
+      : undefined;
+    const timer = controller
+      ? setTimeout(() => controller.abort(), HANDOFF_SUBMIT_TIMEOUT_MS)
+      : undefined;
     try {
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
       if (this.config.tenantId) headers['x-tenant-id'] = this.config.tenantId;
@@ -2383,6 +2499,7 @@ export class ChatWidget {
         method: 'POST',
         headers,
         body: JSON.stringify({ sessionId: this.config.sessionId, visitorEmail: email, phone, message }),
+        signal: controller?.signal,
       });
       if (res.ok) {
         try {
@@ -2399,6 +2516,11 @@ export class ChatWidget {
     } catch {
       showInlineError('handoff.network_error');
     } finally {
+      // lat2353: cleared only once the request settles, so a fast
+      // answer is never aborted afterwards. Latch always released
+      // here — success, HTTP failure, network throw, or timeout
+      // abort — so an explicit retry is never blocked.
+      if (timer) clearTimeout(timer);
       this.handoffSubmitting = false;
       const btn = this.handoffEl?.querySelector('.cw-handoff-submit') as HTMLButtonElement | null;
       if (btn) {
@@ -4442,15 +4564,37 @@ export class ChatWidget {
     this.footerEl.style.display = this.config.hideBranding ? 'none' : '';
   }
 
-  private async fetchRemoteConfig(): Promise<void> {
-    if (!this.config.widgetToken) return;
+  private fetchRemoteConfig(): Promise<void> {
+    if (!this.config.widgetToken) return Promise.resolve();
+    // lat0032: join the in-flight attempt instead of starting a
+    // concurrent one. A token refresh landing mid-flight is
+    // picked up by the next poll tick; concurrency stays at one
+    // even when the socket hangs.
+    if (this.configFetchInFlight) return this.configFetchInFlight;
+    const run = this.fetchRemoteConfigOnce();
+    this.configFetchInFlight = run;
+    const clear = () => {
+      if (this.configFetchInFlight === run) this.configFetchInFlight = null;
+    };
+    void run.then(clear, clear);
+    return run;
+  }
 
+  private async fetchRemoteConfigOnce(): Promise<void> {
+    const controller = typeof AbortController !== 'undefined'
+      ? new AbortController()
+      : undefined;
+    this.configFetchController = controller ?? null;
+    const timer = controller
+      ? setTimeout(() => controller.abort(), CONFIG_FETCH_TIMEOUT_MS)
+      : undefined;
     try {
       const url = `${this.config.apiUrl}/api/widget/config`;
       const configHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
       if (this.config.widgetToken) configHeaders['x-widget-token'] = this.config.widgetToken;
       const response = await fetch(url, {
         headers: configHeaders,
+        signal: controller?.signal,
       });
       if (!response?.ok) {
         console.warn(`[BurFlow Widget] Config fetch failed: HTTP ${response?.status} — tenant-specific options may not load.`);
@@ -4460,6 +4604,14 @@ export class ChatWidget {
       this.applyRemoteConfig(remoteConfig);
     } catch (err: any) {
       console.warn('[BurFlow Widget] Config fetch error:', err?.message || err, '— falling back to defaults. Check CORS / network.');
+    } finally {
+      // Cleared only once the attempt settles, so a fast answer
+      // is never aborted afterwards. Identity check: an unmount
+      // + remount may already have installed a newer controller.
+      if (timer) clearTimeout(timer);
+      if (this.configFetchController === (controller ?? null)) {
+        this.configFetchController = null;
+      }
     }
   }
 

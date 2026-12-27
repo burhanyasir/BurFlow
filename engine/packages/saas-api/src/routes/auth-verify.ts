@@ -4,7 +4,7 @@ import { purgePrehijackPersistence, type PrehijackPurgeDeps } from '../services/
 import { createLogger, createContextLogger, logAuditEvent } from '@conversation-engine/logger';
 import { requireJsonObject, validateEmail, validationError } from '../middleware/validate';
 import { authMiddleware } from '../middleware/auth';
-import { getEmailService, tokenIssuedWithinCooldown, tryClaimAuthEmailSend, releaseAuthEmailSend } from '../services/email';
+import { getEmailService, tokenIssuedWithinCooldown, tryClaimAuthEmailSend, releaseAuthEmailSend, tryConsumeAuthEmailGlobal } from '../services/email';
 import { frontendBaseUrl } from '../services/frontend-url';
 
 const baseLogger = createLogger('saas-api:auth-verify');
@@ -112,6 +112,13 @@ export function createVerifyRoutes(userRepo: UserRepository, jwtSecret: string, 
       if (!tryClaimAuthEmailSend(claimKey)) {
         return res.json(generic);
       }
+      // Shared global ceiling (security73), same budget as
+      // forgot-password: alternating channels cannot double it.
+      // Generic response either way; release the per-user claim.
+      if (!tryConsumeAuthEmailGlobal()) {
+        releaseAuthEmailSend(claimKey);
+        return res.json(generic);
+      }
       const { token, expiresAt } = generateVerificationToken();
       // Persist the new token only after the provider accepts the email:
       // rotating first would kill the old working link when delivery
@@ -173,6 +180,15 @@ export function createVerifyRoutes(userRepo: UserRepository, jwtSecret: string, 
         return res.status(429).json({
           error: 'A verification email was sent recently. Check your inbox, or wait a couple of minutes before requesting another.',
           code: 'EMAIL_COOLDOWN',
+        });
+      }
+      // Shared global ceiling (security73): authenticated resend
+      // draws from the same budget, reported honestly as 429.
+      if (!tryConsumeAuthEmailGlobal()) {
+        releaseAuthEmailSend(claimKey);
+        return res.status(429).json({
+          error: 'Too many verification emails are being sent right now. Please try again in a few minutes.',
+          code: 'EMAIL_RATE_LIMITED',
         });
       }
       try {

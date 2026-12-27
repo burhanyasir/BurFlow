@@ -9,9 +9,9 @@
  *   - hot / qualified leads with an open follow-up -> /dashboard/followups
  *
  * Counts are the real queue sizes; `items` is the newest slice, sorted by
- * priority then recency. Completed or still-snoozed follow-ups and
- * disqualified leads never appear as follow-ups (same exclusion as the
- * follow-up queue) — but a pending booking request on such a lead still
+ * priority then recency. Completed or still-snoozed follow-ups,
+ * disqualified leads and CRM-closed (won/lost) leads never appear as
+ * follow-ups — but a pending booking request on such a lead still
  * appears: it is a recorded booking awaiting a team decision (the
  * bookings list and visitor funnel count it regardless of CRM state),
  * so hiding it here left the owner unaware a visitor had booked.
@@ -19,6 +19,7 @@
 
 import { UNANSWERED_QUESTION_MAX } from '@conversation-engine/saas-core';
 import { bookingCardLabel } from './booking';
+import { crmOf } from './lead-crm';
 import { resolveTenantBusinessKind } from './order-feed';
 
 export type ActionKind = 'handoff' | 'booking' | 'unanswered' | 'followup';
@@ -201,6 +202,16 @@ export function getActionInbox(
     }
     if (lead.qualification_status === 'disqualified') continue;
     if (followUpExcluded(metadata, now)) continue;
+    // A lead the team closed in the CRM pipeline (won/lost) is not
+    // an open follow-up: the pipeline open check, overdue queue and
+    // lead scoring all treat won/lost as closed, so the bell must
+    // not keep saying "Follow up" for a deal already decided. The
+    // booking branch above still runs first — a pending booking
+    // request on a closed lead awaits a team decision regardless.
+    const crmStage = crmOf({
+      metadata, qualificationStatus: lead.qualification_status,
+    } as any).stage;
+    if (crmStage === 'won' || crmStage === 'lost') continue;
     const hot = lead.buying_intent === 'high' || Number(lead.lead_score) >= 60
       || lead.qualification_status === 'sales_qualified';
     if (hot) {
