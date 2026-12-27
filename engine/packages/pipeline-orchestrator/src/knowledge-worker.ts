@@ -25,8 +25,23 @@ export class KnowledgeWorker {
   private adminStore: KnowledgeAdminStore;
   private config: KnowledgeWorkerConfig;
   private activeJobs = 0;
-  private inFlight = new Set<string>();
+  /** Ops 0753 job-level wedge visibility: documentId -> dispatch
+   *  time. Recorded at claim/dispatch ONLY — a poll (incl. the
+   *  saturated heartbeat) must never refresh it, or a hung
+   *  processItem would mask itself forever behind a fresh poll
+   *  tick (ops-0653 covers the loop; this covers the job). The
+   *  stale-lease reclaim below already skips in-flight rows, so a
+   *  wedged job otherwise holds its slot invisibly. */
+  private inFlight = new Map<string, number>();
   private running = false;
+  /** Ops 0653 heartbeat: seeded at start(), then set only when a
+   *  poll completes — a throwing poll records nothing so the
+   *  failure ages into stale in /api/health instead of masking. */
+  private lastTickAtMs: number | null = null;
+  /** Ops 0753: set only when a job actually settles (success or
+   *  failure — processItem catches internally, so settle means the
+   *  slot freed). A wedged job records no completion. */
+  private lastJobCompletedAtMs: number | null = null;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
   private contentStore = new Map<string, { content: Buffer | string; chunkingConfig?: any; embeddingConfig?: any }>();
 
@@ -47,6 +62,7 @@ export class KnowledgeWorker {
   start(): void {
     if (this.running) return;
     this.running = true;
+    this.lastTickAtMs = Date.now(); // seed: a first poll that throws still ages into stale
     logger.info({ pollIntervalMs: this.config.pollIntervalMs, maxConcurrency: this.config.maxConcurrency }, 'Knowledge worker started');
     // poll() is async with DB access: a bare call turns one transient
     // DB failure into an unhandled rejection, which (Node default)
@@ -70,10 +86,14 @@ export class KnowledgeWorker {
 
   private async poll(): Promise<void> {
     if (!this.running) return;
-    if (this.activeJobs >= this.config.maxConcurrency) return;
+    if (this.activeJobs >= this.config.maxConcurrency) {
+      // Saturated is alive: jobs are in flight, the loop is ticking.
+      this.lastTickAtMs = Date.now();
+      return;
+    }
 
     const db = (this.pipeline as any).db as any;
-    if (!db) return;
+    if (!db) return; // broken wiring: no heartbeat, ages into stale
 
     // Reclaim documents stranded in an intermediate status by a
     // crash/deploy (bg-jobs P1-2): without this they are never
@@ -106,11 +126,18 @@ export class KnowledgeWorker {
       ).run(new Date().toISOString(), row.document_id);
       if (claim.changes === 0) continue; // another poll/process won
       this.activeJobs++;
-      this.inFlight.add(row.document_id);
+      this.inFlight.set(row.document_id, Date.now());
       void this.processItem(row)
         .catch((err) => logger.error({ err, documentId: row.document_id }, 'Knowledge item failed'))
-        .finally(() => { this.activeJobs--; this.inFlight.delete(row.document_id); });
+        .finally(() => {
+          this.activeJobs--;
+          this.inFlight.delete(row.document_id);
+          this.lastJobCompletedAtMs = Date.now();
+        });
     }
+    // Poll completed (claims dispatched): heartbeat. Any throw above
+    // skips this, so a persistently failing poll reads stale.
+    this.lastTickAtMs = Date.now();
   }
 
   private async processItem(row: any): Promise<void> {
@@ -224,13 +251,38 @@ export class KnowledgeWorker {
     logger.info({ documentId, tenantId, url, pages: docs.length }, 'URL crawl processed successfully');
   }
 
-  getStatus(): { running: boolean; activeJobs: number; queuedCount: number } {
+  getStatus(): {
+    running: boolean; activeJobs: number; queuedCount: number; lastTickAtMs: number | null;
+    oldestActiveJobStartedAtMs: number | null; stuckJobCount: number; lastJobCompletedAtMs: number | null;
+  } {
     const db = (this.pipeline as any).db as any;
-    let queuedCount = 0;
+    // -1 = count unavailable (queue table/DB broken). getStatus feeds
+    // /api/health: it must report degraded state, never throw the
+    // health endpoint into a 500 that hides every other check.
+    let queuedCount = -1;
     if (db) {
-      const row = db.prepare("SELECT COUNT(*) as c FROM knowledge_queue WHERE status = 'queued'").get() as any;
-      queuedCount = row?.c || 0;
+      try {
+        const row = db.prepare("SELECT COUNT(*) as c FROM knowledge_queue WHERE status = 'queued'").get() as any;
+        queuedCount = row?.c || 0;
+      } catch { queuedCount = -1; }
     }
-    return { running: this.running, activeJobs: this.activeJobs, queuedCount };
+    // Ops 0753: in-memory only, so a broken queue table cannot throw
+    // here either. A job is stuck past the stale-processing lease —
+    // the bound past which this worker already treats a row as
+    // stranded; in-flight rows are exempt from reclaim, so without
+    // this a hung job holds its slot forever behind a fresh poll.
+    const now = Date.now();
+    let oldestActiveJobStartedAtMs: number | null = null;
+    let stuckJobCount = 0;
+    for (const startedAtMs of this.inFlight.values()) {
+      if (oldestActiveJobStartedAtMs === null || startedAtMs < oldestActiveJobStartedAtMs) {
+        oldestActiveJobStartedAtMs = startedAtMs;
+      }
+      if (now - startedAtMs > this.config.staleProcessingMs) stuckJobCount++;
+    }
+    return {
+      running: this.running, activeJobs: this.activeJobs, queuedCount, lastTickAtMs: this.lastTickAtMs,
+      oldestActiveJobStartedAtMs, stuckJobCount, lastJobCompletedAtMs: this.lastJobCompletedAtMs,
+    };
   }
 }

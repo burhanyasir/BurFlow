@@ -324,11 +324,13 @@ describe('Admin session management', () => {
     }
   });
 
-  it('returns insight trends in the TrendItem[] contract (no crash on render)', async () => {
+  it('returns insight trends in the TrendItem contract (no crash on render)', async () => {
     const res = await request('GET', '/api/admin/insights/trend', undefined, tenantAToken);
     expect(res.status).toBe(200);
-    expect(Array.isArray(res.body)).toBe(true);
-    for (const item of res.body) {
+    // sup0432: trends ride under `trends` with scan honesty flags.
+    expect(Array.isArray(res.body.trends)).toBe(true);
+    expect(res.body.truncated).toBe(false);
+    for (const item of res.body.trends) {
       expect(typeof item.metric).toBe('string');
       expect(typeof item.currentPeriod).toBe('number');
       expect(typeof item.previousPeriod).toBe('number');

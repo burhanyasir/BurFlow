@@ -2865,6 +2865,12 @@ export function optionAllowedForCapability(
  *  product counts; shipping/service availability does not. */
 export function isStockQuestion(message: string): boolean {
   const m = (message || '').toLowerCase();
+  // Hunt0653: support availability ("Is your support available
+  // 24/7?") is a support-hours facet, never live stock — the
+  // stock canned reply shipped beside listed support hours.
+  if (/\b(support|customer care|help ?desk|helpline|help line|customer service)\b/.test(m)
+    && /\b(hours?|timings?|24\/7|24x7|available|open|kab|kis time)\b/.test(m)
+    && !/\b(in stock|out of stock|stock)\b/.test(m)) return false;
   if (/\b(shipping|delivery|express|postage|appointment|booking|service)\b/.test(m)
     && !/\b(in stock|out of stock|stock)\b/.test(m)) return false;
   return /\b(in stock|out of stock|sold out|stock|availability)\b/.test(m)
@@ -3128,8 +3134,11 @@ export function deterministicDecline(
       ru: 'Mere paas vet endorsement listed nahi hai, is liye main dawa nahi karunga ke vets isay endorse karte hain. Listed product details bata sakta hoon ya team se connect kar dunga.',
     },
     {
-      ask: /\bsupport hours?\b|\bwhen is support (available|open)\b|\bsupport (available|open) (when|hours)\b/,
-      evidence: /\b(support hours|support[^.\n]{0,50}(24\/7|24x7|monday|mon\b|9\s?am|business hours|weekdays?))\b/i,
+      // Hunt0653: every support-availability shape (24/7, kab,
+      // kis time, available) is the same facet; evidence is a
+      // support noun crossed with time evidence in one line.
+      ask: /\b(support|customer care|help ?desk|helpline|customer service)\b[^?]{0,40}\b(hours?|timings?|24\/7|24x7|available|open|kab|kis time)\b|\b(hours?|timings?|24\/7|24x7|kab|kis time)\b[^?]{0,40}\b(support|customer care|help ?desk|helpline|customer service)\b|\bwhen is support (available|open)\b/,
+      evidence: /\b(support|customer care|help ?desk|helpline|customer service)\b[^.\n]{0,80}\b(24\/7|24x7|round the clock|\d{1,2}(?::\d{2})?\s?(am|pm)|monday|tuesday|wednesday|thursday|friday|saturday|sunday|business hours|weekdays?)\b/i,
       en: "I don't have support hours listed here, so I won't invent a schedule. Share your email or phone and I can connect you with the team.",
       ru: 'Mere paas support hours listed nahi hain, is liye main schedule ka andaza nahi lagaunga. Email ya phone dein, team se connect kar dunga.',
     },

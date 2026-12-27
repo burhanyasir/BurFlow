@@ -1,6 +1,12 @@
 import { describe, it, expect } from 'vitest';
 import { WebsiteCrawler, parseSitemapUrl } from '../parsers/parsers';
 
+// Ops 1032: injected resolver — the default did a REAL DNS lookup for
+// *.test/*.example hosts on every fetch (allowPrivateHosts still
+// resolves to pin), eating budgets on the host resolver (scanner-p1
+// flake class, 0953).
+const fastDns = async () => [{ address: '127.0.0.1', family: 4 }];
+
 // Regression tests for scanner hunt 2026-12-20 (crawler side):
 // P1-2 link/queue caps + heap, P1-3 text/time budgets,
 // P2-2 child sitemap cross-origin fetch.
@@ -68,7 +74,7 @@ describe('P1-2/P1-3 crawler budgets', () => {
     const crawler = new WebsiteCrawler();
     const docs = await crawler.crawl('https://farm.example/', 't1', {
       maxDepth: 2, maxPages: 10, useSitemap: false, respectRobotsTxt: false,
-      includeProductFeed: false, fetchImpl: makeFetch(site, fetched), allowPrivateHosts: true,
+      includeProductFeed: false, fetchImpl: makeFetch(site, fetched), allowPrivateHosts: true, dnsLookupImpl: fastDns,
     });
     expect(docs.length).toBeLessThanOrEqual(10);
     expect(fetched.filter((u) => /\/farm\d+$/.test(u)).length).toBeLessThanOrEqual(14);
@@ -85,7 +91,7 @@ describe('P1-2/P1-3 crawler budgets', () => {
     const crawler = new WebsiteCrawler();
     const docs = await crawler.crawl('https://big.example/', 't1', {
       maxDepth: 2, maxPages: 10, useSitemap: false, respectRobotsTxt: false,
-      includeProductFeed: false, fetchImpl: makeFetch(site), allowPrivateHosts: true,
+      includeProductFeed: false, fetchImpl: makeFetch(site), allowPrivateHosts: true, dnsLookupImpl: fastDns,
       maxTotalTextChars: 4000,
       onWarning: (w) => warnings.push(w),
     });
@@ -107,7 +113,7 @@ describe('P1-2/P1-3 crawler budgets', () => {
     const docs = await crawler.crawl('https://slow.example/', 't1', {
       maxDepth: 2, maxPages: 30, useSitemap: false, respectRobotsTxt: false,
       includeProductFeed: false, concurrency: 1,
-      fetchImpl: makeFetch(site, [], 30), allowPrivateHosts: true,
+      fetchImpl: makeFetch(site, [], 30), allowPrivateHosts: true, dnsLookupImpl: fastDns,
       wallClockBudgetMs: 90,
       onWarning: (w) => warnings.push(w),
     });

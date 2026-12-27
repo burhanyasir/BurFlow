@@ -63,6 +63,7 @@ describe('platform owner visitor detail', () => {
   it('OwnerPowers page renders the detail sections and truncation honesty', () => {
     const page = read('pages/admin/owner/OwnerPowers.tsx');
     expect(page).toContain('ownerVisitorDetailSections');
-    expect(page).toContain('may undercount');
+    // dash0753: truncation honesty is the shared scanned/total note.
+    expect(page).toContain('visitorTruncationNote');
   });
 });

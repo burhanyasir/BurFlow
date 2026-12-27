@@ -33,6 +33,7 @@ import { KnowledgeWorker } from './knowledge-worker';
 import { KnowledgeRetriever } from '@conversation-engine/knowledge-pipeline';
 import { createPrimaryDatabase, assertSaaSMigrationsApplied, UserRepository, TenantRepository, generateToken, generateVerificationToken, comparePassword, WebsiteScanRepository, ScannedPageRepository, KnowledgeBaseRepository, KbDocumentRepository, KbChunkRepository } from '@conversation-engine/saas-core';
 import { createWebsiteScanScheduler } from './scheduler';
+import { backgroundLoopStatuses } from './background-loops';
 import { usableBrainApiKey } from '@conversation-engine/conversation-orchestrator';
 
 const logger = createLogger('pipeline-orchestrator');
@@ -288,21 +289,90 @@ app.get('/api/healthz', (_req, res) => {
   res.status(200).json({ status: 'ok', uptime: Math.round(process.uptime()), timestamp: new Date().toISOString() });
 });
 
-// ─── Readiness probe (no auth — checks store availability) ─────
+// Primary SaaS DB is created further down (auth section); readiness
+// handlers run after module init, so they read it through this holder.
+// Until it is set the honest answer is unavailable, never healthy.
+type PrimaryDbProbe = { prepare(sql: string): { get(): unknown }; bridgeDead?: boolean };
+let primaryDb: PrimaryDbProbe | null = null;
+
+// Scan scheduler is created further down (auth section, ops 0653);
+// /api/health reads its loop status through this holder, same
+// pattern as primaryDb. Until set, the honest answer is not_started.
+let scanSchedulerStatus: (() => { running: boolean; lastTickAtMs: number | null }) | null = null;
+
+type DepHealth = { status: 'healthy' | 'degraded' | 'unavailable'; latencyMs: number; error?: string; detail?: string };
+
+function sqliteHealth(db: { prepare(sql: string): { get(): unknown } }): DepHealth {
+  const start = Date.now();
+  try {
+    db.prepare('SELECT 1').get();
+    return { status: 'healthy', latencyMs: Date.now() - start };
+  } catch (err: any) {
+    return { status: 'unavailable', latencyMs: Date.now() - start, error: err.message };
+  }
+}
+
+function primaryDbHealth(): DepHealth {
+  if (!primaryDb) return { status: 'unavailable', latencyMs: 0, error: 'primary database not initialised yet' };
+  // pg bridge: non-blocking flag read (a sync SELECT would freeze the
+  // loop during a DB stall, same rule as saas-api /health). SQLite has
+  // no flag, so probe directly.
+  if ('bridgeDead' in primaryDb) {
+    return primaryDb.bridgeDead
+      ? { status: 'unavailable', latencyMs: 0, error: 'sync bridge disconnected' }
+      : { status: 'healthy', latencyMs: 0 };
+  }
+  return sqliteHealth(primaryDb);
+}
+
+/**
+ * Dependency checks shared by /api/ready and /api/health (ops 0453).
+ * Previously only the four chat stores were probed: the knowledge DB,
+ * admin store, primary SaaS DB (auth/tenants/scanner) and the
+ * knowledge worker could all be dead while readiness said ok, and
+ * compose started saas-api against that pipeline. The vault/LLM-key
+ * check stays health-only: a missing key degrades answers, it must
+ * not block container startup/readiness.
+ */
+async function dependencyChecks(includeVault: boolean): Promise<Record<string, DepHealth>> {
+  const [registryHealth, sessionHealth, configHealth, dedupHealth, adminHealth] = await Promise.all([
+    tenantRegistry.health(),
+    sessionStore.health(),
+    configStore.health(),
+    dedupStore.health(),
+    adminStore.health(),
+  ]);
+  const worker = knowledgeWorker.getStatus();
+  const checks: Record<string, DepHealth> = {
+    tenantRegistry: registryHealth,
+    sessionStore: sessionHealth,
+    configStore: configHealth,
+    dedupStore: dedupHealth,
+    adminStore: adminHealth,
+    knowledgeDb: sqliteHealth(knowledgeDb),
+    primaryDb: primaryDbHealth(),
+    knowledgeWorker: worker.running
+      ? { status: 'healthy', latencyMs: 0, detail: `activeJobs=${worker.activeJobs} queued=${worker.queuedCount} stuckJobs=${worker.stuckJobCount} lastTickAt=${worker.lastTickAtMs ? new Date(worker.lastTickAtMs).toISOString() : 'never'}` }
+      : { status: 'unavailable', latencyMs: 0, error: 'knowledge worker not running' },
+  };
+  if (includeVault) {
+    checks.secretsVault = {
+      status: usableBrainApiKey(process.env.LLM_API_KEY) ? 'healthy' : 'degraded',
+      latencyMs: 0,
+      detail: usableBrainApiKey(process.env.LLM_API_KEY) ? 'LLM_API_KEY configured' : 'LLM_API_KEY not set or unusable (blank/placeholder/quoted)',
+    };
+  }
+  return checks;
+}
+
+// ─── Readiness probe (no auth — checks dependency availability) ─
 app.get('/api/ready', async (_req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   try {
-    const [registryHealth, sessionHealth, configHealth, dedupHealth] = await Promise.all([
-      tenantRegistry.health(),
-      sessionStore.health(),
-      configStore.health(),
-      dedupStore.health(),
-    ]);
-    const checks = { tenantRegistry: registryHealth, sessionStore: sessionHealth, configStore: configHealth, dedupStore: dedupHealth };
+    const checks = await dependencyChecks(false);
     const allHealthy = Object.values(checks).every(c => c.status === 'healthy');
-    const anyUnavailable = Object.values(checks).some(c => c.status === 'unavailable');
     res.status(allHealthy ? 200 : 503).json({
-      status: allHealthy ? 'ok' : anyUnavailable ? 'degraded' : 'degraded',
+      status: allHealthy ? 'ok' : 'degraded',
       service: 'pipeline-orchestrator',
       checks,
       uptime: Math.round(process.uptime()),
@@ -321,36 +391,30 @@ app.get('/api/health', async (_req, res) => {
     return res.status(403).json({ error: 'Insufficient permissions' });
   }
 
-  const [registryHealth, sessionHealth, configHealth, dedupHealth] = await Promise.all([
-    tenantRegistry.health(),
-    sessionStore.health(),
-    configStore.health(),
-    dedupStore.health(),
-  ]);
-
-  // Vault health: check if env var is present (EnvVault always returns healthy)
-  const vaultHealth = {
-    status: (usableBrainApiKey(process.env.LLM_API_KEY) ? 'healthy' : 'degraded') as 'healthy' | 'degraded' | 'unavailable',
-    latencyMs: 0,
-    detail: usableBrainApiKey(process.env.LLM_API_KEY) ? 'LLM_API_KEY configured' : 'LLM_API_KEY not set or unusable (blank/placeholder/quoted)',
-  };
-
-  const checks = {
-    tenantRegistry: registryHealth,
-    sessionStore: sessionHealth,
-    configStore: configHealth,
-    dedupStore: dedupHealth,
-    secretsVault: vaultHealth,
-  };
-
-  const allHealthy = Object.values(checks).every(c => c.status === 'healthy');
-  const anyUnavailable = Object.values(checks).some(c => c.status === 'unavailable');
-  const status = allHealthy ? 'ok' : anyUnavailable ? 'degraded' : 'degraded';
+  const depChecks = await dependencyChecks(true);
+  const allHealthy = Object.values(depChecks).every(c => c.status === 'healthy');
 
   res.status(allHealthy ? 200 : 503).json({
-    status,
+    status: allHealthy ? 'ok' : 'degraded',
     service: 'pipeline-orchestrator',
-    checks,
+    checks: {
+      ...depChecks,
+      // Background-loop start state + tick staleness (ops 0653, twin
+      // of saas-api ops-0553/0632): the knowledge poll throwing every
+      // 5s and a wedged recurring-scan tick previously read healthy /
+      // were absent entirely. Ops 0753 adds knowledge job-level
+      // wedge (stuckJobs/knowledgeJobs): jobs hanging in every slot
+      // behind a fresh saturated poll. Ops 0832 adds the scan-level
+      // twin (scanJobs): one due scan wedged past its deadline
+      // behind a tick whose stale window is 4h. States + timestamps/counts
+      // only, deliberately OUTSIDE allHealthy and /api/ready (see
+      // background-loops.ts): a monitor keyword-checks
+      // '"backgroundJobs":{"status":"degraded"', staleJobs, stuckJobs.
+      backgroundJobs: backgroundLoopStatuses({
+        knowledgeWorker: knowledgeWorker.getStatus(),
+        websiteScanScheduler: scanSchedulerStatus ? scanSchedulerStatus() : null,
+      }),
+    },
     uptime: Math.round(process.uptime()),
     timestamp: new Date().toISOString(),
   });
@@ -703,6 +767,8 @@ const authDb = createPrimaryDatabase({
 });
 // Never auto-migrate: fail loudly if the PostgreSQL database is not migrated.
 assertSaaSMigrationsApplied(authDb);
+// Readiness/health probe the primary DB through this holder (ops 0453).
+primaryDb = authDb as unknown as PrimaryDbProbe;
 const userRepo = new UserRepository(authDb);
 const tenantRepo = new TenantRepository(authDb);
 
@@ -715,6 +781,7 @@ const websiteScanScheduler = createWebsiteScanScheduler({
   chunkRepo: new KbChunkRepository(authDb),
 });
 websiteScanScheduler.start();
+scanSchedulerStatus = () => websiteScanScheduler.getStatus();
 
 app.post('/api/auth/signup', (req, res) => {
   try {

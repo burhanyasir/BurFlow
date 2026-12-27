@@ -1,6 +1,12 @@
 import { describe, it, expect } from 'vitest';
 import { WebsiteCrawler, parseSitemapUrl, formatShopifyProducts } from '../parsers/parsers';
 
+// Ops 1032: injected resolver — the default did a REAL DNS lookup for
+// *.test/*.example hosts on every fetch (allowPrivateHosts still
+// resolves to pin), eating budgets on the host resolver (scanner-p1
+// flake class, 0953).
+const fastDns = async () => [{ address: '127.0.0.1', family: 4 }];
+
 // Hunt 1353 (2026-12-25): crawl URL length bound, knowledge-pipeline
 // crawler side (mirrors saas-core website-scanner). A single href or
 // sitemap <loc> could be megabytes and then lived in visited/queue
@@ -84,7 +90,7 @@ describe('WebsiteCrawler never fetches over-long URLs', () => {
     const crawler = new WebsiteCrawler();
     const docs = await crawler.crawl('https://shop.example/', 't1353', {
       maxDepth: 2, maxPages: 10, useSitemap: false, respectRobotsTxt: false,
-      includeProductFeed: false, fetchImpl: makeFetch(site, fetched), allowPrivateHosts: true,
+      includeProductFeed: false, fetchImpl: makeFetch(site, fetched), allowPrivateHosts: true, dnsLookupImpl: fastDns,
     });
     expect(fetched.every((u) => u.length <= 2048)).toBe(true);
     expect(docs.map((d) => d.metadata?.sourceUrl)).toContain('https://shop.example/about');

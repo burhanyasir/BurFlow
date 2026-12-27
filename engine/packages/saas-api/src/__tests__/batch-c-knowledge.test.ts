@@ -17,6 +17,12 @@ import { createKnowledgeRoutes } from '../routes/knowledge';
 import { createAdminRoutes } from '../routes/admin';
 import { DbKnowledgeBaseProvider, clearTenantKnowledgeCache } from '../orchestrator/knowledge-base-db-provider';
 
+// Ops 1032: injected resolver — the default did a REAL DNS lookup for
+// *.test/*.example hosts on every fetch (allowPrivateHosts still
+// resolves to pin), eating budgets on the host resolver (scanner-p1
+// flake class, 0953).
+const fastDns = async () => [{ address: '127.0.0.1', family: 4 }];
+
 // Batch C: knowledge delete/sweep/job-lease/cache regressions.
 
 const TENANT = 'tenant-batch-c';
@@ -396,7 +402,7 @@ describe('cache invalidation on upload and scanner', () => {
     const changed: string[] = [];
     const scanner = new WebsiteScannerService(
       { scanRepo, pageRepo, kbRepo, docRepo, chunkRepo, onKnowledgeChanged: (t: string) => changed.push(t) },
-      { fetchImpl: fetchMock, allowPrivateHosts: true },
+      { fetchImpl: fetchMock, allowPrivateHosts: true, dnsLookupImpl: fastDns },
     );
     const waitScan = async (id: string) => {
       for (let i = 0; i < 300; i++) {

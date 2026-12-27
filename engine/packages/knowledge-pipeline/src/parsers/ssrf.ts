@@ -210,6 +210,39 @@ export interface AssertPublicUrlOptions {
   lookupImpl?: DnsLookupAll;
   /** Extra/any ports beyond the scheme standard. Operator-set only. */
   allowedPorts?: number[] | 'any';
+  /**
+   * Bound on DNS resolution (ops 0953). Callers arm their fetch timer
+   * only after validation, so a hung resolver wedged a scan past
+   * every deadline (sequential due-scan tick held until restart).
+   * Timeout fails closed exactly like a resolution error.
+   */
+  dnsTimeoutMs?: number;
+}
+
+/** Default DNS bound: generous for a cold resolver, far below any
+ *  caller deadline (scanner hop 10s, crawl cap 600s). */
+export const DEFAULT_DNS_TIMEOUT_MS = 5_000;
+
+async function lookupBounded(
+  lookup: DnsLookupAll,
+  hostname: string,
+  dnsTimeoutMs?: number,
+): Promise<Array<{ address: string; family: number }>> {
+  const budgetMs = Number.isFinite(dnsTimeoutMs) && (dnsTimeoutMs as number) > 0
+    ? Math.min(30_000, Math.max(10, dnsTimeoutMs as number))
+    : DEFAULT_DNS_TIMEOUT_MS;
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([
+      lookup(hostname),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('DNS lookup timed out')), budgetMs);
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 export interface ResolvedPublicUrl {
@@ -247,7 +280,7 @@ export async function resolvePublicUrl(
     // Dev/test only: still resolve so a pinned fetch has an address set.
     if (isIP(bare)) return { url, addresses: [{ address: bare, family: isIP(bare) }] };
     try {
-      const answers = await (options.lookupImpl || defaultLookup)(bare);
+      const answers = await lookupBounded(options.lookupImpl || defaultLookup, bare, options.dnsTimeoutMs);
       if (answers.length) return { url, addresses: answers };
     } catch { /* fall through to hostname-as-address for the lookup pin */ }
     return { url, addresses: [] };
@@ -264,7 +297,7 @@ export async function resolvePublicUrl(
 
   let answers: Array<{ address: string; family: number }>;
   try {
-    answers = await (options.lookupImpl || defaultLookup)(bare);
+    answers = await lookupBounded(options.lookupImpl || defaultLookup, bare, options.dnsTimeoutMs);
   } catch {
     throw new SsrfBlockedError('Could not resolve hostname');
   }
@@ -284,7 +317,18 @@ export async function assertPublicUrl(
   return (await resolvePublicUrl(rawUrl, options)).url;
 }
 
-export interface FetchPublicUrlOptions extends AssertPublicUrlOptions {}
+export interface FetchPublicUrlOptions extends AssertPublicUrlOptions {
+  /**
+   * Address set already validated by resolvePublicUrl for this exact
+   * origin (ops 1353, mirroring saas-core safe-fetch ops 1153).
+   * Threading it avoids a second DNS resolution inside the fetch —
+   * the assert-then-fetch sequence previously resolved twice per
+   * hop, so a transient DNS failure on the redundant lookup killed
+   * fetches of healthy sites. Fail-closed: an origin mismatch or a
+   * private address in the set throws instead of fetching.
+   */
+  resolved?: ResolvedPublicUrl;
+}
 
 function normaliseHeaders(init?: RequestInit): Record<string, string> {
   const out: Record<string, string> = {};
@@ -329,7 +373,40 @@ export async function fetchPublicUrl(
     // forward signed payloads cross-origin. Callers follow manually.
     throw new Error('fetchPublicUrl: redirect must be manual');
   }
-  const { url, addresses } = await resolvePublicUrl(rawUrl, options);
+  let url: URL;
+  let addresses: Array<{ address: string; family: number }>;
+  if (options.resolved) {
+    try {
+      url = typeof rawUrl === 'string' ? new URL(rawUrl) : rawUrl;
+    } catch {
+      throw new SsrfBlockedError('Invalid URL');
+    }
+    if (options.resolved.url.origin !== url.origin) {
+      throw new SsrfBlockedError('Resolved address set does not match the fetch URL origin');
+    }
+    if (url.username || url.password) {
+      throw new SsrfBlockedError('URLs with embedded credentials are not allowed');
+    }
+    if (!options.allowPrivateHosts) {
+      if (!isAllowedUrlPort(url, options.allowedPorts)) {
+        throw new SsrfBlockedError('URL port is not allowed');
+      }
+      if (isPrivateHostname(url.hostname)) {
+        throw new SsrfBlockedError('Local and private network addresses are not allowed');
+      }
+      if (!options.resolved.addresses.length) {
+        throw new SsrfBlockedError('Resolved address set is empty');
+      }
+      for (const answer of options.resolved.addresses) {
+        if (isPrivateIpAddress(answer.address)) {
+          throw new SsrfBlockedError('Hostname resolves to a private network address');
+        }
+      }
+    }
+    addresses = options.resolved.addresses;
+  } else {
+    ({ url, addresses } = await resolvePublicUrl(rawUrl, options));
+  }
   const hostname = url.hostname.replace(/^\[|\]$/g, '');
   const isHttps = url.protocol === 'https:';
   const port = url.port ? Number(url.port) : (isHttps ? 443 : 80);

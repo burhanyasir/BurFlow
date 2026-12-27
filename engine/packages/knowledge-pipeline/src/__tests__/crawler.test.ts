@@ -7,6 +7,12 @@ import {
   looksLikePriceTable,
 } from '../parsers/parsers';
 
+// Ops 1032: injected resolver — the default did a REAL DNS lookup for
+// *.test/*.example hosts on every fetch (allowPrivateHosts still
+// resolves to pin), eating budgets on the host resolver (scanner-p1
+// flake class, 0953).
+const fastDns = async () => [{ address: '127.0.0.1', family: 4 }];
+
 function htmlPage(title: string, body: string, links: string[] = []): string {
   const anchors = links.map((l) => `<a href="${l}">link</a>`).join('');
   return `<!DOCTYPE html><html><head><title>${title}</title></head><body>${anchors}${body}</body></html>`;
@@ -107,7 +113,7 @@ describe('WebsiteCrawler', () => {
     const crawler = new WebsiteCrawler();
     const docs = await crawler.crawl('https://shop.example/', 't1', {
       maxDepth: 1, maxPages: 20, useSitemap: false, respectRobotsTxt: false,
-      includeProductFeed: false, fetchImpl: makeFetch(site), allowPrivateHosts: true,
+      includeProductFeed: false, fetchImpl: makeFetch(site), allowPrivateHosts: true, dnsLookupImpl: fastDns,
     });
     const urls = docs.map((d) => d.metadata.sourceUrl);
     expect(urls).toContain('https://shop.example/');
@@ -135,7 +141,7 @@ describe('WebsiteCrawler', () => {
     const crawler = new WebsiteCrawler();
     const docs = await crawler.crawl('https://shop.example/', 't1', {
       maxDepth: 2, maxPages: 8, useSitemap: true, respectRobotsTxt: false,
-      includeProductFeed: false, fetchImpl: makeFetch(site), allowPrivateHosts: true,
+      includeProductFeed: false, fetchImpl: makeFetch(site), allowPrivateHosts: true, dnsLookupImpl: fastDns,
     });
     const urls = docs.map((d) => d.metadata.sourceUrl as string);
     expect(urls[0]).toBe('https://shop.example/');
@@ -164,7 +170,7 @@ describe('WebsiteCrawler', () => {
     const docs = await crawler.crawl('https://shop.example/', 't1', {
       maxDepth: 1, maxPages: 10, useSitemap: false, respectRobotsTxt: false,
       locale: 'en-AU', currency: 'AUD',
-      fetchImpl: makeFetch(site, seen), allowPrivateHosts: true,
+      fetchImpl: makeFetch(site, seen), allowPrivateHosts: true, dnsLookupImpl: fastDns,
     });
     const record = docs.find((d) => d.metadata.kind === 'product-record');
     expect(record).toBeTruthy();
@@ -191,7 +197,7 @@ describe('WebsiteCrawler', () => {
     const crawler = new WebsiteCrawler();
     const docs = await crawler.crawl('https://shop.example/', 't1', {
       maxDepth: 1, maxPages: 10, useSitemap: false, respectRobotsTxt: false,
-      fetchImpl: makeFetch(site), allowPrivateHosts: true,
+      fetchImpl: makeFetch(site), allowPrivateHosts: true, dnsLookupImpl: fastDns,
       onWarning: (w) => warnings.push(w),
     });
     expect(docs.filter((d) => d.metadata.kind === 'product-record')).toHaveLength(100);
@@ -212,7 +218,7 @@ describe('WebsiteCrawler', () => {
     const crawler = new WebsiteCrawler();
     const docs = await crawler.crawl('https://shop.example/', 't1', {
       maxDepth: 1, maxPages: 10, useSitemap: false, respectRobotsTxt: false,
-      includeProductFeed: false, fetchImpl: makeFetch(site), allowPrivateHosts: true,
+      includeProductFeed: false, fetchImpl: makeFetch(site), allowPrivateHosts: true, dnsLookupImpl: fastDns,
     });
     const urls = docs.map((d) => d.metadata.sourceUrl);
     expect(urls).toContain('https://shop.example/pricing');
@@ -242,7 +248,7 @@ describe('WebsiteCrawler', () => {
     const docs = await crawler.crawl('https://shop.example/', 't1', {
       maxDepth: 1, maxPages: 20, useSitemap: false, respectRobotsTxt: false,
       includeProductFeed: false, concurrency: 4,
-      fetchImpl, allowPrivateHosts: true,
+      fetchImpl, allowPrivateHosts: true, dnsLookupImpl: fastDns,
     });
     expect(docs.length).toBe(9);
     expect(maxInFlight).toBeGreaterThan(1);

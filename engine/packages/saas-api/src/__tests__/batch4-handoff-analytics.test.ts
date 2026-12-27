@@ -102,7 +102,15 @@ describe('batch4 analytics funnel truth labels', () => {
     const booking = summary.engagementFunnel.stages.find((s) => s.type === 'booking')!;
     expect(booking.unit).toBe('leads_with_booking');
     expect(booking.conversionFromPreviousPct).toBeNull();
-    expect(summary.engagementFunnel.note).toContain('leads with a booking request');
+    // dash2232 wording: the note names exactly which booking requests
+    // count (stood) and which do not (declined/cancelled), and that
+    // recorded stages cannot be joined to an anonymous session.
+    expect(summary.engagementFunnel.note).toContain(
+      'Booking counts leads whose booking request stood (requested, confirmed, completed or no-show; declined or cancelled requests do not count)',
+    );
+    expect(summary.engagementFunnel.note).toContain(
+      'they cannot be joined to an anonymous session, so no sequential conversion is shown for them',
+    );
   });
 });
 
