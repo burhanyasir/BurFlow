@@ -807,6 +807,12 @@ export class ChatWidget {
    *  and visibilitychange returns join it instead of stacking a
    *  second (potentially hung) history socket. */
   private agentPollInFlight: Promise<boolean> | null = null;
+  /** fe1853: controller of the current history-poll attempt, so a
+   *  session change (Restart / token upgrade) can abort the attempt
+   *  bound to the old session instead of letting it settle into the
+   *  new conversation. Identity-checked on settle: a newer attempt
+   *  may already have replaced it. */
+  private agentPollAttemptController: AbortController | null = null;
   private agentPollFailures = 0;
   private sseConnected = false;
   private configPollTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1396,6 +1402,8 @@ export class ChatWidget {
     // handle so a remount starts a fresh poll instead of
     // joining the dying one.
     this.agentPollInFlight = null;
+    this.agentPollAttemptController = null;
+    this.sseConnected = false;
     if (this.placeholderInterval) { clearInterval(this.placeholderInterval); this.placeholderInterval = null; }
     if (this.autoOpenTimer) { clearTimeout(this.autoOpenTimer); this.autoOpenTimer = null; }
     if (this.agentPollTimer) { clearTimeout(this.agentPollTimer); this.agentPollTimer = null; }
@@ -1714,6 +1722,14 @@ export class ChatWidget {
     pending
       .then(async (res) => {
         if (!res?.ok || !res.body) return;
+        // fe1853: a stream bound to a superseded session (Restart /
+        // token upgrade rebound the channel while this fetch was in
+        // flight) must not mark SSE healthy or deliver its frames —
+        // its operator messages belong to the abandoned conversation.
+        const isCurrent = () =>
+          this.takeoverEventsController === controller
+          && this.config.sessionId === sessionId;
+        if (!isCurrent()) return;
         this.sseConnected = true;
         const reader = res.body.getReader();
         const decoder = new TextDecoder();
@@ -1729,6 +1745,9 @@ export class ChatWidget {
             if (!dataLine) continue;
             const raw = dataLine.slice(5).trim();
             if (!raw) continue;
+            // Buffered frames can still be delivered after the abort
+            // that rebound the channel — drop them by identity.
+            if (!isCurrent()) return;
             try {
               this.handleTakeoverEvent(JSON.parse(raw));
             } catch {
@@ -1741,13 +1760,51 @@ export class ChatWidget {
         // SSE is best-effort; the 4s poll covers failures.
       })
       .finally(() => {
-        this.sseConnected = false;
-        // Allow a later token refresh / remount to resubscribe, unless a
-        // newer subscription has already replaced this one.
+        // fe1853: only the current subscription owns the health flag —
+        // a superseded stream settling late must not mark the new
+        // session's healthy SSE down (poll would drop to fast cadence
+        // for no reason) or clear its subscribed latch.
         if (this.takeoverEventsController === controller) {
+          this.sseConnected = false;
+          // Allow a later token refresh / remount to resubscribe.
           this.takeoverEventsSubscribed = false;
         }
       });
+  }
+
+  /**
+   * fe1853: the operator channel (SSE + history poll) is bound to a
+   * sessionId at subscribe/poll time. When the session identity
+   * changes under a live widget — Restart mints a fresh session,
+   * fetchTokenInBackground upgrades an ephemeral session to the
+   * persisted tenant session — the old binding must be torn down and
+   * rebuilt under the new id. Without this the SSE stream kept
+   * delivering the abandoned conversation's operator messages into
+   * the new one (and the new session's never arrived), sseConnected
+   * stayed true off the wrong stream so polling idled at the SSE
+   * fallback cadence, and an in-flight old-session poll could settle
+   * into the fresh conversation and push lastAgentSeq past the new
+   * session's sequence space. Call AFTER config.sessionId changes.
+   */
+  private rebindTakeoverChannel(): void {
+    try { this.takeoverEventsController?.abort(); } catch { /* ignore */ }
+    this.takeoverEventsController = null;
+    this.takeoverEventsSubscribed = false;
+    this.sseConnected = false;
+    try { this.agentPollAttemptController?.abort(); } catch { /* ignore */ }
+    this.agentPollAttemptController = null;
+    // Drop the join handle (as unmount does) so the next poll starts
+    // fresh under the new session instead of joining the dying
+    // old-session attempt; its late settle is dropped by the
+    // session check in pollForAgentMessagesOnce.
+    this.agentPollInFlight = null;
+    if (!this.container || !this.hasChatAuth()) return;
+    this.subscribeTakeoverEvents();
+    // Catch up on operator messages for the new session now instead
+    // of waiting out a poll delay scheduled for the old one — only
+    // when polling is already running; startAgentPolling's first
+    // tick covers the not-yet-started case.
+    if (this.agentPollTimer) void this.pollForAgentMessages();
   }
 
   private handleTakeoverEvent(event: { type?: string; payload?: Record<string, unknown> }): void {
@@ -1847,6 +1904,8 @@ export class ChatWidget {
     const timer = controller
       ? setTimeout(() => controller.abort(), HISTORY_POLL_TIMEOUT_MS)
       : undefined;
+    // fe1853: expose the attempt so a session change can abort it.
+    if (controller) this.agentPollAttemptController = controller;
 
     try {
       const headers: Record<string, string> = { Accept: 'application/json' };
@@ -1862,6 +1921,13 @@ export class ChatWidget {
       const res = await fetch(url, { headers, signal: controller?.signal ?? parent?.signal });
       if (!res?.ok || typeof res.json !== 'function') return false;
       const data = await res.json();
+      // fe1853: the session changed while this poll was in flight
+      // (Restart / token upgrade). These operator messages belong to
+      // the abandoned conversation — adding them would leak them
+      // into the fresh one and bump lastAgentSeq past the new
+      // session's sequence space, skipping its early operator
+      // messages. Not a failure: no backoff penalty.
+      if (this.config.sessionId !== sessionId) return true;
       const incoming: Array<{ id: string; content: string; sequenceNumber: number; createdAt: string }> = data?.messages || [];
       let added = 0;
       for (const m of incoming) {
@@ -1886,6 +1952,11 @@ export class ChatWidget {
       if (timer) clearTimeout(timer);
       if (onParentAbort && parent) {
         parent.signal.removeEventListener('abort', onParentAbort);
+      }
+      // fe1853: identity-checked — a newer session's attempt may
+      // already own the field.
+      if (controller && this.agentPollAttemptController === controller) {
+        this.agentPollAttemptController = null;
       }
     }
   }
@@ -3366,6 +3437,11 @@ export class ChatWidget {
     }
     this.removedMessageIds.clear();
     this.lastAgentSeq = 0;
+    // fe1853: the operator channel was bound to the old session —
+    // abort/resubscribe under the freshly minted one so the new
+    // conversation neither receives the old one's operator messages
+    // nor misses its own.
+    this.rebindTakeoverChannel();
     this.welcomeMessageId = this.addMessage({ role: 'assistant', content: this.getWelcomeMessage() }).id;
     this.renderInitialActions();
     this.scrollToBottom();
@@ -4846,9 +4922,25 @@ export class ChatWidget {
         // Session was ephemeral (no tenant to key persistence on at mount).
         // Switch to the persisted tenant-keyed session for continuity
         // across page loads, then restore any saved messages for it.
+        const ephemeralSessionId = this.config.sessionId;
         this.config.sessionId = undefined as any;
         this.restoreSessionId();
-        if (this.messages.length === 0) this.loadMessages();
+        if (this.messages.length === 0) {
+          this.loadMessages();
+        } else if (this.config.sessionId !== ephemeralSessionId) {
+          // fe1853: lastAgentSeq was tracking the ephemeral session's
+          // operator sequence; carrying it into the persisted session
+          // would skip that session's early operator messages.
+          // Rendered messages still dedupe by server id / sequence.
+          this.lastAgentSeq = 0;
+        }
+        // fe1853: if the operator channel already started under the
+        // ephemeral id (apiKey embeds), rebind it to the persisted
+        // session; the start-once calls below then no-op. When it
+        // had not started yet, those calls start it under the new id.
+        if (this.config.sessionId !== ephemeralSessionId) {
+          this.rebindTakeoverChannel();
+        }
       }
     }
     this.setConnectionError(null);
