@@ -141,6 +141,7 @@ export default function AdminManualBilling() {
             <label htmlFor="manual-billing-search" className="sr-only">Search tenants by name, email, or tenant ID</label>
             <input
               id="manual-billing-search"
+              dir="auto"
               type="search"
               value={search}
               onChange={e => setSearch(e.target.value)}

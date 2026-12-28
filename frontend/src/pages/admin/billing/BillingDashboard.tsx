@@ -644,6 +644,7 @@ export default function BillingDashboard() {
                 <label htmlFor="billing-support-subject" className="block text-sm font-medium text-foreground">Subject</label>
                 <input
                   id="billing-support-subject"
+                  dir="auto"
                   value={supportSubject}
                   onChange={e => setSupportSubject(e.target.value)}
                   placeholder="Subject (e.g. billing issue, feature request)"
@@ -652,6 +653,7 @@ export default function BillingDashboard() {
                 <label htmlFor="billing-support-message" className="block text-sm font-medium text-foreground">Message</label>
                 <textarea
                   id="billing-support-message"
+                  dir="auto"
                   value={supportMessage}
                   onChange={e => setSupportMessage(e.target.value)}
                   placeholder="Describe your issue or question…"

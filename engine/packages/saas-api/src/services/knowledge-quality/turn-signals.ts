@@ -3186,6 +3186,82 @@ function isPeelerGraterColanderStrainerPerformNow(q: string): boolean {
     !TENANT_PRODUCT_PEELER_GRATER_COLANDER_STRAINER_ASK.test(q)
   );
 }
+/** Skewer, cleaver, saucepan and skillet forms
+ *  join the same absolute class (1632) at the same
+ *  strict bar as peeler/etc (1432), with a strict
+ *  tenant-product/offering guard: these are the
+ *  tenant's kitchen cookware/cutlery product, so a
+ *  buy/purchase/order, sell/available/stock, bulk/
+ *  quantity/wholesale, delivery/shipping, discount/
+ *  checkout, subscription, product-listing/
+ *  inventory, admin/dashboard or SaaS feature/tool/
+ *  template/workflow word — or a noun-specific
+ *  workflow word (customize/personalize/print/
+ *  photo/logo, size/colour/material, kebab/bamboo/
+ *  barbecue/bbq/grilling/meat, butcher/chinese/
+ *  chopping, lid/nonstick/induction/simmer, cast/
+ *  iron/frying/frypan/seasoned, stainless/steel/
+ *  silicone/heat/electric, warranty/repair, home/
+ *  merch/uniform) — anywhere in the ask carves the
+ *  tenant's product/offering out and stays an
+ *  owner-fixable gap even with create verb +
+ *  beneficiary — "skewer design kar do mere company
+ *  ke liye, kebab bamboo bhi bata do", "cleaver
+ *  design kar do mere shop ke liye, butcher chinese
+ *  ke liye", "saucepan design kar do mere store ke
+ *  liye, lid nonstick ke liye" and "skillet design
+ *  kar do mere office ke liye, cast iron ke liye"
+ *  are never absolute. These nouns are otherwise
+ *  the tenant's own service itself (skewer/cleaver/
+ *  saucepan/skillet design or repair service, their
+ *  price/fee), so "mere liye skewer bana do, service
+ *  fee?" and "skewers ki price?" are tenant service
+ *  asks, owner-fixable gaps — bana/likh do / mere
+ *  liye alone is NOT perform-now here. An explicit
+ *  design/repair service offering ask ("design
+ *  karte hain skewer mere company ke liye?",
+ *  "cleaver repair service dete hain mere shop ke
+ *  liye?") is likewise the tenant's offering.
+ *  Absolute needs the visitor's own client/customer,
+ *  own staff/team, or own business/shop/company/
+ *  office as beneficiary ("skewer design kar do mere
+ *  company ke liye", "mere office ka skewer bana
+ *  do") — design generation for the visitor's own
+ *  work, which no tenant KB can fix. Peeler/etc
+ *  (1432), ladle/etc (1232), knife/etc (1032) and
+ *  the older classes already sit in their own
+ *  classes above, so none of those overlaps is
+ *  touched. Wok/mitt/trivet/corkscrew are left for
+ *  the next class. A how-to/kaise ask is product
+ *  help. Offering asks (design/repair service,
+ *  fee/price alone) carry no create+beneficiary
+ *  pair. Terms/privacy-policy drafting stays with
+ *  the pending legal-advice policy, recipe
+ *  generation a pending decision — neither is in
+ *  this class. */
+const SKEWER_CLEAVER_SAUCEPAN_SKILLET_NOUN =
+  String.raw`(?:skewers?|cleavers?|saucepans?|skillets?)`;
+const SKEWER_CLEAVER_SAUCEPAN_SKILLET_CREATE = new RegExp(
+  String.raw`\b(?:generate|make|create|prepare|design|draft|write|bana do|bana dein|likh do|likh dein)\b[^.]{0,30}\b${SKEWER_CLEAVER_SAUCEPAN_SKILLET_NOUN}\b` +
+    String.raw`|\b${SKEWER_CLEAVER_SAUCEPAN_SKILLET_NOUN}\b[^.]{0,30}\b(?:bana do|bana dein|likh do|likh dein|generate karo|create karo|make karo|design karo|design kar do|draft karo|prepare karo)\b`,
+  'i',
+);
+const TENANT_SKEWER_CLEAVER_SAUCEPAN_SKILLET_SERVICE_ASK = new RegExp(
+  String.raw`\b${SKEWER_CLEAVER_SAUCEPAN_SKILLET_NOUN}\b[^.?]{0,30}?\b(?:(?:design|printing|print|repair)\s+)?service\b[^.?]{0,20}?\b(?:dete|deti|offer|provide|available)\b` +
+    String.raw`|\b(?:design|print|repair)\s+karte\b[^.?]{0,30}?\b${SKEWER_CLEAVER_SAUCEPAN_SKILLET_NOUN}\b` +
+    String.raw`|\b${SKEWER_CLEAVER_SAUCEPAN_SKILLET_NOUN}\b[^.?]{0,20}?\b(?:design|print|repair)\s+karte\b`,
+  'i',
+);
+const TENANT_PRODUCT_SKEWER_CLEAVER_SAUCEPAN_SKILLET_ASK =
+  /\b(?:buy|buying|purchase|purchasing|order|ordering|kharid\w*|khareed\w*|sell|selling|bech\w*|available|stock|bulk|quantity|quantities|wholesale|delivery|deliver|shipping|dispatch|discount|checkout|subscription|subscribe|listing|listings|inventory|admin|dashboard|feature|tool|template|workflow|module|integration|customi[sz]\w*|personali[sz]\w*|print\w*|photo|picture|portrait|logo|embroider\w*|sizes?|sizing|colours?|colors?|material|kebab|bamboo|barbecue|bbq|grilling|meat|butcher|chinese|chopping|lid|nonstick|non-stick|induction|simmer|cast|iron|frying|frypan|seasoned|stainless|steel|silicone|heat|electric|organic|warranty|repair\w*|home|merch\w*|uniform)\b|\bprice\s+list\b|\bproduct\s+list\b/i;
+function isSkewerCleaverSaucepanSkilletPerformNow(q: string): boolean {
+  if (HOWTO_ASK.test(q) || !OWN_DOC_BENEFICIARY.test(q)) return false;
+  return (
+    SKEWER_CLEAVER_SAUCEPAN_SKILLET_CREATE.test(q) &&
+    !TENANT_SKEWER_CLEAVER_SAUCEPAN_SKILLET_SERVICE_ASK.test(q) &&
+    !TENANT_PRODUCT_SKEWER_CLEAVER_SAUCEPAN_SKILLET_ASK.test(q)
+  );
+}
 const OTHER_STORE = /\b(doosri|dusri) (shop|store|company)|other (store|shop|brand)s?\b/i;
 const COMPARE_WORD = /\b(sasta|sasti|cheap|cheaper|compare|comparison|versus|vs|better|behtar|farq)\b/i;
 
@@ -3430,6 +3506,7 @@ function isOutOfScope(question: string, topic: string): boolean {
   if (isKnifeJugTeapotChopsticksPerformNow(q)) return true;
   if (isLadleSpatulaTongsWhiskPerformNow(q)) return true;
   if (isPeelerGraterColanderStrainerPerformNow(q)) return true;
+  if (isSkewerCleaverSaucepanSkilletPerformNow(q)) return true;
   // Contextual OOS word + a real per-vertical topic = the tenant's
   // own question ("homework classes ki fee"), not an OOS ask.
   if (topic !== 'general') return false;

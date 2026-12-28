@@ -223,6 +223,7 @@ export default function ConversationDashboard() {
             value={searchInput}
             onChange={(e) => setSearchInput(e.target.value)}
             placeholder="Search messages…"
+            dir="auto"
             aria-label="Search conversations"
             className="min-h-11 min-w-0 flex-1 rounded-full border border-hairline bg-surface px-4 text-sm outline-none transition placeholder:text-muted-foreground focus:border-primary/40 focus:ring-2 focus:ring-primary sm:max-w-sm"
           />

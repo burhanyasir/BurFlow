@@ -11,7 +11,7 @@ const logger = createLogger('saas-api:conversations');
 function findConversation(conversationRepo: ConversationRepository, tenantId: string, idOrSession: string) {
   const uuidErr = validateUUID(idOrSession, 'id');
   if (!uuidErr) {
-    const conv = conversationRepo.findById(idOrSession);
+    const conv = conversationRepo.findById(idOrSession, tenantId);
     if (conv && conv.tenantId === tenantId) return conv;
   }
   return conversationRepo.findBySession(tenantId, idOrSession);

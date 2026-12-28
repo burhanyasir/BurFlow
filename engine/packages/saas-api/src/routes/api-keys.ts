@@ -150,8 +150,8 @@ export function createApiKeyRoutes(
       const idErr = validateUUID(req.params.id, 'id');
       if (idErr) return validationError(res, [idErr]);
 
-      const key = apiKeyRepo.findById(req.params.id);
-      if (!key || key.tenantId !== req.user.tenantId || key.revokedAt) {
+      const key = apiKeyRepo.findById(req.params.id, req.user.tenantId); // security112: scoped read
+      if (!key || key.revokedAt) {
         return res.status(404).json({ error: 'API key not found' });
       }
       res.json(sanitize(key));
@@ -170,8 +170,8 @@ export function createApiKeyRoutes(
       // Capture the pre-rotation prefix first: after rotate() the row
       // carries the new secret, and the old pipeline copy can only be
       // revoked by its old prefix.
-      const before = apiKeyRepo.findById(req.params.id);
-      const oldPrefix = before && before.tenantId === req.user.tenantId ? before.keyPrefix : '';
+      const before = apiKeyRepo.findById(req.params.id, req.user.tenantId); // security112: scoped read
+      const oldPrefix = before ? before.keyPrefix : '';
       const result = apiKeyRepo.rotate(req.params.id, req.user.tenantId);
       if (!result) return res.status(404).json({ error: 'API key not found' });
       // The rotated secret (with its original expiry) must reach the
@@ -213,8 +213,8 @@ export function createApiKeyRoutes(
       const idErr = validateUUID(req.params.id, 'id');
       if (idErr) return validationError(res, [idErr]);
 
-      const key = apiKeyRepo.findById(req.params.id);
-      if (!key || key.tenantId !== req.user.tenantId) {
+      const key = apiKeyRepo.findById(req.params.id, req.user.tenantId); // security112: scoped read
+      if (!key) {
         return res.status(404).json({ error: 'API key not found' });
       }
 
@@ -248,8 +248,8 @@ export function createApiKeyRoutes(
       const idErr = validateUUID(req.params.id, 'id');
       if (idErr) return validationError(res, [idErr]);
 
-      const key = apiKeyRepo.findById(req.params.id);
-      if (!key || key.tenantId !== req.user.tenantId || key.revokedAt) {
+      const key = apiKeyRepo.findById(req.params.id, req.user.tenantId); // security112: scoped read
+      if (!key || key.revokedAt) {
         return res.status(404).json({ error: 'API key not found' });
       }
       res.json({

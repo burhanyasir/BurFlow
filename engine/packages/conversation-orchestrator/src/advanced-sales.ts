@@ -2676,13 +2676,23 @@ function parseProductCards(knowledge: string, limit = 4): ProductCard[] {
     const ownText = text
       .replace(/\([^)]*\bbought separately\b[^)]*\)/gi, '')
       .replace(/\bwhat'?s included:[^.]*\.?/gi, '');
-    const amountRe = /(A\$|US\$|NZ\$|CA\$|HK\$|€|£|\$|AUD|USD|EUR|GBP|NZD|CAD)\s?(\d[\d,]*(?:\.\d{2})?)/g;
+    // Sup1632: suffix-currency amounts ("$99.95 AUD",
+    // "19.95 EUR" — Shopify's default money format) bind
+    // with the code's symbol; bound as bare-$ beside an A$
+    // single, the pack form failed currency grounding and
+    // 3 vests totalled singles live-shaped.
+    const amountRe = /(?:(A\$|US\$|NZ\$|CA\$|HK\$|€|£|\$|AUD|USD|EUR|GBP|NZD|CAD)\s?(\d[\d,]*(?:\.\d{2})?)|(\d[\d,]*(?:\.\d{2}))\s(AUD|USD|EUR|GBP|NZD|CAD)\b)(?:\s(AUD|USD|EUR|GBP|NZD|CAD)\b)?/g;
     const amounts = [...ownText.matchAll(amountRe)]
-      .filter((mm) => !isZeroArtifactPrice(mm[2], undefined, ''))
-      .map((mm) => ({
-        text: formatMoney(boundSymbol(mm[1], knowledge), mm[2]),
-        at: mm.index ?? 0,
-      }))
+      .filter((mm) => !isZeroArtifactPrice(mm[2] || mm[3], undefined, ''))
+      .map((mm) => {
+        const code = mm[5] || mm[4];
+        return {
+          text: formatMoney(code
+            ? (SYMBOL_FOR[code.toLowerCase()] || '$')
+            : boundSymbol(mm[1], knowledge), mm[2] || mm[3]),
+          at: mm.index ?? 0,
+        };
+      })
       .filter((a) => !/\b(regular price|compare[- ]?at|was|rrp|retail price|list price|original price|valued at|bought separately|save|discount|free shipping|shipping|delivery|threshold|spend|orders? over|minimum)\b[^A$€£]{0,24}$/i
         .test(ownText.slice(Math.max(0, a.at - 64), a.at)));
     const saleAmt = amounts.find((a) =>
@@ -2820,13 +2830,17 @@ function parseProductCards(knowledge: string, limit = 4): ProductCard[] {
       addInlineMentions(line);
     }
     const price = line.match(new RegExp(
-      String.raw`^Price:\s*(?:(A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£|₹|Rs\.?|[A-Z]{3})\s*)?(\d[\d,]*(?:\.\d{1,2})?)(k|m|thousand|million)?(${PERIOD_SUFFIX})`, 'i'));
+      String.raw`^Price:\s*(?:(A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£|₹|Rs\.?|[A-Z]{3})\s*)?(\d[\d,]*(?:\.\d{1,2})?)(k|m|thousand|million)?(${PERIOD_SUFFIX})(?:\s*(AUD|USD|EUR|GBP|NZD|CAD|HKD|INR|PKR)\b)?`, 'i'));
     if (price) {
       if (isZeroArtifactPrice(price[2], price[3], price[4] || '')) {
         pendingVariant = '';
         continue;
       }
-      const formatted = formatMoney(boundSymbol(price[1], knowledge), price[2], price[3], price[4] || '');
+      // Sup1632: "Price: $99.95 AUD" — the suffix code
+      // denominates the amount, never bare-$.
+      const formatted = formatMoney(price[5]
+        ? (SYMBOL_FOR[price[5].toLowerCase()] || '$')
+        : boundSymbol(price[1], knowledge), price[2], price[3], price[4] || '');
       // Headline range ("Price: AUD 59.95 - AUD 99.95") from a
       // variant-priced product: keep the range as the headline —
       // flattening it to the low end presented the single price as
@@ -2834,10 +2848,13 @@ function parseProductCards(knowledge: string, limit = 4): ProductCard[] {
       // different product's price.
       const rangeTail = !pendingVariant
         ? line.slice((price.index ?? 0) + price[0].length)
-          .match(/^\s*[-–—]\s*(?:(A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£|₹|Rs\.?|[A-Z]{3})\s*)?(\d[\d,]*(?:\.\d{1,2})?)/i)
+          .match(/^\s*[-–—]\s*(?:(A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£|₹|Rs\.?|[A-Z]{3})\s*)?(\d[\d,]*(?:\.\d{1,2})?)(?:\s*(AUD|USD|EUR|GBP|NZD|CAD|HKD|INR|PKR)\b)?/i)
         : null;
       if (rangeTail && !current.price) {
-        const hi = formatMoney(boundSymbol(rangeTail[1] || price[1], knowledge), rangeTail[2]);
+        const hiCode = rangeTail[3] || price[5];
+        const hi = formatMoney(hiCode
+          ? (SYMBOL_FOR[hiCode.toLowerCase()] || '$')
+          : boundSymbol(rangeTail[1] || price[1], knowledge), rangeTail[2]);
         if (hi !== formatted) current.price = `${formatted}–${hi}`;
         else current.price = formatted;
       } else if (!current.price) {
@@ -2883,10 +2900,12 @@ function parseProductCards(knowledge: string, limit = 4): ProductCard[] {
       continue;
     }
     const compare = line.match(new RegExp(
-      String.raw`^(?:Compare[- ]at(?: price)?|Was|RRP|Original price):\s*(?:(A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£|₹|Rs\.?|[A-Z]{3})\s*)?(\d[\d,]*(?:\.\d{1,2})?)(k|m|thousand|million)?(${PERIOD_SUFFIX})`, 'i'));
+      String.raw`^(?:Compare[- ]at(?: price)?|Was|RRP|Original price):\s*(?:(A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£|₹|Rs\.?|[A-Z]{3})\s*)?(\d[\d,]*(?:\.\d{1,2})?)(k|m|thousand|million)?(${PERIOD_SUFFIX})(?:\s*(AUD|USD|EUR|GBP|NZD|CAD|HKD|INR|PKR)\b)?`, 'i'));
     if (compare && !current.compareAtPrice
       && !isZeroArtifactPrice(compare[2], compare[3], compare[4] || '')) {
-      current.compareAtPrice = formatMoney(boundSymbol(compare[1], knowledge), compare[2], compare[3], compare[4] || '');
+      current.compareAtPrice = formatMoney(compare[5]
+        ? (SYMBOL_FOR[compare[5].toLowerCase()] || '$')
+        : boundSymbol(compare[1], knowledge), compare[2], compare[3], compare[4] || '');
       continue;
     }
     const variant = line.match(/^Variants?:\s*(.+)$/i);
@@ -12302,6 +12321,13 @@ function computeBaseProductTitle(title: string): string {
     // Sup0032: "Pack of 2" is the same form — unstripped, the pack
     // card left the family and 3 totalled pack-only A$199.90.
     .replace(/\bpack of (2|3|4|5|6|7|8|two|three|four|five|six|seven|eight)\b/g, ' ')
+    // Sup1632: pack forms named without "pack" ("Set of 2",
+    // "2 x Dog Cooling Vest", "Vest Duo") share the single's
+    // base or the form never pairs with it.
+    .replace(/\bset of (2|3|4|5|6|7|8|two|three|four|five|six|seven|eight)\b/g, ' ')
+    .replace(/\b(2|3|4|5|6|7|8)\s?x\b/g, ' ')
+    .replace(/\bx\s?(2|3|4|5|6|7|8)\b/g, ' ')
+    .replace(/\b(duo|pair)\b/g, ' ')
     .replace(/\bbundle\b/g, ' ')
     .replace(/\s*[—–-]\s*(xs|s|m|l|xl|xxl|small|medium|large)\s*$/i, ' ')
     .replace(/\((xs|s|m|l|xl|xxl|small|medium|large)\)/gi, ' ')
@@ -12340,7 +12366,7 @@ function isBundleForm(title: string): boolean {
   // Sup0032: every pack-form name packSizeOf knows is a bundle
   // form here too — twin/double/pack-of missing merged the pack
   // card into the single dedupe slot, so 3 totalled singles.
-  const result = /\b(2|two|3|three|4|four|5|five|6|six|twin|double)[- ]?pack\b|\bpack of (2|3|4|5|6|7|8|two|three|four|five|six|seven|eight)\b|\bbundle\b/i.test(key);
+  const result = /\b(2|two|3|three|4|four|5|five|6|six|twin|double)[- ]?pack\b|\bpack of (2|3|4|5|6|7|8|two|three|four|five|six|seven|eight)\b|\bset of (2|3|4|5|6|7|8|two|three|four|five|six|seven|eight)\b|\b(2|3|4|5|6|7|8)\s?x\b|\bx\s?(2|3|4|5|6|7|8)\b|\b(duo|pair)\b|\bbundle\b/i.test(key);
   titleMemoSet(bundleFormCache, key, result);
   return result;
 }
@@ -12381,11 +12407,41 @@ export function packSizeOf(title: string): number | null {
     result = 2;
   } else {
     const m = t.match(/\b(2|3|4|5|6|7|8|two|three|four|five|six|seven|eight)[- ]?pack\b/i)
-      || t.match(/\bpack of (2|3|4|5|6|7|8|two|three|four|five|six|seven|eight)\b/i);
+      || t.match(/\b(?:pack|set) of (2|3|4|5|6|7|8|two|three|four|five|six|seven|eight)\b/i)
+      // Sup1632: "2 x Dog Cooling Vest" / "Vest x2" name the
+      // same form without the word pack.
+      || t.match(/\b(2|3|4|5|6|7|8)\s?x\b/i)
+      || t.match(/\bx\s?(2|3|4|5|6|7|8)\b/i);
     if (m) result = PACK_WORDS[m[1].toLowerCase()] || parseInt(m[1], 10) || null;
+  }
+  // Sup1632: variant named by count + product noun ("M / 2
+  // Vests", "Two Vests") — only in variant shape (slash
+  // segments or the count phrase leading), never a title
+  // mentioning a count of people/units/time.
+  if (!result && (t.includes('/') || /^\s*(2|3|4|5|6|two|three|four|five|six)\s+[a-z]{3,}s\b/i.test(t))) {
+    const noun = t.match(/\b(2|3|4|5|6|two|three|four|five|six)\s+([a-z]{3,}s)\b/i);
+    if (noun && !/^(litres|liters|months|years|days|weeks|hours|minutes|seconds|inches|grams|kilos|pounds|ounces|dogs|cats|pets|people|persons|children|kids|adults|sizes|colours|colors)$/i.test(noun[2])) {
+      result = PACK_WORDS[noun[1].toLowerCase()] || parseInt(noun[1], 10) || null;
+    }
+  }
+  // Sup1632: duo/pair form ("Cooling Vest Duo") — two units
+  // unless qualified as one ("1 Pair" of socks/shoes is a
+  // single unit; combo builders additionally require the
+  // price to sit between one and two singles).
+  if (!result && /\b(duo|pair)\b/i.test(t)
+    && !/\b(1|one|single)\s+(duo|pair)\b/i.test(t)) {
+    result = 2;
   }
   titleMemoSet(packSizeCache, t, result || 0);
   return result;
+}
+
+/** Duo/pair-only form: ambiguous with a one-unit pair, so
+ *  quantity builders only count it priced between one and
+ *  two singles (sup1632). */
+function isDuoPairForm(title: string): boolean {
+  return /\b(duo|pair)\b/i.test(title || '')
+    && !/\b(?:\d|two|three|four|five|six|twin|double)[- ]?pack\b|\b(?:pack|set) of\b|\b\d\s?x\b|\bx\s?\d\b/i.test(title || '');
 }
 
 /**
@@ -12447,9 +12503,22 @@ export function packVariantPrice(
     const [low, high] = card.price.split('–').map((p) => p.trim());
     const lowValue = low ? moneyValue(low) : null;
     const highValue = high ? moneyValue(high) : null;
-    if (!otherPackEvidenced && single && low && high
+    // Sup1632: uniform size-only variants (XS..XL all at the
+    // low end, pack variant chunk-truncated) evidence the
+    // single price the same way a Single label does; a
+    // variant actually priced at the high end explains it
+    // (pricier XL) and blocks the inference.
+    const nonPackVariants = (card.variantPrices || [])
+      .filter((vp) => !packSizeOf(vp.variant));
+    const uniformSingle = lowValue !== null
+      && nonPackVariants.length >= 2
+      && nonPackVariants.every((vp) => moneyValue(vp.price) === lowValue);
+    const highExplained = highValue !== null
+      && (card.variantPrices || []).some((vp) =>
+        moneyValue(vp.price) === highValue && packSizeOf(vp.variant) !== 2);
+    if (!otherPackEvidenced && !highExplained && low && high
       && lowValue !== null && highValue !== null
-      && lowValue === moneyValue(single.price)
+      && ((single && lowValue === moneyValue(single.price)) || uniformSingle)
       && highValue > lowValue
       && highValue <= lowValue * 2 + 0.001) {
       return { variant: '2-Pack', price: high };
@@ -15143,7 +15212,9 @@ function packPriceFromKnowledge2153(
   if (!knowledge) return null;
   const baseTerms = base.split(/\s+/).filter((w) => w.length > 2);
   if (!baseTerms.length) return null;
-  const money1232 = '(?:A\\$|US\\$|NZ\\$|CA\\$|€|£|\\$|AUD|USD|EUR|GBP|NZD|CAD)\\s?\\d[\\d,]*(?:\\.\\d{2})?';
+  // Sup1632: suffix-currency amounts ("$99.95 AUD",
+  // "99.95 AUD") are the same listed price.
+  const money1232 = '(?:(?:A\\$|US\\$|NZ\\$|CA\\$|€|£|\\$|AUD|USD|EUR|GBP|NZD|CAD)\\s?\\d[\\d,]*(?:\\.\\d{2})?|\\d[\\d,]*(?:\\.\\d{2})\\s(?:AUD|USD|EUR|GBP|NZD|CAD)\\b)(?:\\s(?:AUD|USD|EUR|GBP|NZD|CAD)\\b)?';
   const packRe = new RegExp(
     `\\b${size}[- ]?pack\\b[^\\n]{0,70}?(${money1232})`, 'i');
   // Sup1232 (live PR #231 probe): a typed pack record carries its
@@ -15213,16 +15284,34 @@ function packPriceFromKnowledge2153(
       if (headTerms2153.some((t) => !baseStem2153.has(t)
         && !/^(australia|wet|wring|wear|guide|policy|shipping|delivery|product|products|summer|pet|pets|dog|dogs|cat|cats|puppy|puppies)$/.test(t))) continue;
     }
-    const hit = block.match(packRe) || block.match(packReNextLine)
-      || block.match(packReBefore);
+    // Sup1632: a savings amount beside the pack mention
+    // ("2-Pack (Save A$19.95)") is never the pack price —
+    // binding it totalled 3 vests at A$79.90. Skip
+    // save/off/discount-anchored amounts and keep scanning
+    // the same record for its real listed price.
+    let hit: RegExpMatchArray | null = null;
+    for (const re of [packRe, packReNextLine, packReBefore]) {
+      const global = new RegExp(re.source, 'gi');
+      for (const m of block.matchAll(global)) {
+        const at = (m.index ?? 0) + m[0].indexOf(m[1]);
+        const beforeAmt = block.slice(Math.max(0, at - 32), at);
+        const afterAmt = block.slice(at + m[1].length, at + m[1].length + 16);
+        if (/\b(save|saving|savings|discount|off)\b[^A$€£\d]{0,16}$/i.test(beforeAmt)) continue;
+        if (/^\s*(off|discount|saving|savings)\b/i.test(afterAmt)) continue;
+        hit = m;
+        break;
+      }
+      if (hit) break;
+    }
     if (!hit) continue;
     const raw = hit[1].trim();
-    const amount = raw.replace(/^(AUD|USD|EUR|GBP|NZD|CAD)\s?/i, '');
+    const amount = raw.replace(/^(AUD|USD|EUR|GBP|NZD|CAD)\s?/i, '')
+      .replace(/\s(AUD|USD|EUR|GBP|NZD|CAD)$/i, '');
     const value = moneyValue(amount);
     if (value === null || value <= 0) continue;
-    const sym = raw.match(/^(A\$|US\$|NZ\$|CA\$|€|£|\$)/)?.[1]
-      || ({ AUD: 'A$', USD: 'US$', EUR: '€', GBP: '£', NZD: 'NZ$', CAD: 'CA$' } as Record<string, string>)[
-        (raw.match(/^(AUD|USD|EUR|GBP|NZD|CAD)/i)?.[1] || '').toUpperCase()] || '$';
+    const sym = ({ AUD: 'A$', USD: 'US$', EUR: '€', GBP: '£', NZD: 'NZ$', CAD: 'CA$' } as Record<string, string>)[
+        (raw.match(/\b(AUD|USD|EUR|GBP|NZD|CAD)\b/i)?.[1] || '').toUpperCase()]
+      || raw.match(/^(A\$|US\$|NZ\$|CA\$|€|£|\$)/)?.[1] || '$';
     return `${sym}${money2(value)}`;
   }
   return null;
@@ -15373,6 +15462,17 @@ function buildListedVariantSizes(knowledge: string): string[] {
     for (const m of line.matchAll(/(?:variant|size)s?\s*:\s*(s|m|l)\b|[/|,-]\s*(s|m|l)\s*(?:[/|]|$)/gi)) {
       pushSize(m[1] || m[2]);
     }
+    // Hunt1553: numeric variant sizes ("Variant: UK 8",
+    // "Size: 10", "Variant: 8 / 10") — fashion/shoe tenants
+    // list no letter sizes, so the named size ask was falsely
+    // declined. Pure numeric token only: pack forms
+    // ("2-Pack") and price segments never bind.
+    const numericPart1553 = line.replace(/^\s*(?:\[[^\]]*\]\s*)?(?:variant|size)s?\s*:/i, '')
+      .split('|')[0];
+    for (const tok of numericPart1553.split(/[/,]/)) {
+      const hit1553 = tok.trim().match(/^(?:uk|us|eu)?\s*(\d+(?:\.\d+)?)$/i);
+      if (hit1553) pushSize(hit1553[1]);
+    }
   }
   // Synonym labels from different records (S beside Small, L
   // beside Large) are one size, not two (brain18).
@@ -15400,11 +15500,29 @@ function buildListedVariantSizes(knowledge: string): string[] {
       rangeOrder1432.indexOf(m[2].toUpperCase())];
     if (a >= 0 && b > a) for (let i = a; i <= b; i++) pushSize(rangeOrder1432[i]);
   }
+  // Hunt1553: numeric size range/list in prose ("Available in
+  // sizes 6 to 14", "UK sizes 7-11", "Sizes: 8, 10, 12"). The
+  // range is quoted whole as one token — the step (fashion 2,
+  // shoe 1/half) is never invented by expanding it. Size-
+  // anchored only; age/price/measurement ranges never bind.
+  for (const m of (knowledge || '').matchAll(
+    /\b(?:sizes?|variants?)\b[^.\n]{0,30}?(?<![€£$\d])(\d+(?:\.\d+)?)\s*(?:to|–|—|-)\s*(\d+(?:\.\d+)?)\b(?!\s*(?:years?|yrs?|cm|mm|inch(?:es)?|kg|%|\$|€|£))/gi)) {
+    const [a1553, b1553] = [parseFloat(m[1]), parseFloat(m[2])];
+    if (a1553 >= 1 && b1553 > a1553 && b1553 <= 60 && b1553 - a1553 <= 30) {
+      pushSize(`${m[1]} to ${m[2]}`);
+    }
+  }
+  for (const m of (knowledge || '').matchAll(
+    /\bsizes?\s*:?\s*((?:\d+(?:\.\d+)?)(?:\s*[,/]\s*\d+(?:\.\d+)?)+)/gi)) {
+    for (const part of m[1].split(/\s*[,/]\s*/)) pushSize(part);
+  }
   // Chart rows ("M (55-65 cm)") carry the size range when variant
   // lines list only one size (live: only S).
   for (const row of parseSizeChart(knowledge || '')) pushSize(row.label);
   for (const m of (knowledge || '').matchAll(/\b(xxs|xs|s|m|l|xl|xxl)\s*\(\d+\s*(?:-|–|to)\s*\d+\s*cm\)/gi)) pushSize(m[1]);
-  listed.sort((a, b) => order.indexOf(a) - order.indexOf(b));
+  const sortKey1553 = (v: string) => order.indexOf(v) >= 0
+    ? order.indexOf(v) : 100 + (parseFloat(v) || 0);
+  listed.sort((a, b) => sortKey1553(a) - sortKey1553(b));
   if (listed.length === 0) {
     const sizeLine = (knowledge || '').match(/\bSizes?\s*:?\s*((?:xxs|xs|s|m|l|xl|xxl|small|medium|large)(?:\s*[/,]\s*(?:xxs|xs|s|m|l|xl|xxl|small|medium|large))+)/i);
     if (sizeLine) {
@@ -15942,6 +16060,13 @@ export function parseRequestedQuantity(message: string): number | null {
   const m = ` ${(message || '').toLowerCase()} `
     .replace(/\b(?:\d+|one|two|three|four|five|six|seven|eight|ek|aik|do|teen|char|chaar|panch|paanch|chhe|saat|aath)\s*[- ]?seater\b/g, ' seater ')
     .replace(/\bseats?\s+(?:up to\s+)?\d+\b/g, ' seats ')
+    // Hunt1553: a size-anchored numeral is an attribute token,
+    // never a purchase quantity ("is size 10 available" totalled
+    // 10 dresses, "shoes size 9 milega" totalled 9 pairs). Strip
+    // it like the seater numeral; a genuine quantity beside it
+    // ("2 dresses size 10, total?") still parses.
+    .replace(/\b(?:uk|us|eu)?\s*sizes?\s*(?:number\s*)?\d+(?:\.\d+)?\b/g, ' size ')
+    .replace(/\b\d+(?:\.\d+)?\s*(?:number\s+)?size\b/g, ' size ')
     // Brain0553: sentence-initial English auxiliary "do" is
     // not the Roman-Urdu quantity two ("do senior citizens get
     // a discount…?" totalled 2 × checkup). Strip it when the
@@ -16183,7 +16308,12 @@ const BARE_HEAD_FILLER = new Set(['ek', 'aik', 'one', 'do', 'teen', 'char',
   'total', 'kitna', 'kitne', 'kitni', 'price', 'cost', 'qeemat', 'keemat',
   'hoga', 'hogi', 'hai', 'hain', 'ka', 'ki', 'ke', 'batao', 'bata', 'mujhe',
   'chahiye', 'lun', 'lunga', 'loonga', 'loon', 'lena', 'how', 'much',
-  'for', 'mein', 'par', 'se', 'to', 'of', 'kya', 'kia']);
+  'for', 'mein', 'par', 'se', 'to', 'of', 'kya', 'kia',
+  // Hunt1753: form words name the listed form, not the
+  // product — "3 sock pack" / "1 single sock" are bare-head
+  // segments, and an ambiguous head must quote every tied
+  // total instead of nulling into a partial quantity total.
+  'pack', 'packs', 'single']);
 function bareHeadToken(text: string): string | null {
   const toks = (text || '').toLowerCase().replace(/[^a-z0-9 ]/g, ' ')
     .split(/\s+/).filter((w) => w.length > 2 && !BARE_HEAD_FILLER.has(w)
@@ -16211,18 +16341,27 @@ function offerOfBase(
   // for a pack size (titled price, range ends, variant
   // prices on the pack-titled card) is a candidate; the
   // cheapest credible listed price for that size wins.
-  const considerPack = (size: number, price: string | null | undefined) => {
+  const singleCardFirst = own.find((c) => !isBundleForm(c.title)
+    && singleVariantPrice(c));
+  const singleValueFirst = singleCardFirst
+    ? moneyValue(singleVariantPrice(singleCardFirst) || '') : null;
+  const considerPack = (size: number, price: string | null | undefined, formTitle = '') => {
     if (!price || price.includes('–')) return;
     const v = moneyValue(price);
     if (v === null) return;
+    // Sup1632: duo/pair counts only priced between one and
+    // two singles — a pair of shoes is one unit.
+    if (isDuoPairForm(formTitle)
+      && !(singleValueFirst !== null && v > singleValueFirst
+        && v < singleValueFirst * 2)) return;
     const held = packs.get(size);
     if (!held || v < (moneyValue(held) ?? Infinity)) packs.set(size, price);
   };
   for (const card of own) {
     const titled = packSizeOf(card.title);
     if (titled && card.price) {
-      for (const end of card.price.split('–')) considerPack(titled, end.trim());
-      for (const vp of card.variantPrices || []) considerPack(titled, vp.price);
+      for (const end of card.price.split('–')) considerPack(titled, end.trim(), card.title);
+      for (const vp of card.variantPrices || []) considerPack(titled, vp.price, card.title);
     }
     for (let size = 2; size <= 8; size++) {
       const vp = packVariantPrice(card, size);
@@ -16273,10 +16412,13 @@ function cheapestFormCombo(
   // and first-wins kept a stale duplicate over the current
   // price. Range ends and variant prices on the pack-titled
   // card are evidenced candidates for that size.
-  const considerForm = (size: number, price: string | null | undefined, label: string) => {
+  const considerForm = (size: number, price: string | null | undefined, label: string, formTitle = '') => {
     if (!price || price.includes('–')) return;
     const v = moneyValue(price);
     if (v === null) return;
+    if (isDuoPairForm(formTitle)
+      && !(singleValue !== null && v > singleValue
+        && v < singleValue * 2)) return;
     const held = forms.get(size);
     if (!held || v < held.value) {
       forms.set(size, { size, price, value: v, label });
@@ -16287,10 +16429,10 @@ function cheapestFormCombo(
     const titledSize = packSizeOf(card.title);
     if (titledSize && card.price) {
       for (const end of card.price.split('–')) {
-        considerForm(titledSize, end.trim(), cleanDisplayTitle(card.title));
+        considerForm(titledSize, end.trim(), cleanDisplayTitle(card.title), card.title);
       }
       for (const vp of card.variantPrices || []) {
-        considerForm(titledSize, vp.price, cleanDisplayTitle(card.title));
+        considerForm(titledSize, vp.price, cleanDisplayTitle(card.title), card.title);
       }
     }
     for (let s = 2; s <= 8; s++) {
@@ -16613,6 +16755,104 @@ export function isMultiItemTotalAsk(message: string): boolean {
   // item binds from history in the builder.
   if (/\b(bhi|also|too)\b/.test(m) && /\b(total|kitna|how much)\b/.test(m)) return true;
   return false;
+}
+
+/**
+ * Hunt1753 typed pack-form parse for one basket segment.
+ * The number beside "pack" is either the pack SIZE (one pack
+ * of N) or a pack COUNT (N packs) — the two were conflated
+ * live ("2 vest pack aur 1 single vest" totalled as two
+ * 2-packs + single A$259.85, and A$139.85 with an invented
+ * A$39.95 pack price when the pack record was crowded out;
+ * correct is one 2-pack A$99.95 + single A$59.95 = A$159.90).
+ * Class rules, generic for every catalogue:
+ *  - plural "packs" with a quantity is a COUNT ("2 vest
+ *    packs", "vest ke 2 packs"); a quantity before a size
+ *    label is a count of that size ("three 2-packs").
+ *  - digit + product noun(s) + singular "pack" is a SIZE
+ *    label written noun-first ("2 vest pack", "a 3 sock
+ *    pack") — one pack of that many units.
+ *  - word number + noun + singular "pack" is a spoken COUNT
+ *    (brain45/46: "do bandana pack" = two packs), UNLESS a
+ *    sibling segment contrasts the same product's single
+ *    form ("do vest pack aur ek single vest") — then the
+ *    pair selects two listed forms and the number is size.
+ *  - an adjacent size label alone ("vest 2-pack") is size.
+ * Returns null when the segment names no pack form.
+ */
+function parsePackForm1753(
+  segment: string,
+  singleContrast = false,
+): { kind: 'size'; size: number } | { kind: 'count'; count: number; size?: number } | null {
+  const s = (segment || '').toLowerCase();
+  if (!/\bpacks?\b/.test(s)) return null;
+  const wordVal = (w: string) => QTY_WORDS[w] || QTY_WORDS_RU[w]
+    || (w === 'ek' || w === 'aik' || w === 'one' || w === 'a' || w === 'an' ? 1 : undefined);
+  const qtyTok = '(?:[2-9]|10|two|three|four|five|six|seven|eight|nine|ten'
+    + '|do|teen|char|chaar|panch|paanch|chhe|chay|saat|aath|nau|das)';
+  // Count before a size label: "three 2-packs", "do 2-pack",
+  // "ek 2-pack" (count 1 of the size form).
+  const countSize = s.match(new RegExp(
+    `\\b(${qtyTok}|ek|aik|one)\\s+(?:x\\s*)?([2-9]|10)[- ]?packs?\\b`));
+  if (countSize) {
+    const count = wordVal(countSize[1]) || parseInt(countSize[1], 10);
+    const size = parseInt(countSize[2], 10);
+    if (count && size) {
+      return count === 1 ? { kind: 'size', size } : { kind: 'count', count, size };
+    }
+  }
+  // Plural packs with a quantity anywhere before them is a
+  // count; the quantity may sit before the product noun
+  // ("2 vest packs") or after a possessive ("vest ke 2 packs").
+  if (/\bpacks\b/.test(s)) {
+    const plural = s.match(new RegExp(
+      `\\b(${qtyTok})\\s+(?:[a-z][a-z-]*\\s+){0,3}packs\\b`))
+      || s.match(/\bpacks\s+(do|teen|char|chaar|panch|paanch|two|three|four|five)\b/);
+    if (plural) {
+      const count = wordVal(plural[1]) || parseInt(plural[1], 10);
+      if (count && count > 1) return { kind: 'count', count };
+    }
+    // A lone size label in plural dress ("vest 2-packs") with
+    // no count token is still one pack of that size.
+    const label = s.match(/\b([2-9]|10)[- ]packs\b/);
+    if (label) return { kind: 'size', size: parseInt(label[1], 10) };
+    return null;
+  }
+  // Digit + noun(s) + singular pack: noun-first size label.
+  const digitSize = s.match(/\b([2-9]|10)\s+((?:[a-z][a-z-]*\s+){1,3})pack\b/);
+  if (digitSize
+    && !/\b(single|bundle|combo|kit|set|wala|wali|ke|ki|ka)\b/.test(digitSize[2])) {
+    return { kind: 'size', size: parseInt(digitSize[1], 10) };
+  }
+  // Word number + noun(s) + singular pack: spoken count,
+  // unless the single-form contrast makes it a size.
+  const wordForm = s.match(new RegExp(
+    `\\b(${qtyTok})\\s+((?:[a-z][a-z-]*\\s+){1,3})pack\\b`));
+  if (wordForm && !/^\d/.test(wordForm[1])
+    && !/\b(single|bundle|combo|kit|set|wala|wali|ke|ki|ka)\b/.test(wordForm[2])) {
+    const value = wordVal(wordForm[1]);
+    if (value && value > 1) {
+      return singleContrast
+        ? { kind: 'size', size: value }
+        : { kind: 'count', count: value };
+    }
+  }
+  // Adjacent size label alone ("vest 2-pack", "2 pack vest").
+  const label = s.match(/\b([2-9]|10)[- ]?pack\b/);
+  if (label) return { kind: 'size', size: parseInt(label[1], 10) };
+  // Quantity after the pack noun ("bandana pack do"): count.
+  const after = s.match(new RegExp(`\\bpack\\s+(${qtyTok})\\b`));
+  if (after && !/^\d/.test(after[1])) {
+    const count = wordVal(after[1]);
+    if (count && count > 1) return { kind: 'count', count };
+  }
+  // One named pack with no size/count number ("ek vest pack",
+  // "vest pack aur mat"): one listed pack form, never the
+  // single price beside it.
+  if (!new RegExp(`\\b${qtyTok}\\b`).test(s)) {
+    return { kind: 'count', count: 1 };
+  }
+  return null;
 }
 
 export function buildMultiItemTotalReply(
@@ -16941,7 +17181,7 @@ export function buildMultiItemTotalReply(
       ambiguousList47.push({ token: token47, candidates: candidates47 });
     }
   }
-  const items: Array<{ qty: number; title: string; label: string; price: string; value: number; valueHigh?: number; addends: string[] }> = [];
+  const items: Array<{ qty: number; units?: number; title: string; label: string; price: string; value: number; valueHigh?: number; addends: string[] }> = [];
   const packNotes: string[] = [];
   // TypedBind1553 compound total with an unlisted item
   // ("keyboard aur mouse dono ka total?" — no mouse listed):
@@ -16950,15 +17190,33 @@ export function buildMultiItemTotalReply(
   // the unlisted one honestly, never invent a combined total.
   const unlistedSegs: string[] = [];
   const seenBases = new Set<string>();
+  // Hunt1753: form actually requested per base segment —
+  // the item label cannot carry it when a requested pack
+  // form is unlisted and the segment prices as units.
+  const seenSegForms1753 = new Map<string, Set<string>>();
+  const resolvedAmbiguous1753 = new Set<string>();
   for (const [segIndex, segment] of segments.entries()) {
     const qtyMatch = segment.match(/\b(\d{1,2})\b/)
       || segment.match(/\b(two|three|four|five|six|seven|eight|nine|ten)\b/)
       || segment.match(/\b(ek|aik|do|teen|char|chaar|panch|paanch|chhe|chay|saat|aath|nau|das)\b/);
-    const qty = qtyMatch
-      ? (parseInt(qtyMatch[1], 10) || QTY_WORDS[qtyMatch[1]]
-        || QTY_WORDS_RU[qtyMatch[1]]
-        || (qtyMatch[1] === 'ek' || qtyMatch[1] === 'aik' ? 1 : 0))
-      : 1;
+    // Hunt1753: typed pack form for this segment. A sibling
+    // segment naming the same product's single form is the
+    // contrast that makes a word number a pack size.
+    const segToks1753 = new Set(segment.replace(/[^a-z0-9 ]/g, ' ')
+      .split(/\s+/).filter((w) => w.length > 2
+        && !/^(pack|packs|single|wala|wali|total|price)$/.test(w)));
+    const singleContrast1753 = segments.some((other, j) => j !== segIndex
+      && /\bsingle\b/.test(other)
+      && other.replace(/[^a-z0-9 ]/g, ' ').split(/\s+/)
+        .some((w) => segToks1753.has(w)));
+    const packForm1753 = parsePackForm1753(segment, singleContrast1753);
+    const qty = packForm1753
+      ? (packForm1753.kind === 'size' ? packForm1753.size : packForm1753.count)
+      : qtyMatch
+        ? (parseInt(qtyMatch[1], 10) || QTY_WORDS[qtyMatch[1]]
+          || QTY_WORDS_RU[qtyMatch[1]]
+          || (qtyMatch[1] === 'ek' || qtyMatch[1] === 'aik' ? 1 : 0))
+        : 1;
     if (!qty || qty > 10) return null;
     // Bare pack segment ("2-pack ke sath ek bandana..."): the
     // pack product is the one just discussed; bind it from
@@ -17058,6 +17316,13 @@ export function buildMultiItemTotalReply(
     // note below quotes every tied total and asks which one.
     const ambSeg47 = ambiguousList47.find((a) =>
       bareHeadToken(segment) === a.token);
+    // Hunt1753: a segment that binds to exactly one base
+    // resolved its own head ("2 vest pack" binds the vest,
+    // not the vest harness) — no ambiguity note for it.
+    if (ambSeg47 && bound.length
+      && new Set(bound.map((c) => baseProductTitle(c.title))).size === 1) {
+      resolvedAmbiguous1753.add(ambSeg47.token);
+    }
     if (!bound.length && ambSeg47) {
       bound = [ambSeg47.candidates[0].card];
     }
@@ -17120,10 +17385,16 @@ export function buildMultiItemTotalReply(
     // Pack + one more single of the same product ("vest 2-pack
     // aur ek vest", brain35) is two listed forms, not a
     // duplicate segment; same-form repeats still null.
-    const segForm = /\d[- ]?pack\b/.test(segment) ? 'pack' : 'single';
-    if (seenBases.has(base)
-      && items.some((i) => baseProductTitle(i.title) === base
-        && (/pack/i.test(i.label) ? 'pack' : 'single') === segForm)) return null;
+    // Hunt1753: any pack-named segment (size label, noun-first
+    // size, plural count, bare pack) is the pack form beside
+    // a single segment of the same product — reading only
+    // the adjacent label nulled "2 vest pack + 1 single vest"
+    // when the pack record was absent and a partial quantity
+    // total answered instead.
+    const segForm = /\bpacks?\b/.test(segment) ? 'pack' : 'single';
+    if (seenSegForms1753.get(base)?.has(segForm)) return null;
+    if (!seenSegForms1753.has(base)) seenSegForms1753.set(base, new Set());
+    seenSegForms1753.get(base)!.add(segForm);
     seenBases.add(base);
     const singleCard = priced.find((c) => !isBundleForm(c.title)
       && baseProductTitle(c.title) === base && singleVariantPrice(c));
@@ -17227,31 +17498,53 @@ export function buildMultiItemTotalReply(
       .filter((f) => !singlePrice
         || (sameCurrency(f.price, singlePrice)
           && pricePeriod(f.price) === pricePeriod(singlePrice)));
-    // Pack-count quantity ("ek vest aur do bandana pack, total",
-    // brain45): a quantity beside a pack NOUN counts packs, not
-    // units — qty 2 was composed as one 2-Pack and the total
-    // understated by a whole pack. A digit size label ("vest
-    // 2-pack") is the pack's size, never a count; plural
-    // "two packs" is a count.
-    {
-      const sizeLabel = segment.match(/\b(\d)[- ]?pack\b/);
-      const packNounCount = qty > 1 && /\bpacks?\b/.test(segment)
-        && !(sizeLabel && parseInt(sizeLabel[1], 10) === qty
-          && !/\bpacks\b/.test(segment));
-      if (packNounCount) {
-        const packForm = [...forms.values()].filter((f) => f.size >= 2)
-          .sort((a, b) => a.size - b.size)[0];
-        if (packForm) {
-          items.push({
-            qty, title: anchor.title,
-            label: `${qty} x ${packForm.label}`,
-            price: `${currencyOf(packForm.price)}${money2(packForm.value * qty)}`,
-            value: packForm.value * qty,
-            addends: Array.from({ length: qty }, () => packForm.price),
-          });
-          continue;
-        }
+    // Hunt1753 typed pack form (parsePackForm1753): a SIZE
+    // segment prices exactly that listed pack form — never a
+    // sibling amount borrowed as the pack price, and never
+    // qty packs. When that size is not listed, the segment
+    // falls through to the cheapest listed unit combination
+    // with an honest not-listed note. A COUNT segment prices
+    // that many listed packs (brain45 "do bandana pack",
+    // plural "2 vest packs"); no listed pack form likewise
+    // falls through with a note instead of inventing a price.
+    if (packForm1753?.kind === 'size') {
+      const exact1753 = formList.find((f) => f.size === packForm1753.size);
+      if (exact1753) {
+        items.push({
+          qty, title: anchor.title,
+          label: /pack/i.test(exact1753.label)
+            ? exact1753.label
+            : `${cleanDisplayTitle(anchor.title)} ${packForm1753.size}-Pack`,
+          price: exact1753.price, value: exact1753.value,
+          addends: [exact1753.price],
+        });
+        continue;
       }
+      packNotes.push(language === 'roman-urdu'
+        ? `${packForm1753.size}-pack yahan listed nahi hai, is liye ${qty} units ka listed total liya hai.`
+        : `A ${packForm1753.size}-pack is not listed here, so the listed total for ${qty} units is used.`);
+    } else if (packForm1753?.kind === 'count') {
+      const packForms1753 = [...forms.values()].filter((f) => f.size >= 2)
+        .filter((f) => !singlePrice
+          || (sameCurrency(f.price, singlePrice)
+            && pricePeriod(f.price) === pricePeriod(singlePrice)))
+        .sort((a, b) => a.size - b.size);
+      const packForm = (packForm1753.size
+        ? packForms1753.find((f) => f.size === packForm1753.size)
+        : undefined) || packForms1753[0];
+      if (packForm) {
+        items.push({
+          qty, units: qty * packForm.size, title: anchor.title,
+          label: qty > 1 ? `${qty} x ${packForm.label}` : packForm.label,
+          price: `${currencyOf(packForm.price)}${money2(packForm.value * qty)}`,
+          value: packForm.value * qty,
+          addends: Array.from({ length: qty }, () => packForm.price),
+        });
+        continue;
+      }
+      packNotes.push(language === 'roman-urdu'
+        ? 'Pack form yahan listed nahi hai, is liye units ka listed total liya hai.'
+        : 'A pack form is not listed here, so the listed unit total is used.');
     }
     // Pack-only product (brain42: "mat aur bandana mila kar
     // kitna?" answered mat-only -- bandana exists only as a
@@ -17300,10 +17593,11 @@ export function buildMultiItemTotalReply(
     const combo = best[qty];
     if (!combo) return null;
     const cur = currencyOf(combo.parts[0].price);
-    const label = combo.parts.length === 1
-      ? (combo.parts[0].size === 1 && qty > 1
-        ? `${qty} × ${cleanDisplayTitle(anchor.title)}` : combo.parts[0].label)
-      : combo.parts.map((f) => (f.size === 1 ? `${cleanDisplayTitle(anchor.title)} single` : f.label)).join(' + ');
+    const label = combo.parts.every((f) => f.size === 1) && qty > 1
+      ? `${qty} × ${cleanDisplayTitle(anchor.title)}`
+      : combo.parts.length === 1
+        ? combo.parts[0].label
+        : combo.parts.map((f) => (f.size === 1 ? `${cleanDisplayTitle(anchor.title)} single` : f.label)).join(' + ');
     items.push({
       qty, title: anchor.title, label,
       price: `${cur}${money2(combo.cost)}`,
@@ -17320,6 +17614,22 @@ export function buildMultiItemTotalReply(
         : `The ${it.label} is listed at ${it.price}. But ${missing} is not listed here, so I cannot give a combined total for both — that needs a listed ${missing} price.`;
     }
     return null;
+  }
+  // Hunt1753: a bare-$ listed form beside a specific dollar
+  // currency (pack "$24.00" + single "US$10.00") is the same
+  // dollar family sameCurrency already accepts — relabel the
+  // bare amounts with the specific symbol instead of nulling
+  // the whole basket into a partial quantity total.
+  const specificDollar1753 = items.map((i) => currencyOf(i.price))
+    .find((c) => c !== '$' && c.endsWith('$'));
+  if (specificDollar1753) {
+    for (const item of items) {
+      if (currencyOf(item.price) === '$') {
+        item.price = item.price.replace(/^\$/, specificDollar1753);
+      }
+      item.addends = item.addends.map((a) =>
+        currencyOf(a) === '$' ? a.replace(/^\$/, specificDollar1753) : a);
+    }
   }
   const currencies = new Set(items.map((i) => currencyOf(i.price)));
   if (currencies.size > 1) return null;
@@ -17338,10 +17648,16 @@ export function buildMultiItemTotalReply(
   // Brain186: delivered-total claim only when shipping is
   // truly unconditional for this tenant; a conditional fact is
   // stated as listed, never folded into the total.
+  // Hunt1753: an unconditional listed free-shipping fact is
+  // part of the basket total answer even when shipping was
+  // not asked ("2 vest pack aur 1 single vest ka total"
+  // quoted a wrong total with no free-shipping mention
+  // live); conditional/charged facts still only enter when
+  // shipping is asked, below.
+  const shippingAsked1753 = /\b(shipping|delivery|postage|samet|samait)\b/i.test(m);
   const totalShipFact186 = knowledge !== undefined
-    && /\b(shipping|delivery|postage)\b/i.test(m)
     ? analyzeFreeShipping(knowledge) : null;
-  const totalShipSentence186 = totalShipFact186
+  const totalShipSentence186 = totalShipFact186 && shippingAsked1753
     ? freeShippingSentence(totalShipFact186, language === 'roman-urdu' ? 'roman-urdu' : 'en')
     : null;
   // Totals2153: a conditional delivery fact is APPLIED to this
@@ -17367,7 +17683,7 @@ export function buildMultiItemTotalReply(
       shippingNote = language === 'roman-urdu'
         ? ' Shipping free listed hai, is liye total yehi rahega.'
         : ' Shipping is listed as free, so that is the delivered total.';
-    } else if (fact2153 && chargeVal2153 !== null && exact2153
+    } else if (shippingAsked1753 && fact2153 && chargeVal2153 !== null && exact2153
       && totalsMoneyCode(fact2153.charge || '') === totalsMoneyCode(items[0].price)) {
       const chargeText2153 = `${cur}${money2(chargeVal2153)}`;
       const atLeast2153 = /\b(at least|minimum|orders? of)\b/i.test(fact2153.line || '');
@@ -17397,13 +17713,25 @@ export function buildMultiItemTotalReply(
   if (ambiguousList47.length && totalHigh <= total + 0.001) {
     const notes47: string[] = [];
     for (const ambiguous47 of ambiguousList47) {
+      if (resolvedAmbiguous1753.has(ambiguous47.token)) continue;
       const chosen47 = items.find((i) => ambiguous47.candidates
         .some((cand) => baseProductTitle(cand.card.title)
           === baseProductTitle(i.title)));
       if (!chosen47) continue;
+      // Hunt1753: every segment of the ambiguous product
+      // switches together ("3 sock pack + 1 single sock" is
+      // 4 units of whichever sock), and a pack-count segment
+      // contributes its units, not its pack count.
+      const matching47 = items.filter((i) => ambiguous47.candidates
+        .some((cand) => baseProductTitle(cand.card.title)
+          === baseProductTitle(i.title)));
+      const matchingUnits47 = matching47
+        .reduce((sum, i) => sum + (i.units ?? i.qty), 0);
+      const matchingValue47 = matching47
+        .reduce((sum, i) => sum + i.value, 0);
       const options47 = ambiguous47.candidates.map((cand) => {
-        const altTotal47 = total - chosen47.value
-          + ambiguityCombo(priced, cand, chosen47.qty).value;
+        const altTotal47 = total - matchingValue47
+          + ambiguityCombo(priced, cand, matchingUnits47).value;
         return `${cleanDisplayTitle(cand.card.title)} (${cand.price})`
           + ` — total ${cur}${money2(altTotal47)}`;
       }).join('; ');
@@ -17951,31 +18279,37 @@ function buildQuantityAnswerInner(
     && baseProductTitle(c.title) === base);
   // Pack-count quantity, single item (brain46: "do bandana
   // pack" totalled one 2-Pack A$24.95; "paanch bandana pack"
-  // canned — brain45 fixed the multi-item shape only). A qty
-  // beside a product word + pack noun counts PACKS; the digit
-  // size label ("vest 2-pack") has no product word between the
-  // number and "pack" and is never a count.
+  // canned — brain45 fixed the multi-item shape only).
+  // Hunt1753: the typed parse decides — a word-number or
+  // plural pack form counts PACKS, a digit noun-first size
+  // label ("2 vest pack") is one pack of that size and falls
+  // through to the quantity combination, never qty packs.
   {
     const mLow46 = (message || '').toLowerCase();
-    const packCountMatch = mLow46.match(
-      /\b(do|teen|char|chaar|panch|paanch|chhe|saat|aath|nau|das|two|three|four|five|six|seven|eight|nine|ten|[2-9]|10)\s+([a-z][a-z-]*)\s+(packs?)\b/);
-    if (packCountMatch && qty >= 2) {
-      const packCard46 = priced.find((c) => !isComboBundle(c.title)
+    const packForm46 = /\b(aur|and|plus)\b|\+/.test(mLow46)
+      ? null : parsePackForm1753(mLow46);
+    if (packForm46?.kind === 'count' && packForm46.count >= 2) {
+      const count46 = packForm46.count;
+      const packCards46 = priced.filter((c) => !isComboBundle(c.title)
         && packSizeOf(c.title) && baseProductTitle(c.title) === base
-        && c.price && !c.price.includes('\u2013'));
+        && c.price && !c.price.includes('\u2013'))
+        .sort((a, b) => (packSizeOf(a.title) || 99) - (packSizeOf(b.title) || 99));
+      const packCard46 = (packForm46.size
+        ? packCards46.find((c) => packSizeOf(c.title) === packForm46.size)
+        : undefined) || packCards46[0];
       const variantPack46 = !packCard46
         ? [single, anchor].filter(Boolean)
-          .map((c) => packVariantPrice(c as ProductCard, 2)).find(Boolean)
+          .map((c) => packVariantPrice(c as ProductCard, packForm46.size || 2)).find(Boolean)
         : null;
       const packPrice46 = packCard46?.price || variantPack46?.price || null;
       const packValue46 = packPrice46 ? moneyValue(packPrice46) : null;
       if (packPrice46 && packValue46 !== null) {
         const cur46 = currencyOf(packPrice46);
-        const total46 = `${cur46}${money2(packValue46 * qty)}`;
+        const total46 = `${cur46}${money2(packValue46 * count46)}`;
         const title46 = cleanDisplayTitle((packCard46 || anchor).title);
         return language === 'roman-urdu'
-          ? `Total ${total46} hoga \u2014 ${qty} \u00d7 ${title46} (${packPrice46} har pack): ${qty} \u00d7 ${packPrice46} = ${total46}.`
-          : `That would be ${total46} in total \u2014 ${qty} \u00d7 the ${title46} (${packPrice46} per pack): ${qty} \u00d7 ${packPrice46} = ${total46}.`;
+          ? `Total ${total46} hoga \u2014 ${count46} \u00d7 ${title46} (${packPrice46} har pack): ${count46} \u00d7 ${packPrice46} = ${total46}.`
+          : `That would be ${total46} in total \u2014 ${count46} \u00d7 the ${title46} (${packPrice46} per pack): ${count46} \u00d7 ${packPrice46} = ${total46}.`;
       }
     }
   }
@@ -17989,11 +18323,17 @@ function buildQuantityAnswerInner(
       && vp.variant.toUpperCase().split(/[^A-Z]+/).includes(namedSize))?.price
       || null
     : null;
+  const singleVal1632 = single ? moneyValue(singleVariantPrice(single) || '') : null;
+  const duoPlausible1632 = (c: ProductCard) => !isDuoPairForm(c.title)
+    || (singleVal1632 !== null && c.price && !c.price.includes('–')
+      && (moneyValue(c.price) ?? 0) > singleVal1632
+      && (moneyValue(c.price) ?? Infinity) < singleVal1632 * 2);
   const packCard2153 = priced.find((c) => packSizeOf(c.title) === qty
-    && baseProductTitle(c.title) === base)
+    && baseProductTitle(c.title) === base && duoPlausible1632(c))
     || priced.find((c) => {
       const size = packSizeOf(c.title);
-      return !!size && qty % size === 0 && baseProductTitle(c.title) === base;
+      return !!size && qty % size === 0 && baseProductTitle(c.title) === base
+        && duoPlausible1632(c);
     });
   // Pack as a VARIANT of the named product ("XS / 2-Pack" on the
   // vest card) is the same-product pack, priced on the card.
@@ -18043,10 +18383,14 @@ function buildQuantityAnswerInner(
     // duplicate pack records merge into a range card whose
     // pack form was invisible here (qty>=3 totalled singles
     // live), and first-wins kept a stale duplicate price.
-    const considerForm1547 = (size: number, price: string | null | undefined, label: string) => {
+    const considerForm1547 = (size: number, price: string | null | undefined, label: string, formTitle = '') => {
       if (!price || price.includes('–')) return;
       const v = moneyValue(price);
       if (v === null) return;
+      const singleVal1632 = forms.get(1)?.value ?? null;
+      if (isDuoPairForm(formTitle)
+        && !(singleVal1632 !== null && v > singleVal1632
+          && v < singleVal1632 * 2)) return;
       const held = forms.get(size);
       if (!held || v < held.value) forms.set(size, { size, price, value: v, label });
     };
@@ -18055,10 +18399,10 @@ function buildQuantityAnswerInner(
       const titledSize = packSizeOf(card.title);
       if (titledSize && card.price) {
         for (const end of card.price.split('–')) {
-          considerForm1547(titledSize, end.trim(), card.title);
+          considerForm1547(titledSize, end.trim(), card.title, card.title);
         }
         for (const vp of card.variantPrices || []) {
-          considerForm1547(titledSize, vp.price, card.title);
+          considerForm1547(titledSize, vp.price, card.title, card.title);
         }
       }
       for (let s = 2; s <= 8; s++) {
@@ -30424,9 +30768,29 @@ if (/\b(qist|qistoon|qistein|qiston|installments?|instalments?|emi)\b/.test(m)) 
             // milega is dress mein?", sizes S/M/L): name the
             // gap, never imply XL availability.
             const asked2232 = m.match(/\b(xxxs|xxs|xs|xl|xxl|xxxl)\b/i)?.[1]?.toUpperCase();
+            // Hunt1553: asked numeric size against the listed
+            // numeric range/list — inside is named as inside the
+            // listed range (step/stock never promised), outside
+            // names the gap. Never a quantity total.
+            const askedNum1553 = m.match(/\bsize\s*(?:number\s*)?(\d+(?:\.\d+)?)\b/i)?.[1];
+            const askedVal1553 = askedNum1553 ? parseFloat(askedNum1553) : null;
+            const inside1553 = askedVal1553 !== null && proseSizes2232.some((v) => {
+              const range1553 = v.match(/^(\d+(?:\.\d+)?) to (\d+(?:\.\d+)?)$/);
+              return range1553
+                ? askedVal1553 >= parseFloat(range1553[1])
+                  && askedVal1553 <= parseFloat(range1553[2])
+                : parseFloat(v) === askedVal1553;
+            });
             const gap2232 = asked2232 && !proseSizes2232.includes(asked2232)
               ? (ru ? `${asked2232} size yahan listed nahi hai — `
-                : `${asked2232} is not a listed size here — `) : '';
+                : `${asked2232} is not a listed size here — `)
+              : askedNum1553 && !inside1553
+                ? (ru ? `Size ${askedNum1553} yahan listed nahi hai — `
+                  : `Size ${askedNum1553} is not a listed size here — `)
+                : askedNum1553
+                  ? (ru ? `Size ${askedNum1553} listed sizes ke andar aata hai — exact availability page ya team se confirm kar lein. `
+                    : `Size ${askedNum1553} falls within the listed sizes — please confirm exact availability on the page or with the team. `)
+                  : '';
             return ru
               ? `${gap2232}${cleanDisplayTitle(bound.title)} ke listed sizes ye hain: ${proseSizes2232.join(', ')}.${priceBit191} Apna usual size bata dein, team sahi size confirm kar degi.`
               : `${gap2232}The ${cleanDisplayTitle(bound.title)} is listed in sizes ${proseSizes2232.join(', ')}.${priceBit191} Tell me your usual size and the team can confirm the right fit.`;
@@ -32937,7 +33301,9 @@ const specAttrRe = /\b(ram|storage|ssd|hdd|processor|cpu|gpu|graphics|display|re
       // A size-EXCHANGE ask is the returns facet, never a
       // sizes-listing facet beside it.
       && !/\b(exchange|return|refund|badal|wapas)\b/i.test(ask),
-    (/\bsize/i.test(answer) && /\b(XXS|XS|S|M|L|XL|XXL|small|medium|large)\b/.test(answer))
+    (/\bsize/i.test(answer) && (/\b(XXS|XS|S|M|L|XL|XXL|small|medium|large)\b/.test(answer)
+      // Hunt1553: a quoted numeric range/list covers the facet.
+      || /\bsizes?\b[^.]{0,40}\b\d+(?:\.\d+)?\s*(?:to|–|-|,)\s*\d+/i.test(answer)))
       || /\bsize\b[^.]{0,60}\b(listed nahi|not listed|not in the listed)\b|\b(listed nahi|not listed|not in the listed)\b[^.]{0,60}\bsize\b/i.test(answer)
       || (!!dimRecord2153 && answer.includes(dimRecord2153.dim.replace(/\s+/g, ' ').split(' ')[0].replace(/-$/, ''))),
     dimRecord2153
@@ -38314,10 +38680,20 @@ export function verticalOutcomeTermsCompletion(
     const n = qtyN163;
     const word = stemTerm(qtyM[2].toLowerCase());
     const word2 = qtyM[3] ? stemTerm(qtyM[3].toLowerCase()) : null;
-    const priceRe163 = /(A\$|US\$|NZ\$|CA\$|€|£|\$)(\d[\d,]*(?:\.\d{2})?)/g;
+    // Sup1632: suffix-currency amounts ("$99.95 AUD")
+    // denominate by their code in this completer too, or
+    // the pack form currency-mismatches the A$ single and
+    // 3 vests total singles.
+    const priceRe163 = /(A\$|US\$|NZ\$|CA\$|€|£|\$)(\d[\d,]*(?:\.\d{2})?)(?:\s(AUD|USD|EUR|GBP|NZD|CAD)\b)?|(\d[\d,]*(?:\.\d{2}))\s(AUD|USD|EUR|GBP|NZD|CAD)\b/g;
     const amounts163 = (text: string) => [...text.matchAll(priceRe163)]
-      .map((mm) => ({ text: `${mm[1]}${mm[2]}`, value: parseFloat(mm[2].replace(/,/g, '')),
-        at: mm.index ?? 0 }));
+      .map((mm) => {
+        const amt = mm[2] || mm[4];
+        const code = mm[3] || mm[5];
+        const sym = code ? currencyOf(`${code} ${amt}`) : mm[1];
+        return { text: `${sym}${amt}`,
+          value: parseFloat(amt.replace(/,/g, '')),
+          at: mm.index ?? 0 };
+      });
     // Block-title head binding: the named word is the product's
     // head noun (vest -> Dog Cooling Vest, never Vest Harness),
     // or a two-word name whose head is the second word
@@ -38371,15 +38747,19 @@ export function verticalOutcomeTermsCompletion(
         const cur = packs.get(size);
         if (!cur || value < cur.value) packs.set(size, { text, value });
       };
-      for (const mm of ownText.matchAll(/\b(2|3|4|two|three|four)[- ]?pack\b[^A$€£\n]{0,24}(A\$|US\$|NZ\$|CA\$|€|£|\$)(\d[\d,]*(?:\.\d{2})?)/gi)) {
+      for (const mm of ownText.matchAll(/\b(2|3|4|two|three|four)[- ]?pack\b[^A$€£\n]{0,24}(A\$|US\$|NZ\$|CA\$|€|£|\$)(\d[\d,]*(?:\.\d{2})?)(?:\s(AUD|USD|EUR|GBP|NZD|CAD)\b)?/gi)) {
+        // Sup1632: "2-Pack (Save A$19.95)" — savings amount
+        // is never the pack price.
+        if (/\b(save|saving|savings|discount|off)\b/i.test(mm[0])) continue;
         const size = PACK_WORDS[mm[1].toLowerCase()] || parseInt(mm[1], 10);
-        setPack163(size, `${mm[2]}${mm[3]}`,
+        const sym = mm[4] ? currencyOf(`${mm[4]} ${mm[3]}`) : mm[2];
+        setPack163(size, `${sym}${mm[3]}`,
           parseFloat(mm[3].replace(/,/g, '')));
       }
       // Typed variant lines price the pack/single exactly.
-      for (const mm of ownText.matchAll(/Variant:[^\n]*?\b(2|3|4)[- ]?pack\b[^\n]*?Price:\s*(AUD|USD|EUR|GBP|NZD|CAD|A\$|US\$|NZ\$|CA\$|€|£|\$)?\s?(\d[\d,]*\.\d{2})/gi)) {
+      for (const mm of ownText.matchAll(/Variant:[^\n]*?\b(2|3|4)[- ]?pack\b[^\n]*?Price:\s*(AUD|USD|EUR|GBP|NZD|CAD|A\$|US\$|NZ\$|CA\$|€|£|\$)?\s?(\d[\d,]*\.\d{2})(?:\s(AUD|USD|EUR|GBP|NZD|CAD)\b)?/gi)) {
         const size = parseInt(mm[1], 10);
-        const sym = mm[2] ? currencyOf(`${mm[2]} ${mm[3]}`) : 'A$';
+        const sym = (mm[4] || mm[2]) ? currencyOf(`${mm[4] || mm[2]} ${mm[3]}`) : 'A$';
         setPack163(size, `${sym}${mm[3]}`,
           parseFloat(mm[3].replace(/,/g, '')));
       }
@@ -38391,10 +38771,10 @@ export function verticalOutcomeTermsCompletion(
       const titledPack163 = packSizeOf(b.title);
       if (titledPack163) {
         const priceLine163 = ownText.match(
-          /Price:\s*(A\$|US\$|NZ\$|CA\$|AUD|USD|EUR|GBP|NZD|CAD|€|£|\$)?\s?(\d[\d,]*\.\d{2})/i);
+          /Price:\s*(A\$|US\$|NZ\$|CA\$|AUD|USD|EUR|GBP|NZD|CAD|€|£|\$)?\s?(\d[\d,]*\.\d{2})(?:\s(AUD|USD|EUR|GBP|NZD|CAD)\b)?/i);
         if (priceLine163) {
-          const sym163 = priceLine163[1]
-            ? currencyOf(`${priceLine163[1]} ${priceLine163[2]}`) : 'A$';
+          const sym163 = (priceLine163[3] || priceLine163[1])
+            ? currencyOf(`${priceLine163[3] || priceLine163[1]} ${priceLine163[2]}`) : 'A$';
           setPack163(titledPack163, `${sym163}${priceLine163[2]}`,
             parseFloat(priceLine163[2].replace(/,/g, '')));
         } else {
@@ -38403,12 +38783,12 @@ export function verticalOutcomeTermsCompletion(
           // amount in its own block is the pack price; a
           // compare-at/was amount never binds.
           const saleAmt163 = ownText.match(
-            /\b(?:sale|now|only|special price|our price)\b[^A$€£]{0,24}(A\$|US\$|NZ\$|CA\$|€|£|\$)(\d[\d,]*(?:\.\d{2})?)/i);
+            /\b(?:sale|now|only|special price|our price)\b[^A$€£]{0,24}(A\$|US\$|NZ\$|CA\$|€|£|\$)(\d[\d,]*(?:\.\d{2})?)(?:\s(AUD|USD|EUR|GBP|NZD|CAD)\b)?/i);
           const firstAmt163 = amounts163(ownText).find((a) =>
-            !/\b(regular price|compare[- ]?at|was|rrp|retail price|list price|original price)\b[^A$€£]{0,24}$/i
+            !/\b(regular price|compare[- ]?at|was|rrp|retail price|list price|original price|save|saving|savings|discount|off)\b[^A$€£]{0,24}$/i
               .test(ownText.slice(Math.max(0, a.at - 64), a.at)));
           const amt163 = saleAmt163
-            ? { text: `${saleAmt163[1]}${saleAmt163[2]}`,
+            ? { text: `${saleAmt163[3] ? currencyOf(`${saleAmt163[3]} ${saleAmt163[2]}`) : saleAmt163[1]}${saleAmt163[2]}`,
                 value: parseFloat(saleAmt163[2].replace(/,/g, '')) }
             : firstAmt163;
           if (amt163) setPack163(titledPack163, amt163.text, amt163.value);
@@ -38427,8 +38807,8 @@ export function verticalOutcomeTermsCompletion(
       // single line and the sale-price amount are. Among the
       // credible candidates the cheapest is the base single.
       const typedSingles163: Array<{ text: string; value: number }> = [];
-      for (const mm of ownText.matchAll(/Variant:[^\n]*?\bsingle\b[^\n]*?Price:\s*(AUD|USD|EUR|GBP|NZD|CAD|A\$|US\$|NZ\$|CA\$|€|£|\$)?\s?(\d[\d,]*\.\d{2})/gi)) {
-        const sym = mm[1] ? currencyOf(`${mm[1]} ${mm[2]}`) : 'A$';
+      for (const mm of ownText.matchAll(/Variant:[^\n]*?\bsingle\b[^\n]*?Price:\s*(AUD|USD|EUR|GBP|NZD|CAD|A\$|US\$|NZ\$|CA\$|€|£|\$)?\s?(\d[\d,]*\.\d{2})(?:\s(AUD|USD|EUR|GBP|NZD|CAD)\b)?/gi)) {
+        const sym = (mm[3] || mm[1]) ? currencyOf(`${mm[3] || mm[1]} ${mm[2]}`) : 'A$';
         typedSingles163.push({ text: `${sym}${mm[2]}`,
           value: parseFloat(mm[2].replace(/,/g, '')) });
       }
@@ -38439,10 +38819,10 @@ export function verticalOutcomeTermsCompletion(
         // headline, not a single, so it binds only with no pack
         // form in the block or as a range low end.
         const priceLine163 = ownText.match(
-          /Price:\s*(A\$|US\$|NZ\$|CA\$|AUD|USD|EUR|GBP|NZD|CAD|€|£|\$)?\s?(\d[\d,]*\.\d{2})(\s*[-–]\s*(?:A\$|US\$|NZ\$|CA\$|AUD|USD|EUR|GBP|NZD|CAD|€|£|\$)?\s?\d[\d,]*\.\d{2})?/i);
-        if (priceLine163 && (priceLine163[3] || !packs.size)) {
-          const sym = priceLine163[1]
-            ? currencyOf(`${priceLine163[1]} ${priceLine163[2]}`) : 'A$';
+          /Price:\s*(A\$|US\$|NZ\$|CA\$|AUD|USD|EUR|GBP|NZD|CAD|€|£|\$)?\s?(\d[\d,]*\.\d{2})(?:\s(AUD|USD|EUR|GBP|NZD|CAD)\b)?(\s*[-–]\s*(?:A\$|US\$|NZ\$|CA\$|AUD|USD|EUR|GBP|NZD|CAD|€|£|\$)?\s?\d[\d,]*\.\d{2})?/i);
+        if (priceLine163 && (priceLine163[4] || !packs.size)) {
+          const sym = (priceLine163[3] || priceLine163[1])
+            ? currencyOf(`${priceLine163[3] || priceLine163[1]} ${priceLine163[2]}`) : 'A$';
           typedSingles163.push({ text: `${sym}${priceLine163[2]}`,
             value: parseFloat(priceLine163[2].replace(/,/g, '')) });
         }
@@ -38544,6 +38924,15 @@ export function verticalOutcomeTermsCompletion(
               && !packTerms163.some((t) => !offerTerms163.has(t)
                 && /^(harness|bandana|hammock|fountain|bottle|cleaner|sprinkler|mat|cover|case|stand|holder|charger|cable|adapter)$/.test(t)));
           if (!sameFamily163) continue;
+          // Sup1632: duo/pair block counts only priced
+          // between one and two singles (pair of shoes).
+          if (isDuoPairForm(o.b.title)) {
+            const sv163 = offer.single?.value ?? null;
+            for (const [size, p] of [...o.packs]) {
+              if (!(sv163 !== null && p.value > sv163
+                && p.value < sv163 * 2)) o.packs.delete(size);
+            }
+          }
           for (const [size, p] of o.packs) {
             const cur = mergedPacks163.get(size);
             if (!cur || p.value < cur.value) mergedPacks163.set(size, p);
@@ -38551,7 +38940,7 @@ export function verticalOutcomeTermsCompletion(
         }
         for (const [size, p] of mergedPacks163) {
           if (size <= n && (!offer.single
-            || currencyOf(p.text) === currencyOf(offer.single.text))) {
+            || sameCurrency(p.text, offer.single.text))) {
             forms163.push({ size, ...p });
           }
         }

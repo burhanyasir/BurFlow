@@ -82,7 +82,7 @@ import { createQuotaGuard } from './middleware/quota-guard';
 import { createChatMountIpLimiter, createChatConcurrencyCap } from './middleware/chat-load';
 import { configureHttpServer, closeHttpServerGracefully } from './http-server';
 import { setEmailProvider, getEmailService, isEmailConfigured, isCustomerDeliverableSender, isMalformedMailKey, isPlaceholderMailKey, resolveReplyTo } from './services/email';
-import { startReminderScheduler } from './services/reminder-dispatch';
+import { startReminderScheduler, bookingReminderBacklog } from './services/reminder-dispatch';
 import { ResendEmailProvider } from './services/resend-email';
 import { createAnalyticsRoutes } from './routes/analytics';
 import { createActionInboxRoutes } from './routes/action-inbox';
@@ -748,7 +748,7 @@ app.get('/api/conversations/:id/handoff', auth, tenantGuard, staffOrAbove(), (re
   if (err) return res.status(400).json({ error: err.message, field: err.field });
   try {
     const tenantId = req.tenantId!;
-    const conv = conversationRepo.findById(req.params.id);
+    const conv = conversationRepo.findById(req.params.id, tenantId);
     if (!conv || conv.tenantId !== tenantId) {
       return res.status(404).json({ error: 'Conversation not found' });
     }
@@ -765,7 +765,7 @@ app.patch('/api/conversations/:id/resolve', auth, tenantGuard, staffOrAbove(), (
   if (err) return res.status(400).json({ error: err.message, field: err.field });
   try {
     const tenantId = req.tenantId!;
-    const conv = conversationRepo.findById(req.params.id);
+    const conv = conversationRepo.findById(req.params.id, tenantId);
     if (!conv || conv.tenantId !== tenantId) {
       return res.status(404).json({ error: 'Conversation not found' });
     }
@@ -1267,7 +1267,14 @@ if (require.main === module) {
     try {
       autopilotSchedulerTimer = startAutopilotScheduler({
         ...autopilotDeps,
-        listTenantIds: () => (db.prepare('SELECT id FROM tenants').all() as Array<{ id: string }>).map((r) => r.id),
+        listTenantIds: () => tenantRepo.listIds(),
+        // latency-1653: hourly tick tenant enumeration rides the
+        // async pool when complete; absent seam = exact sync list.
+        listTenantIdsAsync: asyncDb
+          && typeof (asyncDb as any).query === 'function'
+          && typeof tenantRepo.listIdsAsync === 'function'
+          ? () => tenantRepo.listIdsAsync(asyncDb)
+          : undefined,
       });
       // Null timer = AUTOPILOT_SCHEDULER=off: disabled, not "started".
       markBackgroundJob('autopilot', autopilotSchedulerTimer ? 'running' : 'disabled');
@@ -1299,15 +1306,39 @@ if (require.main === module) {
             asyncDb, tenantId,
             params as Parameters<typeof leadRepo.searchLeads>[1])
           : undefined,
+        // sup1632: claim/outcome/patch CAS merges ride the pool
+        // when complete; absent seam = exact sync merge.
+        mergeLeadMetadataAsync: asyncDb
+          && typeof (asyncDb as any).get === 'function'
+          && typeof (asyncDb as any).run === 'function'
+          && typeof leadRepo.mergeLeadMetadataAsync === 'function'
+          ? (leadId, tenantId, mutate) => leadRepo.mergeLeadMetadataAsync(
+            asyncDb, leadId, tenantId, mutate)
+          : undefined,
         send: (payload) => getEmailService().send(payload),
         emailConfigured: isEmailConfigured,
         replyToForTenant: (tenantId) =>
           widgetConfigRepo.get(tenantId)?.notificationEmail
           || tenantRepo.findById(tenantId)?.notificationEmail,
         businessNameForTenant: (tenantId) => tenantRepo.findById(tenantId)?.name,
-        listTenantIds: () => (db.prepare('SELECT id FROM tenants').all() as Array<{ id: string }>).map((r) => r.id),
+        listTenantIds: () => tenantRepo.listIds(),
+        // latency-1653: 5-min tick tenant enumeration rides the
+        // async pool when complete; absent seam = exact sync list.
+        // A pool error hits the tick catch (logged, next tick
+        // retries), never a sync retry on the bridge.
+        listTenantIdsAsync: asyncDb
+          && typeof (asyncDb as any).query === 'function'
+          && typeof tenantRepo.listIdsAsync === 'function'
+          ? () => tenantRepo.listIdsAsync(asyncDb)
+          : undefined,
       });
       markBackgroundJob('bookingReminders', reminderSchedulerTimer ? 'running' : 'disabled');
+      // Due-reminder backlog age (ops 1632): fresh tick heartbeat
+      // alone masks due reminders expiring unsent (email
+      // unconfigured / flood ceiling / provider retry). The probe
+      // reads the tick's own last-scan snapshot — no health-time
+      // lead scan. Counts/age only.
+      markBackgroundJobBacklogProbe('bookingReminders', () => bookingReminderBacklog());
       if (reminderSchedulerTimer) {
         logger.info(
           { emailConfigured: isEmailConfigured() },

@@ -33,6 +33,53 @@ export function clearTenantKnowledgeCache(tenantId: string): void {
   console.log(`[KnowledgeLookup] Cache invalidated for tenant ${tenantId}`);
 }
 
+/**
+ * Compact typed-record blocks from one chunk: the record head
+ * (Product:/Service:/Dish:/Course:/Treatment:/Item:) plus its
+ * priced lines (Price:/Compare at:/Variant:/Description: and an
+ * amount-bearing description continuation, where a sale price
+ * often lives). Hunt1653: the 36k dump filled with 2000-char
+ * prose slices evicted a pack record's price entirely once a
+ * catalogue carried duplicate-source records, so quantity maths
+ * depended on ranked retrieval rescuing the chunk and totalled
+ * singles live. Compact blocks let every typed record's priced
+ * forms survive the budget; prose fill follows unchanged.
+ */
+export function compactTypedRecordBlocks(content: string): string[] {
+  const lines = String(content || '').split('\n');
+  const headRe = /^(Product|Service|Dish|Course|Treatment|Item):\s*\S/i;
+  const keepRe = /^(price|compare at|variant|description|sale policy|shipping|delivery|returns?|exchange|warranty|availability|size|sizes)\b/i;
+  const amountRe = /(?:A\$|US\$|NZ\$|CA\$|\$|€|£|AUD|USD|EUR|GBP)\s?\d|\d+\.\d{2}\s?(?:AUD|USD|EUR|GBP)\b/i;
+  const blocks: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (!headRe.test(lines[i].trim())) continue;
+    const kept: string[] = [lines[i].trim().slice(0, 220)];
+    let continuations = 0;
+    for (let j = i + 1; j < Math.min(lines.length, i + 15); j++) {
+      const line = lines[j].trim();
+      if (!line) continue;
+      if (headRe.test(line)) break;
+      if (keepRe.test(line)) {
+        kept.push(line.slice(0, /^description:/i.test(line) ? 420 : 260));
+      } else if (continuations < 2 && amountRe.test(line)
+        && (/\b(sale|now|only|price|offer)\b/i.test(line)
+          || !/\b(bought separately|compare|was|regular|rrp)\b/i.test(line))) {
+        // Description continuation carrying the sale amount —
+        // the card parser binds it only beside the record.
+        kept.push(line.slice(0, 260));
+        continuations++;
+      }
+      if (kept.join('\n').length > 800) break;
+    }
+    // A head with no priced line is catalogue prose, not a
+    // record the maths can use; the prose fill still carries it.
+    if (kept.length > 1 && kept.slice(1).some((l) => amountRe.test(l) || /^variant:/i.test(l))) {
+      blocks.push(kept.join('\n').slice(0, 850));
+    }
+  }
+  return blocks;
+}
+
 interface TenantChunk {
   id?: string;
   content: string;
@@ -809,6 +856,26 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
     const kept: string[] = [];
     const perSource = new Map<string, number>();
     let total = 0;
+    // Hunt1653 typed-record index first: compact priced forms
+    // of EVERY typed record in the corpus (deduped across
+    // duplicate sources, distinct prices kept) before prose
+    // fill, so catalogue size can never evict a pack/single
+    // price from the deterministic corpus. Bounded at 16k of
+    // the 36k budget; legal/tool chunks stay excluded.
+    const seenBlocks = new Set<string>();
+    for (const { c, p } of ordered) {
+      if (p >= 6) continue;
+      for (const block of compactTypedRecordBlocks(c.content)) {
+        const key = block.toLowerCase();
+        if (seenBlocks.has(key)) continue;
+        seenBlocks.add(key);
+        const part = this.formatChunk(c, block);
+        const partLen = part.length + (kept.length > 0 ? 2 : 0);
+        if (total + partLen > 16_000) continue;
+        kept.push(part);
+        total += partLen;
+      }
+    }
     for (const { c, p } of ordered) {
       const source = c.sourceUrl || c.title || '';
       const typedRecord = p < 6
@@ -1009,10 +1076,30 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
       }
       const qtyAsk = /\b(\d+|two|three|four|five|six|do|teen|char|chaar|paanch)\b[^?]{0,40}\b(total|how much|kitna|kitne|price|cost)\b|\b(how much|total|kitna|kitne)\b[^?]{0,40}\b(\d+|two|three|four|five|six|do|teen|char|chaar|paanch)\b/i.test(query)
         || /^how much for \d+/i.test(query.trim());
-      if (qtyAsk && !/\b\d[- ]?pack\b/i.test(text)) {
+      if (qtyAsk) {
         const terms = query.toLowerCase().replace(/[^a-z ]/g, ' ').split(/\s+/)
           .filter((w) => w.length > 2 && !/^(how|much|for|the|total|price|cost|kitna|kitne|two|three|four|five|six|teen|char|chaar|paanch)$/.test(w))
           .map((w) => w.replace(/s$/, ''));
+        // Hunt1653: the old gate skipped injection whenever ANY
+        // "\d-pack" text was ranked — a bundle chunk naming a
+        // bandana 2-Pack suppressed the vest pack record, and
+        // the pack-chunk filter required a typed "price:" line
+        // a description-priced pack record does not carry.
+        // Inject the named product's compact pack record(s)
+        // unless that record head is already in the ranked text.
+        const packFormRe = /\b(?:\d|two|three|four|five|six)[- ]?pack\b|\bpack of (?:\d|two|three|four|five|six)\b|\b(?:twin|double)[- ]pack\b|\bset of (?:\d|two|three|four|five|six)\b/i;
+        const packBlocks: string[] = [];
+        for (const c of chunks) {
+          for (const block of compactTypedRecordBlocks(c.content)) {
+            const head = block.split('\n')[0].toLowerCase();
+            if (!packFormRe.test(head)) continue;
+            if (!terms.some((term) => head.includes(term))) continue;
+            if (text.toLowerCase().includes(head.slice(0, 60))) continue;
+            packBlocks.push(this.formatChunk(c, block));
+            if (packBlocks.length >= 3) break;
+          }
+          if (packBlocks.length >= 3) break;
+        }
         const packLines = corpus.split('\n')
           .filter((line) => /\b\d[- ]?pack\b/i.test(line) && /\d+\.\d{2}/.test(line)
             && terms.some((term) => line.toLowerCase().includes(term)))
@@ -1020,11 +1107,12 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
         // Pack variant lines carry no product name; pair them
         // with their record head from the same chunk.
         const packChunks = chunks
-          .filter((c) => /\b\d[- ]?pack\b/i.test(c.content) && /price:/i.test(c.content)
+          .filter((c) => /\b\d[- ]?pack\b/i.test(c.content)
+            && /(?:price:|sale[^\n]{0,40}\d+\.\d{2}|description:[^\n]*\d+\.\d{2})/i.test(c.content)
             && terms.some((term) => c.content.toLowerCase().includes(term)))
           .slice(0, 2)
           .map((c) => this.formatChunk(c, c.content.slice(0, 1200)));
-        const inject = [...packChunks, ...packLines].filter(Boolean);
+        const inject = [...packBlocks, ...packChunks, ...packLines].filter(Boolean);
         if (inject.length) text = `${inject.join('\n\n')}\n\n${text}`;
       }
     } catch { /* decisive injection is best-effort */ }

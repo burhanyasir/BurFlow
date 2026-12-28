@@ -502,6 +502,7 @@ export default function KnowledgeDashboard() {
                   <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
                   <input
                     id="knowledge-search"
+                    dir="auto"
                     type="search"
                     value={searchInput}
                     onChange={(e) => setSearchInput(e.target.value)}

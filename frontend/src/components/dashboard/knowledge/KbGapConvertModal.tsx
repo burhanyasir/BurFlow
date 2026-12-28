@@ -75,6 +75,7 @@ export function KbGapConvertModal({ gap, onClose, onConverted }: KbGapConvertMod
           </label>
           <input
             id="kb-gap-question"
+            dir="auto"
             value={question}
             onChange={(e) => setQuestion(e.target.value)}
             placeholder="What was the visitor asking?"
@@ -88,6 +89,7 @@ export function KbGapConvertModal({ gap, onClose, onConverted }: KbGapConvertMod
           </label>
           <textarea
             id="kb-gap-answer"
+            dir="auto"
             value={answer}
             onChange={(e) => setAnswer(e.target.value)}
             rows={5}

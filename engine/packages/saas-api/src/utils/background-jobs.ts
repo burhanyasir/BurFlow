@@ -93,10 +93,20 @@ export const BACKGROUND_JOB_STALE_AFTER_MS: Record<BackgroundJobName, number> = 
  * oldest-due means a burst far beyond drain capacity or wedged
  * concurrency slots — tenant knowledge stale past an hour either
  * way (pipeline knowledge-queue 0832 uses the same 60m).
+ * bookingReminders (1632): due entries expire unsent after the 2h
+ * grace, so 60m oldest-due = half the window burned while the tick
+ * heartbeats fine (email unconfigured / flood ceiling / provider
+ * retry) — a monitor can still act before expiry; a legit retry
+ * chain (3 attempts, 15m apart) resolves inside ~45m. Its probe is
+ * the tick's own last-scan snapshot, not a health-time scan (the
+ * queue lives in lead metadata, no index). autopilot deliberately
+ * has no threshold/probe: it queues follow-ups for owner approval,
+ * so queued age is owner inaction, not drain failure.
  */
 export const BACKGROUND_JOB_BACKLOG_AFTER_MS: Partial<Record<BackgroundJobName, number>> = {
   webhookDelivery: 60 * 60_000,
   kbIndex: 60 * 60_000,
+  bookingReminders: 60 * 60_000,
 };
 
 export interface BackgroundJobBacklog {

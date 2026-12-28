@@ -34,6 +34,33 @@ function invalidateTenantCaches(tenantId: string): void {
 const VALID_PLANS = ['free', 'starter', 'pro', 'professional', 'advanced', 'enterprise'];
 const VALID_STATUSES = ['active', 'trialing', 'past_due', 'cancelled', 'expired', 'paused'];
 
+// dash1753: owner aggregates used to scan only the newest 1,000
+// tenants (usage, filtered tenant list) or 10,000 tenants/subs
+// (overview) and present the truncated scan as the whole platform —
+// totals, near/over-limit counts, MRR and search silently missed
+// older businesses. Page through every row instead; the repo list
+// total is the stop condition, an empty page guards a shrinking
+// table. Page size bounds each query, never the result.
+const OWNER_SCAN_PAGE = 1000;
+
+function listAllTenants(tenantRepo: TenantRepository): ReturnType<TenantRepository['list']>['tenants'] {
+  const all: ReturnType<TenantRepository['list']>['tenants'] = [];
+  for (let page = 1; ; page++) {
+    const { tenants, total } = tenantRepo.list(page, OWNER_SCAN_PAGE);
+    all.push(...tenants);
+    if (all.length >= total || tenants.length === 0) return all;
+  }
+}
+
+function listAllSubscriptions(subRepo: SubscriptionRepository): ReturnType<SubscriptionRepository['list']>['subscriptions'] {
+  const all: ReturnType<SubscriptionRepository['list']>['subscriptions'] = [];
+  for (let page = 1; ; page++) {
+    const { subscriptions, total } = subRepo.list(page, OWNER_SCAN_PAGE);
+    all.push(...subscriptions);
+    if (all.length >= total || subscriptions.length === 0) return all;
+  }
+}
+
 export function createOwnerAdminRoutes(
   userRepo: UserRepository,
   tenantRepo: TenantRepository,
@@ -127,19 +154,15 @@ export function createOwnerAdminRoutes(
       // skipped) was invisible here. Subscription is a left join.
       // Search must run before pagination, so fetch wide when searching.
       const filtering = Boolean(search || planFilter || statusFilter || sort !== 'newest');
-      const result = filtering ? tenantRepo.list(1, 1000) : tenantRepo.list(page, limit);
-      let tenants = result.tenants.map(tenant => {
-        const s = subRepo.findByTenant(tenant.id);
-        const owner = userRepo.findById(tenant.ownerId);
+
+      // Full summary row; the six count queries run only for rows
+      // actually shipped (the page slice), never for the whole scan.
+      const summarise = (tenant: any, s: any, owner: any) => {
         const convs = conversationRepo.listByTenant(
           tenant.id, 1, 1, undefined, undefined, { includeLastMessage: false },
         ); // security91: count only
-        const teamCount = teamMemberRepo.findByTenant(tenant.id).length;
-        const kbCount = kbRepo.listByTenant(tenant.id).length;
-        const leads = leadRepo.findByTenant(tenant.id, 1, 1);
         const docStatus = docRepo.countByStatus(tenant.id);
-        const usageMonth = usageRepo.getCurrentMonthConversations(tenant.id);
-
+        const leads = leadRepo.findByTenant(tenant.id, 1, 1);
         return {
           id: tenant.id,
           name: tenant.name || 'Unknown',
@@ -151,36 +174,76 @@ export function createOwnerAdminRoutes(
           currentPeriodEnd: s?.currentPeriodEnd || tenant.subscriptionPeriodEnd || null,
           trialEnd: s?.trialEnd || tenant.trialEndsAt || null,
           conversationsCount: convs.total,
-          teamMembersCount: teamCount,
-          knowledgeBasesCount: kbCount,
+          teamMembersCount: teamMemberRepo.findByTenant(tenant.id).length,
+          knowledgeBasesCount: kbRepo.listByTenant(tenant.id).length,
           leadsCount: leads.total,
           documentsCount: docStatus.total,
           chunksCount: docStatus.totalChunks,
           failedDocuments: docStatus.failed,
-          usageThisMonth: usageMonth,
+          usageThisMonth: usageRepo.getCurrentMonthConversations(tenant.id),
           usageLimit: getPlanLimits(effectivePlanId(s)).conversations,
           createdAt: tenant.createdAt || null,
         };
-      });
+      };
 
-      let total = result.total;
-      if (filtering) {
-        tenants = tenants.filter(t =>
+      let tenants: ReturnType<typeof summarise>[];
+      let total: number;
+      if (!filtering) {
+        const result = tenantRepo.list(page, limit);
+        total = result.total;
+        tenants = result.tenants.map((tenant: any) =>
+          summarise(tenant, subRepo.findByTenant(tenant.id), userRepo.findById(tenant.ownerId)));
+      } else {
+        // dash1753: filtering scans every tenant, not the newest
+        // 1,000 — an older business was unsearchable and the
+        // filtered total undercounted with no disclosure. Filter
+        // and sort on light rows (tenant + subscription + owner);
+        // a count sort reads only its own count per tenant.
+        let rows = listAllTenants(tenantRepo).map((tenant: any) => {
+          const s = subRepo.findByTenant(tenant.id);
+          const owner = userRepo.findById(tenant.ownerId);
+          return {
+            tenant, s, owner,
+            name: tenant.name || 'Unknown',
+            slug: tenant.slug || '',
+            ownerEmail: owner?.email || 'Unknown',
+            ownerName: owner?.name || 'Unknown',
+            plan: normalizePlanId(s?.plan || tenant.plan || 'free'),
+            subscriptionStatus: s?.status || tenant.subscriptionStatus || 'none',
+            createdAt: tenant.createdAt || null,
+            sortKey: 0,
+          };
+        }).filter((t: any) =>
           (!search || t.name.toLowerCase().includes(search) ||
             t.ownerEmail.toLowerCase().includes(search) ||
             t.ownerName.toLowerCase().includes(search) ||
-            t.id.toLowerCase().includes(search) ||
+            t.tenant.id.toLowerCase().includes(search) ||
             t.slug.toLowerCase().includes(search)) &&
           (!planFilter || t.plan.toLowerCase() === planFilter) &&
           (!statusFilter || t.subscriptionStatus.toLowerCase() === statusFilter)
         );
-        if (sort === 'conversations') tenants.sort((a, b) => b.conversationsCount - a.conversationsCount);
-        else if (sort === 'leads') tenants.sort((a, b) => b.leadsCount - a.leadsCount);
-        else if (sort === 'usage') tenants.sort((a, b) => b.usageThisMonth - a.usageThisMonth);
-        else if (sort === 'name') tenants.sort((a, b) => a.name.localeCompare(b.name));
-        else tenants.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
-        total = tenants.length;
-        tenants = tenants.slice((page - 1) * limit, page * limit);
+        if (sort === 'conversations') {
+          for (const r of rows) {
+            r.sortKey = conversationRepo.listByTenant(
+              r.tenant.id, 1, 1, undefined, undefined, { includeLastMessage: false },
+            ).total;
+          }
+          rows.sort((a: any, b: any) => b.sortKey - a.sortKey);
+        } else if (sort === 'leads') {
+          for (const r of rows) r.sortKey = leadRepo.findByTenant(r.tenant.id, 1, 1).total;
+          rows.sort((a: any, b: any) => b.sortKey - a.sortKey);
+        } else if (sort === 'usage') {
+          for (const r of rows) r.sortKey = usageRepo.getCurrentMonthConversations(r.tenant.id);
+          rows.sort((a: any, b: any) => b.sortKey - a.sortKey);
+        } else if (sort === 'name') {
+          rows.sort((a: any, b: any) => a.name.localeCompare(b.name));
+        } else {
+          rows.sort((a: any, b: any) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+        }
+        total = rows.length;
+        tenants = rows
+          .slice((page - 1) * limit, page * limit)
+          .map((r: any) => summarise(r.tenant, r.s, r.owner));
       }
 
       res.json({ tenants, total, page, limit });
@@ -321,7 +384,10 @@ export function createOwnerAdminRoutes(
   router.get('/usage', ownerOnly, (req: Request, res: Response) => {
     try {
       const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 20));
-      const tenants = tenantRepo.list(1, 1000).tenants;
+      // dash1753: every tenant, not the newest 1,000 — total and
+      // near/over-limit counts undercounted and the business
+      // closest to its limit could be missing from the top.
+      const tenants = listAllTenants(tenantRepo);
       const items = tenants.map((tenant: any) => {
         const sub = subRepo.findByTenant(tenant.id);
         const plan = normalizePlanId(sub?.plan || tenant.plan || 'free');
@@ -793,7 +859,16 @@ export function createOwnerAdminRoutes(
   router.get('/billing/unmatched', ownerOnly, (req: Request, res: Response) => {
     const limit = Math.min(200, Math.max(1, Number(req.query.limit) || 100));
     const items = deadLetterRows(limit).map(summariseDeadLetter);
-    res.json({ items, total: items.length });
+    // dash1753: total is the real dead-letter count, not the page
+    // size — past the limit the panel heading undercounted the
+    // payments waiting and contradicted platform-health.
+    let total = items.length;
+    try {
+      total = Number((db.prepare(
+        "SELECT COUNT(*) AS c FROM billing_events WHERE status LIKE 'dead_letter:%'",
+      ).get() as any)?.c) || 0;
+    } catch { /* table absent: page length is all that is known */ }
+    res.json({ items, total });
   });
 
   router.post('/billing/unmatched/:eventId/resolve', ownerOnly, (req: Request, res: Response) => {
@@ -920,8 +995,10 @@ function buildOverview(db: any, tenantRepo: any, subRepo: any, conversationRepo:
   const since7 = new Date(Date.now() - 7 * day).toISOString();
   const since30 = new Date(Date.now() - 30 * day).toISOString();
 
-  const tenants = tenantRepo.list(1, 10000).tenants;
-  const subs = subRepo.list(1, 10000).subscriptions;
+  // dash1753: every tenant/subscription, not the newest 10,000 —
+  // totalTenants, MRR and plan distribution undercounted past it.
+  const tenants = listAllTenants(tenantRepo);
+  const subs = listAllSubscriptions(subRepo);
   const subByTenant = new Map(subs.map((s: any) => [s.tenantId, s]));
   let mrr = 0, activeSubscriptions = 0, trialSubscriptions = 0, pastDue = 0, cancelled = 0;
   const planDistribution: Record<string, number> = {};

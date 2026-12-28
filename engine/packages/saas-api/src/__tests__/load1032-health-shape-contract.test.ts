@@ -54,7 +54,7 @@ describe('health payload shape contract (load harness)', () => {
       'uptime', 'version',
     ].sort());
     expect(Object.keys(detailed.body.checks).sort()).toEqual(
-      ['backgroundJobs', 'dataSourceEncryption', 'database', 'email', 'eventLoop', 'migrations', 'ops']);
+      ['backgroundJobs', 'chat', 'dataSourceEncryption', 'database', 'email', 'eventLoop', 'migrations', 'ops']);
     expect(Object.keys(detailed.body.checks.migrations).sort()).toEqual(
       ['appliedCount', 'expectedCount', 'latestApplied', 'pendingCount', 'qualityTurns025Applied']);
     expect(Object.keys(detailed.body.checks.ops).sort()).toEqual(
@@ -63,13 +63,13 @@ describe('health payload shape contract (load harness)', () => {
     db.close();
   });
 
-  it('harness demands exactly those sets (16 / 17 / 7, migrations typed)', () => {
+  it('harness demands exactly those sets (16 / 17 / 8, migrations typed)', () => {
     const harness = readFileSync(
       new URL('../../../../scripts/load-test-staged.mjs', import.meta.url), 'utf8');
     expect(harness).toContain('Object.keys(health.body).length === 16');
     expect(harness).toContain('Object.keys(detailed.body).length === 17');
-    expect(harness).toContain('Object.keys(detailed.body.checks).length === 7');
+    expect(harness).toContain('Object.keys(detailed.body.checks).length === 8');
     expect(harness).toContain("'eventLoopLagRecentP95Ms', 'eventLoopLagRecentMaxMs'");
-    expect(harness).toContain("'database', 'email', 'dataSourceEncryption', 'migrations', 'ops', 'eventLoop', 'backgroundJobs'");
+    expect(harness).toContain("'database', 'email', 'dataSourceEncryption', 'migrations', 'ops', 'eventLoop', 'backgroundJobs', 'chat'");
   });
 });

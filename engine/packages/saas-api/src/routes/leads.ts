@@ -153,11 +153,11 @@ export function createLeadRoutes(
     && typeof leadRepo.findByIdAsync === 'function'
     ? leadRepo.findByIdAsync(asyncDb, id, tenantId)
     : leadRepo.findById(id, tenantId));
-  const findConversationById = async (id: string) => (asyncDb
+  const findConversationById = async (id: string, tenantId: string) => (asyncDb
     && conversationRepo
     && typeof conversationRepo.findByIdAsync === 'function'
-    ? conversationRepo.findByIdAsync(asyncDb, id)
-    : conversationRepo?.findById(id));
+    ? conversationRepo.findByIdAsync(asyncDb, id, tenantId)
+    : conversationRepo?.findById(id, tenantId));
   // Business-kind resolve (sup0832, hunt0753 residual): serialize()
   // ran sync resolveTenantBusinessKind on EVERY lead — up to 3 sync
   // bridge reads per POST /webhook, 100 per list page, 10,000 per
@@ -601,6 +601,16 @@ export function createLeadRoutes(
           ? (tenantId, params) => leadRepo.searchLeadsAsync(
             asyncDb, tenantId,
             params as Parameters<LeadRepository['searchLeads']>[1])
+          : undefined,
+        // sup1632: claim/outcome/patch CAS merges ride the pool
+        // when complete; absent seam = exact sync merge. Pool
+        // error lands in the handler catch (500), no sync retry.
+        mergeLeadMetadataAsync: asyncDb
+          && typeof (asyncDb as any).get === 'function'
+          && typeof (asyncDb as any).run === 'function'
+          && typeof leadRepo.mergeLeadMetadataAsync === 'function'
+          ? (leadId, tenantId, mutate) => leadRepo.mergeLeadMetadataAsync(
+            asyncDb, leadId, tenantId, mutate)
           : undefined,
         send: (payload) => getEmailService().send(payload),
         emailConfigured: isEmailConfigured,
@@ -1077,7 +1087,7 @@ export function createLeadRoutes(
           if (typeof data.conversationId !== 'string') {
             return res.status(400).json({ error: 'conversationId must be a string', field: 'conversationId' });
           }
-          const conversation = await findConversationById(data.conversationId);
+          const conversation = await findConversationById(data.conversationId, tenantId);
           if (!conversation || conversation.tenantId !== tenantId) {
             return res.status(404).json({ error: 'Conversation not found', field: 'conversationId' });
           }

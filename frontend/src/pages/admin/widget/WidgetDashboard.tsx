@@ -753,11 +753,11 @@ export default function WidgetDashboard() {
             <div className="mt-6 space-y-5">
               <div>
                 <label htmlFor="widget-greeting" className="mb-2 block text-xs font-semibold uppercase tracking-wider text-muted-foreground">Greeting message</label>
-                <textarea id="widget-greeting" rows={2} value={welcomeMessage} onChange={e => setWelcomeMessage(e.target.value)} className="w-full rounded-2xl border border-hairline bg-surface px-4 py-3 text-sm text-foreground outline-none transition placeholder:text-muted-foreground focus:border-primary/40" />
+                <textarea id="widget-greeting" dir="auto" rows={2} value={welcomeMessage} onChange={e => setWelcomeMessage(e.target.value)} className="w-full rounded-2xl border border-hairline bg-surface px-4 py-3 text-sm text-foreground outline-none transition placeholder:text-muted-foreground focus:border-primary/40" />
               </div>
               <div>
                 <label htmlFor="widget-launcher-text" className="mb-2 block text-xs font-semibold uppercase tracking-wider text-muted-foreground">Launcher text</label>
-                <input id="widget-launcher-text" value={placeholder} onChange={e => setPlaceholder(e.target.value)} className="min-h-11 w-full rounded-full border border-hairline bg-surface px-4 text-sm text-foreground outline-none transition placeholder:text-muted-foreground focus:border-primary/40" />
+                <input id="widget-launcher-text" dir="auto" value={placeholder} onChange={e => setPlaceholder(e.target.value)} className="min-h-11 w-full rounded-full border border-hairline bg-surface px-4 text-sm text-foreground outline-none transition placeholder:text-muted-foreground focus:border-primary/40" />
               </div>
               <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-hairline bg-surface-2/60 p-4">
                 <div className="min-w-0">
@@ -792,14 +792,14 @@ export default function WidgetDashboard() {
               <div>
                 <label htmlFor="widget-starter-question" className="mb-2 block text-xs font-semibold uppercase tracking-wider text-muted-foreground">Starter questions</label>
                 <div className="flex gap-2">
-                  <input id="widget-starter-question" placeholder="Type a question" value={questionInput} onChange={e => setQuestionInput(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') addQuestion(); }} className="min-h-11 min-w-0 flex-1 rounded-full border border-hairline bg-surface px-4 text-sm text-foreground outline-none transition placeholder:text-muted-foreground focus:border-primary/40" />
+                  <input id="widget-starter-question" dir="auto" placeholder="Type a question" value={questionInput} onChange={e => setQuestionInput(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') addQuestion(); }} className="min-h-11 min-w-0 flex-1 rounded-full border border-hairline bg-surface px-4 text-sm text-foreground outline-none transition placeholder:text-muted-foreground focus:border-primary/40" />
                   <DashButton variant="ghost" onClick={addQuestion} className="h-10 shrink-0 px-4 text-xs">Add</DashButton>
                 </div>
                 {suggestedQuestions.length > 0 && (
                   <div className="mt-3 space-y-2">
                     {suggestedQuestions.map((q, i) => (
                       <div key={i} className="flex items-center gap-3 rounded-xl border border-hairline bg-surface-2/60 p-3">
-                        <span className="min-w-0 flex-1 truncate text-sm text-foreground/80">{q}</span>
+                        <span dir="auto" className="min-w-0 flex-1 truncate text-sm text-foreground/80">{q}</span>
                         <button onClick={() => setSuggestedQuestions(suggestedQuestions.filter((_, idx) => idx !== i))} className="grid size-8 shrink-0 place-items-center rounded-full text-muted-foreground transition hover:bg-surface hover:text-error-500" aria-label={`Remove \u2068${q}\u2069`}>
                           <Trash2 className="size-4" />
                         </button>

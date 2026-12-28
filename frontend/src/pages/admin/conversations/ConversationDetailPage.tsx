@@ -259,6 +259,7 @@ export default function ConversationDetailPage() {
                   <label htmlFor="note-message" className="mb-1 block text-xs font-medium text-muted-foreground">Note</label>
                   <input
                     id="note-message"
+                    dir="auto"
                     className={`${inputClass} w-full`}
                     placeholder="Add a note…"
                     value={noteMessage}
@@ -399,6 +400,7 @@ export default function ConversationDetailPage() {
                 <label htmlFor="custom-tag" className="sr-only">Custom tag</label>
                 <input
                   id="custom-tag"
+                  dir="auto"
                   className={inputClass}
                   placeholder="Custom tag…"
                   value={customTag}

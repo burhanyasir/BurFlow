@@ -150,13 +150,41 @@ export interface AutopilotScan {
   totalLeads: number;
 }
 
-function loadEntries(
+/**
+ * hunt1553: loadEntries paged up to 5,000 conversations + 50,000
+ * leads + batched summaries/messages sync on the Atomics.wait
+ * bridge on every hub load and hourly scheduler tick, though prod
+ * wires asyncDb into autopilotDeps (only the role gates used it).
+ * The scan rides the pool only when it is complete (asyncDb
+ * get+query AND every async twin); otherwise the exact sync arms
+ * below run (partial pool included). A pool error propagates to
+ * the handler 500 / scheduler per-tenant catch — never a sync
+ * retry, never a partial scan posing as complete.
+ */
+function autopilotPool(deps: AutopilotDeps): AsyncSqlDatabase | null {
+  const db: any = deps.asyncDb;
+  if (!db || typeof db.get !== 'function' || typeof db.query !== 'function') return null;
+  const twins = [
+    deps.conversationRepo.listByTenantAsync,
+    deps.conversationRepo.listPeriodInWindowAsync,
+    deps.leadRepo.findByTenantAsync,
+    deps.leadRepo.findCandidatesForConversationsAsync,
+    deps.leadRepo.channelLeadSummaryAsync,
+    deps.leadRepo.roiLeadSummaryAsync,
+    deps.messageRepo.summarizeByConversationsAsync,
+    deps.messageRepo.listByConversationsAsync,
+  ];
+  return twins.every((fn) => typeof fn === 'function') ? db : null;
+}
+
+async function loadEntries(
   deps: AutopilotDeps, tenantId: string,
   opts?: {
     attachmentOnlyLeads?: boolean; conversationCutoffIso?: string;
     skipMessages?: boolean; messageSummaries?: boolean;
   },
-): { entries: SlaEntryInput[]; leads: Lead[]; scan: AutopilotScan } {
+): Promise<{ entries: SlaEntryInput[]; leads: Lead[]; scan: AutopilotScan }> {
+  const pool = autopilotPool(deps);
   // security88: the ROI consumers read entries only for
   // conversations started in the report period
   // (buildRoiReport filters on startedAt first), so they
@@ -175,9 +203,13 @@ function loadEntries(
   let totalConversations = 0;
   let scannedConversations = 0;
   if (narrowConversations) {
-    const result = deps.conversationRepo.listPeriodInWindow(
-      tenantId, MAX_CONVERSATION_SCAN, opts!.conversationCutoffIso!,
-    );
+    const result = pool
+      ? await deps.conversationRepo.listPeriodInWindowAsync(
+        pool, tenantId, MAX_CONVERSATION_SCAN, opts!.conversationCutoffIso!,
+      )
+      : deps.conversationRepo.listPeriodInWindow(
+        tenantId, MAX_CONVERSATION_SCAN, opts!.conversationCutoffIso!,
+      );
     conversations.push(...result.conversations);
     totalConversations = result.total;
     scannedConversations = result.scanned;
@@ -186,10 +218,15 @@ function loadEntries(
       // security91: entries never read lastMessage (message facts
       // come from summaries / the due-only loader), so the scan
       // does not drag 5,000 fat last-message bodies into JS.
-      const result = deps.conversationRepo.listByTenant(
-        tenantId, page, CONVERSATION_PAGE, undefined, undefined,
-        { includeLastMessage: false },
-      );
+      const result = pool
+        ? await deps.conversationRepo.listByTenantAsync(
+          pool, tenantId, page, CONVERSATION_PAGE, undefined, undefined,
+          { includeLastMessage: false },
+        )
+        : deps.conversationRepo.listByTenant(
+          tenantId, page, CONVERSATION_PAGE, undefined, undefined,
+          { includeLastMessage: false },
+        );
       totalConversations = result.total;
       conversations.push(...result.conversations);
       if (!result.conversations.length || conversations.length >= totalConversations) break;
@@ -214,18 +251,28 @@ function loadEntries(
   let totalLeads = 0;
   let scannedLeads = 0;
   if (narrowLeads) {
-    const result = deps.leadRepo.findCandidatesForConversations(
-      tenantId,
-      conversations.map((c) => c.id),
-      conversations.map((c) => c.sessionId),
-      MAX_LEAD_SCAN,
-    );
+    const result = pool
+      ? await deps.leadRepo.findCandidatesForConversationsAsync(
+        pool,
+        tenantId,
+        conversations.map((c) => c.id),
+        conversations.map((c) => c.sessionId),
+        MAX_LEAD_SCAN,
+      )
+      : deps.leadRepo.findCandidatesForConversations(
+        tenantId,
+        conversations.map((c) => c.id),
+        conversations.map((c) => c.sessionId),
+        MAX_LEAD_SCAN,
+      );
     leads = result.leads;
     totalLeads = result.total;
     scannedLeads = Math.min(totalLeads, MAX_LEAD_SCAN);
   } else {
     for (let page = 1; leads.length < MAX_LEAD_SCAN; page++) {
-      const result = deps.leadRepo.findByTenant(tenantId, page, LEAD_PAGE);
+      const result = pool
+        ? await deps.leadRepo.findByTenantAsync(pool, tenantId, page, LEAD_PAGE)
+        : deps.leadRepo.findByTenant(tenantId, page, LEAD_PAGE);
       totalLeads = result.total;
       leads.push(...result.leads);
       if (!result.leads.length || leads.length >= totalLeads) break;
@@ -267,7 +314,10 @@ function loadEntries(
   if (summarize) {
     for (let i = 0; i < conversations.length; i += CONVERSATION_PAGE) {
       const chunk = conversations.slice(i, i + CONVERSATION_PAGE);
-      for (const [id, summary] of deps.messageRepo.summarizeByConversations(tenantId, chunk.map((c) => c.id), 500)) {
+      const summaries = pool
+        ? await deps.messageRepo.summarizeByConversationsAsync(pool, tenantId, chunk.map((c) => c.id), 500)
+        : deps.messageRepo.summarizeByConversations(tenantId, chunk.map((c) => c.id), 500);
+      for (const [id, summary] of summaries) {
         summariesByConversation.set(id, summary);
       }
     }
@@ -277,7 +327,10 @@ function loadEntries(
   if (batchMessages && !opts?.skipMessages && !summarize) {
     for (let i = 0; i < conversations.length; i += CONVERSATION_PAGE) {
       const chunk = conversations.slice(i, i + CONVERSATION_PAGE);
-      for (const [id, messages] of deps.messageRepo.listByConversations(chunk.map((c) => c.id), 500, tenantId)) {
+      const batch = pool
+        ? await deps.messageRepo.listByConversationsAsync(pool, chunk.map((c) => c.id), 500, tenantId)
+        : deps.messageRepo.listByConversations(chunk.map((c) => c.id), 500, tenantId);
+      for (const [id, messages] of batch) {
         messagesByConversation.set(id, messages);
       }
     }
@@ -332,7 +385,7 @@ function loadEntries(
  * structural-fake fallback filtered in JS), matching
  * security90's summaries and security91's last_message.
  */
-function planFollowupsNarrowed(
+async function planFollowupsNarrowed(
   deps: AutopilotDeps,
   tenantId: string,
   entries: SlaEntryInput[],
@@ -358,10 +411,14 @@ function planFollowupsNarrowed(
       .filter((id): id is string => Boolean(id)),
   )];
   const messagesByConversation = new Map<string, SlaEntryInput['messages']>();
+  const pool = autopilotPool(deps);
   if (typeof deps.messageRepo.listByConversations === 'function') {
     for (let i = 0; i < dueConversationIds.length; i += CONVERSATION_PAGE) {
       const chunk = dueConversationIds.slice(i, i + CONVERSATION_PAGE);
-      for (const [id, messages] of deps.messageRepo.listByConversations(chunk, 500, tenantId)) {
+      const batch = pool
+        ? await deps.messageRepo.listByConversationsAsync(pool, chunk, 500, tenantId)
+        : deps.messageRepo.listByConversations(chunk, 500, tenantId);
+      for (const [id, messages] of batch) {
         messagesByConversation.set(id, messages);
       }
     }
@@ -374,11 +431,11 @@ function planFollowupsNarrowed(
   return planFollowups(items(messagesByConversation), rules, now);
 }
 
-function queueDueFollowups(deps: AutopilotDeps, tenantId: string, actor: string, now = new Date()) {
+async function queueDueFollowups(deps: AutopilotDeps, tenantId: string, actor: string, now = new Date()) {
   const config = getAutopilotConfig(deps, tenantId);
   // security89: messages load only for due leads' conversations.
-  const { entries, leads, scan } = loadEntries(deps, tenantId, { skipMessages: true });
-  const plan = planFollowupsNarrowed(deps, tenantId, entries, leads, config.followup, now);
+  const { entries, leads, scan } = await loadEntries(deps, tenantId, { skipMessages: true });
+  const plan = await planFollowupsNarrowed(deps, tenantId, entries, leads, config.followup, now);
   // Merge-guarded queueing (bg-jobs P1-5): write only the autopilot
   // slice into FRESH metadata, aborting if the lead opted out or was
   // already queued/sent since the tick snapshot was loaded. The old
@@ -426,19 +483,22 @@ function queueDueFollowups(deps: AutopilotDeps, tenantId: string, actor: string,
  * into JS. The two narrowings are independent: a fake
  * missing one method keeps paging that side only.
  */
-function loadRoiEntries(deps: AutopilotDeps, tenantId: string, periodDays: number, now: Date) {
+async function loadRoiEntries(deps: AutopilotDeps, tenantId: string, periodDays: number, now: Date) {
   const cutoffIso = new Date(now.getTime() - periodDays * 86_400_000).toISOString();
   const narrow = typeof deps.leadRepo.findCandidatesForConversations === 'function'
     && typeof deps.leadRepo.roiLeadSummary === 'function';
-  const { entries, leads, scan } = loadEntries(deps, tenantId, {
+  const { entries, leads, scan } = await loadEntries(deps, tenantId, {
     ...(narrow ? { attachmentOnlyLeads: true } : {}),
     conversationCutoffIso: cutoffIso,
     // security90: the report reads messages only through
     // computeSla's summary facts.
     messageSummaries: true,
   });
+  const pool = autopilotPool(deps);
   const leadSummary = narrow
-    ? deps.leadRepo.roiLeadSummary(tenantId, MAX_LEAD_SCAN, cutoffIso)
+    ? pool
+      ? await deps.leadRepo.roiLeadSummaryAsync(pool, tenantId, MAX_LEAD_SCAN, cutoffIso)
+      : deps.leadRepo.roiLeadSummary(tenantId, MAX_LEAD_SCAN, cutoffIso)
     : undefined;
   return { entries, leads, scan, leadSummary };
 }
@@ -446,7 +506,7 @@ function loadRoiEntries(deps: AutopilotDeps, tenantId: string, periodDays: numbe
 async function sendRoiReport(deps: AutopilotDeps, tenantId: string, now = new Date(), idempotencyScope?: string) {
   const config = getAutopilotConfig(deps, tenantId);
   const tenant = deps.tenantRepo.findById(tenantId);
-  const { entries, leads, scan, leadSummary } = loadRoiEntries(deps, tenantId, config.roi.periodDays, now);
+  const { entries, leads, scan, leadSummary } = await loadRoiEntries(deps, tenantId, config.roi.periodDays, now);
   const report = buildRoiReport({
     entries, leads, leadSummary,
     periodDays: config.roi.periodDays,
@@ -493,7 +553,7 @@ export async function runDueAutopilotForTenant(deps: AutopilotDeps, tenantId: st
   const result: Record<string, unknown> = { tenantId, followupsQueued: 0, roiSent: false, roiSkipped: null as string | null };
 
   if (config.followup.enabled && config.followup.autoQueue) {
-    const queued = queueDueFollowups(deps, tenantId, 'scheduler', now);
+    const queued = await queueDueFollowups(deps, tenantId, 'scheduler', now);
     result.followupsQueued = queued.queued.length;
     result.truncated = queued.scan.truncated;
     result.scan = queued.scan;
@@ -553,9 +613,18 @@ export async function runDueAutopilotForTenant(deps: AutopilotDeps, tenantId: st
   return result;
 }
 
-/** Hourly in-process scheduler. Disable with AUTOPILOT_SCHEDULER=off. */
+/** Hourly in-process scheduler. Disable with AUTOPILOT_SCHEDULER=off.
+ *  Tenant enumeration rides the async pool when the caller wires
+ *  listTenantIdsAsync (latency-1653: the hourly tick's inline sync
+ *  SELECT froze visitors on the bridge before any per-tenant work);
+ *  absent seam = exact sync enumeration, seam error propagates out of
+ *  the tick exactly as a sync enumeration throw did — never a sync
+ *  retry. */
 export function startAutopilotScheduler(
-  deps: AutopilotDeps & { listTenantIds: () => string[] },
+  deps: AutopilotDeps & {
+    listTenantIds: () => string[];
+    listTenantIdsAsync?: () => Promise<string[]>;
+  },
   intervalMs = 60 * 60 * 1000,
 ): NodeJS.Timeout | null {
   if ((process.env.AUTOPILOT_SCHEDULER || '').trim().toLowerCase() === 'off') return null;
@@ -567,7 +636,10 @@ export function startAutopilotScheduler(
     // the overlap skip above must not mask a wedged tick.
     recordBackgroundJobTick('autopilot');
     try {
-    for (const tenantId of deps.listTenantIds()) {
+    const tenantIds = deps.listTenantIdsAsync
+      ? await deps.listTenantIdsAsync()
+      : deps.listTenantIds();
+    for (const tenantId of tenantIds) {
       try {
         await runDueAutopilotForTenant(deps, tenantId);
       } catch (err) {
@@ -616,7 +688,7 @@ export function createCopilotAutopilotRoutes(deps: AutopilotDeps): Router {
   const whatsappConfigured = (tenantId: string) =>
     deps.whatsappConfiguredFor ? deps.whatsappConfiguredFor(tenantId) : (process.env.WHATSAPP_TENANT_ID || '').trim() === tenantId;
 
-  router.get('/overview', staff, (req: Request, res: Response) => {
+  router.get('/overview', staff, async (req: Request, res: Response) => {
     try {
       const tenantId = req.tenantId!;
       const config = getAutopilotConfig(deps, tenantId);
@@ -631,7 +703,7 @@ export function createCopilotAutopilotRoutes(deps: AutopilotDeps): Router {
       // the follow-up plan loads messages only for due leads
       // (planFollowupsNarrowed, security89) — no full message
       // scan on the hub load.
-      const { entries, leads, scan } = loadEntries(deps, tenantId, { messageSummaries: true });
+      const { entries, leads, scan } = await loadEntries(deps, tenantId, { messageSummaries: true });
       const sla = computeSla(entries, config.sla);
       const hub = buildChannelHub({
         entries, leads,
@@ -640,7 +712,7 @@ export function createCopilotAutopilotRoutes(deps: AutopilotDeps): Router {
         sla,
         truncated: scan.truncated,
       });
-      const plan = planFollowupsNarrowed(deps, tenantId, entries, leads, config.followup, new Date());
+      const plan = await planFollowupsNarrowed(deps, tenantId, entries, leads, config.followup, new Date());
       const presenceList = presence.list(tenantId);
       const cappedPresence = capPayloadList(presenceList);
       res.json({
@@ -774,14 +846,15 @@ export function createCopilotAutopilotRoutes(deps: AutopilotDeps): Router {
     });
   });
 
-  router.get('/sla', staff, (req: Request, res: Response) => {
+  router.get('/sla', staff, async (req: Request, res: Response) => {
+    try {
     const tenantId = req.tenantId!;
     const config = getAutopilotConfig(deps, tenantId);
     if (!claimHeavyScan(req, res)) return;
     // security85: SLA reads only the attached lead's score, so
     // leads candidate-narrow DB-side (budget claim above stays).
     // security90: messages narrow to per-conversation summaries.
-    const { entries, scan } = loadEntries(deps, tenantId, {
+    const { entries, scan } = await loadEntries(deps, tenantId, {
       attachmentOnlyLeads: true, messageSummaries: true,
     });
     // sup1632: rows shipped whole up to the 5k conversation scan
@@ -797,12 +870,16 @@ export function createCopilotAutopilotRoutes(deps: AutopilotDeps): Router {
       rows: rows.items, rowsTotal: rows.total, rowsCapped: rows.capped,
       truncated: scan.truncated, scan,
     });
+    } catch (err) {
+      createContextLogger(logger).error({ err }, 'Autopilot SLA failed');
+      res.status(500).json({ error: 'Internal server error' });
+    }
   });
 
   router.post('/copilot/:conversationId', staff, requireJsonObject, (req: Request, res: Response) => {
     const err = validateUUID(req.params.conversationId, 'conversationId');
     if (err) return res.status(400).json({ error: err.message, field: err.field });
-    const conversation = deps.conversationRepo.findById(req.params.conversationId);
+    const conversation = deps.conversationRepo.findById(req.params.conversationId, req.tenantId);
     if (!conversation || conversation.tenantId !== req.tenantId) {
       return res.status(404).json({ error: 'Conversation not found' });
     }
@@ -835,7 +912,8 @@ export function createCopilotAutopilotRoutes(deps: AutopilotDeps): Router {
     });
   });
 
-  router.get('/channels', staff, (req: Request, res: Response) => {
+  router.get('/channels', staff, async (req: Request, res: Response) => {
+    try {
     const tenantId = req.tenantId!;
     const config = getAutopilotConfig(deps, tenantId);
     if (!claimHeavyScan(req, res)) return;
@@ -848,17 +926,20 @@ export function createCopilotAutopilotRoutes(deps: AutopilotDeps): Router {
     // fakes without either method keep the full scan.
     const narrow = typeof deps.leadRepo.findCandidatesForConversations === 'function'
       && typeof deps.leadRepo.channelLeadSummary === 'function';
-    const { entries, leads, scan } = loadEntries(deps, tenantId, {
+    const { entries, leads, scan } = await loadEntries(deps, tenantId, {
       ...(narrow ? { attachmentOnlyLeads: true } : {}),
       // security90: hub/SLA read summary facts only.
       messageSummaries: true,
     });
     const sla = computeSla(entries, config.sla);
+    const pool = autopilotPool(deps);
     res.json({
       ...buildChannelHub({
         entries, leads,
         leadSummary: narrow
-          ? deps.leadRepo.channelLeadSummary(tenantId, MAX_LEAD_SCAN)
+          ? pool
+            ? await deps.leadRepo.channelLeadSummaryAsync(pool, tenantId, MAX_LEAD_SCAN)
+            : deps.leadRepo.channelLeadSummary(tenantId, MAX_LEAD_SCAN)
           : undefined,
         widgetConfig: deps.widgetConfigRepo.get(tenantId),
         whatsappConfigured: whatsappConfigured(tenantId),
@@ -867,15 +948,20 @@ export function createCopilotAutopilotRoutes(deps: AutopilotDeps): Router {
       }),
       scan,
     });
+    } catch (err) {
+      createContextLogger(logger).error({ err }, 'Autopilot channels failed');
+      res.status(500).json({ error: 'Internal server error' });
+    }
   });
 
-  router.get('/followups/plan', staff, (req: Request, res: Response) => {
+  router.get('/followups/plan', staff, async (req: Request, res: Response) => {
+    try {
     const tenantId = req.tenantId!;
     const config = getAutopilotConfig(deps, tenantId);
     if (!claimHeavyScan(req, res)) return;
     // security89: messages load only for due leads' conversations.
-    const { entries, leads, scan } = loadEntries(deps, tenantId, { skipMessages: true });
-    const plan = planFollowupsNarrowed(deps, tenantId, entries, leads, config.followup, new Date());
+    const { entries, leads, scan } = await loadEntries(deps, tenantId, { skipMessages: true });
+    const plan = await planFollowupsNarrowed(deps, tenantId, entries, leads, config.followup, new Date());
     const due = capPayloadList(plan.due);
     const excluded = capPayloadList(plan.excluded);
     res.json({
@@ -889,9 +975,14 @@ export function createCopilotAutopilotRoutes(deps: AutopilotDeps): Router {
       excludedTotal: excluded.total,
       excludedCapped: excluded.capped,
     });
+    } catch (err) {
+      createContextLogger(logger).error({ err }, 'Autopilot follow-up plan failed');
+      res.status(500).json({ error: 'Internal server error' });
+    }
   });
 
-  router.post('/followups/run', admin, requireJsonObject, (req: Request, res: Response) => {
+  router.post('/followups/run', admin, requireJsonObject, async (req: Request, res: Response) => {
+    try {
     const tenantId = req.tenantId!;
     const config = getAutopilotConfig(deps, tenantId);
     const mode = req.body.mode === 'queue' ? 'queue' : 'preview';
@@ -901,8 +992,8 @@ export function createCopilotAutopilotRoutes(deps: AutopilotDeps): Router {
     if (!claimHeavyScan(req, res)) return;
     if (mode === 'preview') {
       // security89: messages load only for due leads' conversations.
-      const { entries, leads, scan } = loadEntries(deps, tenantId, { skipMessages: true });
-      const plan = planFollowupsNarrowed(deps, tenantId, entries, leads, config.followup, new Date());
+      const { entries, leads, scan } = await loadEntries(deps, tenantId, { skipMessages: true });
+      const plan = await planFollowupsNarrowed(deps, tenantId, entries, leads, config.followup, new Date());
       const due = capPayloadList(plan.due);
       const excluded = capPayloadList(plan.excluded);
       return res.json({
@@ -912,7 +1003,7 @@ export function createCopilotAutopilotRoutes(deps: AutopilotDeps): Router {
         truncated: scan.truncated, scan,
       });
     }
-    const result = queueDueFollowups(deps, tenantId, req.user!.sub);
+    const result = await queueDueFollowups(deps, tenantId, req.user!.sub);
     const queued = capPayloadList(result.queued);
     const excluded = capPayloadList(result.excluded);
     res.json({
@@ -922,6 +1013,10 @@ export function createCopilotAutopilotRoutes(deps: AutopilotDeps): Router {
       truncated: result.scan.truncated, scan: result.scan,
       note: 'Queued for approval. Nothing was sent.',
     });
+    } catch (err) {
+      createContextLogger(logger).error({ err }, 'Autopilot follow-up run failed');
+      res.status(500).json({ error: 'Internal server error' });
+    }
   });
 
   const loadLead = (req: Request, res: Response): Lead | null => {
@@ -1069,13 +1164,14 @@ export function createCopilotAutopilotRoutes(deps: AutopilotDeps): Router {
     res.json({ leadId: lead.id, status: 'opted_out' });
   });
 
-  router.get('/reports/roi', staff, (req: Request, res: Response) => {
+  router.get('/reports/roi', staff, async (req: Request, res: Response) => {
+    try {
     const tenantId = req.tenantId!;
     const config = getAutopilotConfig(deps, tenantId);
     const periodDays = Math.min(90, Math.max(1, parseInt(String(req.query.periodDays || config.roi.periodDays), 10) || config.roi.periodDays));
     if (!claimHeavyScan(req, res)) return;
     const now = new Date();
-    const { entries, leads, scan, leadSummary } = loadRoiEntries(deps, tenantId, periodDays, now);
+    const { entries, leads, scan, leadSummary } = await loadRoiEntries(deps, tenantId, periodDays, now);
     const report = buildRoiReport({
       entries, leads, leadSummary, now, periodDays,
       avgDealValue: config.roi.avgDealValue, closeRatePct: config.roi.closeRatePct,
@@ -1085,6 +1181,10 @@ export function createCopilotAutopilotRoutes(deps: AutopilotDeps): Router {
     });
     const tenant = deps.tenantRepo.findById(tenantId);
     res.json({ report, text: renderRoiReportText(report, tenant?.name || 'your workspace'), schedule: config.roi, truncated: scan.truncated, scan });
+    } catch (err) {
+      createContextLogger(logger).error({ err }, 'Autopilot ROI report failed');
+      res.status(500).json({ error: 'Internal server error' });
+    }
   });
 
   router.post('/reports/run', admin, requireJsonObject, reportRunTenantLimit, async (req: Request, res: Response) => {
@@ -1095,7 +1195,14 @@ export function createCopilotAutopilotRoutes(deps: AutopilotDeps): Router {
       // nothing) but still runs the full scan — budget it here.
       if (!claimHeavyScan(req, res)) return;
       const now = new Date();
-      const { entries, leads, scan, leadSummary } = loadRoiEntries(deps, tenantId, config.roi.periodDays, now);
+      let roiEntries;
+      try {
+        roiEntries = await loadRoiEntries(deps, tenantId, config.roi.periodDays, now);
+      } catch (err) {
+        createContextLogger(logger).error({ err }, 'Autopilot ROI dry-run failed');
+        return res.status(500).json({ error: 'Internal server error' });
+      }
+      const { entries, leads, scan, leadSummary } = roiEntries;
       const report = buildRoiReport({
         entries, leads, leadSummary, now, periodDays: config.roi.periodDays,
         avgDealValue: config.roi.avgDealValue, closeRatePct: config.roi.closeRatePct,

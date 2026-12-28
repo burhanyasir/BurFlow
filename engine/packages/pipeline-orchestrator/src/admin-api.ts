@@ -76,7 +76,7 @@ function parseIntel(state: string): IntelligenceMemory | null {
   return null;
 }
 
-export function buildAdminAnalyticsReport(sessions: SessionRecord[], sessionsTotal?: number) {
+export function buildAdminAnalyticsReport(sessions: SessionRecord[], sessionsTotal?: number, tenantId?: string) {
   const withIntel = sessions
     .map(s => ({ s, intel: parseIntel(s.state) }))
     .filter((x): x is { s: SessionRecord; intel: IntelligenceMemory } => x.intel !== null);
@@ -127,7 +127,8 @@ export function buildAdminAnalyticsReport(sessions: SessionRecord[], sessionsTot
   }, {})).sort((a, b) => b[1] - a[1]);
   const topObjections = allObjections.slice(0, 5).map(([name, count]) => ({ name, count, percentage: total > 0 ? Math.round((count / total) * 100) : 0 }));
 
-  const allButtons = Object.entries(buttonTelemetry.snapshot().byButton)
+  const buttonSnapshot = buttonTelemetry.snapshot(tenantId);
+  const allButtons = Object.entries(buttonSnapshot.byButton)
     .map(([buttonId, metrics]) => ({ buttonId, ...metrics }))
     .sort((a, b) => b.ctr - a.ctr);
   const topButtons = allButtons.slice(0, 10);
@@ -167,12 +168,17 @@ export function buildAdminAnalyticsReport(sessions: SessionRecord[], sessionsTot
     // the saas-api conversation-intel report).
     topObjectionsTotal: allObjections.length,
     topCtaClicks: topButtons,
-    // Distinct buttons behind the 10-cap. buttonTelemetry is a
-    // process-global singleton with no tenant dimension, so these
-    // clicks span every tenant — labelled, never passed off as this
-    // tenant's own buttons.
+    // Distinct buttons behind the 10-cap. With a tenantId the
+    // telemetry snapshot counts only that tenant's tagged events
+    // (dash1632; untagged legacy events excluded, never attributed).
+    // Without one the snapshot is process-global and labelled as
+    // such — never passed off as one tenant's own buttons.
     topCtaClicksTotal: allButtons.length,
-    topCtaClicksTenantScoped: false,
+    topCtaClicksTenantScoped: !!tenantId,
+    // Retained-window honesty (dash1653): how many of this scope's
+    // button events the in-memory ring has evicted. >0 means the
+    // counts above are a truncated window, not complete history.
+    topCtaClicksEvictedEvents: buttonSnapshot.evictedEvents,
     mostCommonFunnelEntry: stageDistribution.length > 0 ? stageDistribution[0].stage : '',
     mostCommonFunnelExit: stageDistribution.length > 0 ? stageDistribution[stageDistribution.length - 1].stage : '',
     qualificationCompletionRate: total > 0 ? Math.round((qualifiedCount / total) * 100) : 0,
@@ -329,7 +335,7 @@ export function createAdminRouter(sessionStore: SessionStore, adminStore: AdminS
     try {
       const tenantId = getTenantId(req);
       const { sessions, total } = await sessionStore.listSessions(tenantId, 500, 0);
-      const report = buildAdminAnalyticsReport(sessions, total);
+      const report = buildAdminAnalyticsReport(sessions, total, tenantId);
       res.json(report);
     } catch (err: any) {
       logger.error({ err }, 'Failed to compute analytics');

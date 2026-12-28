@@ -214,7 +214,7 @@ export function createAgentChatRoutes(
         ...conversationRepo.listTakeoversByAgent(tenantId, agentId).map((c) => c.id),
       ]);
       for (const conversationId of heldIds) {
-        const conversation = conversationRepo.findById(conversationId);
+        const conversation = conversationRepo.findById(conversationId, tenantId);
         if (!conversation || conversation.tenantId !== tenantId) continue;
         schedulePendingRelease({
           tenantId,
@@ -225,7 +225,7 @@ export function createAgentChatRoutes(
           onRelease: () => {
             // The session may have been released/reassigned during the grace
             // period; only release a takeover this agent still holds.
-            const current = conversationRepo.findById(conversation.id);
+            const current = conversationRepo.findById(conversation.id, tenantId);
             if (!current || current.tenantId !== tenantId
               || current.sessionState !== 'human_takeover'
               || current.assignedAgentId !== agentId) return;
@@ -261,7 +261,7 @@ export function createAgentChatRoutes(
 
     const { id } = req.params;
 
-    const conversation = conversationRepo.findById(id);
+    const conversation = conversationRepo.findById(id, req.tenantId);
     if (!conversation || conversation.tenantId !== req.tenantId) {
       return res.status(404).json({ error: 'Session not found' });
     }
@@ -292,7 +292,7 @@ export function createAgentChatRoutes(
     // one staff member impersonate (and later release/message as) another.
     const agentId = req.user!.sub;
 
-    const conversation = conversationRepo.findById(id);
+    const conversation = conversationRepo.findById(id, req.tenantId);
     if (!conversation || conversation.tenantId !== req.tenantId) {
       return res.status(404).json({ error: 'Session not found' });
     }
@@ -359,7 +359,7 @@ export function createAgentChatRoutes(
 
     const { id } = req.params;
 
-    const conversation = conversationRepo.findById(id);
+    const conversation = conversationRepo.findById(id, req.tenantId);
     if (!conversation || conversation.tenantId !== req.tenantId) {
       return res.status(404).json({ error: 'Session not found' });
     }
@@ -411,7 +411,7 @@ export function createAgentChatRoutes(
       return res.status(400).json({ error: contentError, code: 'INVALID_CONTENT' });
     }
 
-    const conversation = conversationRepo.findById(id);
+    const conversation = conversationRepo.findById(id, req.tenantId);
     if (!conversation || conversation.tenantId !== req.tenantId) {
       return res.status(404).json({ error: 'Session not found' });
     }

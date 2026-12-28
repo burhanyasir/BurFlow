@@ -844,6 +844,7 @@ export function DashShell({
             <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
             <input
               aria-label="Search chats"
+              dir="auto"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               onKeyDown={(e) => { if (e.key === 'Enter' && search.trim()) navigate(`/dashboard/conversations?q=${encodeURIComponent(search.trim())}`); if (e.key === 'Escape') setSearch(''); }}
@@ -887,6 +888,7 @@ export function DashShell({
               <input
                 autoFocus
                 aria-label="Search chats"
+                dir="auto"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 onKeyDown={(e) => { if (e.key === 'Enter' && search.trim()) navigate(`/dashboard/conversations?q=${encodeURIComponent(search.trim())}`); if (e.key === 'Escape') { setSearch(''); setMobileSearchOpen(false); mobileSearchToggleRef.current?.focus(); } }}

@@ -39,6 +39,7 @@ import { isValidTimezone } from '../services/booking-calendar';
 import { randomUUID } from 'crypto';
 import { recordTurnQualityFireAndForget } from '../services/knowledge-quality/wiring';
 import { registerTenantDeletionCacheClearer } from '../utils/tenant-deletion-caches';
+import { recordChatTurn, recordChatPersistenceDegraded } from '../utils/chat-turn-stats';
 import { detectDbQuestion, answerFromSyncedRecords } from '../services/db-connector';
 import type { DataSourceStore } from '../services/db-connector';
 
@@ -221,6 +222,10 @@ function sendChatFallback(
   opts: { sse: boolean; sessionId?: string; conversationId?: string; strategy?: string; latencyMs?: number },
 ) {
   if (res.writableEnded) return res;
+  // Ops 1553: a visitor just got the unavailable bubble — count it
+  // where a monitor can see it (/health/detailed checks.chat), not
+  // only in the error log above the call site.
+  recordChatTurn('error_fallback', opts.latencyMs ?? 0);
   if (opts.sse) {
     if (!res.headersSent) {
       res.setHeader('Content-Type', 'text/event-stream');
@@ -653,6 +658,17 @@ export function createChatRoutes(
       // visitor getting an answer from cached tenant knowledge.
       // Persistence is best-effort this turn; the brain still runs.
       let persistenceDegraded = false;
+      // Ops 1753: count the owner-blind turn the moment persistence
+      // is lost, not at the pipeline outcome — crisis/booking/
+      // takeover/spend-cap early returns after this point are just
+      // as unstored, and checks.chat must not read healthy through
+      // a DB outage eating the owner's inbox. Once per turn.
+      const markPersistenceDegraded = () => {
+        if (!persistenceDegraded) {
+          persistenceDegraded = true;
+          recordChatPersistenceDegraded();
+        }
+      };
       let conversation: any = null;
       try {
         conversation = sessionId
@@ -662,7 +678,7 @@ export function createChatRoutes(
           conversation = await createConversation(tenantId!, convSessionId);
         }
       } catch (err: any) {
-        persistenceDegraded = true;
+        markPersistenceDegraded();
         conversation = { id: `degraded_${convSessionId}`, messageCount: 0 };
         createContextLogger(logger).error({ err }, 'Conversation persistence unavailable — answering degraded');
       }
@@ -869,7 +885,7 @@ export function createChatRoutes(
           planId = effectivePlanId(sub);
           currentCost = (await getOrCreateUsage(tenantId!, period)).costUsd || 0;
           planCostCache.set(tenantId!, { planId, cost: currentCost, ts: Date.now() });
-        } catch { persistenceDegraded = true; }
+        } catch { markPersistenceDegraded(); }
       }
       const SPEND_CAP_USD = SPEND_CAPS[planId] || 50;
       if (currentCost >= SPEND_CAP_USD) {
@@ -912,7 +928,7 @@ export function createChatRoutes(
               });
             }
           }
-          persistenceDegraded = true;
+          markPersistenceDegraded();
           createContextLogger(logger).error({ err }, 'Message persistence unavailable — answering degraded');
         }
       }
@@ -1709,6 +1725,10 @@ export function createChatRoutes(
             await incrementMessageCount(conversation.id, 2, tenantId);
           } catch (err: any) {
             createContextLogger(logger).error({ err }, 'Assistant message persistence failed — answer still returned');
+            // Ops 1753: deferred store failed after the answer — the
+            // owner never sees this reply; count it where a monitor
+            // can see it (checks.chat), not only in this log line.
+            recordChatPersistenceDegraded();
           }
         }
 
@@ -1735,6 +1755,9 @@ export function createChatRoutes(
       console.log(`[TRACE:${traceId}] Pipeline strategy=${strategy} mood=${mood} trust=${trustScore} buying=${buyingIntentScore} stage=${stage}`);
 
       (logger as any).info({ event: 'chat_message', tenantId, conversationId: conversation.id, latencyMs, prePipelineMs: pipelineStartedAt - startTime, pipelineMs: Math.max(0, latencyMs - (pipelineStartedAt - startTime)), strategy, mood, trustScore }, 'Chat message processed');
+      // Ops 1553: same turn, monitor-visible outcome (checks.chat).
+      // Visitor-truth latency (request start), not pipeline-only.
+      recordChatTurn(pipelineResult.isFallback ? 'fallback' : 'answered', Date.now() - startTime);
 
       if (stream) {
         const acceptHeader = String(req.headers.accept || '');

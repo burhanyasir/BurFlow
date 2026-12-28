@@ -300,6 +300,7 @@ export default function DataSourcesPage() {
             <label htmlFor="ds-name" className={labelClass}>Name</label>
             <input
               id="ds-name"
+              dir="auto"
               className={inputClass}
               value={name}
               onChange={(e) => setName(e.target.value)}

@@ -1209,6 +1209,7 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
               <label htmlFor="owner-tenant-search" className="sr-only">Search businesses by name, owner email, or ID</label>
               <input
                 id="owner-tenant-search"
+                dir="auto"
                 type="search"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
@@ -1256,6 +1257,7 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
                 <label htmlFor="owner-create-tenant-name" className="text-xs font-medium text-muted-foreground">Business name</label>
                 <input
                   id="owner-create-tenant-name"
+                  dir="auto"
                   type="text"
                   value={addTenantName}
                   onChange={(e) => setAddTenantName(e.target.value)}
@@ -1457,7 +1459,7 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
                         <select
                           value={overridePlan[t.id] || t.plan}
                           onChange={(e) => setOverridePlan((prev) => ({ ...prev, [t.id]: e.target.value as PlanId }))}
-                          aria-label={`Override plan for ${t.name}`}
+                          aria-label={`Override plan for \u2068${t.name}\u2069`}
                           className="min-h-11 rounded-lg border border-hairline bg-surface-2 px-2 text-xs text-foreground focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
                         >
                           {PLAN_OPTIONS.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}
@@ -1466,7 +1468,7 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
                           type="date"
                           value={overrideExpiry[t.id] || ""}
                           onChange={(e) => setOverrideExpiry((prev) => ({ ...prev, [t.id]: e.target.value }))}
-                          aria-label={`Override expiry date for ${t.name}`}
+                          aria-label={`Override expiry date for \u2068${t.name}\u2069`}
                           className="min-h-11 rounded-lg border border-hairline bg-surface-2 px-2 text-xs text-foreground focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
                         />
                         <button
@@ -1485,6 +1487,7 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
                             value={renameValue[t.id] || ""}
                             onChange={(e) => setRenameValue((prev) => ({ ...prev, [t.id]: e.target.value }))}
                             aria-label={`New name for \u2068${t.name}\u2069`}
+                            dir="auto"
                             placeholder="New name"
                             className="min-h-11 w-36 rounded-lg border border-hairline bg-surface-2 px-2 text-xs text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
                             autoFocus

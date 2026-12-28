@@ -89,11 +89,12 @@ describe('card CTA per vertical (1753)', () => {
     expect(ask).toBeTruthy();
     expect(ask.textContent).toMatch(/book appointment/i);
     expect(ask.textContent).not.toMatch(/order/i);
-    const send = vi.spyOn(w as any, 'send').mockImplementation(() => {});
+    // fe1553: card prompts send directly, never via the composer.
+    const sendPrompt = vi.spyOn(w as any, 'sendPromptText').mockImplementation(() => {});
     ask.click();
-    expect((w as any).inputEl.value).toMatch(/book an appointment for Dental Checkup/i);
-    expect((w as any).inputEl.value).not.toMatch(/order/i);
-    expect(send).toHaveBeenCalled();
+    expect(sendPrompt).toHaveBeenCalledWith(expect.stringMatching(/book an appointment for Dental Checkup/i));
+    expect(sendPrompt.mock.calls[0][0]).not.toMatch(/order/i);
+    expect((w as any).inputEl.value).toBe('');
   });
 
   it('commerce card keeps order CTA + products group label', () => {
@@ -102,9 +103,10 @@ describe('card CTA per vertical (1753)', () => {
     expect((msgEl.querySelector('.cw-product-cards') as HTMLElement).getAttribute('aria-label')).toMatch(/products/i);
     const ask = msgEl.querySelector('button.cw-card-cta') as HTMLButtonElement;
     expect(ask.textContent).toMatch(/ask to order/i);
-    vi.spyOn(w as any, 'send').mockImplementation(() => {});
+    const sendPrompt = vi.spyOn(w as any, 'sendPromptText').mockImplementation(() => {});
     ask.click();
-    expect((w as any).inputEl.value).toBe('I want to order the Cooling Vest');
+    expect(sendPrompt).toHaveBeenCalledWith('I want to order the Cooling Vest');
+    expect((w as any).inputEl.value).toBe('');
   });
 
   it('URL card view label is vertical too: clinic View details, commerce View product', () => {

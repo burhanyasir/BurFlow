@@ -59,8 +59,9 @@ import { dueReminders, buildReminderEmail, isOptedOut, REMINDER_GRACE_MS } from 
 import { consentOf } from './copilot-autopilot';
 import { recordBackgroundJobTick } from '../utils/background-jobs';
 import {
-  mergeLeadMetadata, mergeReminderEntry, findBookingCopy, patchBookingCopies,
-  type LeadMetadataRepo,
+  mergeLeadMetadata, mergeReminderEntry, mergeReminderEntryAsync,
+  findBookingCopy, patchBookingCopies,
+  type LeadMetadataRepo, type LeadMetadataMergeAsync,
 } from './lead-metadata-merge';
 
 const logger = createLogger('saas-api:reminder-dispatch');
@@ -88,6 +89,13 @@ export interface ReminderDispatchDeps {
   searchLeadsAsync?: (
     tenantId: string, params: Record<string, unknown>,
   ) => Promise<{ leads: Lead[]; total: number }>;
+  /** Awaited pool seam for claim/outcome/patch CAS merges (sup1632):
+   *  callers pass it only when the async pool is complete (asyncDb
+   *  get+run twins + mergeLeadMetadataAsync). When present every
+   *  merge rides the pool instead of the sync bridge per due entry;
+   *  absent = exact sync merge. A seam error propagates — never a
+   *  sync retry, and a failed claim merge means nothing is sent. */
+  mergeLeadMetadataAsync?: LeadMetadataMergeAsync;
   send: (payload: EmailPayload) => Promise<boolean>;
   /** False when no real email provider is configured (console only). */
   emailConfigured: boolean | (() => boolean);
@@ -129,6 +137,59 @@ const emptyResult = (): ReminderDispatchResult => ({
   skippedEmailNotConfigured: 0, skippedRateLimited: 0,
   scannedLeads: 0, totalLeads: 0, truncated: false,
 });
+
+/**
+ * Due-backlog snapshot for /health/detailed (ops 1632, webhook 1232 /
+ * kbIndex 1432 twin). The reminder due queue lives inside lead
+ * metadata — no table or index — so a health-time probe would scan
+ * every tenant's leads (50k bound each) on an unauthenticated
+ * endpoint. The 5-min tick already pays that scan, so a completed
+ * all-tenants tick records what it found: due reminders still queued
+ * for system-side reasons (email not configured, flood ceiling,
+ * provider retry) plus the oldest due-since instant. No-consent /
+ * opt-out / no-email are excluded: by-design terminal skips that sit
+ * queued until grace expiry on every healthy tenant. A manual
+ * per-tenant run never overwrites the snapshot (partial view), and a
+ * tick with a failed tenant leaves the previous snapshot rather than
+ * recording a partial undercount. Counts/ages only.
+ */
+interface ReminderBacklogAccumulator {
+  dueCount: number;
+  oldestDueAtMs: number | null;
+}
+let backlogSnapshot: (ReminderBacklogAccumulator & { recordedAtMs: number }) | null = null;
+
+/** Snapshot older than the bookingReminders stale window (30m) is
+ *  unavailable (-1/null), never frozen counts posing as current —
+ *  the wedged/dead scheduler itself is named by staleJobs. */
+export const REMINDER_BACKLOG_SNAPSHOT_MAX_AGE_MS = 30 * 60 * 1000;
+
+export function bookingReminderBacklog(
+  nowMs: number = Date.now(),
+): { dueCount: number; oldestDueAtMs: number | null } {
+  if (!backlogSnapshot
+    || nowMs - backlogSnapshot.recordedAtMs > REMINDER_BACKLOG_SNAPSHOT_MAX_AGE_MS) {
+    return { dueCount: -1, oldestDueAtMs: null };
+  }
+  return { dueCount: backlogSnapshot.dueCount, oldestDueAtMs: backlogSnapshot.oldestDueAtMs };
+}
+
+/** Test seam: back to the pre-first-tick unavailable snapshot. */
+export function resetBookingReminderBacklog(): void {
+  backlogSnapshot = null;
+}
+
+function noteBacklog(
+  acc: ReminderBacklogAccumulator | undefined, reminder: any,
+): void {
+  if (!acc) return;
+  acc.dueCount += 1;
+  const dueMs = new Date(reminder.dueAtUtc).getTime();
+  if (!Number.isNaN(dueMs)
+    && (acc.oldestDueAtMs === null || dueMs < acc.oldestDueAtMs)) {
+    acc.oldestDueAtMs = dueMs;
+  }
+}
 
 /** Every lead for a tenant, paged. A single page-1/limit-1000 read
  *  silently hid bookings (and their reminders) once a tenant passed
@@ -198,12 +259,26 @@ interface EntryPatch {
  * reschedule (which rebuilds entries under the same ids) is never
  * overwritten by dispatch's stale copies.
  */
-function applyEntryPatches(
+/** Claim/outcome entry merge: pool seam when wired, exact sync
+ *  merge otherwise (sup1632). Seam errors propagate. */
+function mergeEntry(
+  deps: ReminderDispatchDeps, leadId: string, tenantId: string,
+  bookingId: string, reminderId: string,
+  patch: (entry: any, booking: any, metadata: Record<string, any>) => Record<string, any> | null,
+): Promise<{ lead: Lead | null; applied: boolean }> {
+  return deps.mergeLeadMetadataAsync
+    ? mergeReminderEntryAsync(
+      deps.mergeLeadMetadataAsync, leadId, tenantId, bookingId, reminderId, patch)
+    : Promise.resolve(mergeReminderEntry(
+      deps.leadRepo, leadId, tenantId, bookingId, reminderId, patch));
+}
+
+async function applyEntryPatches(
   deps: ReminderDispatchDeps, lead: Lead, tenantId: string, patches: EntryPatch[],
-): void {
+): Promise<void> {
   if (!patches.length) return;
   const applied: EntryPatch[] = [];
-  mergeLeadMetadata(deps.leadRepo, lead.id, tenantId, (metadata) => {
+  const mutate = (metadata: Record<string, any>) => {
     applied.length = 0;
     for (const patch of patches) {
       const booking = findBookingCopy(metadata, lead.id, patch.bookingId);
@@ -219,7 +294,12 @@ function applyEntryPatches(
       applied.push(patch);
     }
     return applied.length ? metadata : null;
-  });
+  };
+  if (deps.mergeLeadMetadataAsync) {
+    await deps.mergeLeadMetadataAsync(lead.id, tenantId, mutate);
+  } else {
+    mergeLeadMetadata(deps.leadRepo, lead.id, tenantId, mutate);
+  }
   for (const patch of applied) patch.onApplied?.();
 }
 
@@ -236,6 +316,7 @@ function serialised<T>(fn: () => Promise<T>): Promise<T> {
 async function dispatchForTenant(
   deps: ReminderDispatchDeps,
   tenantId: string,
+  backlog?: ReminderBacklogAccumulator,
 ): Promise<ReminderDispatchResult> {
   const result = emptyResult();
   const now = deps.now ? deps.now() : new Date();
@@ -338,6 +419,7 @@ async function dispatchForTenant(
           // grace window still sends it. Never claim a console
           // "send" as delivered.
           result.skippedEmailNotConfigured += 1;
+          noteBacklog(backlog, reminder);
           continue;
         }
         // Flood ceiling (security77): slot-churn re-queues a due
@@ -349,6 +431,7 @@ async function dispatchForTenant(
         // grace window can still send it once the window slides.
         if (!tryConsumeReminderEmail(payload.to, now.getTime())) {
           result.skippedRateLimited += 1;
+          noteBacklog(backlog, reminder);
           continue;
         }
         // Claim before sending, persisted, so no other run (or a
@@ -359,8 +442,8 @@ async function dispatchForTenant(
         const claimedAt = now.toISOString();
         const dueAtUtc = reminder.dueAtUtc;
         let claimedAttempts = 0;
-        const claim = mergeReminderEntry(
-          deps.leadRepo, lead.id, tenantId, bookingId, reminder.id,
+        const claim = await mergeEntry(
+          deps, lead.id, tenantId, bookingId, reminder.id,
           (entry, freshBooking, metadata) => {
             if (freshBooking.status !== 'confirmed'
               || entry.status !== 'queued'
@@ -414,8 +497,8 @@ async function dispatchForTenant(
         // during the send await rebuilt the entries (same ids, no
         // claimedAt): their state is preserved and this outcome does
         // not resurrect the booking or re-queue anything.
-        const outcome = mergeReminderEntry(
-          deps.leadRepo, lead.id, tenantId, bookingId, reminder.id,
+        const outcome = await mergeEntry(
+          deps, lead.id, tenantId, bookingId, reminder.id,
           (entry, freshBooking) => {
             if (entry.status !== 'sending' || entry.claimedAt !== claimedAt) return null;
             if (ok) {
@@ -457,6 +540,9 @@ async function dispatchForTenant(
           result.sent += 1;
         } else if (retryInWindow) {
           result.retryScheduled += 1;
+          // Still queued for the retry (only when the re-queue landed;
+          // a superseded outcome leaves newer state, not our backlog).
+          if (outcome.applied) noteBacklog(backlog, reminder);
           if (outcome.applied) {
             createContextLogger(logger).warn(
               { tenantId, leadId: lead.id, reminderId: reminder.id,
@@ -473,7 +559,7 @@ async function dispatchForTenant(
         reminder.status = ok ? 'sent' : retryInWindow ? 'queued' : 'failed';
       }
     }
-    applyEntryPatches(deps, lead, tenantId, patches);
+    await applyEntryPatches(deps, lead, tenantId, patches);
   }
 
   if (result.skippedEmailNotConfigured > 0) {
@@ -493,21 +579,43 @@ export function runReminderDispatchForTenant(
 }
 
 /** Dispatch due reminders for every tenant; one tenant failing never
- *  blocks the rest. */
+ *  blocks the rest. Tenant enumeration rides the async pool when the
+ *  caller wires listTenantIdsAsync (latency-1653: the 5-min tick's
+ *  inline sync SELECT froze visitors on the bridge before any
+ *  per-tenant work); absent seam = exact sync enumeration. A seam
+ *  error propagates to the scheduler tick catch — never a sync retry. */
 export async function runReminderDispatchAllTenants(
-  deps: ReminderDispatchDeps & { listTenantIds: () => string[] },
+  deps: ReminderDispatchDeps & {
+    listTenantIds: () => string[];
+    listTenantIdsAsync?: () => Promise<string[]>;
+  },
 ): Promise<ReminderDispatchResult> {
   const total = emptyResult();
-  for (const tenantId of deps.listTenantIds()) {
+  const backlog: ReminderBacklogAccumulator = { dueCount: 0, oldestDueAtMs: null };
+  let complete = true;
+  const tenantIds = deps.listTenantIdsAsync
+    ? await deps.listTenantIdsAsync()
+    : deps.listTenantIds();
+  for (const tenantId of tenantIds) {
     try {
-      const r = await runReminderDispatchForTenant(deps, tenantId);
+      const r = await serialised(() => dispatchForTenant(deps, tenantId, backlog));
       for (const key of Object.keys(total) as Array<keyof ReminderDispatchResult>) {
         if (key === 'truncated') total.truncated = total.truncated || r.truncated;
         else total[key] += r[key];
       }
     } catch (err) {
+      complete = false;
       createContextLogger(logger).error({ err, tenantId }, 'Reminder dispatch tick failed for tenant');
     }
+  }
+  // Health backlog snapshot (ops 1632): only a complete tick records
+  // — a partial undercount would hide exactly the backlog it exists
+  // to expose; the previous snapshot ages into unavailable instead.
+  if (complete) {
+    backlogSnapshot = {
+      ...backlog,
+      recordedAtMs: (deps.now ? deps.now() : new Date()).getTime(),
+    };
   }
   return total;
 }
@@ -520,7 +628,10 @@ export async function runReminderDispatchAllTenants(
  * REMINDER_SCHEDULER=off.
  */
 export function startReminderScheduler(
-  deps: ReminderDispatchDeps & { listTenantIds: () => string[] },
+  deps: ReminderDispatchDeps & {
+    listTenantIds: () => string[];
+    listTenantIdsAsync?: () => Promise<string[]>;
+  },
   intervalMs = 5 * 60 * 1000,
 ): NodeJS.Timeout | null {
   if ((process.env.REMINDER_SCHEDULER || '').trim().toLowerCase() === 'off') {

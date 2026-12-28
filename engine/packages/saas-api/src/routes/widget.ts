@@ -1302,7 +1302,7 @@ export function createWidgetRoutes(
     }
   });
 
-  router.post('/verify', requireJsonObject, (req: Request, res: Response) => {
+  router.post('/verify', requireJsonObject, async (req: Request, res: Response) => {
     try {
       const { token } = req.body;
       if (!token || typeof token !== 'string') {
@@ -1314,8 +1314,8 @@ export function createWidgetRoutes(
         return res.status(401).json({ error: 'Invalid or expired widget token' });
       }
       if (!consumeWidgetTokenTenantBudget(req, res, payload.tenantId)) return;
-      const config = getConfigCached(payload.tenantId);
-      res.json({ valid: true, config: publicWidgetConfig(config, hideBrandingFor(payload.tenantId), brandingFallbackFor(payload.tenantId)) });
+      const config = await getConfigCachedAsync(payload.tenantId);
+      res.json({ valid: true, config: publicWidgetConfig(config, await hideBrandingForAsync(payload.tenantId), await brandingFallbackForAsync(payload.tenantId)) });
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'Widget token verification failed');
       res.status(500).json({ error: 'Failed to verify widget token' });
@@ -1343,10 +1343,35 @@ export function createWidgetRoutes(
   function brandingFallbackFor(idOrSlug: string): TenantBrandingFallback {
     return brandingFallbackFromTenant(resolveTenantRecord(idOrSlug));
   }
+  // Hunt 1753: the public bootstrap paths (GET /config[/:tenantId],
+  // POST /verify, GET /context) run on every widget load, concurrent
+  // with visitor chats. Config + company name already rode the pool,
+  // but branding fallback / hide-branding / tenant resolve still paid
+  // 2-4 sync Atomics.wait bridge ops per load — one stalled bridge op
+  // (watchdog + respawn/retry) froze every other visitor. Async twins
+  // ride findByIdOrSlugAsync when the pool is wired; no asyncDb keeps
+  // the exact sync reads (local/SQLite). Pool failure degrades exactly
+  // like the sync catch (null tenant -> default branding), never a
+  // sync-bridge retry during the stall this exists to unblock.
+  async function resolveTenantRecordAsync(idOrSlug: string): Promise<any> {
+    if (!asyncDb || !tenantRepo || typeof tenantRepo.findByIdOrSlugAsync !== 'function') {
+      return resolveTenantRecord(idOrSlug);
+    }
+    try { return (await tenantRepo.findByIdOrSlugAsync(asyncDb, idOrSlug)) || null; }
+    catch { return null; }
+  }
+  async function hideBrandingForAsync(idOrSlug: string): Promise<boolean> {
+    const tenant = await resolveTenantRecordAsync(idOrSlug);
+    const parent = tenant?.parentTenantId ? await resolveTenantRecordAsync(tenant.parentTenantId) : null;
+    return resolveHideBranding(tenant, parent);
+  }
+  async function brandingFallbackForAsync(idOrSlug: string): Promise<TenantBrandingFallback> {
+    return brandingFallbackFromTenant(await resolveTenantRecordAsync(idOrSlug));
+  }
   async function configForTenant(idOrSlug: string): Promise<{ tenantId: string; config: any }> {
     let config = await getConfigCachedAsync(idOrSlug);
     if (config) return { tenantId: idOrSlug, config };
-    const tenant = resolveTenantRecord(idOrSlug);
+    const tenant = await resolveTenantRecordAsync(idOrSlug);
     if (!tenant) return { tenantId: idOrSlug, config: null };
     if (tenant.id !== idOrSlug) {
       config = await getConfigCachedAsync(tenant.id);
@@ -1395,7 +1420,7 @@ export function createWidgetRoutes(
       }
       // Effective colours: owner (custom > primary > Settings branding) >
       // detected (only when autoDetectTheme on) > default.
-      const branding = brandingFallbackFor(tenantId);
+      const branding = await brandingFallbackForAsync(tenantId);
       const { effectivePrimary, effectiveHeaderBg, ownerPrimaryColor } =
         resolveEffectiveWidgetColors(config, branding);
       // Site-adaptive defaults: whenever the tenant has not configured explicit
@@ -1450,7 +1475,7 @@ export function createWidgetRoutes(
         customPrimaryColor: publicHexColor(config.customPrimaryColor),
         customHeaderBg: publicHexColor(config.customHeaderBg),
         autoDetectTheme: typeof config.autoDetectTheme === 'boolean' ? config.autoDetectTheme : undefined,
-        hideBranding: hideBrandingFor(tenantId),
+        hideBranding: await hideBrandingForAsync(tenantId),
       });
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'Widget config fetch failed');
@@ -1473,7 +1498,7 @@ export function createWidgetRoutes(
       }
       // Effective colours: owner (custom > primary > Settings branding) >
       // detected (only when autoDetectTheme on) > default.
-      const branding = brandingFallbackFor(tenantId);
+      const branding = await brandingFallbackForAsync(tenantId);
       const { effectivePrimary, effectiveHeaderBg, ownerPrimaryColor } =
         resolveEffectiveWidgetColors(config, branding);
 
@@ -1526,7 +1551,7 @@ export function createWidgetRoutes(
         customPrimaryColor: publicHexColor(config.customPrimaryColor),
         customHeaderBg: publicHexColor(config.customHeaderBg),
         autoDetectTheme: typeof config.autoDetectTheme === 'boolean' ? config.autoDetectTheme : undefined,
-        hideBranding: hideBrandingFor(tenantId),
+        hideBranding: await hideBrandingForAsync(tenantId),
       });
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'Failed to fetch public widget config');
@@ -1847,7 +1872,7 @@ export function createWidgetRoutes(
 
       if (!consumeWidgetTokenTenantBudget(req, res, tenantId)) return;
       // Load the widget config for greeting/company branding
-      const config = getConfigCached(tenantId);
+      const config = await getConfigCachedAsync(tenantId);
       const businessProfile = config?.businessProfile || {};
       const systemPromptHint = typeof (businessProfile as any).systemPromptHint === 'string'
         ? (businessProfile as any).systemPromptHint
@@ -1856,7 +1881,7 @@ export function createWidgetRoutes(
       const businessType = surface.businessProfile.business_type || 'general';
       const description = typeof (businessProfile as any).description === 'string' ? (businessProfile as any).description.slice(0, 500) : null;
 
-      const branding = brandingFallbackFor(tenantId);
+      const branding = await brandingFallbackForAsync(tenantId);
       // Echo only the public identifier (slug) — never the internal
       // tenant id. A public token is mintable by anyone from the slug
       // in the embed snippet, so returning payload.tenantId here
@@ -1864,10 +1889,10 @@ export function createWidgetRoutes(
       // with no slug gets null rather than the internal id; an
       // unresolved id (demo tenants) is already the public name the
       // caller supplied.
-      const contextTenant = resolveTenantRecord(tenantId);
+      const contextTenant = await resolveTenantRecordAsync(tenantId);
       res.json({
         tenantId: contextTenant ? (contextTenant.slug || null) : tenantId,
-        companyName: resolveCompanyName(tenantId, config?.companyName) || null,
+        companyName: (await resolveCompanyNameAsync(tenantId, config?.companyName)) || null,
         greeting: config?.greeting || null,
         primaryColor: resolveEffectiveWidgetColors(config || {}, branding).ownerPrimaryColor || null,
         logoUrl: publicImageUrl(config?.logoUrl) || publicImageUrl(branding.logoUrl) || null,
