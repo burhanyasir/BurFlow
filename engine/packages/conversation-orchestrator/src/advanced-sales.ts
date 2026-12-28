@@ -1029,6 +1029,10 @@ export function supportHoursReply(
   language: VisitorLanguage = 'en',
 ): string | null {
   if (!supportHoursAskOf(message)) return null;
+  // Hunt1353: hours + response-time compound — claiming the
+  // hours half here dropped the reply-speed half; the compound
+  // completion owns both facets together.
+  if (supportResponseAskOf(message)) return null;
   const m = (message || '').toLowerCase();
   if (/\b(price|pricing|cost|qeemat|keemat|fees?|charges?|how much|kitna|kitni|book|booking|appointment|demo|take ?over|human|delivery|shipping|refund|returns?|exchange|warranty|discount|menu|order)\b/.test(m)
     || /\bkitne\b(?!\s*baje)/.test(m)) return null;
@@ -1059,6 +1063,95 @@ export function supportHoursReply(
   return ru
     ? 'Support hours yahan listed nahi hain, is liye main koi schedule ya 24/7 ka dawa invent nahi karunga. Email ya phone dein, team se connect kar dunga.'
     : `I don't have support hours listed here, so I won't invent a schedule or claim 24/7 support.${tiersBit} Share your email or phone and I can connect you with the team.`;
+}
+
+/**
+ * Hunt1353: support response time is a typed facet for every
+ * business type, sibling to support-hours (hunt0653) whose
+ * binder explicitly never binds a response-time line — but
+ * nothing owned it. EN "How fast does support reply?" /
+ * "What is your support response time?" canned-declined beside
+ * the tenant's listed "Email support replies within one
+ * business day", RU "support ka response time kya hai" /
+ * "customer care kitni dair mein jawab deti hai" false-honest,
+ * trial+support and price+support compounds dropped the half
+ * in both languages listed and unlisted, and dentist/pet price
+ * compounds misread the clause as the named thing's duration.
+ * The ask is a support noun crossed with a reply-speed facet
+ * (response time, how fast/long reply/respond, kitni dair /
+ * kitne ghante jawab/reply, reply kab milega) — never language
+ * support, never the agent's own reply speed (no support
+ * noun), never the verb "supports <platform>".
+ */
+export function supportResponseAskOf(message: string): boolean {
+  const m = (message || '').toLowerCase();
+  if (!/\b(support|customer care|help ?desk|helpline|help line|customer service)\b/.test(m)) return false;
+  if (/\b(language|urdu|arabic|hindi|english|spanish|french|german)\b[^?]{0,30}\bsupport\b|\bsupport\b[^?]{0,30}\b(language|urdu|arabic|hindi|english|spanish|french|german)\b/.test(m)
+    && !/\b(response time|reply|respond|jawab)\b/.test(m)) return false;
+  if (/\b(do|can|could) you support\b|\bsupport\s+(karta|karti|kar sakta|kar sakti|for)\b/.test(m)
+    && !/\b(response time|how fast|kitni dair|kitni der)\b/.test(m)) return false;
+  return /\bresponse time\b|\breply time\b/.test(m)
+    || /\bhow (fast|quickly|long)\b[^?]{0,40}\b(reply|replies|respond|responds|support|jawab)\b/.test(m)
+    || /\bhow fast is (the )?support\b/.test(m)
+    || /\b(kitni dair|kitni der|kitne ghante|kitne din|kitna time)\b[^?]{0,40}\b(reply|respond|jawab)\b/.test(m)
+    || /\b(reply|respond|jawab)\b[^?]{0,40}\b(kitni dair|kitni der|kitne ghante|kitne din|kab milega|kab aayega|kab ayega|how long|how fast)\b/.test(m)
+    || /\b(support|customer care|help ?desk|helpline|customer service)\b[^?]{0,30}\b(reply|jawab|response)\b[^?]{0,20}\bkab\b/.test(m);
+}
+
+/** The tenant's own listed response-time line: a reply/respond
+ *  verb crossed with a within-duration ("replies within one
+ *  business day", "respond within 4 working hours") whose
+ *  subject is support or we/team. Support-hours spans, tier
+ *  lines and delivery/dispatch durations never bind; an
+ *  explicit not-listed line is absence, not a quote. */
+export function listedSupportResponseLine(kb: string): string | null {
+  const lines: string[] = [];
+  for (const part of kbSentencesNoQ(kb || '')) {
+    const line = part.replace(/^[\s\-*#>]+/, '').replace(/^\[[^\]]{1,80}\]\s*/, '')
+      .replace(/\s+/g, ' ').trim().replace(/[.:]+$/, '');
+    if (line.length < 10 || line.length > 260 || /\?/.test(line)
+      || /^product:/i.test(line)) continue;
+    if (/\b(not listed|nahi hai|no response time)\b/i.test(line)) continue;
+    if (!/\b(replies|reply|responds|respond|response time|jawab)\b/i.test(line)) continue;
+    const durationEvidence =
+      /\b(within|in)\s+(a|an|one|two|three|four|five|six|seven|eight|nine|ten|same|next|\d+)\s+(?:working\s+|business\s+)?(minutes?|mins?|hours?|days?|weeks?)\b/i.test(line)
+      || /\bresponse time\b[^.]{0,30}\b(minutes?|hours?|business days?|days?)\b/i.test(line)
+      || /\b(same day|next business day)\b/i.test(line);
+    if (!durationEvidence) continue;
+    const subjectEvidence =
+      /\b(support|customer care|help ?desk|helpline|help line|customer service)\b/i.test(line)
+      || /\b(we|team)\b[^.]{0,20}\b(reply|replies|respond|responds)\b/i.test(line);
+    if (subjectEvidence && !lines.includes(line)) lines.push(line);
+  }
+  return lines.find((l) => /\b(support|customer care|help ?desk|helpline|customer service)\b/i.test(l))
+    || lines[0] || null;
+}
+
+/** Bare support-response ask (typed, EN + Roman Urdu): quote
+ *  the listed line, facet-named honest when unlisted. A
+ *  compound naming another facet (price, trial, hours,
+ *  booking...) returns null — the compound completion owns
+ *  those halves together. */
+export function supportResponseReply(
+  message: string,
+  knowledge: string,
+  language: VisitorLanguage = 'en',
+): string | null {
+  if (!supportResponseAskOf(message)) return null;
+  const m = (message || '').toLowerCase();
+  if (/\b(price|pricing|cost|qeemat|keemat|fees?|charges?|how much|kitna|trial|book|booking|appointment|demo|take ?over|human|delivery|shipping|refund|returns?|exchange|warranty|discount|menu|order|hours?|timings?|24\/7|24x7)\b/.test(m)
+    || /\bkitne\b(?!\s*(ghante|din|baje))/.test(m)) return null;
+  const ru = language === 'roman-urdu'
+    || /\b(kya|hai|hain|kitni|kitne|kab|jawab|batao|bata dein|aap)\b/.test(m);
+  const line = listedSupportResponseLine(knowledge || '');
+  if (line) {
+    return ru
+      ? `Support ke response time ke baray mein ye listed hai: ${line}.`
+      : `On support response time, this is listed: ${line}.`;
+  }
+  return ru
+    ? 'Support ka response time yahan listed nahi hai, is liye main koi time invent nahi karunga. Email ya phone dein, team se connect kar dunga.'
+    : "I don't have the support response time listed here, so I won't invent a time. Share your email or phone and I can connect you with the team.";
 }
 
 /**
@@ -2453,6 +2546,7 @@ function parseProductCards(knowledge: string, limit = 4): ProductCard[] {
   let current: ProductCard | null = null;
   let pendingVariant = '';
   let currentChunkLabel = '';
+  let linesSinceProduct = 99;
   const hostOf = (url?: string): string => {
     try { return url ? new URL(url).hostname.toLowerCase() : ''; } catch { return ''; }
   };
@@ -2566,6 +2660,47 @@ function parseProductCards(knowledge: string, limit = 4): ProductCard[] {
     }
   };
 
+  // Fix1547 (live PR #242): a record priced only in a
+  // description CONTINUATION sentence ("Description: Two
+  // cooling vests. Christmas Sale price A$99.95, was
+  // A$119.90.") — chunking puts the sale sentence in its own
+  // paragraph after the Description: line, so reading only
+  // that line dropped the pack price-less and 3 vests
+  // totalled 3 singles live. The record's own sale amount
+  // binds from the Description: line or an adjacent
+  // continuation line: bought-separately / what's-included
+  // arithmetic stripped, compare-at/was/regular/shipping
+  // amounts never bind, a typed Price: already bound wins.
+  const bindDescriptionPrice = (text: string): boolean => {
+    if (!current || current.price) return false;
+    const ownText = text
+      .replace(/\([^)]*\bbought separately\b[^)]*\)/gi, '')
+      .replace(/\bwhat'?s included:[^.]*\.?/gi, '');
+    const amountRe = /(A\$|US\$|NZ\$|CA\$|HK\$|€|£|\$|AUD|USD|EUR|GBP|NZD|CAD)\s?(\d[\d,]*(?:\.\d{2})?)/g;
+    const amounts = [...ownText.matchAll(amountRe)]
+      .filter((mm) => !isZeroArtifactPrice(mm[2], undefined, ''))
+      .map((mm) => ({
+        text: formatMoney(boundSymbol(mm[1], knowledge), mm[2]),
+        at: mm.index ?? 0,
+      }))
+      .filter((a) => !/\b(regular price|compare[- ]?at|was|rrp|retail price|list price|original price|valued at|bought separately|save|discount|free shipping|shipping|delivery|threshold|spend|orders? over|minimum)\b[^A$€£]{0,24}$/i
+        .test(ownText.slice(Math.max(0, a.at - 64), a.at)));
+    const saleAmt = amounts.find((a) =>
+      /\b(sale|now|only|special price|our price)\b[^A$€£]{0,24}$/i
+        .test(ownText.slice(Math.max(0, a.at - 64), a.at)));
+    // A sale-marked amount binds any titled record; an
+    // unmarked first amount binds only a pack/bundle form,
+    // whose description price is the form's own price —
+    // a plain record's first description amount may be a
+    // cross-sell neighbour.
+    const bound = saleAmt
+      || (packSizeOf(current.title) || isBundleForm(current.title)
+        ? amounts[0] : undefined);
+    if (!bound) return false;
+    current.price = bound.text;
+    return true;
+  };
+
   for (const rawLine of kbLines((knowledge || ''))) {
     // Chunk label prefix ("[Dog Cooling Vest] Product: ...") and inline
     // records ("Product: X | Price: AUD 59.95 | URL: ...") both occur in
@@ -2590,8 +2725,10 @@ function parseProductCards(knowledge: string, limit = 4): ProductCard[] {
     if (product) {
       flush();
       current = { title: decodeHtmlEntities(product[1].trim()).slice(0, 90) };
+      linesSinceProduct = 0;
       continue;
     }
+    linesSinceProduct++;
     if (!current && currentChunkLabel
       && /^(Price|Variants?):/i.test(line)
       && !/^(home|shop|collections?|cart|checkout|faq|shipping|refund|privacy|terms)/i.test(currentChunkLabel)) {
@@ -2650,32 +2787,16 @@ function parseProductCards(knowledge: string, limit = 4): ProductCard[] {
     // ("Christmas Sale" / "compare-at" as products).
     const description = line.match(/^Description:\s*(.+)$/i);
     if (description) {
-      if (!current.price) {
-        const ownText = description[1]
-          .replace(/\([^)]*\bbought separately\b[^)]*\)/gi, '')
-          .replace(/\bwhat'?s included:[^.]*\.?/gi, '');
-        const amountRe = /(A\$|US\$|NZ\$|CA\$|HK\$|€|£|\$|AUD|USD|EUR|GBP|NZD|CAD)\s?(\d[\d,]*(?:\.\d{2})?)/g;
-        const amounts = [...ownText.matchAll(amountRe)]
-          .filter((mm) => !isZeroArtifactPrice(mm[2], undefined, ''))
-          .map((mm) => ({
-            text: formatMoney(boundSymbol(mm[1], knowledge), mm[2]),
-            at: mm.index ?? 0,
-          }))
-          .filter((a) => !/\b(regular price|compare[- ]?at|was|rrp|retail price|list price|original price|valued at|bought separately|save|discount|free shipping|shipping|delivery|threshold|spend|orders? over|minimum)\b[^A$€£]{0,24}$/i
-            .test(ownText.slice(Math.max(0, a.at - 64), a.at)));
-        const saleAmt = amounts.find((a) =>
-          /\b(sale|now|only|special price|our price)\b[^A$€£]{0,24}$/i
-            .test(ownText.slice(Math.max(0, a.at - 64), a.at)));
-        // A sale-marked amount binds any titled record; an
-        // unmarked first amount binds only a pack/bundle form,
-        // whose description price is the form's own price —
-        // a plain record's first description amount may be a
-        // cross-sell neighbour.
-        const bound = saleAmt
-          || (packSizeOf(current.title) || isBundleForm(current.title)
-            ? amounts[0] : undefined);
-        if (bound) current.price = bound.text;
-      }
+      bindDescriptionPrice(description[1]);
+      continue;
+    }
+    // Fix1547: description continuation — an adjacent prose
+    // line carrying the still price-less record's own sale
+    // amount binds it (chunking split the sentence out of
+    // the Description: line); it never cards junk mentions.
+    if (current && !current.price && linesSinceProduct <= 8
+      && !/^(Price|Compare|Was|RRP|Original|Variants?|Availability|URL|Link|Product):/i.test(line)
+      && bindDescriptionPrice(line)) {
       continue;
     }
     // Prose priced mention for a different offering after a labelled
@@ -13242,8 +13363,21 @@ export function ambiguousBindingReply(
   }
   // Same title + same price duplicates are one offer; the same
   // title at a different price is a duplicate-record ambiguity.
-  const deduped = rows.filter((r, i) => !rows.slice(0, i).some((p) =>
+  let deduped = rows.filter((r, i) => !rows.slice(0, i).some((p) =>
     p.title === r.title && p.value === r.value));
+  // Fix1547 (live PR #242): a sibling-form record the visitor
+  // did not name (vest HARNESS beside the cooling vest) is a
+  // different product with its own head noun — duplicate
+  // harness records at distinct prices dragged bare "3 vest"
+  // into an options list. When a plain candidate exists,
+  // unnamed sibling-form rows leave the ambiguity set; naming
+  // the form ("vest harness") keeps them.
+  const siblingForm173 = /^(harness|bandana|hammock|fountain|bottle|cleaner|sprinkler|mat|cover|case|stand|holder|charger|cable|adapter)$/;
+  const isSiblingRow = (r: Row173) => [...r.titleSet]
+    .some((t) => siblingForm173.test(t) && !terms.includes(t));
+  if (deduped.some((r) => !isSiblingRow(r))) {
+    deduped = deduped.filter((r) => !isSiblingRow(r));
+  }
   if (!deduped.length) return null;
   const distinctValues = new Set(deduped.map((r) => r.value));
   const exact = deduped.filter((r) => r.titleSet.size === terms.length
@@ -15933,6 +16067,20 @@ function currencyOf(price?: string): string {
     CAD: 'CA$', PKR: 'PKR ' } as Record<string, string>)[code || ''] || '$';
 }
 
+/** Fix1547: a bare-$ form ("$24.00" description price) beside a
+ *  code-priced single ("USD 10.00") is the same tenant currency
+ *  — strict equality filtered the pack form out of the
+ *  cheapest combination and totalled singles. Bare $ matches
+ *  any $-family currency; distinct prefixed currencies
+ *  (A$ vs US$) still mismatch. */
+function sameCurrency(a?: string, b?: string): boolean {
+  const ca = currencyOf(a);
+  const cb = currencyOf(b);
+  if (ca === cb) return true;
+  const dollarFamily = (c: string) => c.endsWith('$');
+  return dollarFamily(ca) && dollarFamily(cb) && (ca === '$' || cb === '$');
+}
+
 /** Cent-exact money text: 5 x 99.95 is 499.74999... in float
  *  and toFixed alone printed A$499.75 for a 10-vest total. */
 const money2 = (n: number): string => (Math.round(n * 100 + 1e-6) / 100).toFixed(2);
@@ -16055,14 +16203,30 @@ function offerOfBase(
 ): { packs: Map<number, string>; single: string | null } {
   const own = cards.filter((c) => baseProductTitle(c.title) === base);
   const packs = new Map<number, string>();
+  // Fix1547 (live PR #242): duplicate same-title pack records
+  // at distinct prices (stale A$119.90 beside current
+  // A$99.95) merge into one range card, and first-wins per
+  // size kept the stale price — the pack form read as
+  // unlisted and the bundle dumped. Every evidenced price
+  // for a pack size (titled price, range ends, variant
+  // prices on the pack-titled card) is a candidate; the
+  // cheapest credible listed price for that size wins.
+  const considerPack = (size: number, price: string | null | undefined) => {
+    if (!price || price.includes('–')) return;
+    const v = moneyValue(price);
+    if (v === null) return;
+    const held = packs.get(size);
+    if (!held || v < (moneyValue(held) ?? Infinity)) packs.set(size, price);
+  };
   for (const card of own) {
     const titled = packSizeOf(card.title);
-    if (titled && card.price && !card.price.includes('–')
-      && !packs.has(titled)) packs.set(titled, card.price);
+    if (titled && card.price) {
+      for (const end of card.price.split('–')) considerPack(titled, end.trim());
+      for (const vp of card.variantPrices || []) considerPack(titled, vp.price);
+    }
     for (let size = 2; size <= 8; size++) {
-      if (packs.has(size)) continue;
       const vp = packVariantPrice(card, size);
-      if (vp) packs.set(size, vp.price);
+      if (vp) considerPack(size, vp.price);
     }
   }
   const singleCard = own.find((c) => !isBundleForm(c.title)
@@ -16103,47 +16267,49 @@ function cheapestFormCombo(
   if (singlePrice && singleValue !== null) {
     forms.set(1, { size: 1, price: singlePrice, value: singleValue, label: 'single' });
   }
+  // Fix1547: cheapest credible listed price per form size —
+  // duplicate pack records merge into a range card
+  // (A$99.95–A$119.90) whose pack form was invisible here,
+  // and first-wins kept a stale duplicate over the current
+  // price. Range ends and variant prices on the pack-titled
+  // card are evidenced candidates for that size.
+  const considerForm = (size: number, price: string | null | undefined, label: string) => {
+    if (!price || price.includes('–')) return;
+    const v = moneyValue(price);
+    if (v === null) return;
+    const held = forms.get(size);
+    if (!held || v < held.value) {
+      forms.set(size, { size, price, value: v, label });
+    }
+  };
   for (const card of cards) {
     if (baseProductTitle(card.title) !== base || isComboBundle(card.title)) continue;
     const titledSize = packSizeOf(card.title);
-    if (titledSize && card.price && !card.price.includes('–')) {
-      const v = moneyValue(card.price);
-      if (v !== null && !forms.has(titledSize)) {
-        forms.set(titledSize, {
-          size: titledSize, price: card.price, value: v,
-          label: cleanDisplayTitle(card.title),
-        });
+    if (titledSize && card.price) {
+      for (const end of card.price.split('–')) {
+        considerForm(titledSize, end.trim(), cleanDisplayTitle(card.title));
+      }
+      for (const vp of card.variantPrices || []) {
+        considerForm(titledSize, vp.price, cleanDisplayTitle(card.title));
       }
     }
     for (let s = 2; s <= 8; s++) {
-      if (forms.has(s)) continue;
       const vp = packVariantPrice(card, s);
       if (vp) {
-        const v = moneyValue(vp.price);
-        if (v !== null) {
-          forms.set(s, {
-            size: s, price: vp.price, value: v,
-            label: `${cleanDisplayTitle(card.title)} ${s}-Pack`,
-          });
-        }
+        considerForm(s, vp.price, `${cleanDisplayTitle(card.title)} ${s}-Pack`);
       }
     }
   }
   if (knowledge) {
     for (let s = 2; s <= 8; s++) {
-      if (forms.has(s)) continue;
       const kp = packPriceFromKnowledge2153(knowledge, base, s);
-      if (!kp) continue;
-      const v = moneyValue(kp);
-      if (v !== null) {
-        forms.set(s, { size: s, price: kp, value: v, label: `${s}-Pack` });
-      }
+      if (kp) considerForm(s, kp, `${s}-Pack`);
     }
   }
   const formList = [...forms.values()]
     .filter((f) => f.size <= qty)
     .filter((f) => !singlePrice
-      || (currencyOf(f.price) === currencyOf(singlePrice)
+      || (sameCurrency(f.price, singlePrice)
         && pricePeriod(f.price) === pricePeriod(singlePrice)));
   if (!formList.length) return null;
   const best: Array<{ cost: number; parts: FormComboPart[] } | null> =
@@ -16189,7 +16355,7 @@ function ambiguityCombo(
   for (const [size, price] of offer.packs) {
     const v = moneyValue(price);
     if (size >= 2 && size <= qty && v !== null
-      && currencyOf(price) === currencyOf(cand.price)) {
+      && sameCurrency(price, cand.price)) {
       forms.push({ size, price, value: v });
     }
   }
@@ -17059,7 +17225,7 @@ export function buildMultiItemTotalReply(
     const formList = [...forms.values()]
       .filter((f) => f.size <= qty)
       .filter((f) => !singlePrice
-        || (currencyOf(f.price) === currencyOf(singlePrice)
+        || (sameCurrency(f.price, singlePrice)
           && pricePeriod(f.price) === pricePeriod(singlePrice)));
     // Pack-count quantity ("ek vest aur do bandana pack, total",
     // brain45): a quantity beside a pack NOUN counts packs, not
@@ -17873,22 +18039,31 @@ function buildQuantityAnswerInner(
       const v = moneyValue(singleFormPrice);
       if (v !== null) forms.set(1, { size: 1, price: singleFormPrice, value: v, label: 'single' });
     }
+    // Fix1547: cheapest credible listed price per form size —
+    // duplicate pack records merge into a range card whose
+    // pack form was invisible here (qty>=3 totalled singles
+    // live), and first-wins kept a stale duplicate price.
+    const considerForm1547 = (size: number, price: string | null | undefined, label: string) => {
+      if (!price || price.includes('–')) return;
+      const v = moneyValue(price);
+      if (v === null) return;
+      const held = forms.get(size);
+      if (!held || v < held.value) forms.set(size, { size, price, value: v, label });
+    };
     for (const card of priced) {
       if (baseProductTitle(card.title) !== base || isComboBundle(card.title)) continue;
       const titledSize = packSizeOf(card.title);
-      if (titledSize && card.price && !card.price.includes('–')) {
-        const v = moneyValue(card.price);
-        if (v !== null && !forms.has(titledSize)) {
-          forms.set(titledSize, { size: titledSize, price: card.price, value: v, label: card.title });
+      if (titledSize && card.price) {
+        for (const end of card.price.split('–')) {
+          considerForm1547(titledSize, end.trim(), card.title);
+        }
+        for (const vp of card.variantPrices || []) {
+          considerForm1547(titledSize, vp.price, card.title);
         }
       }
       for (let s = 2; s <= 8; s++) {
-        if (forms.has(s)) continue;
         const vp = packVariantPrice(card, s);
-        if (vp) {
-          const v = moneyValue(vp.price);
-          if (v !== null) forms.set(s, { size: s, price: vp.price, value: v, label: `${s}-Pack` });
-        }
+        if (vp) considerForm1547(s, vp.price, `${s}-Pack`);
       }
     }
     // Totals2153: pack form listed in the knowledge text but
@@ -17897,22 +18072,16 @@ function buildQuantityAnswerInner(
     // listed pack.
     if (opts.knowledge) {
       for (let s = 2; s <= 8; s++) {
-        if (forms.has(s)) continue;
         const kp = packPriceFromKnowledge2153(opts.knowledge, base, s);
-        if (!kp) continue;
-        const v = moneyValue(kp);
-        if (v !== null) {
-          forms.set(s, {
-            size: s, price: kp, value: v,
-            label: `${cleanDisplayTitle(anchor.title)} ${s}-Pack`,
-          });
+        if (kp) {
+          considerForm1547(s, kp, `${cleanDisplayTitle(anchor.title)} ${s}-Pack`);
         }
       }
     }
     const formList = [...forms.values()]
       .filter((f) => f.size <= qty)
       .filter((f) => !singleFormPrice
-        || (currencyOf(f.price) === currencyOf(singleFormPrice)
+        || (sameCurrency(f.price, singleFormPrice)
           && pricePeriod(f.price) === pricePeriod(singleFormPrice)));
     const hasPackForm = formList.some((f) => f.size > 1);
     if (hasPackForm && qty >= 3) {
@@ -31374,6 +31543,7 @@ const specAttrRe = /\b(ram|storage|ssd|hdd|processor|cpu|gpu|graphics|display|re
     // Sup1232: a lone location/address or timing ask hijacked
     // by a city mention / canned is a strong typed facet too.
     && !venueLocationAskOf(msg)
+    && !supportResponseAskOf(msg)
     && !/\b(kab khult\w*|opening hours|timings?)\b/i.test(msg)) return null;
   // Comparison and quantity-total compounds have their own
   // composers (plan/product compare, pack + multi-item totals).
@@ -33039,7 +33209,17 @@ const specAttrRe = /\b(ram|storage|ssd|hdd|processor|cpu|gpu|graphics|display|re
     // second honest beside it. A genuine cooling-duration
     // clause beside lifespan still completes here.
     !attrKind && durationAsked && !warrantyDuration0953
-      && !(lifeOwns1632 && !coolingAsk1353),
+      && !(lifeOwns1632 && !coolingAsk1353)
+      // Hunt1353: a support response-time clause's kitni-dair
+      // is the supportResponse topic's half, never the named
+      // thing's duration ("Checkup ki duration listed nahi"
+      // beside a price+support compound). A separate duration
+      // clause beside it still completes here.
+      && !(supportResponseAskOf(ask)
+        && !ask.split(/\b(?:aur|and|also)\b|[,;+?]/i).some((c) =>
+          /\b(kitna time|kitni der|kitni dair|kitne ghante|how many hours|duration|how long)\b/i.test(c)
+          && !supportResponseAskOf(c)
+          && !/\b(support|reply|respond|jawab)\b/i.test(c))),
     durationCovered,
     coolingAsk1353
       ? (coolingBind1353?.line
@@ -33144,6 +33324,31 @@ const specAttrRe = /\b(ram|storage|ssd|hdd|processor|cpu|gpu|graphics|display|re
       : quoted('Timing ke baray mein', 'On opening hours',
         /\b(open|hours)\b[^.]{0,80}\b\d{1,2}(?::\d{2})?\s*(am|pm)\b/i)
         || honest('Timing/hours', 'The opening hours'));
+  // Hunt1353: a support response-time half binds the tenant's
+  // listed replies-within line — trial/price compounds dropped
+  // it listed and unlisted, and a named-thing duration honest
+  // beside it is not coverage. Unlisted stays response-named
+  // honest. Coverage needs the listed duration substance in a
+  // support/reply sentence, never a bare duration elsewhere.
+  {
+    const respAsk1353 = supportResponseAskOf(ask);
+    const respLine1353 = respAsk1353
+      ? listedSupportResponseLine(kb) : null;
+    const respDur1353 = respLine1353?.match(
+      /\b(?:within|in)\s+((?:a|an|one|two|three|four|five|six|seven|eight|nine|ten|same|next|\d+)\s+(?:working\s+|business\s+)?(?:minutes?|mins?|hours?|days?|weeks?))\b/i)?.[1]
+      ?.toLowerCase().replace(/\s+/g, ' ');
+    add('supportResponse', respAsk1353,
+      respLine1353
+        ? (respDur1353
+            ? answer.toLowerCase().replace(/\s+/g, ' ').includes(respDur1353)
+            : /\b(support|reply|respond)\b/i.test(answer))
+          && !/\b(support|response|reply)\b[^.]{0,50}\b(listed nahi|not listed)\b/i.test(answer)
+        : /\b(support|response|reply)\b[^.]{0,60}\b(listed nahi|not listed)\b|\b(listed nahi|not listed)\b[^.]{0,60}\b(support|response|reply)\b/i.test(answer),
+      respLine1353
+        ? (ru ? `Support ke response time ke baray mein ye listed hai: ${respLine1353}.`
+              : `On support response time, this is listed: ${respLine1353}.`)
+        : honest('Support ka response time', 'The support response time'));
+  }
   // Hunt0753: venue-Wi-Fi / bring-my-pet halves bind the
   // tenant's listed amenity/policy line — a false honest
   // beside a listed line is not coverage, and a dropped half
@@ -34441,7 +34646,7 @@ const specAttrRe = /\b(ram|storage|ssd|hdd|processor|cpu|gpu|graphics|display|re
       // Brain1353b: lone refund half / plan-limit facets
       // hijacked by a neighbouring handler likewise.
       'refundFacet1353b', 'planLimitFacets',
-      'serviceScope', 'firstMeeting', 'duration', 'lifespan', 'coverage', 'categoryList', 'venueWifi', 'petBring', 'venueParking', 'venueLocation', 'timingHours',
+      'serviceScope', 'firstMeeting', 'duration', 'lifespan', 'coverage', 'categoryList', 'venueWifi', 'petBring', 'venueParking', 'venueLocation', 'timingHours', 'supportResponse',
       // Brain1753: lone recurring-fee facet canned / sibling-
       // priced likewise.
       'recurringFee'].includes(topics[0].key)
@@ -34483,7 +34688,7 @@ const specAttrRe = /\b(ram|storage|ssd|hdd|processor|cpu|gpu|graphics|display|re
         'assembly', 'origin', 'abn', 'ranking',
         'planPricing', 'returnPolicy', 'seatsCapacity', 'tradeIn', 'attributeFacet',
         'refundFacet1353b', 'planLimitFacets',
-        'serviceScope', 'firstMeeting', 'coverage', 'categoryList', 'recurringFee', 'venueWifi', 'petBring', 'venueParking', 'venueLocation', 'timingHours']
+        'serviceScope', 'firstMeeting', 'coverage', 'categoryList', 'recurringFee', 'venueWifi', 'petBring', 'venueParking', 'venueLocation', 'timingHours', 'supportResponse']
         .includes(t.key)
       && !(t.key === 'namedPrice'
         && /\bFree \$0\/month\b[^.]*\bStarter \$29\b/i.test(t.segment as string)
@@ -34527,7 +34732,7 @@ const specAttrRe = /\b(ram|storage|ssd|hdd|processor|cpu|gpu|graphics|display|re
     // the typed segment replaces the canned, never appends
     // to it.
     || missing.some((t) => ['namedPrice', 'planPricing', 'returnPolicy', 'seatsCapacity', 'tradeIn', 'attributeFacet',
-      'serviceScope', 'firstMeeting', 'duration', 'coverage', 'recurringFee', 'venueWifi', 'petBring', 'venueLocation', 'timingHours'].includes(t.key)))) {
+      'serviceScope', 'firstMeeting', 'duration', 'coverage', 'recurringFee', 'venueWifi', 'petBring', 'venueLocation', 'timingHours', 'supportResponse'].includes(t.key)))) {
     return { prepend: null, append: null, replace: segments.join(' ') };
   }
   // Brain1753 lone recurring-fee wrong-primary correction:
@@ -34568,6 +34773,25 @@ const specAttrRe = /\b(ram|storage|ssd|hdd|processor|cpu|gpu|graphics|display|re
     const kept = answer.split(/(?<=[.!?])\s+/)
       .filter((s) => !(/\b(battery|playback|talk[- ]?time|power|bijli)\b[^.]{0,90}\b(listed nahi|not listed|not in the listed)\b|\b(listed nahi|not listed|not in the listed)\b[^.]{0,90}\b(battery|playback|talk[- ]?time|power|bijli)\b/i.test(s))
         && !/chahein to main team se confirm|shall i have the team confirm|product page ya team se confirm|confirm on the product page or with the team/i.test(s));
+    return { prepend: null, append: null,
+      replace: [...kept, ...segments].join(' ') };
+  }
+  // Hunt1353 support-response misread correction: the primary
+  // answer read the support clause's kitni-dair as the named
+  // thing's duration ("Checkup ki duration listed nahi")
+  // beside the price half — that sentence (and its team-confirm
+  // tail) is replaced by the response segment, never kept
+  // beside it. A separate genuine duration clause in the ask
+  // keeps its own honest.
+  if (missing.some((t) => t.key === 'supportResponse')
+    && /\bduration\b[^.]{0,90}\b(listed nahi|not listed)\b/i.test(answer)
+    && !ask.split(/\b(?:aur|and|also)\b|[,;+?]/i).some((c) =>
+      /\b(kitna time|kitni der|kitni dair|kitne ghante|how many hours|duration|how long)\b/i.test(c)
+      && !supportResponseAskOf(c)
+      && !/\b(support|reply|respond|jawab)\b/i.test(c))) {
+    const kept = answer.split(/(?<=[.!?])\s+/)
+      .filter((s) => !(/\bduration\b[^.]{0,90}\b(listed nahi|not listed)\b/i.test(s))
+        && !/chahein to main team se confirm|shall i have the team confirm/i.test(s));
     return { prepend: null, append: null,
       replace: [...kept, ...segments].join(' ') };
   }
