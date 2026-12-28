@@ -303,6 +303,36 @@ export function scanAllLeadsPaged(
   return { leads: all, total, truncated: total > all.length };
 }
 
+/**
+ * Async-pool mirror of `scanAllLeadsPaged` (hunt1153): identical
+ * page size, 50-page cap, break condition and truncated flag, but
+ * each page rides the caller's awaited search seam instead of the
+ * sync bridge. The CRM-filtered list, pipeline, bookings and
+ * revenue scans in routes/leads.ts paged up to 50k rows sync even
+ * though prod wires asyncDb (lat1032 residual). A page error
+ * propagates — never a partial scan posing as complete.
+ */
+export async function scanAllLeadsPagedAsync(
+  searchLeads: (
+    tenantId: string,
+    params: Record<string, unknown>,
+  ) => Promise<{ leads: Lead[]; total: number }>,
+  tenantId: string,
+  baseFilters: Record<string, unknown> = {},
+): Promise<{ leads: Lead[]; total: number; truncated: boolean }> {
+  const all: Lead[] = [];
+  let total = 0;
+  for (let page = 1; page <= 50; page++) {
+    const result = await searchLeads(tenantId, {
+      ...baseFilters, page, limit: 1000, maxLimit: 1000,
+    });
+    total = result.total;
+    all.push(...result.leads);
+    if (!result.leads.length || all.length >= total) break;
+  }
+  return { leads: all, total, truncated: total > all.length };
+}
+
 export function scanLeadsForCrmFilter(
   leadRepo: {
     searchLeads: (

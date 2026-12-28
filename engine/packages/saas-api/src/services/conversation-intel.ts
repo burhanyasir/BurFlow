@@ -79,7 +79,13 @@ export interface TenantAnalyticsPayload {
   avgSentiment: number | null;
   avgBuyingIntentRate: number;
   topObjections: ObjectionStat[];
+  /** Distinct concern kinds before the top-5 cap (dash1153): the
+   *  dashboard discloses "top 5 of M" instead of silently hiding
+   *  the 6th concern kind. Equals topObjections.length when complete. */
+  topObjectionsTotal: number;
   topCtaClicks: { name: string; count: number; percentage: number }[];
+  /** Distinct tapped-button kinds before any cap; agrees with the list. */
+  topCtaClicksTotal: number;
   mostCommonFunnelEntry: string;
   mostCommonFunnelExit: string;
   qualificationCompletionRate: number;
@@ -290,6 +296,30 @@ export function isFollowUpExcluded(lead: Lead, now = new Date()): boolean {
   return false;
 }
 
+/** A booking request still awaiting a team decision (requested). */
+export function hasPendingBookingRequest(lead: Lead): boolean {
+  const metadata: any = lead.metadata || {};
+  const requests: any[] = Array.isArray(metadata.bookingRequests) && metadata.bookingRequests.length
+    ? metadata.bookingRequests
+    : (metadata.booking ? [metadata.booking] : []);
+  return requests.some((b: any) => b?.status === 'requested');
+}
+
+/**
+ * A lead the team closed in the CRM pipeline (stage won/lost) has
+ * no open follow-up: the bell (sup0032), pipeline open/overdue
+ * counts and lead scoring all treat won/lost as closed, so the
+ * follow-up queue and the autopilot planner must not keep chasing
+ * a decided deal (dash0153). The one exception mirrors the bell —
+ * a pending booking request on a closed lead still awaits a team
+ * decision and stays in the workflow as a booking, not a chase.
+ */
+export function isClosedPipelineLead(lead: Lead): boolean {
+  const stage = crmOf(lead).stage;
+  if (stage !== 'won' && stage !== 'lost') return false;
+  return !hasPendingBookingRequest(lead);
+}
+
 /**
  * Urgency order for the follow-up queue, applied BEFORE pagination
  * (dash0053): the page promises "most urgent first" and groups rows
@@ -337,11 +367,7 @@ export function deriveFollowUpReason(
   lead: Lead,
   now = new Date(),
 ): string {
-  const metadata: any = lead.metadata || {};
-  const requests: any[] = Array.isArray(metadata.bookingRequests) && metadata.bookingRequests.length
-    ? metadata.bookingRequests
-    : (metadata.booking ? [metadata.booking] : []);
-  if (requests.some((b: any) => b?.status === 'requested')) return 'booking_requested';
+  if (hasPendingBookingRequest(lead)) return 'booking_requested';
   const intel = computeConversationIntel(conversation, messages, lead);
   if (lead.buyingIntent === 'high' || lead.leadScore >= 60) return 'high_buying_intent';
   if (intel.funnelStage === 'purchase_intent') return 'purchase_intent';
@@ -561,10 +587,10 @@ export function aggregateAnalytics(entries: AnalyticsEntry[]): TenantAnalyticsPa
 
   const pct = (n: number): number => (totalSessions > 0 ? Math.round((n / totalSessions) * 1000) / 10 : 0);
 
-  const topObjections: ObjectionStat[] = Object.entries(objectionCounts)
+  const allObjections: ObjectionStat[] = Object.entries(objectionCounts)
     .map(([name, count]) => ({ name, count, percentage: pct(count) }))
-    .sort((a, b) => b.count - a.count)
-    .slice(0, 5);
+    .sort((a, b) => b.count - a.count);
+  const topObjections = allObjections.slice(0, 5);
 
   const stageDistribution: StageDist[] = Object.entries(stageCounts)
     .map(([stage, count]) => ({ stage, count, percentage: pct(count) }))
@@ -584,7 +610,9 @@ export function aggregateAnalytics(entries: AnalyticsEntry[]): TenantAnalyticsPa
     avgSentiment: null,
     avgBuyingIntentRate: pct(buyingIntentCount),
     topObjections,
+    topObjectionsTotal: allObjections.length,
     topCtaClicks: [],
+    topCtaClicksTotal: 0,
     mostCommonFunnelEntry: stageDistribution[0]?.stage ?? 'unknown',
     mostCommonFunnelExit: 'unknown',
     qualificationCompletionRate: pct(qualifiedCount),

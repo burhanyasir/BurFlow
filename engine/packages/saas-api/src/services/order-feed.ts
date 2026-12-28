@@ -167,16 +167,35 @@ interface OrderDb {
   };
 }
 
+const BUSINESS_TYPE_SQL =
+  'SELECT business_type FROM onboarding_progress WHERE tenant_id = ?';
+
 /** Saved business kind for a tenant; unknown when unset/unreadable. */
 export function resolveTenantBusinessKind(db: OrderDb, tenantId: string): BusinessKind {
   try {
-    const row = db
-      .prepare('SELECT business_type FROM onboarding_progress WHERE tenant_id = ?')
-      .get(tenantId) as any;
+    const row = db.prepare(BUSINESS_TYPE_SQL).get(tenantId) as any;
     return classifyBusinessKind(row?.business_type ?? null);
   } catch {
     // Table absent in some test doubles: honestly unknown, never a
     // guessed store/booking gate.
+    return 'unknown';
+  }
+}
+
+/**
+ * Async-pool twin (lat0232): identical verdict and honest-unknown
+ * failure, but the read rides the pool instead of freezing the
+ * event loop on the sync bridge — the action-inbox bell resolves
+ * the kind on every 30s dashboard poll.
+ */
+export async function resolveTenantBusinessKindAsync(
+  asyncDb: { get<T = any>(sql: string, params?: unknown[]): Promise<T | undefined> },
+  tenantId: string,
+): Promise<BusinessKind> {
+  try {
+    const row = await asyncDb.get<any>(BUSINESS_TYPE_SQL, [tenantId]);
+    return classifyBusinessKind(row?.business_type ?? null);
+  } catch {
     return 'unknown';
   }
 }

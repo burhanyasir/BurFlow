@@ -31,6 +31,20 @@
  * start-state check already covers not_started/failed_to_start, and
  * autopilot legitimately waits an hour for its first tick.
  *
+ * Backlog age (1232, kbIndex 1432): a fresh heartbeat still masks a
+ * queue draining slower than intake — the webhook pass is
+ * sequential (batch 50, 10s timeout per hop) and the kb poll
+ * heartbeats even while both concurrency slots sit in crawls that
+ * never settle, so due deliveries / kb jobs can pile up for hours
+ * while every tick begins on time. Jobs with a queue register a
+ * backlog probe (due count + oldest due-since instant); the snapshot
+ * carries backlogs per probed job plus backloggedJobs naming a
+ * running job whose oldest due item waits past its threshold.
+ * Counts/ages only, probe failure reads dueCount -1 (never throws
+ * health, never degrades on its own), disabled jobs are never named
+ * (operator choice). Same class as pipeline knowledge-queue (0832)
+ * and due-scan (1032) backlog in pipeline-orchestrator health.
+ *
  * Deliberately NOT part of readiness/allHealthy (ops-0453 health vs
  * readiness distinction): a config-disabled job must not 503 the API,
  * and restarting does not fix a failed start caused by config — a
@@ -69,12 +83,36 @@ export const BACKGROUND_JOB_STALE_AFTER_MS: Record<BackgroundJobName, number> = 
   kbIndex: 15 * 60_000, // 15s poll, 5min backoff cap -> 3x worst legit gap
 };
 
+/**
+ * Backlog thresholds: beyond one worst-case legit drain so a single
+ * slow batch never false-degrades — webhook pass is batch 50
+ * sequential at 10s/hop, so 60m oldest-due means intake is beating
+ * throughput (or flood-deferred rows came due faster than they
+ * drain), not one slow receiver. kbIndex drains ~2 concurrent
+ * crawls at a 3min default job timeout (~40/hr ceiling), so 60m
+ * oldest-due means a burst far beyond drain capacity or wedged
+ * concurrency slots — tenant knowledge stale past an hour either
+ * way (pipeline knowledge-queue 0832 uses the same 60m).
+ */
+export const BACKGROUND_JOB_BACKLOG_AFTER_MS: Partial<Record<BackgroundJobName, number>> = {
+  webhookDelivery: 60 * 60_000,
+  kbIndex: 60 * 60_000,
+};
+
+export interface BackgroundJobBacklog {
+  dueCount: number;
+  /** Epoch ms the oldest due item became claimable, or null. */
+  oldestDueAtMs: number | null;
+}
+
 interface JobEntry {
   state: BackgroundJobState;
   /** Live liveness probe for workers that expose one (kb/webhook). */
   probe?: () => boolean;
   /** Epoch ms of the last heartbeat (see semantics above). */
   lastTickAtMs?: number;
+  /** Queue backlog probe for jobs that drain a due queue (1232). */
+  backlogProbe?: () => BackgroundJobBacklog;
 }
 
 const entries = new Map<BackgroundJobName, JobEntry>();
@@ -88,7 +126,20 @@ export function markBackgroundJob(
   // Preserve any heartbeat recorded before the mark: kb/webhook tick
   // synchronously inside worker.start(), before index.ts marks running.
   const prev = entries.get(name);
-  entries.set(name, { state, probe, lastTickAtMs: prev?.lastTickAtMs });
+  entries.set(name, { state, probe, lastTickAtMs: prev?.lastTickAtMs, backlogProbe: prev?.backlogProbe });
+}
+
+/** Register a queue backlog probe (1232); survives later state marks. */
+export function markBackgroundJobBacklogProbe(
+  name: BackgroundJobName,
+  backlogProbe: () => BackgroundJobBacklog,
+): void {
+  const prev = entries.get(name);
+  if (prev) {
+    prev.backlogProbe = backlogProbe;
+  } else {
+    entries.set(name, { state: 'not_started', backlogProbe });
+  }
 }
 
 /** Heartbeat from a job loop (or its scheduler-start seed). */
@@ -109,10 +160,14 @@ export function backgroundJobStatuses(nowMs: number = Date.now()): {
   jobs: Record<BackgroundJobName, BackgroundJobState>;
   lastTickAt: Record<BackgroundJobName, string | null>;
   staleJobs: BackgroundJobName[];
+  backlogs: Partial<Record<BackgroundJobName, { dueCount: number; oldestDueAgeMs: number | null }>>;
+  backloggedJobs: BackgroundJobName[];
 } {
   const jobs = {} as Record<BackgroundJobName, BackgroundJobState>;
   const lastTickAt = {} as Record<BackgroundJobName, string | null>;
   const staleJobs: BackgroundJobName[] = [];
+  const backlogs: Partial<Record<BackgroundJobName, { dueCount: number; oldestDueAgeMs: number | null }>> = {};
+  const backloggedJobs: BackgroundJobName[] = [];
   let degraded = false;
   for (const name of BACKGROUND_JOB_NAMES) {
     const entry = entries.get(name);
@@ -135,11 +190,31 @@ export function backgroundJobStatuses(nowMs: number = Date.now()): {
       && nowMs - tickMs > BACKGROUND_JOB_STALE_AFTER_MS[name]) {
       staleJobs.push(name);
     }
+    // Backlog age (1232): counts/ages only; a throwing probe reads
+    // dueCount -1 + null age (probe unavailable twin) and never
+    // degrades or crashes health on its own.
+    if (entry?.backlogProbe) {
+      let dueCount = -1;
+      let oldestDueAgeMs: number | null = null;
+      try {
+        const backlog = entry.backlogProbe();
+        dueCount = backlog.dueCount;
+        oldestDueAgeMs = typeof backlog.oldestDueAtMs === 'number'
+          ? Math.max(0, nowMs - backlog.oldestDueAtMs) : null;
+      } catch { /* probe unavailable: -1/null above */ }
+      backlogs[name] = { dueCount, oldestDueAgeMs };
+      const threshold = BACKGROUND_JOB_BACKLOG_AFTER_MS[name];
+      if (state === 'running' && threshold !== undefined
+        && oldestDueAgeMs !== null && oldestDueAgeMs > threshold) {
+        backloggedJobs.push(name);
+      }
+    }
     // disabled is an operator choice (env off), not degradation.
     if (state !== 'running' && state !== 'disabled') degraded = true;
   }
   if (staleJobs.length > 0) degraded = true;
-  return { status: degraded ? 'degraded' : 'healthy', jobs, lastTickAt, staleJobs };
+  if (backloggedJobs.length > 0) degraded = true;
+  return { status: degraded ? 'degraded' : 'healthy', jobs, lastTickAt, staleJobs, backlogs, backloggedJobs };
 }
 
 /** Test seam: back to the pre-listen all-not_started snapshot. */

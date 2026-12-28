@@ -1,4 +1,5 @@
 import { LeadRepository } from '../db/repositories';
+import type { AsyncSqlDatabase } from '../db/types';
 import { Lead, LeadSource, BuyingIntentLevel } from '../types';
 import { ContactDetails, determineQualificationStatus, mapScoreToBuyingIntent } from './lead-extraction';
 
@@ -41,7 +42,13 @@ export class LeadService {
     this.hooks = hooks;
   }
 
-  upsertLead(rawInput: UpsertLeadInput): LeadUpsertResult | null {
+  /** Sanitize + gate + status/intent, shared by sync/async twins so
+   *  the two paths can never drift (lat0153). Null = do not store. */
+  private prepareUpsert(rawInput: UpsertLeadInput): {
+    input: UpsertLeadInput;
+    status: ReturnType<typeof determineQualificationStatus>;
+    intent: BuyingIntentLevel;
+  } | null {
     // Sanitize at the service boundary so every caller (chat,
     // WhatsApp, webhook, booking) shares it: LLM-extracted or
     // caller-supplied contact values that do not validate are
@@ -71,8 +78,12 @@ export class LeadService {
 
     const status = determineQualificationStatus(input.leadScore, input.buyingIntent || mapScoreToBuyingIntent(input.leadScore));
     const intent = input.buyingIntent || mapScoreToBuyingIntent(input.leadScore);
+    return { input, status, intent };
+  }
 
-    const result = this.leadRepo.upsertBySession({
+  private repoPayload(prepared: NonNullable<ReturnType<LeadService['prepareUpsert']>>) {
+    const { input, status, intent } = prepared;
+    return {
       tenantId: input.tenantId,
       sessionId: input.sessionId,
       conversationId: input.conversationId,
@@ -85,8 +96,10 @@ export class LeadService {
       buyingIntent: intent,
       source: input.source || 'chat',
       metadata: input.metadata || {},
-    });
+    };
+  }
 
+  private fireHooks(result: LeadUpsertResult, input: UpsertLeadInput): LeadUpsertResult {
     const context = { sessionId: input.sessionId, tenantId: input.tenantId };
     if (result.isNew && this.hooks.onLeadCaptured) {
       this.hooks.onLeadCaptured(result.lead, context);
@@ -96,6 +109,29 @@ export class LeadService {
     }
 
     return result;
+  }
+
+  upsertLead(rawInput: UpsertLeadInput): LeadUpsertResult | null {
+    const prepared = this.prepareUpsert(rawInput);
+    if (!prepared) return null;
+    const result = this.leadRepo.upsertBySession(this.repoPayload(prepared));
+    return this.fireHooks(result, prepared.input);
+  }
+
+  /**
+   * Async-pool twin of `upsertLead` (lat0153): same sanitize, gate,
+   * status and hooks, but the repo write rides the pool instead of
+   * freezing the event loop on the sync bridge inside the visitor
+   * booking/lead-capture turn.
+   */
+  async upsertLeadAsync(
+    asyncDb: AsyncSqlDatabase,
+    rawInput: UpsertLeadInput,
+  ): Promise<LeadUpsertResult | null> {
+    const prepared = this.prepareUpsert(rawInput);
+    if (!prepared) return null;
+    const result = await this.leadRepo.upsertBySessionAsync(asyncDb, this.repoPayload(prepared));
+    return this.fireHooks(result, prepared.input);
   }
 
   captureFromMessage(input: UpsertLeadInput & { extracted?: ContactDetails | null }): LeadUpsertResult | null {

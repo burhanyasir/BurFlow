@@ -61,10 +61,10 @@ export function requestHandoff(
   // and 'escalated' also stamps ended_at. Takeover is the state that
   // suppresses automated replies.
   if (conversation.status !== 'active') {
-    deps.conversationRepo.updateStatus(conversation.id, 'active');
+    deps.conversationRepo.updateStatus(conversation.id, 'active', tenantId);
   }
   if (conversation.sessionState !== 'human_takeover') {
-    conversation = deps.conversationRepo.setSessionState(conversation.id, 'human_takeover')
+    conversation = deps.conversationRepo.setSessionState(conversation.id, 'human_takeover', undefined, tenantId)
       || conversation;
   }
 

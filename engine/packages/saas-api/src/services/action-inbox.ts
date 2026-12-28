@@ -22,9 +22,14 @@
  */
 
 import { UNANSWERED_QUESTION_MAX } from '@conversation-engine/saas-core';
+import type { AsyncSqlDatabase } from '@conversation-engine/saas-core';
 import { bookingCardLabel } from './booking';
 import { crmOf } from './lead-crm';
-import { resolveTenantBusinessKind } from './order-feed';
+import {
+  resolveTenantBusinessKind,
+  resolveTenantBusinessKindAsync,
+  type BusinessKind,
+} from './order-feed';
 
 export type ActionKind = 'handoff' | 'booking' | 'unanswered' | 'followup';
 
@@ -102,82 +107,40 @@ function bookingDetail(booking: Record<string, any>): string {
   return parts.length ? parts.join(' · ') : 'Awaiting team confirmation';
 }
 
-export function getActionInbox(
-  db: InboxDb,
-  tenantId: string,
-  options: { limit?: number; now?: Date } = {},
-): ActionInbox {
-  const now = options.now || new Date();
-  const limit = Math.max(1, Math.min(50, Math.floor(options.limit ?? 20) || 20));
-  const items: ActionItem[] = [];
-  const counts: Record<ActionKind, number> = { handoff: 0, booking: 0, unanswered: 0, followup: 0 };
-
-  // ── Pending handoffs ──────────────────────────────────────
-  // Counts are exact (COUNT), row fetches bounded: items is sliced to
-  // <=50 after a priority-then-recency sort, so the newest 50 per kind
-  // is sufficient and a huge backlog no longer loads in full per poll.
-  counts.handoff = Number((db.prepare(
-    `SELECT COUNT(*) AS c FROM handoff_requests WHERE tenant_id = ? AND status = 'pending'`,
-  ).get(tenantId) as any)?.c || 0);
-  const handoffs = db.prepare(
-    `SELECT id, visitor_email, conversation_summary, created_at
+// ── Shared SQL + shaping (lat0232) ──────────────────────────
+// Sync and async twins run the identical statements and shaping
+// below, so counts/items can never drift between the pool path
+// and the sync fallback. Only the transport differs: sync rides
+// the Atomics.wait bridge, async rides the pool.
+const HANDOFF_COUNT_SQL =
+  `SELECT COUNT(*) AS c FROM handoff_requests WHERE tenant_id = ? AND status = 'pending'`;
+const HANDOFF_ROWS_SQL =
+  `SELECT id, visitor_email, conversation_summary, created_at
      FROM handoff_requests
      WHERE tenant_id = ? AND status = 'pending'
-     ORDER BY created_at DESC LIMIT 50`,
-  ).all(tenantId) as any[];
-  for (const row of handoffs) {
-    items.push({
-      id: `handoff:${row.id}`,
-      kind: 'handoff',
-      priority: 'high',
-      title: 'Visitor asked for a human',
-      detail: String(row.conversation_summary || row.visitor_email || 'Open the agent inbox to reply'),
-      href: '/agent',
-      createdAt: String(row.created_at),
-    });
-  }
-
-  // ── Unresolved unanswered questions ───────────────────────
-  counts.unanswered = Number((db.prepare(
-    `SELECT COUNT(*) AS c FROM unanswered_questions
+     ORDER BY created_at DESC LIMIT 50`;
+const UNANSWERED_COUNT_SQL =
+  `SELECT COUNT(*) AS c FROM unanswered_questions
      WHERE tenant_id = ? AND resolved_at IS NULL
-       AND COALESCE(escalation_status, 'none') != 'resolved'`,
-  ).get(tenantId) as any)?.c || 0);
-  const unanswered = db.prepare(
-    `SELECT id, substr(question, 1, ${UNANSWERED_QUESTION_MAX}) AS question, created_at
+       AND COALESCE(escalation_status, 'none') != 'resolved'`;
+const UNANSWERED_ROWS_SQL =
+  `SELECT id, substr(question, 1, ${UNANSWERED_QUESTION_MAX}) AS question, created_at
      FROM unanswered_questions
      WHERE tenant_id = ? AND resolved_at IS NULL
        AND COALESCE(escalation_status, 'none') != 'resolved'
-     ORDER BY created_at DESC LIMIT 50`,
-  ).all(tenantId) as any[];
-  for (const row of unanswered) {
-    items.push({
-      id: `unanswered:${row.id}`,
-      kind: 'unanswered',
-      priority: 'normal',
-      title: 'Unanswered question',
-      detail: String(row.question || '').slice(0, UNANSWERED_QUESTION_MAX),
-      href: '/dashboard/unanswered',
-      createdAt: String(row.created_at),
-    });
-  }
+     ORDER BY created_at DESC LIMIT 50`;
+const TRUNCATED_COUNT_SQL =
+  `SELECT COUNT(*) AS c FROM (
+       SELECT 1 FROM leads WHERE tenant_id = ? LIMIT ${LEAD_SCAN_LIMIT + 1}
+     ) AS capped`;
 
-  // ── Booking requests + hot-lead follow-ups (from leads) ───
-  // Per-type gate, same as the engagement funnel's booking stage:
-  // booking/demo is an appointment signal, so a known store gets no
-  // booking count/item in the bell even if stray booking metadata
-  // sits on a lead — and that stray booking must not swallow the
-  // lead's hot follow-up. Booking/SaaS/unknown (recorded-data
-  // rescue) keep the booking item.
-  const businessKind = resolveTenantBusinessKind(db, tenantId);
-  const bookingAllowed = businessKind !== 'store';
-  // Owner words for the hot-lead signal, per kind — same labels as
-  // the dashboard's intentLabel. "High buying intent" in the bell
-  // was the store wording leaking to clinic/SaaS owners; unknown
-  // keeps it (recorded-data rescue, never a guessed label).
-  const hotIntentDetail = businessKind === 'booking'
-    ? 'High booking intent'
-    : businessKind === 'saas' ? 'High demo intent' : 'High buying intent';
+// Per-type gate, same as the engagement funnel's booking stage:
+// booking/demo is an appointment signal, so a known store gets no
+// booking count/item in the bell even if stray booking metadata
+// sits on a lead — and that stray booking must not swallow the
+// lead's hot follow-up. Booking/SaaS/unknown (recorded-data
+// rescue) keep the booking item.
+function candidateLeadsSql(bookingAllowed: boolean): string {
   // Candidate narrowing (security83): this read used to select the
   // newest 50,001 leads WITH metadata and JSON-parse every row in
   // JS on every 30s dashboard poll, although only two shapes can
@@ -214,8 +177,7 @@ export function getActionInbox(
     : `(buying_intent = 'high' OR lead_score >= 60
          OR qualification_status = 'sales_qualified')
        AND COALESCE(qualification_status, '') <> 'disqualified'`;
-  const leads = db.prepare(
-    `SELECT l.id, l.name, l.email, l.qualification_status, l.lead_score,
+  return `SELECT l.id, l.name, l.email, l.qualification_status, l.lead_score,
             l.buying_intent, l.metadata, l.created_at
      FROM leads l
      JOIN (
@@ -225,14 +187,70 @@ export function getActionInbox(
        LIMIT ${LEAD_SCAN_LIMIT}
      ) AS lead_window ON lead_window.id = l.id
      WHERE l.tenant_id = ? AND (${candidatePredicate})
-     ORDER BY l.created_at DESC`,
-  ).all(tenantId, tenantId) as any[];
-  const truncated = Number((db.prepare(
-    `SELECT COUNT(*) AS c FROM (
-       SELECT 1 FROM leads WHERE tenant_id = ? LIMIT ${LEAD_SCAN_LIMIT + 1}
-     ) AS capped`,
-  ).get(tenantId) as any)?.c || 0) > LEAD_SCAN_LIMIT;
-  for (const lead of leads) {
+     ORDER BY l.created_at DESC`;
+}
+
+interface InboxRows {
+  handoffCount: number;
+  handoffs: any[];
+  unansweredCount: number;
+  unanswered: any[];
+  businessKind: BusinessKind;
+  leads: any[];
+  truncatedCount: number;
+}
+
+function shapeActionInbox(
+  rows: InboxRows,
+  options: { limit?: number; now?: Date },
+): ActionInbox {
+  const now = options.now || new Date();
+  const limit = Math.max(1, Math.min(50, Math.floor(options.limit ?? 20) || 20));
+  const items: ActionItem[] = [];
+  const counts: Record<ActionKind, number> = { handoff: 0, booking: 0, unanswered: 0, followup: 0 };
+
+  // ── Pending handoffs ──────────────────────────────────────
+  // Counts are exact (COUNT), row fetches bounded: items is sliced to
+  // <=50 after a priority-then-recency sort, so the newest 50 per kind
+  // is sufficient and a huge backlog no longer loads in full per poll.
+  counts.handoff = rows.handoffCount;
+  for (const row of rows.handoffs) {
+    items.push({
+      id: `handoff:${row.id}`,
+      kind: 'handoff',
+      priority: 'high',
+      title: 'Visitor asked for a human',
+      detail: String(row.conversation_summary || row.visitor_email || 'Open the agent inbox to reply'),
+      href: '/agent',
+      createdAt: String(row.created_at),
+    });
+  }
+
+  // ── Unresolved unanswered questions ───────────────────────
+  counts.unanswered = rows.unansweredCount;
+  for (const row of rows.unanswered) {
+    items.push({
+      id: `unanswered:${row.id}`,
+      kind: 'unanswered',
+      priority: 'normal',
+      title: 'Unanswered question',
+      detail: String(row.question || '').slice(0, UNANSWERED_QUESTION_MAX),
+      href: '/dashboard/unanswered',
+      createdAt: String(row.created_at),
+    });
+  }
+
+  // ── Booking requests + hot-lead follow-ups (from leads) ───
+  const bookingAllowed = rows.businessKind !== 'store';
+  // Owner words for the hot-lead signal, per kind — same labels as
+  // the dashboard's intentLabel. "High buying intent" in the bell
+  // was the store wording leaking to clinic/SaaS owners; unknown
+  // keeps it (recorded-data rescue, never a guessed label).
+  const hotIntentDetail = rows.businessKind === 'booking'
+    ? 'High booking intent'
+    : rows.businessKind === 'saas' ? 'High demo intent' : 'High buying intent';
+  const truncated = rows.truncatedCount > LEAD_SCAN_LIMIT;
+  for (const lead of rows.leads) {
     const metadata = parseMetadata(lead.metadata);
     const who = String(lead.name || lead.email || 'New lead');
     // A pending booking request needs a team decision whatever the
@@ -301,4 +319,56 @@ export function getActionInbox(
     generatedAt: now.toISOString(),
     truncated,
   };
+}
+
+export function getActionInbox(
+  db: InboxDb,
+  tenantId: string,
+  options: { limit?: number; now?: Date } = {},
+): ActionInbox {
+  const businessKind = resolveTenantBusinessKind(db, tenantId);
+  return shapeActionInbox({
+    handoffCount: Number((db.prepare(HANDOFF_COUNT_SQL).get(tenantId) as any)?.c || 0),
+    handoffs: db.prepare(HANDOFF_ROWS_SQL).all(tenantId) as any[],
+    unansweredCount: Number((db.prepare(UNANSWERED_COUNT_SQL).get(tenantId) as any)?.c || 0),
+    unanswered: db.prepare(UNANSWERED_ROWS_SQL).all(tenantId) as any[],
+    businessKind,
+    leads: db.prepare(candidateLeadsSql(businessKind !== 'store'))
+      .all(tenantId, tenantId) as any[],
+    truncatedCount: Number((db.prepare(TRUNCATED_COUNT_SQL).get(tenantId) as any)?.c || 0),
+  }, options);
+}
+
+/**
+ * Async-pool twin (lat0232): the bell is polled every 30s by every
+ * open dashboard, yet all seven reads rode the sync bridge, so an
+ * owner's poll froze every visitor chat/health probe behind it.
+ * Same SQL, same shaping, same honest-unknown kind failure; a pool
+ * read failure propagates to the handler's existing 500 — never a
+ * silent sync-bridge retry that re-freezes the loop.
+ */
+export async function getActionInboxAsync(
+  asyncDb: AsyncSqlDatabase,
+  tenantId: string,
+  options: { limit?: number; now?: Date } = {},
+): Promise<ActionInbox> {
+  const businessKind = await resolveTenantBusinessKindAsync(asyncDb, tenantId);
+  const [handoffCount, handoffs, unansweredCount, unanswered, leads, truncatedCount] =
+    await Promise.all([
+      asyncDb.get<any>(HANDOFF_COUNT_SQL, [tenantId]),
+      asyncDb.query(HANDOFF_ROWS_SQL, [tenantId]),
+      asyncDb.get<any>(UNANSWERED_COUNT_SQL, [tenantId]),
+      asyncDb.query(UNANSWERED_ROWS_SQL, [tenantId]),
+      asyncDb.query(candidateLeadsSql(businessKind !== 'store'), [tenantId, tenantId]),
+      asyncDb.get<any>(TRUNCATED_COUNT_SQL, [tenantId]),
+    ]);
+  return shapeActionInbox({
+    handoffCount: Number(handoffCount?.c || 0),
+    handoffs: handoffs as any[],
+    unansweredCount: Number(unansweredCount?.c || 0),
+    unanswered: unanswered as any[],
+    businessKind,
+    leads: leads as any[],
+    truncatedCount: Number(truncatedCount?.c || 0),
+  }, options);
 }

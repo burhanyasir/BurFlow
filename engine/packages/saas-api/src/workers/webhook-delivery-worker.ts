@@ -195,7 +195,7 @@ export async function processPendingWebhookDeliveries(
   for (const delivery of due) {
     let claimed = false;
     try {
-      claimed = deps.deliveryRepo.claimDelivery(delivery.id);
+      claimed = deps.deliveryRepo.claimDelivery(delivery.id, undefined, delivery.tenantId);
     } catch (err) {
       logger.error({ err, deliveryId: delivery.id }, 'Failed to claim webhook delivery');
     }
@@ -208,12 +208,12 @@ export async function processPendingWebhookDeliveries(
     try {
       const webhook = deps.webhookRepo.findById(delivery.webhookId);
       if (!webhook || webhook.tenantId !== delivery.tenantId) {
-        deps.deliveryRepo.markTerminalFailed(delivery.id, undefined, 'webhook not found');
+        deps.deliveryRepo.markTerminalFailed(delivery.id, undefined, 'webhook not found', delivery.tenantId);
         summary.terminalFailed++;
         continue;
       }
       if (!webhook.isActive) {
-        deps.deliveryRepo.markTerminalFailed(delivery.id, undefined, 'webhook inactive');
+        deps.deliveryRepo.markTerminalFailed(delivery.id, undefined, 'webhook inactive', delivery.tenantId);
         summary.terminalFailed++;
         continue;
       }
@@ -222,7 +222,7 @@ export async function processPendingWebhookDeliveries(
       // must never be sent unsigned (payload carries lead PII and the
       // receiver could not authenticate it at all).
       if (!webhook.signingSecret) {
-        deps.deliveryRepo.markTerminalFailed(delivery.id, undefined, 'webhook signing secret missing');
+        deps.deliveryRepo.markTerminalFailed(delivery.id, undefined, 'webhook signing secret missing', delivery.tenantId);
         summary.terminalFailed++;
         continue;
       }
@@ -232,7 +232,7 @@ export async function processPendingWebhookDeliveries(
       // the ceiling the delivery defers with its attempt unburned —
       // never failed, never dropped, never sent.
       if (!tryConsumeOutboundWebhook('registered', webhook.url)) {
-        deps.deliveryRepo.deferDelivery(delivery.id, 15 * 60_000);
+        deps.deliveryRepo.deferDelivery(delivery.id, 15 * 60_000, delivery.tenantId);
         summary.rateLimited++;
         continue;
       }
@@ -255,32 +255,32 @@ export async function processPendingWebhookDeliveries(
       );
 
       if (status >= 200 && status < 300) {
-        deps.deliveryRepo.markDelivered(delivery.id, status, bodyText);
-        try { deps.webhookRepo.recordSuccess(webhook.id); } catch { /* bookkeeping only */ }
+        deps.deliveryRepo.markDelivered(delivery.id, status, bodyText, delivery.tenantId);
+        try { deps.webhookRepo.recordSuccess(webhook.id, delivery.tenantId); } catch { /* bookkeeping only */ }
         summary.delivered++;
       } else if (isRetryableStatus(status)) {
-        deps.deliveryRepo.markFailed(delivery.id, status, bodyText);
-        try { deps.webhookRepo.recordFailure(webhook.id); } catch { /* bookkeeping only */ }
+        deps.deliveryRepo.markFailed(delivery.id, status, bodyText, delivery.tenantId);
+        try { deps.webhookRepo.recordFailure(webhook.id, delivery.tenantId); } catch { /* bookkeeping only */ }
         // markFailed exhausts the row on the final attempt (no next
         // retry); reporting that as retryScheduled was fake progress.
         if (delivery.attempt >= delivery.maxAttempts) summary.terminalFailed++;
         else summary.retryScheduled++;
       } else {
-        deps.deliveryRepo.markTerminalFailed(delivery.id, status, bodyText);
-        try { deps.webhookRepo.recordFailure(webhook.id); } catch { /* bookkeeping only */ }
+        deps.deliveryRepo.markTerminalFailed(delivery.id, status, bodyText, delivery.tenantId);
+        try { deps.webhookRepo.recordFailure(webhook.id, delivery.tenantId); } catch { /* bookkeeping only */ }
         summary.terminalFailed++;
       }
     } catch (err: any) {
       if (err instanceof SsrfBlockedError) {
         // Never retry a blocked target: it will still be blocked, and
         // retrying only probes the guard.
-        try { deps.deliveryRepo.markTerminalFailed(delivery.id, undefined, `blocked: ${err.message}`); } catch { /* lease expiry will requeue */ }
+        try { deps.deliveryRepo.markTerminalFailed(delivery.id, undefined, `blocked: ${err.message}`, delivery.tenantId); } catch { /* lease expiry will requeue */ }
         summary.terminalFailed++;
         logger.warn({ deliveryId: delivery.id }, 'Webhook delivery blocked by SSRF guard');
       } else {
         // Network error / timeout: retryable with backoff.
         try {
-          deps.deliveryRepo.markFailed(delivery.id, undefined, String(err?.message || err).slice(0, MAX_RESPONSE_BODY_CHARS));
+          deps.deliveryRepo.markFailed(delivery.id, undefined, String(err?.message || err).slice(0, MAX_RESPONSE_BODY_CHARS), delivery.tenantId);
         } catch { /* lease expiry will requeue */ }
         if (delivery.attempt >= delivery.maxAttempts) summary.terminalFailed++;
         else summary.retryScheduled++;

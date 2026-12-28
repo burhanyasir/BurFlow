@@ -5,6 +5,7 @@ import type { DnsLookupAll } from '@conversation-engine/saas-core';
 import type { WidgetDerivedDefaults } from '@conversation-engine/saas-core';
 import type { AsyncSqlDatabase, SqlDatabase } from '@conversation-engine/saas-core';
 import { loadWidgetKnowledgeChunks, registerKnowledgeCacheClearer } from '../utils/knowledge-chunks';
+import { registerTenantDeletionCacheClearer } from '../utils/tenant-deletion-caches';
 import { resolveHomepageTenant } from '../utils/homepage-tenant';
 import {
   isSafeImageUrl, customCssError, publicImageUrl, publicHexColor,
@@ -909,6 +910,16 @@ export function createWidgetRoutes(
     }
   }
   const configInFlight = new Map<string, Promise<any>>();
+  // security97: tenant deletion drops the cached public config,
+  // derivation chunks and company name too — otherwise
+  // GET /config/:deletedId kept serving the deleted tenant (and a
+  // same-id demo re-bootstrap inherited it).
+  registerTenantDeletionCacheClearer((tenantId) => {
+    configCache.delete(tenantId);
+    chunksCache.delete(tenantId);
+    companyNameCache.delete(tenantId);
+    configInFlight.delete(tenantId);
+  });
   async function getConfigCachedAsync(tenantId: string): Promise<any> {
     const cached = configCache.get(tenantId);
     if (cached && Date.now() - cached.ts < 60_000) return cached.config;

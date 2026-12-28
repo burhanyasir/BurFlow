@@ -375,6 +375,44 @@ export class KbJobQueue {
     return rows.map(r => this.rowToJob(r));
   }
 
+  /**
+   * Due-job backlog for health (ops 1432): count + oldest due-since
+   * instant, mirroring the exact claimable predicates — claimNext
+   * (pending, retry due) plus reclaimStaleRunning (running past its
+   * lease with retries left, reclaimable back to pending). Due-since
+   * is COALESCE(next_retry_at, created_at) for pending so legit
+   * retry backoff never trips the age, and heartbeat + lease for
+   * running so a live long crawl only counts once its lease has
+   * actually expired. Counts/ages only — no tenant/job ids (this
+   * feeds an unauthenticated health endpoint via the registry).
+   */
+  dueJobBacklog(now = new Date()): { dueCount: number; oldestDueAt: string | null } {
+    const nowIso = now.toISOString();
+    const pending = this.db.prepare(
+      `SELECT COUNT(*) AS c, MIN(COALESCE(next_retry_at, created_at)) AS oldest
+       FROM kb_jobs
+       WHERE status = 'pending' AND (next_retry_at IS NULL OR next_retry_at <= ?)`,
+    ).get(nowIso) as any;
+    const leaseCutoff = new Date(now.getTime() - KbJobQueue.DEFAULT_LEASE_MS).toISOString();
+    const leased = this.db.prepare(
+      `SELECT COUNT(*) AS c, MIN(COALESCE(updated_at, started_at, created_at)) AS oldest_heartbeat
+       FROM kb_jobs
+       WHERE status = 'running' AND retry_count < max_retries
+         AND COALESCE(updated_at, started_at, created_at) < ?`,
+    ).get(leaseCutoff) as any;
+    const candidates: string[] = [];
+    if (pending?.oldest) candidates.push(pending.oldest as string);
+    if (leased?.oldest_heartbeat) {
+      const dueMs = Date.parse(leased.oldest_heartbeat as string) + KbJobQueue.DEFAULT_LEASE_MS;
+      if (Number.isFinite(dueMs)) candidates.push(new Date(dueMs).toISOString());
+    }
+    candidates.sort();
+    return {
+      dueCount: Number(pending?.c || 0) + Number(leased?.c || 0),
+      oldestDueAt: candidates[0] ?? null,
+    };
+  }
+
   getStats(): { pending: number; running: number; completed: number; failed: number } {
     const row = this.db.prepare(
       `SELECT

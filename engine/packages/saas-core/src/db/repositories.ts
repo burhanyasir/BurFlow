@@ -551,11 +551,14 @@ export class TenantRepository {
   /**
    * Delete a workspace and ALL of its data. Most tenant tables carry
    * ON DELETE CASCADE, but support tickets/messages, payment
-   * confirmations, subscription requests and billing events have a
-   * bare tenant_id with no FK — deleting only the tenant row left
-   * visitor names, emails, messages and payment payloads orphaned
-   * forever while the privacy policy promised workspace deletion
-   * removes the workspace's data. Those rows go first, in the same
+   * confirmations, subscription requests, billing events, connected
+   * data sources (encrypted connection strings), their synced
+   * records and conversation quality turns (visitor question text)
+   * have a bare tenant_id with no FK — deleting only the tenant row
+   * left visitor names, emails, messages, payment payloads and
+   * database credentials orphaned forever while the privacy policy
+   * promised workspace deletion removes the workspace's data
+   * (security96 added the last three). Those rows go first, in the same
    * transaction, so a failure cannot half-delete a workspace.
    * (Knowledge-pipeline stores live in a separate SQLite file when
    * the primary db is PostgreSQL; callers purge those via
@@ -565,6 +568,8 @@ export class TenantRepository {
     const optional = [
       'support_tickets', 'support_messages', 'payment_confirmations',
       'subscription_requests', 'billing_events',
+      'tenant_synced_records', 'tenant_data_sources',
+      'conversation_quality_turns',
     ].filter(t => tableExists(this.db, t));
     const has = (t: string) => optional.includes(t);
     return this.db.transaction(() => {
@@ -584,6 +589,15 @@ export class TenantRepository {
       }
       if (has('billing_events')) {
         this.db.prepare('DELETE FROM billing_events WHERE tenant_id = ?').run(id);
+      }
+      if (has('tenant_synced_records')) {
+        this.db.prepare('DELETE FROM tenant_synced_records WHERE tenant_id = ?').run(id);
+      }
+      if (has('tenant_data_sources')) {
+        this.db.prepare('DELETE FROM tenant_data_sources WHERE tenant_id = ?').run(id);
+      }
+      if (has('conversation_quality_turns')) {
+        this.db.prepare('DELETE FROM conversation_quality_turns WHERE tenant_id = ?').run(id);
       }
       const result = this.db.prepare('DELETE FROM tenants WHERE id = ?').run(id);
       return result.changes > 0;
@@ -651,7 +665,12 @@ export class ApiKeyRepository {
     return this.mapRow(row);
   }
 
-  updateLastUsed(id: string): void {
+  updateLastUsed(id: string, tenantId?: string): void {
+    if (tenantId) {
+      this.db.prepare('UPDATE tenant_api_keys SET last_used_at = ? WHERE id = ? AND tenant_id = ?')
+        .run(new Date().toISOString(), id, tenantId);
+      return;
+    }
     this.db.prepare('UPDATE tenant_api_keys SET last_used_at = ? WHERE id = ?').run(new Date().toISOString(), id);
   }
 
@@ -669,7 +688,11 @@ export class ApiKeyRepository {
   /** Async-pool twin of updateLastUsed (latency-1632): verbatim SQL.
    *  This write runs on EVERY API-key-authenticated request, so on
    *  the sync bridge it blocked the loop even when reads were cached. */
-  async updateLastUsedAsync(asyncDb: AsyncSqlDatabase, id: string): Promise<void> {
+  async updateLastUsedAsync(asyncDb: AsyncSqlDatabase, id: string, tenantId?: string): Promise<void> {
+    if (tenantId) {
+      await asyncDb.run('UPDATE tenant_api_keys SET last_used_at = ? WHERE id = ? AND tenant_id = ?', [new Date().toISOString(), id, tenantId]);
+      return;
+    }
     await asyncDb.run('UPDATE tenant_api_keys SET last_used_at = ? WHERE id = ?', [new Date().toISOString(), id]);
   }
 
@@ -783,6 +806,13 @@ export class ConversationRepository {
     return row ? this.mapRow(row) : null;
   }
 
+  /** Async-pool mirror of `findById` (hunt0753 leads webhook-trigger
+   * guard read): same SQL, same mapRow. */
+  async findByIdAsync(asyncDb: AsyncSqlDatabase, id: string): Promise<Conversation | null> {
+    const row = await asyncDb.get('SELECT * FROM conversations WHERE id = ?', [id]);
+    return row ? this.mapRow(row) : null;
+  }
+
   findBySession(tenantId: string, sessionId: string): Conversation | null {
     const row = this.db.prepare('SELECT * FROM conversations WHERE tenant_id = ? AND session_id = ?')
       .get(tenantId, sessionId) as any;
@@ -818,6 +848,34 @@ export class ConversationRepository {
     const rows = this.db.prepare(
       `SELECT * FROM conversations WHERE tenant_id = ? AND session_id IN (${ids.map(() => '?').join(', ')})`,
     ).all(tenantId, ...ids) as any[];
+    for (const row of rows) if (!out.has(row.session_id)) out.set(row.session_id, this.mapRow(row));
+    return out;
+  }
+
+  /** Async-pool mirror of `findByIds` (hunt1353 admin lead
+   * enrichment): same SQL, same 500 cap, same mapRow. */
+  async findByIdsAsync(asyncDb: AsyncSqlDatabase, ids: string[]): Promise<Map<string, Conversation>> {
+    const out = new Map<string, Conversation>();
+    const clean = [...new Set(ids.filter(Boolean))].slice(0, 500);
+    if (clean.length === 0) return out;
+    const rows = await asyncDb.query(
+      `SELECT * FROM conversations WHERE id IN (${clean.map(() => '?').join(', ')})`,
+      clean,
+    ) as any[];
+    for (const row of rows) out.set(row.id, this.mapRow(row));
+    return out;
+  }
+
+  /** Async-pool mirror of `findBySessions` (hunt1353): same SQL,
+   * same 500 cap, same first-row-per-session rule, same mapRow. */
+  async findBySessionsAsync(asyncDb: AsyncSqlDatabase, tenantId: string, sessionIds: string[]): Promise<Map<string, Conversation>> {
+    const out = new Map<string, Conversation>();
+    const ids = [...new Set(sessionIds.filter(Boolean))].slice(0, 500);
+    if (ids.length === 0) return out;
+    const rows = await asyncDb.query(
+      `SELECT * FROM conversations WHERE tenant_id = ? AND session_id IN (${ids.map(() => '?').join(', ')})`,
+      [tenantId, ...ids],
+    ) as any[];
     for (const row of rows) if (!out.has(row.session_id)) out.set(row.session_id, this.mapRow(row));
     return out;
   }
@@ -906,10 +964,21 @@ export class ConversationRepository {
     };
   }
 
-  endConversation(id: string): Conversation | null {
-    this.db.prepare('UPDATE conversations SET ended_at = ?, status = ? WHERE id = ?')
-      .run(new Date().toISOString(), 'ended', id);
-    return this.findById(id);
+  // security100: optional tenantId scopes each id-keyed conversation
+  // write to the row's own tenant (another tenant's conversation id
+  // must not be ended/escalated/taken over/flagged/inflated, nor read
+  // back through the return value); unscoped legacy callers unchanged.
+  private findByIdScoped(id: string, tenantId?: string): Conversation | null {
+    if (!tenantId) return this.findById(id);
+    const row = this.db.prepare('SELECT * FROM conversations WHERE id = ? AND tenant_id = ?').get(id, tenantId) as any;
+    return row ? this.mapRow(row) : null;
+  }
+
+  endConversation(id: string, tenantId?: string): Conversation | null {
+    const scope = tenantId ? ' AND tenant_id = ?' : '';
+    this.db.prepare(`UPDATE conversations SET ended_at = ?, status = ? WHERE id = ?${scope}`)
+      .run(new Date().toISOString(), 'ended', id, ...(tenantId ? [tenantId] : []));
+    return this.findByIdScoped(id, tenantId);
   }
 
   /**
@@ -941,28 +1010,36 @@ export class ConversationRepository {
     return rows.map(r => ({ ...this.mapRow(r), lastMessage: r.last_message || undefined, lastActivityAt: r.last_activity_at || undefined }));
   }
 
-  incrementMessageCount(id: string, amount = 1): void {
+  incrementMessageCount(id: string, amount = 1, tenantId?: string): void {
     // One UPDATE for a user+assistant pair (amount=2): the chat route
     // previously awaited two sequential increments per turn, doubling
     // DB round-trips (or sync-bridge blocks) for the same row.
     const n = Number.isInteger(amount) && amount > 0 ? amount : 1;
-    this.db.prepare('UPDATE conversations SET message_count = message_count + ? WHERE id = ?').run(n, id);
+    const scope = tenantId ? ' AND tenant_id = ?' : '';
+    this.db.prepare(`UPDATE conversations SET message_count = message_count + ? WHERE id = ?${scope}`)
+      .run(n, id, ...(tenantId ? [tenantId] : []));
   }
 
   /** Async-pool mirror of `incrementMessageCount`: same UPDATE. */
-  async incrementMessageCountAsync(asyncDb: AsyncSqlDatabase, id: string, amount = 1): Promise<void> {
+  async incrementMessageCountAsync(asyncDb: AsyncSqlDatabase, id: string, amount = 1, tenantId?: string): Promise<void> {
     const n = Number.isInteger(amount) && amount > 0 ? amount : 1;
-    await asyncDb.run('UPDATE conversations SET message_count = message_count + ? WHERE id = ?', [n, id]);
+    const scope = tenantId ? ' AND tenant_id = ?' : '';
+    await asyncDb.run(
+      `UPDATE conversations SET message_count = message_count + ? WHERE id = ?${scope}`,
+      tenantId ? [n, id, tenantId] : [n, id],
+    );
   }
 
-  updateStatus(id: string, status: string): Conversation | null {
+  updateStatus(id: string, status: string, tenantId?: string): Conversation | null {
+    const scope = tenantId ? ' AND tenant_id = ?' : '';
+    const tail = tenantId ? [tenantId] : [];
     if (status === 'ended' || status === 'escalated') {
-      this.db.prepare('UPDATE conversations SET status = ?, ended_at = ? WHERE id = ?')
-        .run(status, new Date().toISOString(), id);
+      this.db.prepare(`UPDATE conversations SET status = ?, ended_at = ? WHERE id = ?${scope}`)
+        .run(status, new Date().toISOString(), id, ...tail);
     } else {
-      this.db.prepare('UPDATE conversations SET status = ? WHERE id = ?').run(status, id);
+      this.db.prepare(`UPDATE conversations SET status = ? WHERE id = ?${scope}`).run(status, id, ...tail);
     }
-    return this.findById(id);
+    return this.findByIdScoped(id, tenantId);
   }
 
   /**
@@ -970,18 +1047,20 @@ export class ConversationRepository {
    * 'human_takeover' records the assigned agent + takeover timestamp;
    * any other state clears the assignment and takeover timestamp.
    */
-  setSessionState(id: string, state: SessionState, agentId?: string): Conversation | null {
+  setSessionState(id: string, state: SessionState, agentId?: string, tenantId?: string): Conversation | null {
     const now = new Date().toISOString();
+    const scope = tenantId ? ' AND tenant_id = ?' : '';
+    const tail = tenantId ? [tenantId] : [];
     if (state === 'human_takeover') {
       this.db.prepare(
-        'UPDATE conversations SET session_state = ?, assigned_agent_id = ?, takeover_at = ? WHERE id = ?'
-      ).run(state, agentId || null, now, id);
+        `UPDATE conversations SET session_state = ?, assigned_agent_id = ?, takeover_at = ? WHERE id = ?${scope}`
+      ).run(state, agentId || null, now, id, ...tail);
     } else {
       this.db.prepare(
-        'UPDATE conversations SET session_state = ?, assigned_agent_id = NULL, takeover_at = NULL WHERE id = ?'
-      ).run(state, id);
+        `UPDATE conversations SET session_state = ?, assigned_agent_id = NULL, takeover_at = NULL WHERE id = ?${scope}`
+      ).run(state, id, ...tail);
     }
-    return this.findById(id);
+    return this.findByIdScoped(id, tenantId);
   }
 
   /**
@@ -991,6 +1070,7 @@ export class ConversationRepository {
   updateSessionMeta(
     id: string,
     data: { status?: Conversation['status']; assignedAgentId?: string | null; flagged?: boolean; archived?: boolean; tags?: string[]; notes?: SessionNote[] },
+    tenantId?: string,
   ): Conversation | null {
     const sets: string[] = ['updated_at = ?'];
     const vals: any[] = [new Date().toISOString()];
@@ -1004,10 +1084,12 @@ export class ConversationRepository {
     if (data.archived !== undefined) { sets.push('archived = ?'); vals.push(data.archived ? 1 : 0); }
     if (data.tags !== undefined) { sets.push('tags = ?'); vals.push(JSON.stringify(capConversationTags(data.tags))); }
     if (data.notes !== undefined) { sets.push('notes = ?'); vals.push(JSON.stringify(capConversationNotes(data.notes))); }
-    if (sets.length === 1) return this.findById(id);
+    if (sets.length === 1) return this.findByIdScoped(id, tenantId);
     vals.push(id);
-    this.db.prepare(`UPDATE conversations SET ${sets.join(', ')} WHERE id = ?`).run(...vals);
-    return this.findById(id);
+    const scope = tenantId ? ' AND tenant_id = ?' : '';
+    if (tenantId) vals.push(tenantId);
+    this.db.prepare(`UPDATE conversations SET ${sets.join(', ')} WHERE id = ?${scope}`).run(...vals);
+    return this.findByIdScoped(id, tenantId);
   }
 
   countTakeovers(tenantId: string): number {
@@ -1108,16 +1190,31 @@ export class MessageRepository {
     return { id, conversationId: data.conversationId, tenantId: data.tenantId, role: data.role, content: data.content, sequenceNumber: data.sequenceNumber, tokenCount: data.tokenCount, latencyMs: data.latencyMs, safetyFlags: data.safetyFlags, sender: data.sender, createdAt: now } as Message;
   }
 
-  findById(id: string): Message | null {
-    const row = this.db.prepare('SELECT * FROM messages WHERE id = ?').get(id) as any;
+  findById(id: string, tenantId?: string): Message | null {
+    const row = (tenantId
+      ? this.db.prepare('SELECT * FROM messages WHERE id = ? AND tenant_id = ?').get(id, tenantId)
+      : this.db.prepare('SELECT * FROM messages WHERE id = ?').get(id)) as any;
     return row ? this.mapRow(row) : null;
   }
 
-  listByConversation(conversationId: string, page = 1, limit = 50): { messages: Message[]; total: number } {
-    const total = (this.db.prepare('SELECT COUNT(*) as c FROM messages WHERE conversation_id = ?').get(conversationId) as any).c;
+  /**
+   * Oldest-window transcript read. When `tenantId` is given
+   * (security95), rows and total are scoped to that tenant, so a
+   * planted cross-tenant message inside the conversation never
+   * surfaces and the page still fills with the tenant's own
+   * messages — same pattern as listLatestByConversation
+   * (dash1832) and listByConversations (security92). Callers
+   * that omit it keep the previous unscoped behaviour.
+   */
+  listByConversation(conversationId: string, page = 1, limit = 50, tenantId?: string): { messages: Message[]; total: number } {
+    const tenantClause = tenantId ? ' AND tenant_id = ?' : '';
+    const scopeParams = tenantId ? [tenantId] : [];
+    const total = (this.db.prepare(
+      `SELECT COUNT(*) as c FROM messages WHERE conversation_id = ?${tenantClause}`,
+    ).get(conversationId, ...scopeParams) as any).c;
     const rows = this.db.prepare(
-      'SELECT * FROM messages WHERE conversation_id = ? ORDER BY sequence_number ASC LIMIT ? OFFSET ?'
-    ).all(conversationId, limit, (page - 1) * limit) as any[];
+      `SELECT * FROM messages WHERE conversation_id = ?${tenantClause} ORDER BY sequence_number ASC LIMIT ? OFFSET ?`
+    ).all(conversationId, ...scopeParams, limit, (page - 1) * limit) as any[];
     return { messages: rows.map(r => this.mapRow(r)), total };
   }
 
@@ -1165,6 +1262,32 @@ export class MessageRepository {
       `SELECT * FROM messages WHERE conversation_id IN (${ids.map(() => '?').join(', ')})${tenantClause}
        ORDER BY conversation_id ASC, sequence_number ASC`,
     ).all(...ids, ...(tenantId ? [tenantId] : [])) as any[];
+    for (const row of rows) {
+      const list = out.get(row.conversation_id) || [];
+      if (list.length < perConversationLimit) list.push(this.mapRow(row));
+      out.set(row.conversation_id, list);
+    }
+    return out;
+  }
+
+  /** Async-pool mirror of `listByConversations` (hunt1353 admin
+   * lead enrichment): same SQL, same 500-id cap, same tenant
+   * clause, same per-conversation JS cap, same mapRow. */
+  async listByConversationsAsync(
+    asyncDb: AsyncSqlDatabase,
+    conversationIds: string[],
+    perConversationLimit = 500,
+    tenantId?: string,
+  ): Promise<Map<string, Message[]>> {
+    const out = new Map<string, Message[]>();
+    const ids = [...new Set(conversationIds.filter(Boolean))].slice(0, 500);
+    if (ids.length === 0) return out;
+    const tenantClause = tenantId ? ' AND tenant_id = ?' : '';
+    const rows = await asyncDb.query(
+      `SELECT * FROM messages WHERE conversation_id IN (${ids.map(() => '?').join(', ')})${tenantClause}
+       ORDER BY conversation_id ASC, sequence_number ASC`,
+      [...ids, ...(tenantId ? [tenantId] : [])],
+    ) as any[];
     for (const row of rows) {
       const list = out.get(row.conversation_id) || [];
       if (list.length < perConversationLimit) list.push(this.mapRow(row));
@@ -1284,7 +1407,7 @@ export class MessageRepository {
   listOperatorAfter(tenantId: string, sessionId: string, after: number, limit = 50): Message[] {
     const rows = this.db.prepare(
       `SELECT m.* FROM messages m JOIN conversations c ON c.id = m.conversation_id
-       WHERE c.tenant_id = ? AND c.session_id = ? AND m.sender = 'agent' AND m.sequence_number > ?
+       WHERE c.tenant_id = ? AND c.session_id = ? AND m.tenant_id = c.tenant_id AND m.sender = 'agent' AND m.sequence_number > ?
        ORDER BY m.sequence_number ASC LIMIT ?`
     ).all(tenantId, sessionId, after, limit) as any[];
     return rows.map(r => this.mapRow(r));
@@ -1294,7 +1417,7 @@ export class MessageRepository {
   async listOperatorAfterAsync(asyncDb: AsyncSqlDatabase, tenantId: string, sessionId: string, after: number, limit = 50): Promise<Message[]> {
     const rows = await asyncDb.query(
       `SELECT m.* FROM messages m JOIN conversations c ON c.id = m.conversation_id
-       WHERE c.tenant_id = ? AND c.session_id = ? AND m.sender = 'agent' AND m.sequence_number > ?
+       WHERE c.tenant_id = ? AND c.session_id = ? AND m.tenant_id = c.tenant_id AND m.sender = 'agent' AND m.sequence_number > ?
        ORDER BY m.sequence_number ASC LIMIT ?`,
       [tenantId, sessionId, after, limit],
     );
@@ -1515,21 +1638,27 @@ export class KnowledgeBaseRepository {
     return rows.map(r => this.mapRow(r));
   }
 
-  delete(id: string): boolean {
-    const result = this.db.prepare('DELETE FROM knowledge_bases WHERE id = ?').run(id);
+  // security99: optional tenantId scopes the id-keyed write to the
+  // row's own tenant; unscoped legacy callers unchanged.
+  delete(id: string, tenantId?: string): boolean {
+    const result = tenantId
+      ? this.db.prepare('DELETE FROM knowledge_bases WHERE id = ? AND tenant_id = ?').run(id, tenantId)
+      : this.db.prepare('DELETE FROM knowledge_bases WHERE id = ?').run(id);
     return result.changes > 0;
   }
 
-  updateStatus(id: string, status: KnowledgeBase['status'], documentCount?: number): void {
+  updateStatus(id: string, status: KnowledgeBase['status'], documentCount?: number, tenantId?: string): void {
     const now = new Date().toISOString();
+    const scope = tenantId ? ' AND tenant_id = ?' : '';
+    const tail = tenantId ? [tenantId] : [];
     if (documentCount !== undefined) {
       this.db.prepare(
-        'UPDATE knowledge_bases SET status = ?, document_count = ?, updated_at = ? WHERE id = ?'
-      ).run(status, documentCount, now, id);
+        `UPDATE knowledge_bases SET status = ?, document_count = ?, updated_at = ? WHERE id = ?${scope}`
+      ).run(status, documentCount, now, id, ...tail);
     } else {
       this.db.prepare(
-        'UPDATE knowledge_bases SET status = ?, updated_at = ? WHERE id = ?'
-      ).run(status, now, id);
+        `UPDATE knowledge_bases SET status = ?, updated_at = ? WHERE id = ?${scope}`
+      ).run(status, now, id, ...tail);
     }
   }
 
@@ -1578,9 +1707,16 @@ export class KbDocumentRepository {
     return row ? this.mapRow(row) : null;
   }
 
-  listByKnowledgeBase(kbId: string): KbDocument[] {
-    const rows = this.db.prepare('SELECT * FROM kb_documents WHERE knowledge_base_id = ? ORDER BY created_at DESC')
-      .all(kbId) as any[];
+  listByKnowledgeBase(kbId: string, tenantId?: string): KbDocument[] {
+    // security98: when tenantId is given, scope to it — the parent
+    // KB ownership check alone let a planted cross-tenant document
+    // under this KB leak its filename/sourceUrl into the dashboard
+    // (and inflate the scanner's liveDocs count/status read).
+    const rows = (tenantId
+      ? this.db.prepare('SELECT * FROM kb_documents WHERE knowledge_base_id = ? AND tenant_id = ? ORDER BY created_at DESC')
+        .all(kbId, tenantId)
+      : this.db.prepare('SELECT * FROM kb_documents WHERE knowledge_base_id = ? ORDER BY created_at DESC')
+        .all(kbId)) as any[];
     return rows.map(r => this.mapRow(r));
   }
 
@@ -1591,29 +1727,38 @@ export class KbDocumentRepository {
     return row ? this.mapRow(row) : null;
   }
 
-  updateChunkCount(id: string, chunkCount: number): void {
+  // security99: optional tenantId scopes each id-keyed write to the
+  // row's own tenant (planted cross-tenant child rows / another
+  // tenant's document id must not be flipped or deleted); unscoped
+  // legacy callers unchanged.
+  updateChunkCount(id: string, chunkCount: number, tenantId?: string): void {
     // Canonical indexed status; see INDEXED_KB_DOCUMENT_STATUSES for the
     // legacy 'completed' rows readers still accept.
-    this.db.prepare('UPDATE kb_documents SET chunk_count = ?, status = ?, error = NULL, updated_at = ? WHERE id = ?')
-      .run(chunkCount, 'published', new Date().toISOString(), id);
+    const scope = tenantId ? ' AND tenant_id = ?' : '';
+    this.db.prepare(`UPDATE kb_documents SET chunk_count = ?, status = ?, error = NULL, updated_at = ? WHERE id = ?${scope}`)
+      .run(chunkCount, 'published', new Date().toISOString(), id, ...(tenantId ? [tenantId] : []));
   }
 
-  updateStatus(id: string, status: KbDocument['status'], error?: string): void {
-    this.db.prepare('UPDATE kb_documents SET status = ?, error = ?, updated_at = ? WHERE id = ?')
-      .run(status, error || null, new Date().toISOString(), id);
+  updateStatus(id: string, status: KbDocument['status'], error?: string, tenantId?: string): void {
+    const scope = tenantId ? ' AND tenant_id = ?' : '';
+    this.db.prepare(`UPDATE kb_documents SET status = ?, error = ?, updated_at = ? WHERE id = ?${scope}`)
+      .run(status, error || null, new Date().toISOString(), id, ...(tenantId ? [tenantId] : []));
   }
 
   /** Deleted documents carry no chunks: count must not stay stale. */
-  markDeleted(id: string): void {
+  markDeleted(id: string, tenantId?: string): void {
+    const scope = tenantId ? ' AND tenant_id = ?' : '';
     this.db.prepare(
-      "UPDATE kb_documents SET status = 'deleted', chunk_count = 0, error = NULL, updated_at = ? WHERE id = ?",
-    ).run(new Date().toISOString(), id);
+      `UPDATE kb_documents SET status = 'deleted', chunk_count = 0, error = NULL, updated_at = ? WHERE id = ?${scope}`,
+    ).run(new Date().toISOString(), id, ...(tenantId ? [tenantId] : []));
   }
 
   /** Remove a document's retrievable chunks (delete must stop answers). */
-  deleteChunks(documentId: string): number {
+  deleteChunks(documentId: string, tenantId?: string): number {
     try {
-      return this.db.prepare('DELETE FROM kb_chunks WHERE document_id = ?').run(documentId).changes;
+      return tenantId
+        ? this.db.prepare('DELETE FROM kb_chunks WHERE document_id = ? AND tenant_id = ?').run(documentId, tenantId).changes
+        : this.db.prepare('DELETE FROM kb_chunks WHERE document_id = ?').run(documentId).changes;
     } catch { return 0; }
   }
 
@@ -2520,6 +2665,25 @@ export function deriveUnansweredTopic(question: string): string {
   return (words.slice(0, 2).join(' ') || 'general').slice(0, CLUSTER_TOPIC_MAX);
 }
 
+/**
+ * security107: a cluster linkage is kept only when the cluster
+ * exists under the same tenant. cluster_id on unanswered_questions
+ * has no FK, so an unchecked caller-supplied id minted a
+ * cross-tenant row whose cluster topic then leaked through the
+ * list JOIN and whose resolution_count resolve() incremented.
+ * Unknown/foreign ids drop the linkage only — the question or
+ * suggestion itself is never lost.
+ */
+function tenantOwnedClusterId(
+  db: SqlDatabase, tenantId: string, clusterId?: string | null,
+): string | null {
+  if (!clusterId) return null;
+  const row = db.prepare(
+    'SELECT tenant_id FROM unanswered_question_clusters WHERE id = ?',
+  ).get(clusterId) as any;
+  return row && row.tenant_id === tenantId ? clusterId : null;
+}
+
 export class UnansweredQuestionRepository {
   constructor(private db: SqlDatabase) {}
 
@@ -2548,8 +2712,8 @@ export class UnansweredQuestionRepository {
     let clusterId: string;
     if (existingCluster) {
       await asyncDb.run(
-        'UPDATE unanswered_question_clusters SET occurrence_count = occurrence_count + 1, avg_confidence = (avg_confidence + ?) / 2, last_occurrence_at = ? WHERE id = ?',
-        [data.confidence, new Date().toISOString(), existingCluster.id],
+        'UPDATE unanswered_question_clusters SET occurrence_count = occurrence_count + 1, avg_confidence = (avg_confidence + ?) / 2, last_occurrence_at = ? WHERE id = ? AND tenant_id = ?',
+        [data.confidence, new Date().toISOString(), existingCluster.id, data.tenantId],
       );
       clusterId = existingCluster.id;
     } else {
@@ -2575,7 +2739,7 @@ export class UnansweredQuestionRepository {
     const now = new Date().toISOString();
     this.db.prepare(
       'INSERT INTO unanswered_questions (id, tenant_id, conversation_id, question, confidence, retrieval_status, escalation_status, cluster_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
-    ).run(id, data.tenantId, data.conversationId, data.question, data.confidence, data.retrievalStatus || 'unanswered', data.escalationStatus || 'none', data.clusterId || null, now);
+    ).run(id, data.tenantId, data.conversationId, data.question, data.confidence, data.retrievalStatus || 'unanswered', data.escalationStatus || 'none', tenantOwnedClusterId(this.db, data.tenantId, data.clusterId), now);
     return this.findById(id)!;
   }
 
@@ -2597,18 +2761,30 @@ export class UnansweredQuestionRepository {
     else if (filter?.period === 'month') { conditions.push('created_at >= ?'); params.push(dayUtc(30)); }
     // Bounded page (KNOWLEDGE_GAP_LIST_MAX); id tiebreak keeps
     // limit/offset paging stable when created_at ties.
-    const rows = this.db.prepare(`SELECT ${UNANSWERED_LIST_COLS}, substr(c.topic, 1, ${CLUSTER_TOPIC_MAX}) AS cluster_topic FROM unanswered_questions q LEFT JOIN unanswered_question_clusters c ON c.id = q.cluster_id WHERE ${conditions.map(c => c.replace('tenant_id', 'q.tenant_id').replace('resolved_at', 'q.resolved_at').replace('created_at', 'q.created_at')).join(' AND ')} ORDER BY q.created_at DESC, q.id DESC LIMIT ? OFFSET ?`).all(...params, clampGapLimit(filter?.limit), clampGapOffset(filter?.offset)) as any[];
+    // security107: tenant-condition the cluster JOIN (same shape as
+    // the ranked-gaps aggregate) so a legacy/planted question row
+    // pointing at another tenant's cluster reads clusterTopic
+    // undefined, never their topic.
+    const rows = this.db.prepare(`SELECT ${UNANSWERED_LIST_COLS}, substr(c.topic, 1, ${CLUSTER_TOPIC_MAX}) AS cluster_topic FROM unanswered_questions q LEFT JOIN unanswered_question_clusters c ON c.id = q.cluster_id AND c.tenant_id = q.tenant_id WHERE ${conditions.map(c => c.replace('tenant_id', 'q.tenant_id').replace('resolved_at', 'q.resolved_at').replace('created_at', 'q.created_at')).join(' AND ')} ORDER BY q.created_at DESC, q.id DESC LIMIT ? OFFSET ?`).all(...params, clampGapLimit(filter?.limit), clampGapOffset(filter?.offset)) as any[];
     return rows.map(r => this.mapRow(r));
   }
 
-  resolve(id: string): void {
+  resolve(id: string, tenantId?: string): void {
+    // security107: optional tenant scope (routes pass theirs, same
+    // shape as security101) — an id-only write let a caller in
+    // tenant A's context resolve tenant B's question, and the
+    // cluster increment below bumped whichever tenant's cluster
+    // the row pointed at.
     const existing = this.findById(id);
-    this.db.prepare('UPDATE unanswered_questions SET resolved_at = ?, escalation_status = ? WHERE id = ?')
-      .run(new Date().toISOString(), 'resolved', id);
-    // Count each question's resolution once against its cluster.
+    if (tenantId && (!existing || existing.tenantId !== tenantId)) return;
+    const tenantClause = tenantId ? ' AND tenant_id = ?' : '';
+    this.db.prepare(`UPDATE unanswered_questions SET resolved_at = ?, escalation_status = ? WHERE id = ?${tenantClause}`)
+      .run(new Date().toISOString(), 'resolved', id, ...(tenantId ? [tenantId] : []));
+    // Count each question's resolution once against its own
+    // tenant's cluster only.
     if (existing && !existing.resolvedAt && existing.clusterId) {
-      this.db.prepare('UPDATE unanswered_question_clusters SET resolution_count = COALESCE(resolution_count, 0) + 1 WHERE id = ?')
-        .run(existing.clusterId);
+      this.db.prepare('UPDATE unanswered_question_clusters SET resolution_count = COALESCE(resolution_count, 0) + 1 WHERE id = ? AND tenant_id = ?')
+        .run(existing.clusterId, existing.tenantId);
     }
   }
 
@@ -2677,7 +2853,7 @@ export class UnansweredQuestionClusterRepository {
     const existing = this.db.prepare(`SELECT ${CLUSTER_READ_COLS} FROM unanswered_question_clusters WHERE tenant_id = ? AND topic = ?`).get(tenantId, topic) as any;
     const now = new Date().toISOString();
     if (existing) {
-      this.db.prepare('UPDATE unanswered_question_clusters SET occurrence_count = occurrence_count + 1, avg_confidence = (avg_confidence + ?) / 2, last_occurrence_at = ? WHERE id = ?').run(confidence, now, existing.id);
+      this.db.prepare('UPDATE unanswered_question_clusters SET occurrence_count = occurrence_count + 1, avg_confidence = (avg_confidence + ?) / 2, last_occurrence_at = ? WHERE id = ? AND tenant_id = ?').run(confidence, now, existing.id, tenantId);
       return this.findById(existing.id)!;
     }
     const id = generateId();
@@ -2713,12 +2889,21 @@ export class KnowledgeSuggestionRepository {
   constructor(private db: SqlDatabase) {}
 
   create(data: { tenantId: string; clusterId?: string; suggestionType: string; title: string; description?: string; impactScore: number }): KnowledgeSuggestion {
+    return this.insertSuggestion(
+      data, tenantOwnedClusterId(this.db, data.tenantId, data.clusterId),
+    );
+  }
+
+  private insertSuggestion(
+    data: { tenantId: string; suggestionType: string; title: string; description?: string; impactScore: number },
+    clusterId: string | null,
+  ): KnowledgeSuggestion {
     const id = generateId();
     const now = new Date().toISOString();
     this.db.prepare(
       'INSERT INTO knowledge_suggestions (id, tenant_id, cluster_id, suggestion_type, title, description, impact_score, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
     ).run(
-      id, data.tenantId, data.clusterId || null, data.suggestionType,
+      id, data.tenantId, clusterId, data.suggestionType,
       String(data.title ?? '').slice(0, SUGGESTION_TITLE_MAX),
       data.description ? String(data.description).slice(0, SUGGESTION_DESCRIPTION_MAX) : null,
       data.impactScore, now,
@@ -2781,11 +2966,13 @@ export class KnowledgeSuggestionRepository {
       const topic = String(cluster.topic ?? '').slice(0, CLUSTER_TOPIC_MAX);
       const title = `Add documentation for "${topic}"`;
       const desc = `Customers have asked about "${topic}" ${cluster.occurrence_count} time(s). Consider adding knowledge base content.`;
-      suggestions.push(this.create({
-        tenantId, clusterId: cluster.id,
+      // Clusters above are already tenant-scoped in SQL, so the
+      // linkage is verified — no per-row ownership probe per create.
+      suggestions.push(this.insertSuggestion({
+        tenantId,
         suggestionType: topic.includes('pricing') || topic.includes('cost') ? 'update_faq' : 'add_document',
         title, description: desc, impactScore: cluster.occurrence_count * (1 - cluster.avg_confidence),
-      }));
+      }, cluster.id));
     }
     return suggestions;
   }
@@ -2810,10 +2997,17 @@ export class CitationAnalyticsRepository {
   constructor(private db: SqlDatabase) {}
 
   recordCitation(tenantId: string, documentId: string, confidence: number): void {
+    // security106: a document that exists under another tenant must
+    // never mint/increment a citation row here — getOverview joins
+    // the filename, so a cross-tenant row leaks the other tenant's
+    // document name into this tenant's dashboard. Unknown ids keep
+    // legacy behaviour (the FK rejects them on insert).
+    const doc = this.db.prepare('SELECT tenant_id FROM kb_documents WHERE id = ?').get(documentId) as any;
+    if (doc && doc.tenant_id !== tenantId) return;
     const existing = this.db.prepare('SELECT * FROM citation_analytics WHERE tenant_id = ? AND document_id = ?').get(tenantId, documentId) as any;
     const now = new Date().toISOString();
     if (existing) {
-      this.db.prepare('UPDATE citation_analytics SET total_citations = total_citations + 1, avg_confidence = (avg_confidence + ?) / 2, last_cited_at = ? WHERE id = ?').run(confidence, now, existing.id);
+      this.db.prepare('UPDATE citation_analytics SET total_citations = total_citations + 1, avg_confidence = (avg_confidence + ?) / 2, last_cited_at = ? WHERE id = ? AND tenant_id = ?').run(confidence, now, existing.id, tenantId);
     } else {
       const id = generateId();
       this.db.prepare('INSERT INTO citation_analytics (id, tenant_id, document_id, total_citations, unique_conversations, avg_confidence, last_cited_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(id, tenantId, documentId, 1, 1, confidence, now, now);
@@ -2824,7 +3018,10 @@ export class CitationAnalyticsRepository {
     const totalRow = this.db.prepare('SELECT COALESCE(SUM(total_citations), 0) as c FROM citation_analytics WHERE tenant_id = ?').get(tenantId) as any;
     const avgRow = this.db.prepare('SELECT COALESCE(AVG(avg_confidence), 0) as c FROM citation_analytics WHERE tenant_id = ?').get(tenantId) as any;
     const uniqueRow = this.db.prepare('SELECT COUNT(DISTINCT document_id) as c FROM citation_analytics WHERE tenant_id = ?').get(tenantId) as any;
-    const topDocs = this.db.prepare('SELECT c.*, d.filename FROM citation_analytics c LEFT JOIN kb_documents d ON d.id = c.document_id WHERE c.tenant_id = ? ORDER BY c.total_citations DESC LIMIT 10').all(tenantId) as any[];
+    // security106: tenant-condition the JOIN (same shape as every KB
+    // retrieval JOIN) so a legacy/planted citation row pointing at
+    // another tenant's document reads filename null, never theirs.
+    const topDocs = this.db.prepare('SELECT c.*, d.filename FROM citation_analytics c LEFT JOIN kb_documents d ON d.id = c.document_id AND d.tenant_id = c.tenant_id WHERE c.tenant_id = ? ORDER BY c.total_citations DESC LIMIT 10').all(tenantId) as any[];
     const unusedDocs = this.db.prepare('SELECT d.id, d.filename FROM kb_documents d WHERE d.tenant_id = ? AND d.id NOT IN (SELECT document_id FROM citation_analytics WHERE tenant_id = ?)').all(tenantId, tenantId) as any[];
     return {
       totalCitations: totalRow?.c || 0,
@@ -2949,7 +3146,17 @@ export class TeamMemberRepository {
     return row ? this.mapRow(row) : null;
   }
 
-  updateRole(id: string, role: TeamRole): TeamMember | null {
+  updateRole(id: string, role: TeamRole, tenantId?: string): TeamMember | null {
+    // security103: optional tenant scope — a caller in tenant A's
+    // context must not flip (or read back) tenant B's member by id.
+    // Unscoped legacy callers keep the exact old behaviour.
+    if (tenantId) {
+      const result = this.db.prepare('UPDATE team_members SET role = ?, updated_at = ? WHERE id = ? AND tenant_id = ?')
+        .run(role, new Date().toISOString(), id, tenantId);
+      if (result.changes === 0) return null;
+      const member = this.findById(id);
+      return member && member.tenantId === tenantId ? member : null;
+    }
     this.db.prepare('UPDATE team_members SET role = ?, updated_at = ? WHERE id = ?').run(role, new Date().toISOString(), id);
     return this.findById(id);
   }
@@ -3061,8 +3268,17 @@ export class InvitationRepository {
     return rows.map(r => this.mapRow(r));
   }
 
-  accept(id: string): void {
-    this.db.prepare('UPDATE invitations SET status = ?, updated_at = ? WHERE id = ?').run('accepted', new Date().toISOString(), id);
+  accept(id: string, tenantId?: string): boolean {
+    // security103: optional tenant scope — a caller in tenant A's
+    // context must not flip tenant B's pending invitation by id.
+    // Unscoped legacy callers keep the exact old behaviour.
+    if (tenantId) {
+      const result = this.db.prepare('UPDATE invitations SET status = ?, updated_at = ? WHERE id = ? AND tenant_id = ?')
+        .run('accepted', new Date().toISOString(), id, tenantId);
+      return result.changes > 0;
+    }
+    const result = this.db.prepare('UPDATE invitations SET status = ?, updated_at = ? WHERE id = ?').run('accepted', new Date().toISOString(), id);
+    return result.changes > 0;
   }
 
   cancel(id: string, tenantId: string): boolean {
@@ -3276,7 +3492,12 @@ export class EnhancedApiKeyRepository {
     return result.changes > 0;
   }
 
-  incrementRequests(id: string): void {
+  incrementRequests(id: string, tenantId?: string): void {
+    if (tenantId) {
+      this.db.prepare('UPDATE tenant_api_keys SET total_requests = COALESCE(total_requests, 0) + 1, last_used_at = ?, updated_at = ? WHERE id = ? AND tenant_id = ?')
+        .run(new Date().toISOString(), new Date().toISOString(), id, tenantId);
+      return;
+    }
     this.db.prepare('UPDATE tenant_api_keys SET total_requests = COALESCE(total_requests, 0) + 1, last_used_at = ?, updated_at = ? WHERE id = ?')
       .run(new Date().toISOString(), new Date().toISOString(), id);
   }
@@ -3371,7 +3592,11 @@ export class WebhookRepository {
     if (data.signingSecret !== undefined) { sets.push('signing_secret = ?'); vals.push(data.signingSecret); }
     vals.push(id, tenantId);
     this.db.prepare(`UPDATE webhooks SET ${sets.join(', ')} WHERE id = ? AND tenant_id = ?`).run(...vals);
-    return this.findById(id);
+    // security102: scoped requery — the id-only findById handed back
+    // another tenant's webhook (incl. signing secret) on a
+    // wrong-tenant update even though the UPDATE itself was scoped.
+    const row = this.db.prepare('SELECT * FROM webhooks WHERE id = ? AND tenant_id = ?').get(id, tenantId) as any;
+    return row ? this.mapRow(row) : null;
   }
 
   delete(id: string, tenantId: string): boolean {
@@ -3393,14 +3618,20 @@ export class WebhookRepository {
     return result.changes;
   }
 
-  recordSuccess(id: string): void {
-    this.db.prepare('UPDATE webhooks SET last_success_at = ?, consecutive_failures = 0, updated_at = ? WHERE id = ?')
-      .run(new Date().toISOString(), new Date().toISOString(), id);
+  // security102: optional tenantId scopes the id-keyed write to the
+  // row's own tenant (unscoped legacy callers exact-unchanged).
+  recordSuccess(id: string, tenantId?: string): void {
+    const tenantClause = tenantId ? ' AND tenant_id = ?' : '';
+    const scope = tenantId ? [tenantId] : [];
+    this.db.prepare(`UPDATE webhooks SET last_success_at = ?, consecutive_failures = 0, updated_at = ? WHERE id = ?${tenantClause}`)
+      .run(new Date().toISOString(), new Date().toISOString(), id, ...scope);
   }
 
-  recordFailure(id: string): void {
-    this.db.prepare('UPDATE webhooks SET last_failure_at = ?, consecutive_failures = consecutive_failures + 1, updated_at = ? WHERE id = ?')
-      .run(new Date().toISOString(), new Date().toISOString(), id);
+  recordFailure(id: string, tenantId?: string): void {
+    const tenantClause = tenantId ? ' AND tenant_id = ?' : '';
+    const scope = tenantId ? [tenantId] : [];
+    this.db.prepare(`UPDATE webhooks SET last_failure_at = ?, consecutive_failures = consecutive_failures + 1, updated_at = ? WHERE id = ?${tenantClause}`)
+      .run(new Date().toISOString(), new Date().toISOString(), id, ...scope);
   }
 
   private mapRow(row: any): Webhook {
@@ -3445,10 +3676,16 @@ export class WebhookDeliveryRepository {
     return row ? this.mapRow(row) : null;
   }
 
-  listByWebhook(webhookId: string, page = 1, limit = 20): { deliveries: WebhookDelivery[]; total: number } {
-    const total = (this.db.prepare('SELECT COUNT(*) as c FROM webhook_deliveries WHERE webhook_id = ?').get(webhookId) as any).c;
-    const rows = this.db.prepare('SELECT * FROM webhook_deliveries WHERE webhook_id = ? ORDER BY created_at DESC LIMIT ? OFFSET ?')
-      .all(webhookId, limit, (page - 1) * limit) as any[];
+  listByWebhook(webhookId: string, page = 1, limit = 20, tenantId?: string): { deliveries: WebhookDelivery[]; total: number } {
+    // security98: when tenantId is given, scope rows and total to
+    // it — the parent webhook ownership check alone let a planted
+    // cross-tenant delivery under this webhook leak its payload and
+    // response_body into the dashboard.
+    const tenantClause = tenantId ? ' AND tenant_id = ?' : '';
+    const scope = tenantId ? [tenantId] : [];
+    const total = (this.db.prepare(`SELECT COUNT(*) as c FROM webhook_deliveries WHERE webhook_id = ?${tenantClause}`).get(webhookId, ...scope) as any).c;
+    const rows = this.db.prepare(`SELECT * FROM webhook_deliveries WHERE webhook_id = ?${tenantClause} ORDER BY created_at DESC LIMIT ? OFFSET ?`)
+      .all(webhookId, ...scope, limit, (page - 1) * limit) as any[];
     return { deliveries: rows.map(r => this.mapRow(r)), total };
   }
 
@@ -3466,19 +3703,42 @@ export class WebhookDeliveryRepository {
   }
 
   /**
+   * Due-delivery backlog for ops health (ops 1232): uncapped count +
+   * oldest due-since instant, using the exact listPendingRetry due
+   * predicate so health can never disagree with what the worker
+   * would claim. Due-since is next_retry_at when set (backoff expiry
+   * / expired delivering lease — the wait clock starts when the row
+   * became claimable, so legit backoff never trips the backlog
+   * threshold) else created_at (never-attempted pending). Counts and
+   * one timestamp only — no tenant/delivery ids leave this query.
+   */
+  dueDeliveryBacklog(nowIso: string = new Date().toISOString()): { dueCount: number; oldestDueAt: string | null } {
+    const row = this.db.prepare(
+      "SELECT COUNT(*) AS c, MIN(COALESCE(next_retry_at, created_at)) AS oldest FROM webhook_deliveries " +
+      "WHERE attempt <= max_attempts AND (" +
+      "(status IN ('pending','failed') AND (next_retry_at IS NULL OR next_retry_at <= ?)) " +
+      "OR (status = 'delivering' AND next_retry_at IS NOT NULL AND next_retry_at <= ?))",
+    ).get(nowIso, nowIso) as any;
+    return { dueCount: row?.c ?? 0, oldestDueAt: row?.oldest ?? null };
+  }
+
+  /**
    * Atomically claim a delivery for sending (conditional UPDATE, so two
    * workers/processes cannot both send it). Sets a 5-minute lease in
    * next_retry_at; an expired lease makes the row claimable again.
    * Returns false when another worker already holds it or it is done.
    */
-  claimDelivery(id: string, leaseMs = 300000): boolean {
+  claimDelivery(id: string, leaseMs = 300000, tenantId?: string): boolean {
     const now = new Date().toISOString();
     const leaseUntil = new Date(Date.now() + leaseMs).toISOString();
+    // security102: optional tenantId (see recordSuccess).
+    const tenantClause = tenantId ? ' AND tenant_id = ?' : '';
+    const scope = tenantId ? [tenantId] : [];
     const result = this.db.prepare(
       "UPDATE webhook_deliveries SET status = 'delivering', next_retry_at = ? WHERE id = ? AND attempt <= max_attempts AND (" +
       "(status IN ('pending','failed') AND (next_retry_at IS NULL OR next_retry_at <= ?)) " +
-      "OR (status = 'delivering' AND next_retry_at IS NOT NULL AND next_retry_at <= ?))",
-    ).run(leaseUntil, id, now, now);
+      `OR (status = 'delivering' AND next_retry_at IS NOT NULL AND next_retry_at <= ?))${tenantClause}`,
+    ).run(leaseUntil, id, now, now, ...scope);
     return result.changes > 0;
   }
 
@@ -3488,44 +3748,63 @@ export class WebhookDeliveryRepository {
    * never happened, so it must not count toward max_attempts or be
    * recorded as a failure). Only a row still in 'delivering' moves.
    */
-  deferDelivery(id: string, delayMs: number): boolean {
+  deferDelivery(id: string, delayMs: number, tenantId?: string): boolean {
     const nextRetry = new Date(Date.now() + Math.max(0, delayMs)).toISOString();
+    const tenantClause = tenantId ? ' AND tenant_id = ?' : '';
+    const scope = tenantId ? [tenantId] : [];
     const result = this.db.prepare(
-      "UPDATE webhook_deliveries SET status = 'pending', next_retry_at = ? WHERE id = ? AND status = 'delivering'",
-    ).run(nextRetry, id);
+      `UPDATE webhook_deliveries SET status = 'pending', next_retry_at = ? WHERE id = ? AND status = 'delivering'${tenantClause}`,
+    ).run(nextRetry, id, ...scope);
     return result.changes > 0;
   }
 
   /** Terminal failure (non-retryable response, inactive/missing webhook, SSRF block). */
-  markTerminalFailed(id: string, responseCode?: number, responseBody?: string): void {
+  markTerminalFailed(id: string, responseCode?: number, responseBody?: string, tenantId?: string): void {
     const now = new Date().toISOString();
+    const tenantClause = tenantId ? ' AND tenant_id = ?' : '';
+    const scope = tenantId ? [tenantId] : [];
     this.db.prepare(
-      "UPDATE webhook_deliveries SET status = 'failed', response_code = ?, response_body = ?, attempt = max_attempts + 1, next_retry_at = NULL, completed_at = ? WHERE id = ?",
-    ).run(responseCode || null, responseBody || null, now, id);
+      `UPDATE webhook_deliveries SET status = 'failed', response_code = ?, response_body = ?, attempt = max_attempts + 1, next_retry_at = NULL, completed_at = ? WHERE id = ?${tenantClause}`,
+    ).run(responseCode || null, responseBody || null, now, id, ...scope);
   }
 
-  markDelivering(id: string): void {
-    this.db.prepare("UPDATE webhook_deliveries SET status = 'delivering', next_retry_at = ? WHERE id = ?")
-      .run(new Date(Date.now() + 300000).toISOString(), id);
+  markDelivering(id: string, tenantId?: string): void {
+    const tenantClause = tenantId ? ' AND tenant_id = ?' : '';
+    const scope = tenantId ? [tenantId] : [];
+    this.db.prepare(`UPDATE webhook_deliveries SET status = 'delivering', next_retry_at = ? WHERE id = ?${tenantClause}`)
+      .run(new Date(Date.now() + 300000).toISOString(), id, ...scope);
   }
 
-  markDelivered(id: string, responseCode: number, responseBody?: string): void {
-    this.db.prepare("UPDATE webhook_deliveries SET status = 'delivered', response_code = ?, response_body = ?, completed_at = ? WHERE id = ?")
-      .run(responseCode, responseBody || null, new Date().toISOString(), id);
+  markDelivered(id: string, responseCode: number, responseBody?: string, tenantId?: string): void {
+    const tenantClause = tenantId ? ' AND tenant_id = ?' : '';
+    const scope = tenantId ? [tenantId] : [];
+    this.db.prepare(`UPDATE webhook_deliveries SET status = 'delivered', response_code = ?, response_body = ?, completed_at = ? WHERE id = ?${tenantClause}`)
+      .run(responseCode, responseBody || null, new Date().toISOString(), id, ...scope);
   }
 
-  markFailed(id: string, responseCode?: number, responseBody?: string): void {
+  markFailed(id: string, responseCode?: number, responseBody?: string, tenantId?: string): void {
     const now = new Date().toISOString();
-    const row = this.db.prepare('SELECT attempt, max_attempts FROM webhook_deliveries WHERE id = ?').get(id) as any;
+    // security102: scope the attempt read as well as the write, so a
+    // wrong-tenant call cannot even derive backoff from B's row.
+    const tenantClause = tenantId ? ' AND tenant_id = ?' : '';
+    const scope = tenantId ? [tenantId] : [];
+    const row = this.db.prepare(`SELECT attempt, max_attempts FROM webhook_deliveries WHERE id = ?${tenantClause}`).get(id, ...scope) as any;
     const nextRetry = row && row.attempt < row.max_attempts ? new Date(Date.now() + Math.pow(2, row.attempt) * 60000).toISOString() : null;
     // attempt is 1-based (schema default 1): attempts 1..max_attempts are
     // real sends; after the last one the row is exhausted (attempt > max).
-    this.db.prepare("UPDATE webhook_deliveries SET status = 'failed', response_code = ?, response_body = ?, attempt = attempt + 1, next_retry_at = ?, completed_at = ? WHERE id = ?")
-      .run(responseCode || null, responseBody || null, nextRetry, row && row.attempt >= row.max_attempts ? now : null, id);
+    this.db.prepare(`UPDATE webhook_deliveries SET status = 'failed', response_code = ?, response_body = ?, attempt = attempt + 1, next_retry_at = ?, completed_at = ? WHERE id = ?${tenantClause}`)
+      .run(responseCode || null, responseBody || null, nextRetry, row && row.attempt >= row.max_attempts ? now : null, id, ...scope);
   }
 
-  replay(id: string): WebhookDelivery {
-    const existing = this.findById(id);
+  replay(id: string, tenantId?: string): WebhookDelivery {
+    // security102: scoped lookup — a wrong-tenant replay must not copy
+    // (and thereby re-send) another tenant's payload.
+    const existingRow = tenantId
+      ? this.db.prepare('SELECT * FROM webhook_deliveries WHERE id = ? AND tenant_id = ?').get(id, tenantId) as any
+      : null;
+    const existing = tenantId
+      ? (existingRow ? this.mapRow(existingRow) : null)
+      : this.findById(id);
     if (!existing) throw new Error('Delivery not found');
     const newId = generateId();
     const now = new Date().toISOString();
@@ -3757,7 +4036,13 @@ export class SubprocessorRepository {
     if (data.status !== undefined) { sets.push('status = ?'); vals.push(data.status); }
     vals.push(id, tenantId);
     this.db.prepare(`UPDATE subprocessors SET ${sets.join(', ')} WHERE id = ? AND tenant_id = ?`).run(...vals);
-    return this.findById(id);
+    // security105: scoped requery — the id-only findById handed back
+    // another tenant's subprocessor on a wrong-tenant update even
+    // though the UPDATE itself was scoped (security102 webhook class),
+    // so the trust route answered 200 with tenant B's record instead
+    // of 404. Null here is what makes the route 404.
+    const row = this.db.prepare('SELECT * FROM subprocessors WHERE id = ? AND tenant_id = ?').get(id, tenantId) as any;
+    return row ? this.mapRow(row) : null;
   }
 
   delete(id: string, tenantId: string): boolean {
@@ -4039,6 +4324,27 @@ function boundLeadMetadata<T extends Record<string, unknown>>(metadata: T): T {
   return next as T;
 }
 
+export interface LeadUpsertData {
+  tenantId: string;
+  sessionId: string;
+  conversationId?: string;
+  email?: string;
+  phone?: string;
+  name?: string;
+  company?: string;
+  qualificationStatus: QualificationStatus;
+  leadScore: number;
+  buyingIntent: BuyingIntentLevel;
+  source: LeadSource;
+  metadata?: Record<string, unknown>;
+}
+
+export interface LeadUpsertOutcome {
+  lead: Lead;
+  isNew: boolean;
+  qualificationChanged: boolean;
+}
+
 export class LeadRepository {
   constructor(private db: SqlDatabase) {}
 
@@ -4078,8 +4384,14 @@ export class LeadRepository {
     return this.findById(id)!;
   }
 
-  findById(id: string): Lead | null {
-    const row = this.db.prepare('SELECT * FROM leads WHERE id = ?').get(id) as any;
+  /** security108: optional tenantId scopes the read in SQL, so a
+   *  tenant-known caller never even loads another tenant's lead
+   *  PII relying on a post-load comparison. Unscoped stays for
+   *  internal create-requery/test use. */
+  findById(id: string, tenantId?: string): Lead | null {
+    const row = (tenantId
+      ? this.db.prepare('SELECT * FROM leads WHERE id = ? AND tenant_id = ?').get(id, tenantId)
+      : this.db.prepare('SELECT * FROM leads WHERE id = ?').get(id)) as any;
     return row ? this.mapRow(row) : null;
   }
 
@@ -4124,6 +4436,43 @@ export class LeadRepository {
       [tenantId, sessionId],
     );
     return row ? this.mapRow(row) : null;
+  }
+
+  /** Async-pool mirror of `findById` (lat0153 lead writes). */
+  async findByIdAsync(asyncDb: AsyncSqlDatabase, id: string, tenantId?: string): Promise<Lead | null> {
+    const row = tenantId
+      ? await asyncDb.get('SELECT * FROM leads WHERE id = ? AND tenant_id = ?', [id, tenantId])
+      : await asyncDb.get('SELECT * FROM leads WHERE id = ?', [id]);
+    return row ? this.mapRow(row) : null;
+  }
+
+  /** Async-pool mirror of `findByEmail` (lat0153 lead writes). */
+  async findByEmailAsync(asyncDb: AsyncSqlDatabase, tenantId: string, email: string): Promise<Lead | null> {
+    const normalized = this.normalizeEmail(email);
+    if (!normalized) return null;
+    const row = await asyncDb.get(
+      'SELECT * FROM leads WHERE tenant_id = ? AND LOWER(email) = ? ORDER BY created_at DESC LIMIT 1',
+      [tenantId, normalized],
+    );
+    return row ? this.mapRow(row) : null;
+  }
+
+  /** Async-pool mirror of `create` (lat0153 lead writes): same row,
+   *  same requery, no sync bridge. */
+  async createAsync(asyncDb: AsyncSqlDatabase, data: Parameters<LeadRepository['create']>[0]): Promise<Lead> {
+    const id = generateId();
+    const now = new Date().toISOString();
+    await asyncDb.run(
+      `INSERT INTO leads (id, tenant_id, session_id, conversation_id, email, phone, name, company, qualification_status, lead_score, buying_intent, source, metadata, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        id, data.tenantId, data.sessionId, data.conversationId || null,
+        this.normalizeEmail(data.email), data.phone || null, data.name || null, data.company || null,
+        data.qualificationStatus, data.leadScore, data.buyingIntent, data.source,
+        JSON.stringify(boundLeadMetadata(data.metadata || {})), now, now,
+      ],
+    );
+    return (await this.findByIdAsync(asyncDb, id))!;
   }
 
   /** Batch variant of findBySession: latest lead per session, one query. */
@@ -4372,7 +4721,23 @@ export class LeadRepository {
     buyingIntent: BuyingIntentLevel;
     metadata: Record<string, unknown>;
     notes: string;
-  }>): Lead | null {
+  }>, tenantId?: string): Lead | null {
+    const { sets, vals } = this.buildUpdateSets(data);
+    // security108: tenant-known callers scope the UPDATE itself —
+    // an id-only write would overwrite another tenant's lead
+    // PII/metadata if any caller missed its post-load check.
+    if (tenantId) {
+      vals.push(id, tenantId);
+      this.db.prepare(`UPDATE leads SET ${sets.join(', ')} WHERE id = ? AND tenant_id = ?`).run(...vals);
+    } else {
+      vals.push(id);
+      this.db.prepare(`UPDATE leads SET ${sets.join(', ')} WHERE id = ?`).run(...vals);
+    }
+    return this.findById(id, tenantId);
+  }
+
+  /** Shared SET-clause builder so sync/async update cannot drift. */
+  private buildUpdateSets(data: Parameters<LeadRepository['update']>[1]): { sets: string[]; vals: any[] } {
     const sets: string[] = ['updated_at = ?'];
     const vals: any[] = [new Date().toISOString()];
     if (data.sessionId !== undefined) { sets.push('session_id = ?'); vals.push(data.sessionId); }
@@ -4386,15 +4751,57 @@ export class LeadRepository {
     if (data.buyingIntent !== undefined) { sets.push('buying_intent = ?'); vals.push(data.buyingIntent); }
     if (data.metadata !== undefined) { sets.push('metadata = ?'); vals.push(JSON.stringify(boundLeadMetadata(data.metadata))); }
     if (data.notes !== undefined) { sets.push('notes = ?'); vals.push(data.notes); }
-    vals.push(id);
-    this.db.prepare(`UPDATE leads SET ${sets.join(', ')} WHERE id = ?`).run(...vals);
-    return this.findById(id);
+    return { sets, vals };
+  }
+
+  /** Async-pool mirror of `update` (lat0153 lead writes). */
+  async updateAsync(
+    asyncDb: AsyncSqlDatabase,
+    id: string,
+    data: Parameters<LeadRepository['update']>[1],
+    tenantId?: string,
+  ): Promise<Lead | null> {
+    const { sets, vals } = this.buildUpdateSets(data);
+    if (tenantId) {
+      vals.push(id, tenantId);
+      await asyncDb.run(`UPDATE leads SET ${sets.join(', ')} WHERE id = ? AND tenant_id = ?`, vals);
+    } else {
+      vals.push(id);
+      await asyncDb.run(`UPDATE leads SET ${sets.join(', ')} WHERE id = ?`, vals);
+    }
+    return this.findByIdAsync(asyncDb, id, tenantId);
   }
 
   updateLead(id: string, tenantId: string, updates: Partial<Lead>): Lead | null {
-    const existing = this.findById(id);
+    const existing = this.findById(id, tenantId);
     if (!existing || existing.tenantId !== tenantId) return null;
+    const { sets, vals } = this.buildUpdateLeadSets(updates);
+    if (sets.length === 1) return existing;
+    vals.push(id, tenantId);
+    this.db.prepare(`UPDATE leads SET ${sets.join(', ')} WHERE id = ? AND tenant_id = ?`).run(...vals);
+    return this.findById(id, tenantId);
+  }
 
+  /** Async-pool mirror of `updateLead` (lat0153): same tenant guard,
+   *  same no-op-returns-existing, no sync bridge. Chat STOP opt-out
+   *  ran the sync variant inside the visitor turn. */
+  async updateLeadAsync(
+    asyncDb: AsyncSqlDatabase,
+    id: string,
+    tenantId: string,
+    updates: Partial<Lead>,
+  ): Promise<Lead | null> {
+    const existing = await this.findByIdAsync(asyncDb, id, tenantId);
+    if (!existing || existing.tenantId !== tenantId) return null;
+    const { sets, vals } = this.buildUpdateLeadSets(updates);
+    if (sets.length === 1) return existing;
+    vals.push(id, tenantId);
+    await asyncDb.run(`UPDATE leads SET ${sets.join(', ')} WHERE id = ? AND tenant_id = ?`, vals);
+    return this.findByIdAsync(asyncDb, id, tenantId);
+  }
+
+  /** Shared SET-clause builder so sync/async updateLead cannot drift. */
+  private buildUpdateLeadSets(updates: Partial<Lead>): { sets: string[]; vals: any[] } {
     const sets: string[] = ['updated_at = ?'];
     const vals: any[] = [new Date().toISOString()];
     if (updates.email !== undefined) {
@@ -4420,10 +4827,7 @@ export class LeadRepository {
       sets.push('metadata = ?');
       vals.push(JSON.stringify(boundLeadMetadata(updates.metadata as Record<string, unknown>)));
     }
-    if (sets.length === 1) return existing;
-    vals.push(id, tenantId);
-    this.db.prepare(`UPDATE leads SET ${sets.join(', ')} WHERE id = ? AND tenant_id = ?`).run(...vals);
-    return this.findById(id);
+    return { sets, vals };
   }
 
   /**
@@ -4475,14 +4879,44 @@ export class LeadRepository {
          WHERE id = ? AND tenant_id = ?
            AND (metadata = ? OR (metadata IS NULL AND ? IS NULL))`,
       ).run(JSON.stringify(boundLeadMetadata(next)), new Date().toISOString(), id, tenantId, raw, raw);
-      if (result.changes > 0) return { lead: this.findById(id), applied: true };
+      if (result.changes > 0) return { lead: this.findById(id, tenantId), applied: true };
       // Lost the race: another writer landed between read and write.
       // Loop re-reads and re-runs mutate on the fresh state.
     }
-    return { lead: this.findById(id), applied: false };
+    return { lead: this.findById(id, tenantId), applied: false };
   }
 
   searchLeads(
+    tenantId: string,
+    params: Parameters<LeadRepository['buildSearchLeadsQuery']>[1] = {},
+  ): { leads: Lead[]; total: number } {
+    const { whereSql, vals, limit, offset } = this.buildSearchLeadsQuery(tenantId, params);
+    const total = (this.db.prepare(`SELECT COUNT(*) as c FROM leads WHERE ${whereSql}`).get(...vals) as any).c;
+    const rows = this.db.prepare(`SELECT * FROM leads WHERE ${whereSql} ORDER BY created_at DESC LIMIT ? OFFSET ?`)
+      .all(...vals, limit, offset) as any[];
+    return { leads: rows.map(r => this.mapRow(r)), total };
+  }
+
+  /** Async-pool mirror of `searchLeads` (sup1032): same SQL, same
+   *  mapRow, no sync bridge. Staff list/export ran the sync variant
+   *  (export up to 10,000 rows in one bridge read), freezing every
+   *  visitor behind a dashboard/export burst. */
+  async searchLeadsAsync(
+    asyncDb: AsyncSqlDatabase,
+    tenantId: string,
+    params: Parameters<LeadRepository['buildSearchLeadsQuery']>[1] = {},
+  ): Promise<{ leads: Lead[]; total: number }> {
+    const { whereSql, vals, limit, offset } = this.buildSearchLeadsQuery(tenantId, params);
+    const countRow = await asyncDb.get(`SELECT COUNT(*) as c FROM leads WHERE ${whereSql}`, vals) as any;
+    const rows = await asyncDb.query(
+      `SELECT * FROM leads WHERE ${whereSql} ORDER BY created_at DESC LIMIT ? OFFSET ?`,
+      [...vals, limit, offset],
+    ) as any[];
+    return { leads: rows.map(r => this.mapRow(r)), total: Number(countRow?.c ?? 0) };
+  }
+
+  /** Shared WHERE/paging builder so sync/async searchLeads cannot drift. */
+  private buildSearchLeadsQuery(
     tenantId: string,
     params: {
       status?: string;
@@ -4495,7 +4929,7 @@ export class LeadRepository {
       /** Internal only: export path raises the page-size ceiling. */
       maxLimit?: number;
     } = {},
-  ): { leads: Lead[]; total: number } {
+  ): { whereSql: string; vals: any[]; limit: number; offset: number } {
     const page = Math.max(1, params.page || 1);
     const limit = Math.min(Math.max(1, params.limit || 20), params.maxLimit ?? 100);
     const where: string[] = ['tenant_id = ?'];
@@ -4523,27 +4957,10 @@ export class LeadRepository {
       vals.push(term, term, term);
     }
 
-    const whereSql = where.join(' AND ');
-    const total = (this.db.prepare(`SELECT COUNT(*) as c FROM leads WHERE ${whereSql}`).get(...vals) as any).c;
-    const rows = this.db.prepare(`SELECT * FROM leads WHERE ${whereSql} ORDER BY created_at DESC LIMIT ? OFFSET ?`)
-      .all(...vals, limit, (page - 1) * limit) as any[];
-    return { leads: rows.map(r => this.mapRow(r)), total };
+    return { whereSql: where.join(' AND '), vals, limit, offset: (page - 1) * limit };
   }
 
-  upsertBySession(data: {
-    tenantId: string;
-    sessionId: string;
-    conversationId?: string;
-    email?: string;
-    phone?: string;
-    name?: string;
-    company?: string;
-    qualificationStatus: QualificationStatus;
-    leadScore: number;
-    buyingIntent: BuyingIntentLevel;
-    source: LeadSource;
-    metadata?: Record<string, unknown>;
-  }): { lead: Lead; isNew: boolean; qualificationChanged: boolean } {
+  upsertBySession(data: LeadUpsertData): LeadUpsertOutcome {
     // Session is the only identity an unauthenticated widget/booking/
     // handoff submission proves. An email address typed into a public
     // form is unverified: falling back to findByEmail let any visitor
@@ -4558,49 +4975,7 @@ export class LeadRepository {
     // capture keep working exactly as before.
     const existing = this.findBySession(data.tenantId, data.sessionId);
     if (existing) {
-      // bookingRequests is append-only history: a shallow metadata
-      // merge from a turn that never saw earlier requests silently
-      // deleted them. Union by booking id.
-      const priorRequests = Array.isArray((existing.metadata as any)?.bookingRequests)
-        ? (existing.metadata as any).bookingRequests : [];
-      const nextRequests = Array.isArray((data.metadata as any)?.bookingRequests)
-        ? (data.metadata as any).bookingRequests : null;
-      const mergedMetadata: Record<string, unknown> = {
-        ...(existing.metadata || {}), ...(data.metadata || {}),
-      };
-      if (nextRequests && priorRequests.length) {
-        const byId = new Map<string, any>();
-        for (const r of priorRequests) if (r?.id) byId.set(r.id, r);
-        for (const r of nextRequests) if (r?.id) byId.set(r.id, r);
-        mergedMetadata.bookingRequests = [...byId.values()];
-      }
-      // Storage bound (security53): cap whichever copy survived the
-      // merge — union result, next-only array, or a legacy bloated
-      // prior row carried through a turn with no bookingRequests.
-      if (Array.isArray(mergedMetadata.bookingRequests)) {
-        mergedMetadata.bookingRequests = capBookingRequests(mergedMetadata.bookingRequests);
-      }
-      // Provenance flags are server-set (see create path below): an
-      // incoming metadata blob must not forge or clear them.
-      delete mergedMetadata.unverifiedEmailMatch;
-      delete mergedMetadata.possibleDuplicateOfLeadId;
-      if ((existing.metadata as any)?.unverifiedEmailMatch) {
-        mergedMetadata.unverifiedEmailMatch = true;
-        mergedMetadata.possibleDuplicateOfLeadId =
-          (existing.metadata as any).possibleDuplicateOfLeadId;
-      }
-      const updated = this.update(existing.id, {
-        sessionId: data.sessionId,
-        conversationId: data.conversationId,
-        email: data.email !== undefined ? data.email : existing.email,
-        phone: data.phone !== undefined ? data.phone : existing.phone,
-        name: data.name !== undefined ? data.name : existing.name,
-        company: data.company !== undefined ? data.company : existing.company,
-        qualificationStatus: data.qualificationStatus,
-        leadScore: Math.max(existing.leadScore, data.leadScore),
-        buyingIntent: data.buyingIntent,
-        metadata: mergedMetadata,
-      });
+      const updated = this.update(existing.id, this.existingLeadUpdate(existing, data), data.tenantId);
       return {
         lead: updated!,
         isNew: false,
@@ -4610,23 +4985,128 @@ export class LeadRepository {
     // New session: if the (unverified) email matches an existing lead
     // in this tenant, record that provenance on the NEW lead so staff
     // can review/merge manually — the matched lead is left untouched.
-    const metadata: Record<string, unknown> = { ...(data.metadata || {}) };
+    const emailMatch = data.email ? this.findByEmail(data.tenantId, data.email) : null;
+    const created = this.create({ ...data, metadata: this.newLeadMetadata(data.metadata, emailMatch?.id) });
+    return { lead: created, isNew: true, qualificationChanged: true };
+  }
+
+  /**
+   * Async-pool twin of `upsertBySession` (lat0153): identical
+   * session-only identity, metadata merge/union, provenance and
+   * outcome semantics (shared helpers below), but no sync-bridge
+   * Atomics.wait inside the visitor turn. The sync bridge also
+   * serialised same-session upserts by accident; leads has no
+   * (tenant, session) unique constraint, so the twin runs in one
+   * transaction and, on PostgreSQL, takes a transaction-scoped
+   * advisory lock on tenant+session first — concurrent turns for
+   * one session still produce one lead. SQLite's wrapper mutex
+   * serialises the transaction the same way.
+   */
+  async upsertBySessionAsync(
+    asyncDb: AsyncSqlDatabase,
+    data: LeadUpsertData,
+  ): Promise<LeadUpsertOutcome> {
+    return asyncDb.withTransaction(async (tx) => {
+      if (tx.dialect === 'postgres') {
+        await tx.query('SELECT pg_advisory_xact_lock(hashtext(?))', [
+          `lead:${data.tenantId}:${data.sessionId}`,
+        ]);
+      }
+      const existing = await this.findBySessionAsync(tx, data.tenantId, data.sessionId);
+      if (existing) {
+        const updated = await this.updateAsync(tx, existing.id, this.existingLeadUpdate(existing, data), data.tenantId);
+        return {
+          lead: updated!,
+          isNew: false,
+          qualificationChanged: updated!.qualificationStatus !== existing.qualificationStatus,
+        };
+      }
+      const emailMatch = data.email ? await this.findByEmailAsync(tx, data.tenantId, data.email) : null;
+      const created = await this.createAsync(tx, {
+        ...data,
+        metadata: this.newLeadMetadata(data.metadata, emailMatch?.id),
+      });
+      return { lead: created, isNew: true, qualificationChanged: true };
+    });
+  }
+
+  /** Update payload for a same-session upsert (shared sync/async). */
+  private existingLeadUpdate(
+    existing: Lead,
+    data: LeadUpsertData,
+  ): Parameters<LeadRepository['update']>[1] {
+    // bookingRequests is append-only history: a shallow metadata
+    // merge from a turn that never saw earlier requests silently
+    // deleted them. Union by booking id.
+    const priorRequests = Array.isArray((existing.metadata as any)?.bookingRequests)
+      ? (existing.metadata as any).bookingRequests : [];
+    const nextRequests = Array.isArray((data.metadata as any)?.bookingRequests)
+      ? (data.metadata as any).bookingRequests : null;
+    const mergedMetadata: Record<string, unknown> = {
+      ...(existing.metadata || {}), ...(data.metadata || {}),
+    };
+    if (nextRequests && priorRequests.length) {
+      const byId = new Map<string, any>();
+      for (const r of priorRequests) if (r?.id) byId.set(r.id, r);
+      for (const r of nextRequests) if (r?.id) byId.set(r.id, r);
+      mergedMetadata.bookingRequests = [...byId.values()];
+    }
+    // Storage bound (security53): cap whichever copy survived the
+    // merge — union result, next-only array, or a legacy bloated
+    // prior row carried through a turn with no bookingRequests.
+    if (Array.isArray(mergedMetadata.bookingRequests)) {
+      mergedMetadata.bookingRequests = capBookingRequests(mergedMetadata.bookingRequests);
+    }
+    // Provenance flags are server-set (see create path below): an
+    // incoming metadata blob must not forge or clear them.
+    delete mergedMetadata.unverifiedEmailMatch;
+    delete mergedMetadata.possibleDuplicateOfLeadId;
+    if ((existing.metadata as any)?.unverifiedEmailMatch) {
+      mergedMetadata.unverifiedEmailMatch = true;
+      mergedMetadata.possibleDuplicateOfLeadId =
+        (existing.metadata as any).possibleDuplicateOfLeadId;
+    }
+    return {
+      sessionId: data.sessionId,
+      conversationId: data.conversationId,
+      email: data.email !== undefined ? data.email : existing.email,
+      phone: data.phone !== undefined ? data.phone : existing.phone,
+      name: data.name !== undefined ? data.name : existing.name,
+      company: data.company !== undefined ? data.company : existing.company,
+      qualificationStatus: data.qualificationStatus,
+      leadScore: Math.max(existing.leadScore, data.leadScore),
+      buyingIntent: data.buyingIntent,
+      metadata: mergedMetadata,
+    };
+  }
+
+  /** Metadata for a new-session lead (shared sync/async): capped,
+   *  provenance flags server-set from the unverified email match. */
+  private newLeadMetadata(
+    dataMetadata: Record<string, unknown> | undefined,
+    emailMatchId: string | undefined,
+  ): Record<string, unknown> {
+    const metadata: Record<string, unknown> = { ...(dataMetadata || {}) };
     if (Array.isArray(metadata.bookingRequests)) {
       metadata.bookingRequests = capBookingRequests(metadata.bookingRequests);
     }
     delete metadata.unverifiedEmailMatch;
     delete metadata.possibleDuplicateOfLeadId;
-    const emailMatch = data.email ? this.findByEmail(data.tenantId, data.email) : null;
-    if (emailMatch) {
+    if (emailMatchId) {
       metadata.unverifiedEmailMatch = true;
-      metadata.possibleDuplicateOfLeadId = emailMatch.id;
+      metadata.possibleDuplicateOfLeadId = emailMatchId;
     }
-    const created = this.create({ ...data, metadata });
-    return { lead: created, isNew: true, qualificationChanged: true };
+    return metadata;
   }
 
   delete(id: string, tenantId: string): boolean {
     const result = this.db.prepare('DELETE FROM leads WHERE id = ? AND tenant_id = ?').run(id, tenantId);
+    return result.changes > 0;
+  }
+
+  /** Async-pool mirror of `delete` (sup1032): same tenant guard. */
+  async deleteAsync(asyncDb: AsyncSqlDatabase, id: string, tenantId: string): Promise<boolean> {
+    const result = await asyncDb.run('DELETE FROM leads WHERE id = ? AND tenant_id = ?', [id, tenantId]);
     return result.changes > 0;
   }
 
@@ -4703,6 +5183,28 @@ export class WebsiteScanRepository {
     return rows.map(r => this.mapRow(r));
   }
 
+  /**
+   * Due-scan backlog facts (ops 1032): count + oldest next_scan_at
+   * over the exact listDueScans due predicate, uncapped. Health
+   * previously had no scan-backlog signal: a tick throwing before
+   * claiming anything (caught + logged, heartbeat refreshed) or
+   * due intake beating the sequential 20-per-tick drain left every
+   * tenant's recurring scan un-run behind a healthy snapshot.
+   * Crawling rows are excluded (the stuck-scan signal owns them);
+   * cancelled/future/manual-null rows are not due work.
+   */
+  dueScanBacklog(nowIso: string): { dueCount: number; oldestDueAtMs: number | null } {
+    const row = this.db.prepare(
+      `SELECT COUNT(*) as c, MIN(next_scan_at) as oldest FROM website_scans
+       WHERE next_scan_at IS NOT NULL AND next_scan_at <= ? AND status IN ('queued','completed','failed')`
+    ).get(nowIso) as any;
+    const parsed = typeof row?.oldest === 'string' ? Date.parse(row.oldest) : NaN;
+    return {
+      dueCount: typeof row?.c === 'number' ? row.c : 0,
+      oldestDueAtMs: Number.isFinite(parsed) ? parsed : null,
+    };
+  }
+
   listByStatus(statuses: ScanStatus[]): WebsiteScan[] {
     const placeholders = statuses.map(() => '?').join(',');
     const rows = this.db.prepare(
@@ -4731,18 +5233,22 @@ export class WebsiteScanRepository {
    * Lease default 30m: crawl deadline caps at 10m, the rest covers
    * the indexing/sync phase.
    */
-  markRunning(id: string, opts: { now?: Date; staleCrawlingMs?: number } = {}): boolean {
+  markRunning(id: string, opts: { now?: Date; staleCrawlingMs?: number; tenantId?: string } = {}): boolean {
     const now = opts.now ?? new Date();
     const staleBefore = new Date(now.getTime() - (opts.staleCrawlingMs ?? 30 * 60 * 1000)).toISOString();
     const nowIso = now.toISOString();
+    // security101: when tenantId is given, scope the claim to that
+    // tenant's own scan — an id-only claim let a caller in tenant A's
+    // context claim (and then crawl/overwrite) tenant B's scan.
+    const tenantClause = opts.tenantId ? ' AND tenant_id = ?' : '';
     const result = this.db.prepare(
       `UPDATE website_scans SET status = 'crawling', started_at = ?, last_error = NULL, updated_at = ?
-       WHERE id = ? AND (
+       WHERE id = ?${tenantClause} AND (
          status = 'queued'
          OR (status IN ('completed','failed') AND next_scan_at IS NOT NULL AND next_scan_at <= ?)
          OR (status = 'crawling' AND (started_at IS NULL OR started_at <= ?))
        )`
-    ).run(nowIso, nowIso, id, nowIso, staleBefore);
+    ).run(nowIso, nowIso, id, ...(opts.tenantId ? [opts.tenantId] : []), nowIso, staleBefore);
     return result.changes > 0;
   }
 
@@ -4774,7 +5280,7 @@ export class WebsiteScanRepository {
   setCounts(id: string, counts: Partial<{
     pagesDiscovered: number; pagesScanned: number; pagesIndexed: number;
     pagesUnchanged: number; pagesAdded: number; pagesUpdated: number; pagesDeleted: number;
-  }>): void {
+  }>, tenantId?: string): void {
     const columns: string[] = [];
     const values: (string | number)[] = [];
     const colMap: Record<string, string> = {
@@ -4790,7 +5296,10 @@ export class WebsiteScanRepository {
     }
     if (columns.length === 0) return;
     values.push(new Date().toISOString(), id);
-    this.db.prepare(`UPDATE website_scans SET ${columns.join(', ')}, updated_at = ? WHERE id = ?`).run(...values);
+    // security101: optional tenant scope (see markRunning).
+    const tenantClause = tenantId ? ' AND tenant_id = ?' : '';
+    if (tenantId) values.push(tenantId);
+    this.db.prepare(`UPDATE website_scans SET ${columns.join(', ')}, updated_at = ? WHERE id = ?${tenantClause}`).run(...values);
   }
 
   markCompleted(id: string, data: {
@@ -4801,17 +5310,20 @@ export class WebsiteScanRepository {
     brandTone?: string; primaryCtas?: string[]; confidenceScore?: number; nextScanAt?: string;
     /** Non-fatal warning shown on the completed scan (stored in last_error). */
     warning?: string;
-  }): void {
-    this.setCounts(id, data.counts);
+  }, tenantId?: string): void {
+    this.setCounts(id, data.counts, tenantId);
     const now = new Date().toISOString();
+    // security101: optional tenant scope (see markRunning).
+    const tenantClause = tenantId ? ' AND tenant_id = ?' : '';
     this.db.prepare(
-      `UPDATE website_scans SET status = 'completed', completed_at = ?, brand_tone = ?, primary_ctas = ?, confidence_score = ?, next_scan_at = ?, last_error = ?, updated_at = ? WHERE id = ?`
+      `UPDATE website_scans SET status = 'completed', completed_at = ?, brand_tone = ?, primary_ctas = ?, confidence_score = ?, next_scan_at = ?, last_error = ?, updated_at = ? WHERE id = ?${tenantClause}`
     ).run(now, data.brandTone || null,
       data.primaryCtas ? JSON.stringify(data.primaryCtas) : '[]',
-      data.confidenceScore ?? null, data.nextScanAt || null, data.warning || null, now, id);
+      data.confidenceScore ?? null, data.nextScanAt || null, data.warning || null, now, id,
+      ...(tenantId ? [tenantId] : []));
   }
 
-  markFailed(id: string, error: string): void {
+  markFailed(id: string, error: string, tenantId?: string): void {
     const now = new Date();
     // Advance next_scan_at on failure (scanner P1-1): leaving it in the
     // past made the 60s scheduler re-crawl a failing site every tick
@@ -4819,21 +5331,30 @@ export class WebsiteScanRepository {
     // backoff shorter than their cadence (daily -> 6h, weekly -> 24h)
     // so a transient outage still recovers the same day/week; manual
     // scans clear the due time and never auto-retry.
-    const row = this.db.prepare('SELECT schedule FROM website_scans WHERE id = ?').get(id) as any;
+    // security101: scope both the schedule read and the status write
+    // when tenantId is given — otherwise a wrong-tenant caller could
+    // fail tenant B's scan and move its retry time.
+    const tenantClause = tenantId ? ' AND tenant_id = ?' : '';
+    const row = this.db.prepare(
+      `SELECT schedule FROM website_scans WHERE id = ?${tenantClause}`,
+    ).get(id, ...(tenantId ? [tenantId] : [])) as any;
     const backoffMs = row?.schedule === 'daily' ? 6 * 60 * 60 * 1000
       : row?.schedule === 'weekly' ? 24 * 60 * 60 * 1000
       : null;
     const nextScanAt = backoffMs === null ? null : new Date(now.getTime() + backoffMs).toISOString();
     this.db.prepare(
-      `UPDATE website_scans SET status = 'failed', last_error = ?, completed_at = ?, next_scan_at = ?, updated_at = ? WHERE id = ?`
-    ).run(error, now.toISOString(), nextScanAt, now.toISOString(), id);
+      `UPDATE website_scans SET status = 'failed', last_error = ?, completed_at = ?, next_scan_at = ?, updated_at = ? WHERE id = ?${tenantClause}`
+    ).run(error, now.toISOString(), nextScanAt, now.toISOString(), id,
+      ...(tenantId ? [tenantId] : []));
   }
 
-  updateSchedule(id: string, schedule: ScanSchedule, nextScanAt?: string): void {
+  updateSchedule(id: string, schedule: ScanSchedule, nextScanAt?: string, tenantId?: string): void {
     const now = new Date().toISOString();
+    // security101: optional tenant scope (see markRunning).
+    const tenantClause = tenantId ? ' AND tenant_id = ?' : '';
     this.db.prepare(
-      'UPDATE website_scans SET schedule = ?, next_scan_at = ?, updated_at = ? WHERE id = ?'
-    ).run(schedule, nextScanAt || null, now, id);
+      `UPDATE website_scans SET schedule = ?, next_scan_at = ?, updated_at = ? WHERE id = ?${tenantClause}`
+    ).run(schedule, nextScanAt || null, now, id, ...(tenantId ? [tenantId] : []));
   }
 
   private mapRow(row: any): WebsiteScan {
@@ -4917,20 +5438,28 @@ export class ScannedPageRepository {
     return row ? this.mapRow(row) : null;
   }
 
-  listByScan(scanId: string): ScannedPage[] {
-    const rows = this.db.prepare(
-      'SELECT * FROM scanned_pages WHERE scan_id = ? ORDER BY crawled_at ASC'
-    ).all(scanId) as any[];
+  listByScan(scanId: string, tenantId?: string): ScannedPage[] {
+    // security98: when tenantId is given, scope to it — the parent
+    // scan ownership check alone let a planted cross-tenant page
+    // under this scan leak its url/title/content.
+    const rows = (tenantId
+      ? this.db.prepare(
+        'SELECT * FROM scanned_pages WHERE scan_id = ? AND tenant_id = ? ORDER BY crawled_at ASC'
+      ).all(scanId, tenantId)
+      : this.db.prepare(
+        'SELECT * FROM scanned_pages WHERE scan_id = ? ORDER BY crawled_at ASC'
+      ).all(scanId)) as any[];
     return rows.map(r => this.mapRow(r));
   }
 
   /** Page metadata only (no full content) for status polling (P2-5). */
-  listMetadataByScan(scanId: string): ScannedPage[] {
+  listMetadataByScan(scanId: string, tenantId?: string): ScannedPage[] {
+    const tenantClause = tenantId ? ' AND tenant_id = ?' : '';
     const rows = this.db.prepare(
       `SELECT id, scan_id, tenant_id, url, title, content_hash, status,
               crawled_at, created_at, updated_at
-       FROM scanned_pages WHERE scan_id = ? ORDER BY crawled_at ASC`
-    ).all(scanId) as any[];
+       FROM scanned_pages WHERE scan_id = ?${tenantClause} ORDER BY crawled_at ASC`
+    ).all(...(tenantId ? [scanId, tenantId] : [scanId])) as any[];
     return rows.map(r => this.mapRow(r));
   }
 
@@ -4954,10 +5483,13 @@ export class ScannedPageRepository {
     return rows.map(r => this.mapRow(r));
   }
 
-  updateStatus(id: string, status: ScannedPageStatus): void {
+  updateStatus(id: string, status: ScannedPageStatus, tenantId?: string): void {
+    // security101: optional tenant scope — an id-only write let a
+    // caller in tenant A's context mark tenant B's page deleted.
+    const tenantClause = tenantId ? ' AND tenant_id = ?' : '';
     this.db.prepare(
-      'UPDATE scanned_pages SET status = ?, updated_at = ? WHERE id = ?'
-    ).run(status, new Date().toISOString(), id);
+      `UPDATE scanned_pages SET status = ?, updated_at = ? WHERE id = ?${tenantClause}`
+    ).run(status, new Date().toISOString(), id, ...(tenantId ? [tenantId] : []));
   }
 
   private mapRow(row: any): ScannedPage {
@@ -5003,8 +5535,11 @@ export class KbChunkRepository {
     return chunks.length;
   }
 
-  deleteByDocument(documentId: string): number {
-    const result = this.db.prepare('DELETE FROM kb_chunks WHERE document_id = ?').run(documentId);
+  // security99: optional tenantId scopes to the chunk's own tenant.
+  deleteByDocument(documentId: string, tenantId?: string): number {
+    const result = tenantId
+      ? this.db.prepare('DELETE FROM kb_chunks WHERE document_id = ? AND tenant_id = ?').run(documentId, tenantId)
+      : this.db.prepare('DELETE FROM kb_chunks WHERE document_id = ?').run(documentId);
     return result.changes;
   }
 
@@ -5032,8 +5567,10 @@ export class KbChunkRepository {
     return byDocument.changes + byMetadata;
   }
 
-  countByDocument(documentId: string): number {
-    const row = this.db.prepare('SELECT COUNT(*) as c FROM kb_chunks WHERE document_id = ?').get(documentId) as any;
+  countByDocument(documentId: string, tenantId?: string): number {
+    const row = tenantId
+      ? this.db.prepare('SELECT COUNT(*) as c FROM kb_chunks WHERE document_id = ? AND tenant_id = ?').get(documentId, tenantId) as any
+      : this.db.prepare('SELECT COUNT(*) as c FROM kb_chunks WHERE document_id = ?').get(documentId) as any;
     return row?.c || 0;
   }
 

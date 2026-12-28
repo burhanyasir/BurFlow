@@ -48,6 +48,7 @@ export {
   INDEXED_KB_DOCUMENT_STATUSES, PROCESSING_KB_DOCUMENT_STATUSES,
   SignupEventRepository,
 } from './db/repositories';
+export type { LeadUpsertData, LeadUpsertOutcome } from './db/repositories';
 export {
   hashPassword, comparePassword, hasUsablePassword, isValidBcryptHash, unusablePasswordHash,
   NO_PASSWORD_HASH_PREFIX, generateToken, verifyToken,

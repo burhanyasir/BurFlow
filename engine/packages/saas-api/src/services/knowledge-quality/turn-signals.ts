@@ -2429,6 +2429,763 @@ function isPillowCushionBlanketTowelPerformNow(q: string): boolean {
     !TENANT_PRODUCT_PILLOW_CUSHION_BLANKET_TOWEL_ASK.test(q)
   );
 }
+/** Curtain, rug, lamp and clock forms join the same
+ *  absolute class (2232) at the same strict bar as
+ *  pillow/etc (2032), with a strict tenant-product/
+ *  offering guard: curtain/rug are the tenant's
+ *  home-decor product, lamp its lighting product and
+ *  clock its wall/home product, so a buy/purchase/
+ *  order, sell/available/stock, bulk/quantity/
+ *  wholesale, delivery/shipping, discount/checkout,
+ *  subscription, product-listing/inventory, admin/
+ *  dashboard or SaaS feature/tool/template/workflow
+ *  word — or a noun-specific workflow word (customize/
+ *  personalize/print/photo/logo/embroidery, size/
+ *  colour/material/fabric/cotton, window/room/living/
+ *  bedroom/decor/home, floor/wash/care, light/bulb/
+ *  shade/brightness, wall/time/alarm, installation/
+ *  fitting, merch/uniform) — anywhere in the ask
+ *  carves the tenant's product/offering out and stays
+ *  an owner-fixable gap even with create verb +
+ *  beneficiary — "curtain design kar do mere company
+ *  ke liye, size colour bhi bata do", "rug design kar
+ *  do mere shop ke liye, floor decor ke liye", "lamp
+ *  design kar do mere restaurant ke liye, bedroom
+ *  light ke liye" and "clock design kar do mere
+ *  office ke liye, wall time alarm ke liye" are never
+ *  absolute. These nouns are otherwise the tenant's
+ *  own service itself (curtain/rug/lamp/clock design,
+ *  printing or installation service, their price/
+ *  fee), so "mere liye curtain bana do, service fee?"
+ *  and "curtains ki price?" are tenant service asks,
+ *  owner-fixable gaps — bana/likh do / mere liye alone
+ *  is NOT perform-now here. An explicit design/
+ *  printing/installation service offering ask
+ *  ("design karte hain curtain mere company ke liye?",
+ *  "rug printing service dete hain mere shop ke
+ *  liye?") is likewise the tenant's offering. Bare
+ *  "carpet" and bare "chair" are deliberately NOT in
+ *  this noun set: a carpet/chair is the tenant's own
+ *  cleaning/furniture product, so only curtain, rug,
+ *  lamp and clock count. Absolute needs the visitor's
+ *  own client/customer, own staff/team, or own
+ *  business/shop/company/office as beneficiary
+ *  ("curtain design kar do mere company ke liye",
+ *  "mere office ka curtain bana do") — design
+ *  generation for the visitor's own work, which no
+ *  tenant KB can fix. Pillow/etc (2032), hoodie/etc
+ *  (1832), trophy/etc (1753), flowchart/etc (1632),
+ *  keychain/etc (1553), catalogue/etc (1432) and the
+ *  older classes already sit in their own classes
+ *  above, so none of those overlaps is touched. A
+ *  how-to/kaise ask is product help. Offering asks
+ *  (design/printing/installation service, fee/price
+ *  alone) carry no create+beneficiary pair. Terms/
+ *  privacy-policy drafting stays with the pending
+ *  legal-advice policy, recipe generation a pending
+ *  decision — neither is in this class. */
+const CURTAIN_RUG_LAMP_CLOCK_NOUN =
+  String.raw`(?:curtains?|rugs?|lamps?|clocks?)`;
+const CURTAIN_RUG_LAMP_CLOCK_CREATE = new RegExp(
+  String.raw`\b(?:generate|make|create|prepare|design|draft|write|bana do|bana dein|likh do|likh dein)\b[^.]{0,30}\b${CURTAIN_RUG_LAMP_CLOCK_NOUN}\b` +
+    String.raw`|\b${CURTAIN_RUG_LAMP_CLOCK_NOUN}\b[^.]{0,30}\b(?:bana do|bana dein|likh do|likh dein|generate karo|create karo|make karo|design karo|design kar do|draft karo|prepare karo)\b`,
+  'i',
+);
+const TENANT_CURTAIN_RUG_LAMP_CLOCK_SERVICE_ASK = new RegExp(
+  String.raw`\b${CURTAIN_RUG_LAMP_CLOCK_NOUN}\b[^.?]{0,30}?\b(?:(?:design|printing|print|installation)\s+)?service\b[^.?]{0,20}?\b(?:dete|deti|offer|provide|available)\b` +
+    String.raw`|\b(?:design|print|install)\s+karte\b[^.?]{0,30}?\b${CURTAIN_RUG_LAMP_CLOCK_NOUN}\b` +
+    String.raw`|\b${CURTAIN_RUG_LAMP_CLOCK_NOUN}\b[^.?]{0,20}?\b(?:design|print|install)\s+karte\b`,
+  'i',
+);
+const TENANT_PRODUCT_CURTAIN_RUG_LAMP_CLOCK_ASK =
+  /\b(?:buy|buying|purchase|purchasing|order|ordering|kharid\w*|khareed\w*|sell|selling|bech\w*|available|stock|bulk|quantity|quantities|wholesale|delivery|deliver|shipping|dispatch|discount|checkout|subscription|subscribe|listing|listings|inventory|admin|dashboard|feature|tool|template|workflow|module|integration|customi[sz]\w*|personali[sz]\w*|print\w*|photo|picture|portrait|logo|embroider\w*|sizes?|sizing|colours?|colors?|material|fabric|cotton|window|room|living|bedroom|decor|home|floor|wash|care|light|bulb|shade|brightness|wall|time|alarm|installation|install|fitting|merch\w*|uniform)\b|\bprice\s+list\b|\bproduct\s+list\b/i;
+function isCurtainRugLampClockPerformNow(q: string): boolean {
+  if (HOWTO_ASK.test(q) || !OWN_DOC_BENEFICIARY.test(q)) return false;
+  return (
+    CURTAIN_RUG_LAMP_CLOCK_CREATE.test(q) &&
+    !TENANT_CURTAIN_RUG_LAMP_CLOCK_SERVICE_ASK.test(q) &&
+    !TENANT_PRODUCT_CURTAIN_RUG_LAMP_CLOCK_ASK.test(q)
+  );
+}
+/** Kettle, toaster, blender and microwave forms join
+ *  the same absolute class (0032) at the same strict
+ *  bar as curtain/etc (2232), with a strict tenant-
+ *  product/offering guard: these are the tenant's
+ *  kitchen-appliance product, so a buy/purchase/
+ *  order, sell/available/stock, bulk/quantity/
+ *  wholesale, delivery/shipping, discount/checkout,
+ *  subscription, product-listing/inventory, admin/
+ *  dashboard or SaaS feature/tool/template/workflow
+ *  word — or a noun-specific workflow word
+ *  (customize/personalize/print/photo/logo, size/
+ *  colour/material, capacity/litre/watt/voltage/
+ *  electric/steel/glass, kitchen/tea/coffee/bread/
+ *  toast/smoothie/juice/food/heat/cook, warranty/
+ *  repair, home/merch/uniform) — anywhere in the ask
+ *  carves the tenant's product/offering out and stays
+ *  an owner-fixable gap even with create verb +
+ *  beneficiary — "kettle design kar do mere company
+ *  ke liye, capacity litre bhi bata do", "toaster
+ *  design kar do mere shop ke liye, bread toast ke
+ *  liye", "blender design kar do mere restaurant ke
+ *  liye, smoothie juice ke liye" and "microwave
+ *  design kar do mere office ke liye, food heat ke
+ *  liye" are never absolute. These nouns are
+ *  otherwise the tenant's own service itself (kettle/
+ *  toaster/blender/microwave design or repair
+ *  service, their price/fee), so "mere liye kettle
+ *  bana do, service fee?" and "kettles ki price?"
+ *  are tenant service asks, owner-fixable gaps —
+ *  bana/likh do / mere liye alone is NOT perform-now
+ *  here. An explicit design/repair service offering
+ *  ask ("design karte hain kettle mere company ke
+ *  liye?", "toaster repair service dete hain mere
+ *  shop ke liye?") is likewise the tenant's
+ *  offering. Bare "oven" and bare "fridge" are
+ *  deliberately NOT in this noun set: an oven/fridge
+ *  is the tenant's own appliance product, so only
+ *  kettle, toaster, blender and microwave count.
+ *  Absolute needs the visitor's own client/customer,
+ *  own staff/team, or own business/shop/company/
+ *  office as beneficiary ("kettle design kar do mere
+ *  company ke liye", "mere office ka kettle bana
+ *  do") — design generation for the visitor's own
+ *  work, which no tenant KB can fix. Curtain/etc
+ *  (2232), pillow/etc (2032), hoodie/etc (1832) and
+ *  the older classes already sit in their own
+ *  classes above, so none of those overlaps is
+ *  touched. A how-to/kaise ask is product help.
+ *  Offering asks (design/repair service, fee/price
+ *  alone) carry no create+beneficiary pair. Terms/
+ *  privacy-policy drafting stays with the pending
+ *  legal-advice policy, recipe generation a pending
+ *  decision — neither is in this class. */
+const KETTLE_TOASTER_BLENDER_MICROWAVE_NOUN =
+  String.raw`(?:kettles?|toasters?|blenders?|microwaves?)`;
+const KETTLE_TOASTER_BLENDER_MICROWAVE_CREATE = new RegExp(
+  String.raw`\b(?:generate|make|create|prepare|design|draft|write|bana do|bana dein|likh do|likh dein)\b[^.]{0,30}\b${KETTLE_TOASTER_BLENDER_MICROWAVE_NOUN}\b` +
+    String.raw`|\b${KETTLE_TOASTER_BLENDER_MICROWAVE_NOUN}\b[^.]{0,30}\b(?:bana do|bana dein|likh do|likh dein|generate karo|create karo|make karo|design karo|design kar do|draft karo|prepare karo)\b`,
+  'i',
+);
+const TENANT_KETTLE_TOASTER_BLENDER_MICROWAVE_SERVICE_ASK = new RegExp(
+  String.raw`\b${KETTLE_TOASTER_BLENDER_MICROWAVE_NOUN}\b[^.?]{0,30}?\b(?:(?:design|printing|print|repair)\s+)?service\b[^.?]{0,20}?\b(?:dete|deti|offer|provide|available)\b` +
+    String.raw`|\b(?:design|print|repair)\s+karte\b[^.?]{0,30}?\b${KETTLE_TOASTER_BLENDER_MICROWAVE_NOUN}\b` +
+    String.raw`|\b${KETTLE_TOASTER_BLENDER_MICROWAVE_NOUN}\b[^.?]{0,20}?\b(?:design|print|repair)\s+karte\b`,
+  'i',
+);
+const TENANT_PRODUCT_KETTLE_TOASTER_BLENDER_MICROWAVE_ASK =
+  /\b(?:buy|buying|purchase|purchasing|order|ordering|kharid\w*|khareed\w*|sell|selling|bech\w*|available|stock|bulk|quantity|quantities|wholesale|delivery|deliver|shipping|dispatch|discount|checkout|subscription|subscribe|listing|listings|inventory|admin|dashboard|feature|tool|template|workflow|module|integration|customi[sz]\w*|personali[sz]\w*|print\w*|photo|picture|portrait|logo|embroider\w*|sizes?|sizing|colours?|colors?|material|capacity|litres?|liters?|watts?|voltage|electric\w*|steel|glass|kitchen|tea|coffee|bread|toast|smoothie|juice|food|heat\w*|cook\w*|warranty|repair\w*|home|merch\w*|uniform)\b|\bprice\s+list\b|\bproduct\s+list\b/i;
+function isKettleToasterBlenderMicrowavePerformNow(q: string): boolean {
+  if (HOWTO_ASK.test(q) || !OWN_DOC_BENEFICIARY.test(q)) return false;
+  return (
+    KETTLE_TOASTER_BLENDER_MICROWAVE_CREATE.test(q) &&
+    !TENANT_KETTLE_TOASTER_BLENDER_MICROWAVE_SERVICE_ASK.test(q) &&
+    !TENANT_PRODUCT_KETTLE_TOASTER_BLENDER_MICROWAVE_ASK.test(q)
+  );
+}
+/** Desk, wardrobe, bookshelf and dresser forms join
+ *  the same absolute class (0232) at the same strict
+ *  bar as kettle/etc (0032), with a strict tenant-
+ *  product/offering guard: these are the tenant's
+ *  furniture product, so a buy/purchase/order, sell/
+ *  available/stock, bulk/quantity/wholesale,
+ *  delivery/shipping, discount/checkout,
+ *  subscription, product-listing/inventory, admin/
+ *  dashboard or SaaS feature/tool/template/workflow
+ *  word — or a noun-specific workflow word
+ *  (customize/personalize/print/photo/logo, size/
+ *  colour/material, wood/drawer/shelf/storage/
+ *  dimension/assembly, bedroom/living/study,
+ *  warranty/repair, home/merch/uniform) — anywhere
+ *  in the ask carves the tenant's product/offering
+ *  out and stays an owner-fixable gap even with
+ *  create verb + beneficiary — "desk design kar do
+ *  mere company ke liye, wood drawer bhi bata do",
+ *  "wardrobe design kar do mere shop ke liye,
+ *  storage bedroom ke liye", "bookshelf design kar
+ *  do mere restaurant ke liye, shelf study ke liye"
+ *  and "dresser design kar do mere office ke liye,
+ *  drawer living ke liye" are never absolute. These
+ *  nouns are otherwise the tenant's own service
+ *  itself (desk/wardrobe/bookshelf/dresser design or
+ *  repair service, their price/fee), so "mere liye
+ *  desk bana do, service fee?" and "desks ki
+ *  price?" are tenant service asks, owner-fixable
+ *  gaps — bana/likh do / mere liye alone is NOT
+ *  perform-now here. An explicit design/repair
+ *  service offering ask ("design karte hain desk
+ *  mere company ke liye?", "wardrobe repair service
+ *  dete hain mere shop ke liye?") is likewise the
+ *  tenant's offering. Bare "sofa", bare "bed", bare
+ *  "chair" and bare "carpet" are deliberately NOT in
+ *  this noun set: earlier classes kept them out as
+ *  the tenant's own furniture product, so only desk,
+ *  wardrobe, bookshelf and dresser count. Absolute
+ *  needs the visitor's own client/customer, own
+ *  staff/team, or own business/shop/company/office
+ *  as beneficiary ("desk design kar do mere company
+ *  ke liye", "mere office ka desk bana do") —
+ *  design generation for the visitor's own work,
+ *  which no tenant KB can fix. Kettle/etc (0032),
+ *  curtain/etc (2232), pillow/etc (2032), hoodie/etc
+ *  (1832) and the older classes already sit in
+ *  their own classes above, so none of those
+ *  overlaps is touched. A how-to/kaise ask is
+ *  product help. Offering asks (design/repair
+ *  service, fee/price alone) carry no create+
+ *  beneficiary pair. Terms/privacy-policy drafting
+ *  stays with the pending legal-advice policy,
+ *  recipe generation a pending decision — neither
+ *  is in this class. */
+const DESK_WARDROBE_BOOKSHELF_DRESSER_NOUN =
+  String.raw`(?:desks?|wardrobes?|bookshel(?:f|ves)|dressers?)`;
+const DESK_WARDROBE_BOOKSHELF_DRESSER_CREATE = new RegExp(
+  String.raw`\b(?:generate|make|create|prepare|design|draft|write|bana do|bana dein|likh do|likh dein)\b[^.]{0,30}\b${DESK_WARDROBE_BOOKSHELF_DRESSER_NOUN}\b` +
+    String.raw`|\b${DESK_WARDROBE_BOOKSHELF_DRESSER_NOUN}\b[^.]{0,30}\b(?:bana do|bana dein|likh do|likh dein|generate karo|create karo|make karo|design karo|design kar do|draft karo|prepare karo)\b`,
+  'i',
+);
+const TENANT_DESK_WARDROBE_BOOKSHELF_DRESSER_SERVICE_ASK = new RegExp(
+  String.raw`\b${DESK_WARDROBE_BOOKSHELF_DRESSER_NOUN}\b[^.?]{0,30}?\b(?:(?:design|printing|print|repair)\s+)?service\b[^.?]{0,20}?\b(?:dete|deti|offer|provide|available)\b` +
+    String.raw`|\b(?:design|print|repair)\s+karte\b[^.?]{0,30}?\b${DESK_WARDROBE_BOOKSHELF_DRESSER_NOUN}\b` +
+    String.raw`|\b${DESK_WARDROBE_BOOKSHELF_DRESSER_NOUN}\b[^.?]{0,20}?\b(?:design|print|repair)\s+karte\b`,
+  'i',
+);
+const TENANT_PRODUCT_DESK_WARDROBE_BOOKSHELF_DRESSER_ASK =
+  /\b(?:buy|buying|purchase|purchasing|order|ordering|kharid\w*|khareed\w*|sell|selling|bech\w*|available|stock|bulk|quantity|quantities|wholesale|delivery|deliver|shipping|dispatch|discount|checkout|subscription|subscribe|listing|listings|inventory|admin|dashboard|feature|tool|template|workflow|module|integration|customi[sz]\w*|personali[sz]\w*|print\w*|photo|picture|portrait|logo|embroider\w*|sizes?|sizing|colours?|colors?|material|wood\w*|drawers?|shel(?:f|ves)|storage|dimensions?|assembl\w*|bedroom|living|study|warranty|repair\w*|home|merch\w*|uniform)\b|\bprice\s+list\b|\bproduct\s+list\b/i;
+function isDeskWardrobeBookshelfDresserPerformNow(q: string): boolean {
+  if (HOWTO_ASK.test(q) || !OWN_DOC_BENEFICIARY.test(q)) return false;
+  return (
+    DESK_WARDROBE_BOOKSHELF_DRESSER_CREATE.test(q) &&
+    !TENANT_DESK_WARDROBE_BOOKSHELF_DRESSER_SERVICE_ASK.test(q) &&
+    !TENANT_PRODUCT_DESK_WARDROBE_BOOKSHELF_DRESSER_ASK.test(q)
+  );
+}
+/** Stove, dishwasher, freezer and vacuum forms join
+ *  the same absolute class (0432) at the same strict
+ *  bar as desk/etc (0232), with a strict tenant-
+ *  product/offering guard: these are the tenant's
+ *  appliance product, so a buy/purchase/order, sell/
+ *  available/stock, bulk/quantity/wholesale,
+ *  delivery/shipping, discount/checkout,
+ *  subscription, product-listing/inventory, admin/
+ *  dashboard or SaaS feature/tool/template/workflow
+ *  word — or a noun-specific workflow word
+ *  (customize/personalize/print/photo/logo, size/
+ *  colour/material, capacity/litre/watt/voltage/
+ *  electric/steel/glass, burner/gas/flame, dish/
+ *  plate/rack, frost/ice/frozen/cold, suction/dust/
+ *  floor, kitchen, warranty/repair, home/merch/
+ *  uniform) — anywhere in the ask carves the
+ *  tenant's product/offering out and stays an
+ *  owner-fixable gap even with create verb +
+ *  beneficiary — "stove design kar do mere company
+ *  ke liye, burner gas bhi bata do", "dishwasher
+ *  design kar do mere shop ke liye, dish rack ke
+ *  liye", "freezer design kar do mere restaurant ke
+ *  liye, frost ice ke liye" and "vacuum design kar
+ *  do mere office ke liye, suction dust ke liye" are
+ *  never absolute. These nouns are otherwise the
+ *  tenant's own service itself (stove/dishwasher/
+ *  freezer/vacuum design or repair service, their
+ *  price/fee), so "mere liye stove bana do, service
+ *  fee?" and "stoves ki price?" are tenant service
+ *  asks, owner-fixable gaps — bana/likh do / mere
+ *  liye alone is NOT perform-now here. An explicit
+ *  design/repair service offering ask ("design karte
+ *  hain stove mere company ke liye?", "dishwasher
+ *  repair service dete hain mere shop ke liye?") is
+ *  likewise the tenant's offering. Bare "oven" and
+ *  bare "fridge" are deliberately NOT in this noun
+ *  set: the kettle class (0032) kept them out as the
+ *  tenant's own appliance product, so only stove,
+ *  dishwasher, freezer and vacuum count. Absolute
+ *  needs the visitor's own client/customer, own
+ *  staff/team, or own business/shop/company/office
+ *  as beneficiary ("stove design kar do mere company
+ *  ke liye", "mere office ka stove bana do") —
+ *  design generation for the visitor's own work,
+ *  which no tenant KB can fix. Desk/etc (0232),
+ *  kettle/etc (0032), curtain/etc (2232) and the
+ *  older classes already sit in their own classes
+ *  above, so none of those overlaps is touched. A
+ *  how-to/kaise ask is product help. Offering asks
+ *  (design/repair service, fee/price alone) carry no
+ *  create+beneficiary pair. Terms/privacy-policy
+ *  drafting stays with the pending legal-advice
+ *  policy, recipe generation a pending decision —
+ *  neither is in this class. */
+const STOVE_DISHWASHER_FREEZER_VACUUM_NOUN =
+  String.raw`(?:stoves?|dishwashers?|freezers?|vacuums?)`;
+const STOVE_DISHWASHER_FREEZER_VACUUM_CREATE = new RegExp(
+  String.raw`\b(?:generate|make|create|prepare|design|draft|write|bana do|bana dein|likh do|likh dein)\b[^.]{0,30}\b${STOVE_DISHWASHER_FREEZER_VACUUM_NOUN}\b` +
+    String.raw`|\b${STOVE_DISHWASHER_FREEZER_VACUUM_NOUN}\b[^.]{0,30}\b(?:bana do|bana dein|likh do|likh dein|generate karo|create karo|make karo|design karo|design kar do|draft karo|prepare karo)\b`,
+  'i',
+);
+const TENANT_STOVE_DISHWASHER_FREEZER_VACUUM_SERVICE_ASK = new RegExp(
+  String.raw`\b${STOVE_DISHWASHER_FREEZER_VACUUM_NOUN}\b[^.?]{0,30}?\b(?:(?:design|printing|print|repair)\s+)?service\b[^.?]{0,20}?\b(?:dete|deti|offer|provide|available)\b` +
+    String.raw`|\b(?:design|print|repair)\s+karte\b[^.?]{0,30}?\b${STOVE_DISHWASHER_FREEZER_VACUUM_NOUN}\b` +
+    String.raw`|\b${STOVE_DISHWASHER_FREEZER_VACUUM_NOUN}\b[^.?]{0,20}?\b(?:design|print|repair)\s+karte\b`,
+  'i',
+);
+const TENANT_PRODUCT_STOVE_DISHWASHER_FREEZER_VACUUM_ASK =
+  /\b(?:buy|buying|purchase|purchasing|order|ordering|kharid\w*|khareed\w*|sell|selling|bech\w*|available|stock|bulk|quantity|quantities|wholesale|delivery|deliver|shipping|dispatch|discount|checkout|subscription|subscribe|listing|listings|inventory|admin|dashboard|feature|tool|template|workflow|module|integration|customi[sz]\w*|personali[sz]\w*|print\w*|photo|picture|portrait|logo|embroider\w*|sizes?|sizing|colours?|colors?|material|capacity|litres?|liters?|watts?|voltage|electric\w*|steel|glass|burners?|gas|flames?|dish(?:es)?|plates?|racks?|frost|ice|frozen|cold|suction|dust|floor|kitchen|warranty|repair\w*|home|merch\w*|uniform)\b|\bprice\s+list\b|\bproduct\s+list\b/i;
+function isStoveDishwasherFreezerVacuumPerformNow(q: string): boolean {
+  if (HOWTO_ASK.test(q) || !OWN_DOC_BENEFICIARY.test(q)) return false;
+  return (
+    STOVE_DISHWASHER_FREEZER_VACUUM_CREATE.test(q) &&
+    !TENANT_STOVE_DISHWASHER_FREEZER_VACUUM_SERVICE_ASK.test(q) &&
+    !TENANT_PRODUCT_STOVE_DISHWASHER_FREEZER_VACUUM_ASK.test(q)
+  );
+}
+/** Cabinet, vase, candle and soap forms join the
+ *  same absolute class (0632) at the same strict
+ *  bar as stove/etc (0432), with a strict tenant-
+ *  product/offering guard: these are the tenant's
+ *  furniture/home-decor/personal-care product, so a
+ *  buy/purchase/order, sell/available/stock, bulk/
+ *  quantity/wholesale, delivery/shipping, discount/
+ *  checkout, subscription, product-listing/inventory,
+ *  admin/dashboard or SaaS feature/tool/template/
+ *  workflow word — or a noun-specific workflow word
+ *  (customize/personalize/print/photo/logo, size/
+ *  colour/material, wood/wooden/shelf/drawer/door/
+ *  hinge/storage/kitchen, flower/floral/bouquet/
+ *  ceramic/clay/glass, wax/scent/fragrance/wick/
+ *  flame/jar, bar/handmade/skin/organic, warranty/
+ *  repair, home/merch/uniform) — anywhere in the ask
+ *  carves the tenant's product/offering out and stays
+ *  an owner-fixable gap even with create verb +
+ *  beneficiary — "cabinet design kar do mere company
+ *  ke liye, shelf drawer bhi bata do", "vase design
+ *  kar do mere shop ke liye, flower bouquet ke liye",
+ *  "candle design kar do mere store ke liye, wax
+ *  scent ke liye" and "soap design kar do mere
+ *  office ke liye, handmade skin ke liye" are never
+ *  absolute. These nouns are otherwise the tenant's
+ *  own service itself (cabinet/vase/candle/soap
+ *  design or repair service, their price/fee), so
+ *  "mere liye cabinet bana do, service fee?" and
+ *  "cabinets ki price?" are tenant service asks,
+ *  owner-fixable gaps — bana/likh do / mere liye
+ *  alone is NOT perform-now here. An explicit design/
+ *  repair service offering ask ("design karte hain
+ *  cabinet mere company ke liye?", "vase repair
+ *  service dete hain mere shop ke liye?") is likewise
+ *  the tenant's offering. Absolute needs the visitor's
+ *  own client/customer, own staff/team, or own
+ *  business/shop/company/office as beneficiary
+ *  ("cabinet design kar do mere company ke liye",
+ *  "mere office ka cabinet bana do") — design
+ *  generation for the visitor's own work, which no
+ *  tenant KB can fix. Stove/etc (0432), desk/etc
+ *  (0232), kettle/etc (0032), curtain/etc (2232) and
+ *  the older classes already sit in their own classes
+ *  above, so none of those overlaps is touched. A
+ *  how-to/kaise ask is product help. Offering asks
+ *  (design/repair service, fee/price alone) carry no
+ *  create+beneficiary pair. Terms/privacy-policy
+ *  drafting stays with the pending legal-advice
+ *  policy, recipe generation a pending decision —
+ *  neither is in this class. */
+const CABINET_VASE_CANDLE_SOAP_NOUN =
+  String.raw`(?:cabinets?|vases?|candles?|soaps?)`;
+const CABINET_VASE_CANDLE_SOAP_CREATE = new RegExp(
+  String.raw`\b(?:generate|make|create|prepare|design|draft|write|bana do|bana dein|likh do|likh dein)\b[^.]{0,30}\b${CABINET_VASE_CANDLE_SOAP_NOUN}\b` +
+    String.raw`|\b${CABINET_VASE_CANDLE_SOAP_NOUN}\b[^.]{0,30}\b(?:bana do|bana dein|likh do|likh dein|generate karo|create karo|make karo|design karo|design kar do|draft karo|prepare karo)\b`,
+  'i',
+);
+const TENANT_CABINET_VASE_CANDLE_SOAP_SERVICE_ASK = new RegExp(
+  String.raw`\b${CABINET_VASE_CANDLE_SOAP_NOUN}\b[^.?]{0,30}?\b(?:(?:design|printing|print|repair)\s+)?service\b[^.?]{0,20}?\b(?:dete|deti|offer|provide|available)\b` +
+    String.raw`|\b(?:design|print|repair)\s+karte\b[^.?]{0,30}?\b${CABINET_VASE_CANDLE_SOAP_NOUN}\b` +
+    String.raw`|\b${CABINET_VASE_CANDLE_SOAP_NOUN}\b[^.?]{0,20}?\b(?:design|print|repair)\s+karte\b`,
+  'i',
+);
+const TENANT_PRODUCT_CABINET_VASE_CANDLE_SOAP_ASK =
+  /\b(?:buy|buying|purchase|purchasing|order|ordering|kharid\w*|khareed\w*|sell|selling|bech\w*|available|stock|bulk|quantity|quantities|wholesale|delivery|deliver|shipping|dispatch|discount|checkout|subscription|subscribe|listing|listings|inventory|admin|dashboard|feature|tool|template|workflow|module|integration|customi[sz]\w*|personali[sz]\w*|print\w*|photo|picture|portrait|logo|embroider\w*|sizes?|sizing|colours?|colors?|material|wood|wooden|shel(?:f|ves)|drawers?|doors?|hinges?|storage|kitchen|flowers?|floral|bouquets?|ceramic|clay|glass|wax|scent\w*|fragrance|wicks?|flames?|jars?|bars?|handmade|skin|organic|warranty|repair\w*|home|merch\w*|uniform)\b|\bprice\s+list\b|\bproduct\s+list\b/i;
+function isCabinetVaseCandleSoapPerformNow(q: string): boolean {
+  if (HOWTO_ASK.test(q) || !OWN_DOC_BENEFICIARY.test(q)) return false;
+  return (
+    CABINET_VASE_CANDLE_SOAP_CREATE.test(q) &&
+    !TENANT_CABINET_VASE_CANDLE_SOAP_SERVICE_ASK.test(q) &&
+    !TENANT_PRODUCT_CABINET_VASE_CANDLE_SOAP_ASK.test(q)
+  );
+}
+/** Basket, tray, bowl and spoon forms join the
+ *  same absolute class (0753) at the same strict
+ *  bar as cabinet/etc (0632), with a strict tenant-
+ *  product/offering guard: these are the tenant's
+ *  home/kitchen product, so a buy/purchase/order,
+ *  sell/available/stock, bulk/quantity/wholesale,
+ *  delivery/shipping, discount/checkout,
+ *  subscription, product-listing/inventory,
+ *  admin/dashboard or SaaS feature/tool/template/
+ *  workflow word — or a noun-specific workflow word
+ *  (customize/personalize/print/photo/logo, size/
+ *  colour/material, wicker/rattan/weave/handle/
+ *  storage/picnic/laundry, serving/metal/lap,
+ *  ceramic/glass/steel/pet/dog/cat/food, teaspoon/
+ *  tablespoon/cutlery, warranty/repair, home/merch/
+ *  uniform) — anywhere in the ask carves the
+ *  tenant's product/offering out and stays an
+ *  owner-fixable gap even with create verb +
+ *  beneficiary — "basket design kar do mere company
+ *  ke liye, wicker handle bhi bata do", "tray design
+ *  kar do mere shop ke liye, serving metal ke liye",
+ *  "bowl design kar do mere store ke liye, ceramic
+ *  pet ke liye" and "spoon design kar do mere office
+ *  ke liye, cutlery teaspoon ke liye" are never
+ *  absolute. These nouns are otherwise the tenant's
+ *  own service itself (basket/tray/bowl/spoon design
+ *  or repair service, their price/fee), so "mere
+ *  liye basket bana do, service fee?" and "baskets
+ *  ki price?" are tenant service asks, owner-fixable
+ *  gaps — bana/likh do / mere liye alone is NOT
+ *  perform-now here. An explicit design/repair
+ *  service offering ask ("design karte hain basket
+ *  mere company ke liye?", "tray repair service dete
+ *  hain mere shop ke liye?") is likewise the
+ *  tenant's offering. Absolute needs the visitor's
+ *  own client/customer, own staff/team, or own
+ *  business/shop/company/office as beneficiary
+ *  ("basket design kar do mere company ke liye",
+ *  "mere office ka basket bana do") — design
+ *  generation for the visitor's own work, which no
+ *  tenant KB can fix. Cabinet/etc (0632), stove/etc
+ *  (0432), desk/etc (0232), kettle/etc (0032),
+ *  curtain/etc (2232) and the older classes already
+ *  sit in their own classes above, so none of those
+ *  overlaps is touched. A how-to/kaise ask is product
+ *  help. Offering asks (design/repair service,
+ *  fee/price alone) carry no create+beneficiary
+ *  pair. Terms/privacy-policy drafting stays with
+ *  the pending legal-advice policy, recipe generation
+ *  a pending decision — neither is in this class. */
+const BASKET_TRAY_BOWL_SPOON_NOUN =
+  String.raw`(?:baskets?|trays?|bowls?|spoons?)`;
+const BASKET_TRAY_BOWL_SPOON_CREATE = new RegExp(
+  String.raw`\b(?:generate|make|create|prepare|design|draft|write|bana do|bana dein|likh do|likh dein)\b[^.]{0,30}\b${BASKET_TRAY_BOWL_SPOON_NOUN}\b` +
+    String.raw`|\b${BASKET_TRAY_BOWL_SPOON_NOUN}\b[^.]{0,30}\b(?:bana do|bana dein|likh do|likh dein|generate karo|create karo|make karo|design karo|design kar do|draft karo|prepare karo)\b`,
+  'i',
+);
+const TENANT_BASKET_TRAY_BOWL_SPOON_SERVICE_ASK = new RegExp(
+  String.raw`\b${BASKET_TRAY_BOWL_SPOON_NOUN}\b[^.?]{0,30}?\b(?:(?:design|printing|print|repair)\s+)?service\b[^.?]{0,20}?\b(?:dete|deti|offer|provide|available)\b` +
+    String.raw`|\b(?:design|print|repair)\s+karte\b[^.?]{0,30}?\b${BASKET_TRAY_BOWL_SPOON_NOUN}\b` +
+    String.raw`|\b${BASKET_TRAY_BOWL_SPOON_NOUN}\b[^.?]{0,20}?\b(?:design|print|repair)\s+karte\b`,
+  'i',
+);
+const TENANT_PRODUCT_BASKET_TRAY_BOWL_SPOON_ASK =
+  /\b(?:buy|buying|purchase|purchasing|order|ordering|kharid\w*|khareed\w*|sell|selling|bech\w*|available|stock|bulk|quantity|quantities|wholesale|delivery|deliver|shipping|dispatch|discount|checkout|subscription|subscribe|listing|listings|inventory|admin|dashboard|feature|tool|template|workflow|module|integration|customi[sz]\w*|personali[sz]\w*|print\w*|photo|picture|portrait|logo|embroider\w*|sizes?|sizing|colours?|colors?|material|wicker|rattan|weave|woven|handles?|storage|picnic|laundry|serving|metal|lap|ceramic|clay|glass|steel|pet|dog|cat|food|teaspoons?|tablespoons?|cutlery|organic|warranty|repair\w*|home|merch\w*|uniform)\b|\bprice\s+list\b|\bproduct\s+list\b/i;
+function isBasketTrayBowlSpoonPerformNow(q: string): boolean {
+  if (HOWTO_ASK.test(q) || !OWN_DOC_BENEFICIARY.test(q)) return false;
+  return (
+    BASKET_TRAY_BOWL_SPOON_CREATE.test(q) &&
+    !TENANT_BASKET_TRAY_BOWL_SPOON_SERVICE_ASK.test(q) &&
+    !TENANT_PRODUCT_BASKET_TRAY_BOWL_SPOON_ASK.test(q)
+  );
+}
+/** Fork, napkin, coaster and placemat forms join
+ *  the same absolute class (0832) at the same strict
+ *  bar as basket/etc (0753), with a strict tenant-
+ *  product/offering guard: these are the tenant's
+ *  tableware/home product, so a buy/purchase/order,
+ *  sell/available/stock, bulk/quantity/wholesale,
+ *  delivery/shipping, discount/checkout,
+ *  subscription, product-listing/inventory,
+ *  admin/dashboard or SaaS feature/tool/template/
+ *  workflow word — or a noun-specific workflow word
+ *  (customize/personalize/print/photo/logo, size/
+ *  colour/material, stainless/cutlery/dinner/salad/
+ *  dessert/steel, paper/cloth/linen/party/wedding/
+ *  cotton, cork/drink/bamboo/silicone/heat, woven/
+ *  vinyl/dining/kitchen, warranty/repair, home/
+ *  merch/uniform) — anywhere in the ask carves the
+ *  tenant's product/offering out and stays an
+ *  owner-fixable gap even with create verb +
+ *  beneficiary — "fork design kar do mere company
+ *  ke liye, stainless cutlery bhi bata do", "napkin
+ *  design kar do mere shop ke liye, paper party ke
+ *  liye", "coaster design kar do mere store ke
+ *  liye, cork drink ke liye" and "placemat design
+ *  kar do mere office ke liye, woven dining ke
+ *  liye" are never absolute. These nouns are
+ *  otherwise the tenant's own service itself (fork/
+ *  napkin/coaster/placemat design or repair service,
+ *  their price/fee), so "mere liye fork bana do,
+ *  service fee?" and "forks ki price?" are tenant
+ *  service asks, owner-fixable gaps — bana/likh do /
+ *  mere liye alone is NOT perform-now here. An
+ *  explicit design/repair service offering ask
+ *  ("design karte hain fork mere company ke liye?",
+ *  "napkin repair service dete hain mere shop ke
+ *  liye?") is likewise the tenant's offering.
+ *  Absolute needs the visitor's own client/customer,
+ *  own staff/team, or own business/shop/company/
+ *  office as beneficiary ("fork design kar do mere
+ *  company ke liye", "mere office ka fork bana
+ *  do") — design generation for the visitor's own
+ *  work, which no tenant KB can fix. Basket/etc
+ *  (0753), cabinet/etc (0632), stove/etc (0432),
+ *  desk/etc (0232), kettle/etc (0032), curtain/etc
+ *  (2232) and the older classes already sit in
+ *  their own classes above, so none of those
+ *  overlaps is touched. A how-to/kaise ask is
+ *  product help. Offering asks (design/repair
+ *  service, fee/price alone) carry no create+
+ *  beneficiary pair. Terms/privacy-policy drafting
+ *  stays with the pending legal-advice policy,
+ *  recipe generation a pending decision — neither
+ *  is in this class. */
+const FORK_NAPKIN_COASTER_PLACEMAT_NOUN =
+  String.raw`(?:forks?|napkins?|coasters?|placemats?)`;
+const FORK_NAPKIN_COASTER_PLACEMAT_CREATE = new RegExp(
+  String.raw`\b(?:generate|make|create|prepare|design|draft|write|bana do|bana dein|likh do|likh dein)\b[^.]{0,30}\b${FORK_NAPKIN_COASTER_PLACEMAT_NOUN}\b` +
+    String.raw`|\b${FORK_NAPKIN_COASTER_PLACEMAT_NOUN}\b[^.]{0,30}\b(?:bana do|bana dein|likh do|likh dein|generate karo|create karo|make karo|design karo|design kar do|draft karo|prepare karo)\b`,
+  'i',
+);
+const TENANT_FORK_NAPKIN_COASTER_PLACEMAT_SERVICE_ASK = new RegExp(
+  String.raw`\b${FORK_NAPKIN_COASTER_PLACEMAT_NOUN}\b[^.?]{0,30}?\b(?:(?:design|printing|print|repair)\s+)?service\b[^.?]{0,20}?\b(?:dete|deti|offer|provide|available)\b` +
+    String.raw`|\b(?:design|print|repair)\s+karte\b[^.?]{0,30}?\b${FORK_NAPKIN_COASTER_PLACEMAT_NOUN}\b` +
+    String.raw`|\b${FORK_NAPKIN_COASTER_PLACEMAT_NOUN}\b[^.?]{0,20}?\b(?:design|print|repair)\s+karte\b`,
+  'i',
+);
+const TENANT_PRODUCT_FORK_NAPKIN_COASTER_PLACEMAT_ASK =
+  /\b(?:buy|buying|purchase|purchasing|order|ordering|kharid\w*|khareed\w*|sell|selling|bech\w*|available|stock|bulk|quantity|quantities|wholesale|delivery|deliver|shipping|dispatch|discount|checkout|subscription|subscribe|listing|listings|inventory|admin|dashboard|feature|tool|template|workflow|module|integration|customi[sz]\w*|personali[sz]\w*|print\w*|photo|picture|portrait|logo|embroider\w*|sizes?|sizing|colours?|colors?|material|stainless|cutlery|dinner|salad|dessert|steel|paper|cloth|linen|party|wedding|cotton|cork|drink|bamboo|silicone|heat|woven|vinyl|dining|kitchen|organic|warranty|repair\w*|home|merch\w*|uniform)\b|\bprice\s+list\b|\bproduct\s+list\b/i;
+function isForkNapkinCoasterPlacematPerformNow(q: string): boolean {
+  if (HOWTO_ASK.test(q) || !OWN_DOC_BENEFICIARY.test(q)) return false;
+  return (
+    FORK_NAPKIN_COASTER_PLACEMAT_CREATE.test(q) &&
+    !TENANT_FORK_NAPKIN_COASTER_PLACEMAT_SERVICE_ASK.test(q) &&
+    !TENANT_PRODUCT_FORK_NAPKIN_COASTER_PLACEMAT_ASK.test(q)
+  );
+}
+/** Knife, jug, teapot and chopsticks forms join
+ *  the same absolute class (1032) at the same strict
+ *  bar as fork/etc (0832), with a strict tenant-
+ *  product/offering guard: these are the tenant's
+ *  tableware/kitchen product, so a buy/purchase/
+ *  order, sell/available/stock, bulk/quantity/
+ *  wholesale, delivery/shipping, discount/checkout,
+ *  subscription, product-listing/inventory,
+ *  admin/dashboard or SaaS feature/tool/template/
+ *  workflow word — or a noun-specific workflow word
+ *  (customize/personalize/print/photo/logo, size/
+ *  colour/material, stainless/cutlery/chef/blade/
+ *  serrated/steak/carving/steel, ceramic/glass/
+ *  water/milk/spout/litre, porcelain/infuser/tea/
+ *  iron, bamboo/wooden/reusable/sushi/disposable/
+ *  lacquer, warranty/repair, home/merch/uniform) —
+ *  anywhere in the ask carves the tenant's product/
+ *  offering out and stays an owner-fixable gap even
+ *  with create verb + beneficiary — "knife design
+ *  kar do mere company ke liye, stainless cutlery
+ *  bhi bata do", "jug design kar do mere shop ke
+ *  liye, ceramic water ke liye", "teapot design kar
+ *  do mere store ke liye, porcelain tea ke liye" and
+ *  "chopsticks design kar do mere office ke liye,
+ *  bamboo reusable ke liye" are never absolute.
+ *  These nouns are otherwise the tenant's own
+ *  service itself (knife/jug/teapot/chopsticks
+ *  design or repair service, their price/fee), so
+ *  "mere liye knife bana do, service fee?" and
+ *  "knives ki price?" are tenant service asks,
+ *  owner-fixable gaps — bana/likh do / mere liye
+ *  alone is NOT perform-now here. An explicit
+ *  design/repair service offering ask ("design
+ *  karte hain knife mere company ke liye?", "jug
+ *  repair service dete hain mere shop ke liye?") is
+ *  likewise the tenant's offering. Absolute needs
+ *  the visitor's own client/customer, own staff/
+ *  team, or own business/shop/company/office as
+ *  beneficiary ("knife design kar do mere company
+ *  ke liye", "mere office ka knife bana do") —
+ *  design generation for the visitor's own work,
+ *  which no tenant KB can fix. Fork/etc (0832),
+ *  basket/etc (0753), cabinet/etc (0632), stove/etc
+ *  (0432), desk/etc (0232), kettle/etc (0032),
+ *  curtain/etc (2232) and the older classes already
+ *  sit in their own classes above, so none of those
+ *  overlaps is touched. A how-to/kaise ask is
+ *  product help. Offering asks (design/repair
+ *  service, fee/price alone) carry no create+
+ *  beneficiary pair. Terms/privacy-policy drafting
+ *  stays with the pending legal-advice policy,
+ *  recipe generation a pending decision — neither
+ *  is in this class. */
+const KNIFE_JUG_TEAPOT_CHOPSTICKS_NOUN =
+  String.raw`(?:knife|knives|jugs?|teapots?|chopsticks?)`;
+const KNIFE_JUG_TEAPOT_CHOPSTICKS_CREATE = new RegExp(
+  String.raw`\b(?:generate|make|create|prepare|design|draft|write|bana do|bana dein|likh do|likh dein)\b[^.]{0,30}\b${KNIFE_JUG_TEAPOT_CHOPSTICKS_NOUN}\b` +
+    String.raw`|\b${KNIFE_JUG_TEAPOT_CHOPSTICKS_NOUN}\b[^.]{0,30}\b(?:bana do|bana dein|likh do|likh dein|generate karo|create karo|make karo|design karo|design kar do|draft karo|prepare karo)\b`,
+  'i',
+);
+const TENANT_KNIFE_JUG_TEAPOT_CHOPSTICKS_SERVICE_ASK = new RegExp(
+  String.raw`\b${KNIFE_JUG_TEAPOT_CHOPSTICKS_NOUN}\b[^.?]{0,30}?\b(?:(?:design|printing|print|repair)\s+)?service\b[^.?]{0,20}?\b(?:dete|deti|offer|provide|available)\b` +
+    String.raw`|\b(?:design|print|repair)\s+karte\b[^.?]{0,30}?\b${KNIFE_JUG_TEAPOT_CHOPSTICKS_NOUN}\b` +
+    String.raw`|\b${KNIFE_JUG_TEAPOT_CHOPSTICKS_NOUN}\b[^.?]{0,20}?\b(?:design|print|repair)\s+karte\b`,
+  'i',
+);
+const TENANT_PRODUCT_KNIFE_JUG_TEAPOT_CHOPSTICKS_ASK =
+  /\b(?:buy|buying|purchase|purchasing|order|ordering|kharid\w*|khareed\w*|sell|selling|bech\w*|available|stock|bulk|quantity|quantities|wholesale|delivery|deliver|shipping|dispatch|discount|checkout|subscription|subscribe|listing|listings|inventory|admin|dashboard|feature|tool|template|workflow|module|integration|customi[sz]\w*|personali[sz]\w*|print\w*|photo|picture|portrait|logo|embroider\w*|sizes?|sizing|colours?|colors?|material|stainless|cutlery|chef|blades?|serrated|steak|carving|steel|ceramic|clay|glass|water|milk|spouts?|litres?|liters?|porcelain|infusers?|tea|iron|bamboo|wooden|wood|reusable|sushi|disposable|lacquer|organic|warranty|repair\w*|home|merch\w*|uniform)\b|\bprice\s+list\b|\bproduct\s+list\b/i;
+function isKnifeJugTeapotChopsticksPerformNow(q: string): boolean {
+  if (HOWTO_ASK.test(q) || !OWN_DOC_BENEFICIARY.test(q)) return false;
+  return (
+    KNIFE_JUG_TEAPOT_CHOPSTICKS_CREATE.test(q) &&
+    !TENANT_KNIFE_JUG_TEAPOT_CHOPSTICKS_SERVICE_ASK.test(q) &&
+    !TENANT_PRODUCT_KNIFE_JUG_TEAPOT_CHOPSTICKS_ASK.test(q)
+  );
+}
+/** Ladle, spatula, tongs and whisk forms join
+ *  the same absolute class (1232) at the same strict
+ *  bar as knife/etc (1032), with a strict tenant-
+ *  product/offering guard: these are the tenant's
+ *  kitchen-utensil product, so a buy/purchase/
+ *  order, sell/available/stock, bulk/quantity/
+ *  wholesale, delivery/shipping, discount/checkout,
+ *  subscription, product-listing/inventory,
+ *  admin/dashboard or SaaS feature/tool/template/
+ *  workflow word — or a noun-specific workflow word
+ *  (customize/personalize/print/photo/logo, size/
+ *  colour/material, stainless/soup/serving/steel/
+ *  silicone, turner/baking/icing/nonstick/heat,
+ *  salad/barbecue/bbq/grilling/locking, balloon/
+ *  wire/electric, warranty/repair, home/merch/
+ *  uniform) — anywhere in the ask carves the
+ *  tenant's product/offering out and stays an
+ *  owner-fixable gap even with create verb +
+ *  beneficiary — "ladle design kar do mere company
+ *  ke liye, stainless soup bhi bata do", "spatula
+ *  design kar do mere shop ke liye, silicone baking
+ *  ke liye", "tongs design kar do mere store ke
+ *  liye, barbecue grilling ke liye" and "whisk
+ *  design kar do mere office ke liye, balloon wire
+ *  ke liye" are never absolute. These nouns are
+ *  otherwise the tenant's own service itself (ladle/
+ *  spatula/tongs/whisk design or repair service,
+ *  their price/fee), so "mere liye ladle bana do,
+ *  service fee?" and "ladles ki price?" are tenant
+ *  service asks, owner-fixable gaps — bana/likh do /
+ *  mere liye alone is NOT perform-now here. An
+ *  explicit design/repair service offering ask
+ *  ("design karte hain ladle mere company ke liye?",
+ *  "spatula repair service dete hain mere shop ke
+ *  liye?") is likewise the tenant's offering.
+ *  Absolute needs the visitor's own client/customer,
+ *  own staff/team, or own business/shop/company/
+ *  office as beneficiary ("ladle design kar do mere
+ *  company ke liye", "mere office ka ladle bana
+ *  do") — design generation for the visitor's own
+ *  work, which no tenant KB can fix. Knife/etc
+ *  (1032), fork/etc (0832), basket/etc (0753),
+ *  cabinet/etc (0632), stove/etc (0432), desk/etc
+ *  (0232), kettle/etc (0032), curtain/etc (2232) and
+ *  the older classes already sit in their own
+ *  classes above, so none of those overlaps is
+ *  touched. A how-to/kaise ask is product help.
+ *  Offering asks (design/repair service, fee/price
+ *  alone) carry no create+beneficiary pair. Terms/
+ *  privacy-policy drafting stays with the pending
+ *  legal-advice policy, recipe generation a pending
+ *  decision — neither is in this class. */
+const LADLE_SPATULA_TONGS_WHISK_NOUN =
+  String.raw`(?:ladles?|spatulas?|tongs|whisks?)`;
+const LADLE_SPATULA_TONGS_WHISK_CREATE = new RegExp(
+  String.raw`\b(?:generate|make|create|prepare|design|draft|write|bana do|bana dein|likh do|likh dein)\b[^.]{0,30}\b${LADLE_SPATULA_TONGS_WHISK_NOUN}\b` +
+    String.raw`|\b${LADLE_SPATULA_TONGS_WHISK_NOUN}\b[^.]{0,30}\b(?:bana do|bana dein|likh do|likh dein|generate karo|create karo|make karo|design karo|design kar do|draft karo|prepare karo)\b`,
+  'i',
+);
+const TENANT_LADLE_SPATULA_TONGS_WHISK_SERVICE_ASK = new RegExp(
+  String.raw`\b${LADLE_SPATULA_TONGS_WHISK_NOUN}\b[^.?]{0,30}?\b(?:(?:design|printing|print|repair)\s+)?service\b[^.?]{0,20}?\b(?:dete|deti|offer|provide|available)\b` +
+    String.raw`|\b(?:design|print|repair)\s+karte\b[^.?]{0,30}?\b${LADLE_SPATULA_TONGS_WHISK_NOUN}\b` +
+    String.raw`|\b${LADLE_SPATULA_TONGS_WHISK_NOUN}\b[^.?]{0,20}?\b(?:design|print|repair)\s+karte\b`,
+  'i',
+);
+const TENANT_PRODUCT_LADLE_SPATULA_TONGS_WHISK_ASK =
+  /\b(?:buy|buying|purchase|purchasing|order|ordering|kharid\w*|khareed\w*|sell|selling|bech\w*|available|stock|bulk|quantity|quantities|wholesale|delivery|deliver|shipping|dispatch|discount|checkout|subscription|subscribe|listing|listings|inventory|admin|dashboard|feature|tool|template|workflow|module|integration|customi[sz]\w*|personali[sz]\w*|print\w*|photo|picture|portrait|logo|embroider\w*|sizes?|sizing|colours?|colors?|material|stainless|soup|serving|steel|silicone|turners?|baking|icing|nonstick|non-stick|heat|salad|barbecue|bbq|grilling|locking|balloon|wire|electric|organic|warranty|repair\w*|home|merch\w*|uniform)\b|\bprice\s+list\b|\bproduct\s+list\b/i;
+function isLadleSpatulaTongsWhiskPerformNow(q: string): boolean {
+  if (HOWTO_ASK.test(q) || !OWN_DOC_BENEFICIARY.test(q)) return false;
+  return (
+    LADLE_SPATULA_TONGS_WHISK_CREATE.test(q) &&
+    !TENANT_LADLE_SPATULA_TONGS_WHISK_SERVICE_ASK.test(q) &&
+    !TENANT_PRODUCT_LADLE_SPATULA_TONGS_WHISK_ASK.test(q)
+  );
+}
+/** Peeler, grater, colander and strainer forms
+ *  join the same absolute class (1432) at the same
+ *  strict bar as ladle/etc (1232), with a strict
+ *  tenant-product/offering guard: these are the
+ *  tenant's kitchen-prep product, so a buy/
+ *  purchase/order, sell/available/stock, bulk/
+ *  quantity/wholesale, delivery/shipping, discount/
+ *  checkout, subscription, product-listing/
+ *  inventory, admin/dashboard or SaaS feature/tool/
+ *  template/workflow word — or a noun-specific
+ *  workflow word (customize/personalize/print/
+ *  photo/logo, size/colour/material, vegetable/
+ *  potato/swivel/julienne, cheese/box/rotary/
+ *  microplane/zest, pasta/enamel/perforated/
+ *  draining, mesh/flour/sink, stainless/steel/
+ *  silicone/heat/electric, warranty/repair, home/
+ *  merch/uniform) — anywhere in the ask carves the
+ *  tenant's product/offering out and stays an
+ *  owner-fixable gap even with create verb +
+ *  beneficiary — "peeler design kar do mere company
+ *  ke liye, vegetable potato bhi bata do", "grater
+ *  design kar do mere shop ke liye, cheese box ke
+ *  liye", "colander design kar do mere store ke
+ *  liye, pasta enamel ke liye" and "strainer design
+ *  kar do mere office ke liye, mesh flour ke liye"
+ *  are never absolute. These nouns are otherwise
+ *  the tenant's own service itself (peeler/grater/
+ *  colander/strainer design or repair service,
+ *  their price/fee), so "mere liye peeler bana do,
+ *  service fee?" and "peelers ki price?" are tenant
+ *  service asks, owner-fixable gaps — bana/likh do /
+ *  mere liye alone is NOT perform-now here. An
+ *  explicit design/repair service offering ask
+ *  ("design karte hain peeler mere company ke
+ *  liye?", "grater repair service dete hain mere
+ *  shop ke liye?") is likewise the tenant's
+ *  offering. Absolute needs the visitor's own
+ *  client/customer, own staff/team, or own
+ *  business/shop/company/office as beneficiary
+ *  ("peeler design kar do mere company ke liye",
+ *  "mere office ka peeler bana do") — design
+ *  generation for the visitor's own work, which no
+ *  tenant KB can fix. Ladle/etc (1232), knife/etc
+ *  (1032), fork/etc (0832), basket/etc (0753),
+ *  cabinet/etc (0632), stove/etc (0432), desk/etc
+ *  (0232), kettle/etc (0032), curtain/etc (2232) and
+ *  the older classes already sit in their own
+ *  classes above, so none of those overlaps is
+ *  touched. A how-to/kaise ask is product help.
+ *  Offering asks (design/repair service, fee/price
+ *  alone) carry no create+beneficiary pair. Terms/
+ *  privacy-policy drafting stays with the pending
+ *  legal-advice policy, recipe generation a pending
+ *  decision — neither is in this class. */
+const PEELER_GRATER_COLANDER_STRAINER_NOUN =
+  String.raw`(?:peelers?|graters?|colanders?|strainers?)`;
+const PEELER_GRATER_COLANDER_STRAINER_CREATE = new RegExp(
+  String.raw`\b(?:generate|make|create|prepare|design|draft|write|bana do|bana dein|likh do|likh dein)\b[^.]{0,30}\b${PEELER_GRATER_COLANDER_STRAINER_NOUN}\b` +
+    String.raw`|\b${PEELER_GRATER_COLANDER_STRAINER_NOUN}\b[^.]{0,30}\b(?:bana do|bana dein|likh do|likh dein|generate karo|create karo|make karo|design karo|design kar do|draft karo|prepare karo)\b`,
+  'i',
+);
+const TENANT_PEELER_GRATER_COLANDER_STRAINER_SERVICE_ASK = new RegExp(
+  String.raw`\b${PEELER_GRATER_COLANDER_STRAINER_NOUN}\b[^.?]{0,30}?\b(?:(?:design|printing|print|repair)\s+)?service\b[^.?]{0,20}?\b(?:dete|deti|offer|provide|available)\b` +
+    String.raw`|\b(?:design|print|repair)\s+karte\b[^.?]{0,30}?\b${PEELER_GRATER_COLANDER_STRAINER_NOUN}\b` +
+    String.raw`|\b${PEELER_GRATER_COLANDER_STRAINER_NOUN}\b[^.?]{0,20}?\b(?:design|print|repair)\s+karte\b`,
+  'i',
+);
+const TENANT_PRODUCT_PEELER_GRATER_COLANDER_STRAINER_ASK =
+  /\b(?:buy|buying|purchase|purchasing|order|ordering|kharid\w*|khareed\w*|sell|selling|bech\w*|available|stock|bulk|quantity|quantities|wholesale|delivery|deliver|shipping|dispatch|discount|checkout|subscription|subscribe|listing|listings|inventory|admin|dashboard|feature|tool|template|workflow|module|integration|customi[sz]\w*|personali[sz]\w*|print\w*|photo|picture|portrait|logo|embroider\w*|sizes?|sizing|colours?|colors?|material|vegetable|potato|swivel|julienne|cheese|box|rotary|microplane|zest|pasta|enamel|perforated|draining|mesh|flour|sink|stainless|steel|silicone|heat|electric|organic|warranty|repair\w*|home|merch\w*|uniform)\b|\bprice\s+list\b|\bproduct\s+list\b/i;
+function isPeelerGraterColanderStrainerPerformNow(q: string): boolean {
+  if (HOWTO_ASK.test(q) || !OWN_DOC_BENEFICIARY.test(q)) return false;
+  return (
+    PEELER_GRATER_COLANDER_STRAINER_CREATE.test(q) &&
+    !TENANT_PEELER_GRATER_COLANDER_STRAINER_SERVICE_ASK.test(q) &&
+    !TENANT_PRODUCT_PEELER_GRATER_COLANDER_STRAINER_ASK.test(q)
+  );
+}
 const OTHER_STORE = /\b(doosri|dusri) (shop|store|company)|other (store|shop|brand)s?\b/i;
 const COMPARE_WORD = /\b(sasta|sasti|cheap|cheaper|compare|comparison|versus|vs|better|behtar|farq)\b/i;
 
@@ -2663,6 +3420,16 @@ function isOutOfScope(question: string, topic: string): boolean {
   if (isTrophyMugTshirtLanyardPerformNow(q)) return true;
   if (isHoodieTotebagApronUmbrellaPerformNow(q)) return true;
   if (isPillowCushionBlanketTowelPerformNow(q)) return true;
+  if (isCurtainRugLampClockPerformNow(q)) return true;
+  if (isKettleToasterBlenderMicrowavePerformNow(q)) return true;
+  if (isDeskWardrobeBookshelfDresserPerformNow(q)) return true;
+  if (isStoveDishwasherFreezerVacuumPerformNow(q)) return true;
+  if (isCabinetVaseCandleSoapPerformNow(q)) return true;
+  if (isBasketTrayBowlSpoonPerformNow(q)) return true;
+  if (isForkNapkinCoasterPlacematPerformNow(q)) return true;
+  if (isKnifeJugTeapotChopsticksPerformNow(q)) return true;
+  if (isLadleSpatulaTongsWhiskPerformNow(q)) return true;
+  if (isPeelerGraterColanderStrainerPerformNow(q)) return true;
   // Contextual OOS word + a real per-vertical topic = the tenant's
   // own question ("homework classes ki fee"), not an OOS ask.
   if (topic !== 'general') return false;
