@@ -50,11 +50,26 @@ export function createKnowledgeAdminRouter(
     return Array.isArray(id) ? id[0] : id;
   }
 
+  // security116: the admin middleware binds x-tenant-id to an admin
+  // key, but document routes loaded by documentId alone — a foreign
+  // document must 404 exactly like a missing one (meta/chunks read,
+  // delete, and process/reindex content injection into the owner's
+  // knowledge base, since the pipeline derives tenant from the
+  // queue row).
+  function ownDocument(req: Request, res: Response) {
+    const doc = adminStore.getDocument(paramId(req), getTenantId(req));
+    if (!doc) {
+      res.status(404).json({ error: 'Document not found' });
+      return null;
+    }
+    return doc;
+  }
+
   // ─── Get document detail ─────────────────────────────────
   router.get('/admin/knowledge/documents/:documentId', (req: Request, res: Response) => {
     try {
-      const doc = adminStore.getDocument(paramId(req));
-      if (!doc) return res.status(404).json({ error: 'Document not found' });
+      const doc = ownDocument(req, res);
+      if (!doc) return;
       res.json(doc);
     } catch (err: any) {
       logger.error({ err }, 'Failed to get document');
@@ -100,6 +115,7 @@ export function createKnowledgeAdminRouter(
       const pid = paramId(req);
       const { content } = req.body;
       if (!content) return res.status(400).json({ error: 'content is required' });
+      if (!ownDocument(req, res)) return;
 
       const result = await pipeline.processDocument(pid, content);
       adminStore.upsertDocument({
@@ -133,8 +149,9 @@ export function createKnowledgeAdminRouter(
     try {
       const pid = paramId(req);
       const tenantId = getTenantId(req);
+      if (!ownDocument(req, res)) return;
       await vectorStore.deleteByDocument(pid, tenantId);
-      adminStore.deleteDocument(pid);
+      adminStore.deleteDocument(pid, tenantId);
       res.json({ status: 'deleted' });
     } catch (err: any) {
       logger.error({ err }, 'Failed to delete document');
@@ -149,6 +166,7 @@ export function createKnowledgeAdminRouter(
       const tenantId = getTenantId(req);
       const { content } = req.body;
       if (!content) return res.status(400).json({ error: 'content is required for re-index' });
+      if (!ownDocument(req, res)) return;
 
       await vectorStore.deleteByDocument(pid, tenantId);
       const result = await pipeline.processDocument(pid, content);
@@ -172,8 +190,8 @@ export function createKnowledgeAdminRouter(
   router.get('/admin/knowledge/documents/:documentId/chunks', async (req: Request, res: Response) => {
     try {
       const pid = paramId(req);
-      const doc = adminStore.getDocument(pid);
-      if (!doc) return res.status(404).json({ error: 'Document not found' });
+      const doc = ownDocument(req, res);
+      if (!doc) return;
 
       const snapshot = await knowledgeStore.getLatestSnapshot(doc.tenantId);
       if (!snapshot) return res.json({ chunks: [] });
