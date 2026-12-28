@@ -243,6 +243,8 @@ export function LiveDemoWidget() {
             className="flex items-center gap-2"
           >
             <input
+              dir="auto"
+              aria-label="Type a question"
               ref={inputRef}
               type="text"
               value={inputValue}

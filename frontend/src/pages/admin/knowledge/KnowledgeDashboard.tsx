@@ -794,7 +794,7 @@ export default function KnowledgeDashboard() {
                     <HelpCircle className="size-4" />
                   </span>
                   <div className="min-w-0 flex-1">
-                    <p className="truncate text-sm font-medium">{group.question}</p>
+                    <p dir="auto" className="truncate text-sm font-medium">{group.question}</p>
                     <p className="mt-0.5 text-xs text-muted-foreground">
                       asked {group.count} {group.count === 1 ? 'time' : 'times'} · last {formatWhen(group.lastAsked)}
                     </p>

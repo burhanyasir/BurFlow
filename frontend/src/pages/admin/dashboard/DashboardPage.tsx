@@ -21,7 +21,7 @@ import { useBusinessKind, shouldShowBookingRow, customersLabel, readyToActLabel,
 import { fetchWithAuth } from '../../../lib/api-client';
 import { rateOrNull, coverageOrNull, countOrNull } from './dashboardMetrics';
 import VisitorInsights from '../../../components/dash/VisitorInsights';
-import { visitorHasRecordedActivity } from '../../../lib/visitor-insights-core';
+import { visitorHasRecordedActivity, conversationScanCoverageNote } from '../../../lib/visitor-insights-core';
 import { canViewVisitorFunnel } from '../../../lib/owner-powers-core';
 
 /**
@@ -450,6 +450,16 @@ export default function DashboardPage() {
               </BigNumber>
             )}
           </div>
+
+          {/* dash1032: the lead-rate/funnel aggregates come from
+              the bounded newest-5,000 conversation scan — past it
+              they are not full totals and must say so here too,
+              not only on Results. */}
+          {conversationScanCoverageNote(analyticsData, 'Chat numbers on this page') && (
+            <p role="status" className="-mt-3 text-xs text-muted-foreground">
+              {conversationScanCoverageNote(analyticsData, 'Chat numbers on this page')}
+            </p>
+          )}
 
           {/* ── Visitors: the core product, first-class ── */}
           <VisitorInsights kind={kind} compact />

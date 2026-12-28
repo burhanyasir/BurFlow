@@ -191,7 +191,8 @@ export type TranslationKey =
   | 'product.ask_consult'
   | 'product.ask_viewing'
   | 'product.ask_about'
-  | 'product.source';
+  | 'product.source'
+  | 'product.was';
 
 const en: Record<string, string> = {
   "bubble.unread_one": "{count} unread message",
@@ -378,6 +379,7 @@ const en: Record<string, string> = {
   'product.ask_viewing': 'Book a viewing',
   'product.ask_about': 'Ask about this',
   'product.source': 'Source:',
+  'product.was': 'was',
 };
 
 const es: Record<string, string> = {
@@ -563,6 +565,7 @@ const es: Record<string, string> = {
   'product.ask_viewing': 'Reservar una visita',
   'product.ask_about': 'Preguntar por esto',
   'product.source': 'Fuente:',
+  'product.was': 'antes',
 };
 
 const nl: Record<string, string> = {
@@ -748,6 +751,7 @@ const nl: Record<string, string> = {
   'product.ask_viewing': 'Bezichtiging boeken',
   'product.ask_about': 'Vraag hiernaar',
   'product.source': 'Bron:',
+  'product.was': 'was',
 };
 
 const fr: Record<string, string> = {
@@ -933,6 +937,7 @@ const fr: Record<string, string> = {
   'product.ask_viewing': 'Réserver une visite',
   'product.ask_about': 'Demander des infos',
   'product.source': 'Source :',
+  'product.was': 'avant',
 };
 
 const de: Record<string, string> = {
@@ -1118,6 +1123,7 @@ const de: Record<string, string> = {
   'product.ask_viewing': 'Besichtigung buchen',
   'product.ask_about': 'Dazu fragen',
   'product.source': 'Quelle:',
+  'product.was': 'vorher',
 };
 
 const it: Record<string, string> = {
@@ -1303,6 +1309,7 @@ const it: Record<string, string> = {
   'product.ask_viewing': 'Prenota una visita',
   'product.ask_about': 'Chiedi informazioni',
   'product.source': 'Fonte:',
+  'product.was': 'prima',
 };
 
 const pt: Record<string, string> = {
@@ -1488,6 +1495,7 @@ const pt: Record<string, string> = {
   'product.ask_viewing': 'Agendar uma visita',
   'product.ask_about': 'Perguntar sobre isto',
   'product.source': 'Fonte:',
+  'product.was': 'antes',
 };
 
 const pl: Record<string, string> = {
@@ -4818,6 +4826,7 @@ const ar: Record<string, string> = {
   'product.ask_viewing': 'احجز معاينة',
   'product.ask_about': 'اسأل عن هذا',
   'product.source': 'المصدر:',
+  'product.was': 'كان',
 };
 
 const ur: Record<string, string> = {
@@ -5003,6 +5012,7 @@ const ur: Record<string, string> = {
   'product.ask_viewing': 'معائنہ بک کریں',
   'product.ask_about': 'اس کے بارے میں پوچھیں',
   'product.source': 'ماخذ:',
+  'product.was': 'پہلے',
 };
 
 const translations: Record<string, Record<string, string>> = {

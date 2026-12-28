@@ -92,7 +92,11 @@ export interface AnalyticsResponse {
   avgSentiment: number | null;
   avgBuyingIntentRate: number;
   topObjections: ObjectionStat[];
+  /** Distinct concern kinds before the top-5 cap (dash1153); absent
+   *  on legacy payloads — the UI then invents no total. */
+  topObjectionsTotal?: number;
   topCtaClicks: { name: string; count: number; percentage: number }[];
+  topCtaClicksTotal?: number;
   mostCommonFunnelEntry: string;
   mostCommonFunnelExit: string;
   qualificationCompletionRate: number;
@@ -106,6 +110,10 @@ export interface AnalyticsResponse {
   totalConversations?: number;
   sampled?: boolean;
   truncated?: boolean;
+  // dash1232: scanned chats past the per-conversation message
+  // window; only their first messages were counted.
+  messageCappedConversations?: number;
+  perConversationMessageLimit?: number;
 }
 
 export interface DashboardMetrics {

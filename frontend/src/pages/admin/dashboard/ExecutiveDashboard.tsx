@@ -21,7 +21,7 @@ import { useAuth } from '../../../lib/auth-context';
 import { useBusinessKind } from '../../../lib/business-kind';
 import { fetchWithAuth } from '../../../lib/api-client';
 import VisitorInsights from '../../../components/dash/VisitorInsights';
-import { visitorHasRecordedActivity } from '../../../lib/visitor-insights-core';
+import { visitorHasRecordedActivity, conversationScanCoverageNote } from '../../../lib/visitor-insights-core';
 import { canViewVisitorFunnel } from '../../../lib/owner-powers-core';
 import { scoreToMetricVariant } from '../../../types/conversation-intelligence';
 import { rateOrNull, coverageOrNull, healthScoreOrNull, countOrNull, stuckDocumentsOrNull, knowledgeSourceStatusOrNull, planNameOrNull, billingPeriodOrNull, billingNoticeOrNull } from './dashboardMetrics';
@@ -297,6 +297,14 @@ export default function ExecutiveDashboard() {
             {/* Section 1: KPI / Metric Cards */}
             <DashboardSection>
               <DashboardKpiSection metrics={kpiMetrics} columns={6} />
+              {/* dash1032: qualification/confidence/handoff/lead-score
+                  KPIs come from the bounded newest-5,000 conversation
+                  scan — past it they are not full totals. */}
+              {conversationScanCoverageNote(analyticsData, 'Chat numbers on this page') && (
+                <p role="status" className="mt-3 text-xs text-muted-foreground">
+                  {conversationScanCoverageNote(analyticsData, 'Chat numbers on this page')}
+                </p>
+              )}
             </DashboardSection>
 
             {/* Visitors: the core product, at a glance. Per-type

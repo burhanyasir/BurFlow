@@ -5,6 +5,7 @@ import { DashboardLayout } from '../../../components/dashboard';
 import { PageHead, DashButton, Panel, StatCard } from '../../../components/dash/ui';
 import { fetchWithAuth } from '../../../lib/api-client';
 import { progressAttrs } from '../../../hooks/progressCore';
+import { conversationScanCoverageNote, type ConversationScanCoverage } from '../../../lib/visitor-insights-core';
 
 interface UsageCurrent {
   currentMonthConversations: number;
@@ -134,7 +135,7 @@ export default function InsightsDashboard() {
   const [history, setHistory] = useState<UsageHistoryItem[]>([]);
   const [insights, setInsights] = useState<InsightItem[]>([]);
   const [trends, setTrends] = useState<TrendItem[]>([]);
-  const [scanTruncated, setScanTruncated] = useState(false);
+  const [scanCoverage, setScanCoverage] = useState<ConversationScanCoverage | null>(null);
   const [loading, setLoading] = useState(true);
   const [errors, setErrors] = useState<Partial<Record<Section, string>>>({});
 
@@ -169,11 +170,33 @@ export default function InsightsDashboard() {
       nextErrors.history = 'Usage history could not be loaded.';
     }
 
-    let truncated = false;
+    // dash1032: keep the shipped scanned/total beside the flag so
+    // the banner can name newest N of M, not a vague "newest only".
+    // Overview and trend run the same bounded scan; if they ever
+    // disagree, the larger total (with its scanned count) wins.
+    let coverage: ConversationScanCoverage | null = null;
+    const mergeCoverage = (body: any) => {
+      if (!body || Array.isArray(body)) return;
+      const next: ConversationScanCoverage = {
+        scannedConversations: body.scannedConversations,
+        totalConversations: body.totalConversations,
+        sampled: body.sampled === true,
+        truncated: body.truncated === true,
+        messageCappedConversations: body.messageCappedConversations,
+        perConversationMessageLimit: body.perConversationMessageLimit,
+      };
+      if (!coverage) { coverage = next; return; }
+      const keepNext = (next.totalConversations ?? -1) > (coverage.totalConversations ?? -1);
+      coverage = {
+        ...(keepNext ? next : coverage),
+        sampled: coverage.sampled === true || next.sampled === true,
+        truncated: coverage.truncated === true || next.truncated === true,
+      };
+    };
     const data = insightsRes.status === 'fulfilled' && insightsRes.value.ok
       ? await insightsRes.value.json().catch(() => null) : null;
     if (data) {
-      truncated = truncated || data?.truncated === true || data?.sampled === true;
+      mergeCoverage(data);
       setInsights((Array.isArray(data) ? data : data.insights || []).sort(
         (a: InsightItem, b: InsightItem) => new Date(b.dateGenerated).getTime() - new Date(a.dateGenerated).getTime(),
       ));
@@ -186,14 +209,14 @@ export default function InsightsDashboard() {
       ? await trendsRes.value.json().catch(() => null) : null;
     if (trendsData) {
       const data = trendsData;
-      truncated = truncated || data?.truncated === true || data?.sampled === true;
+      mergeCoverage(data);
       setTrends(Array.isArray(data) ? data : data.trends || []);
     } else {
       setTrends([]);
       nextErrors.trends = 'How things are changing could not be loaded.';
     }
 
-    setScanTruncated(truncated);
+    setScanCoverage(coverage);
     setErrors(nextErrors);
     setLoading(false);
   }, []);
@@ -222,9 +245,9 @@ export default function InsightsDashboard() {
         </div>
       ) : (
         <div className="space-y-6">
-          {scanTruncated && (
+          {conversationScanCoverageNote(scanCoverage, 'Notes and trends below') && (
             <div role="alert" className="rounded-2xl border border-warning/50 bg-warning/10 px-4 py-3 text-sm font-medium text-warning-600">
-              Notes and trends below cover your newest chats only — older chats are not included, so the counts are not full totals.
+              {conversationScanCoverageNote(scanCoverage, 'Notes and trends below')}
             </div>
           )}
           <Panel>

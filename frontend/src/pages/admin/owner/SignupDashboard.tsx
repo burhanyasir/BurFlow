@@ -309,7 +309,7 @@ export default function SignupDashboard() {
                   <span className="rounded-full bg-surface px-2 py-0.5 text-xs font-medium text-muted-foreground">{item.website ? 'Website given' : 'No website given'}</span>
                   {planAtSignup(item) && <span className="rounded-full bg-surface px-2 py-0.5 text-xs font-medium text-muted-foreground">{planAtSignup(item)}</span>}
                 </div>
-                {item.company && <p className="mt-2 text-sm text-foreground">{item.company}</p>}
+                {item.company && <p className="mt-2 text-sm text-foreground"><bdi>{item.company}</bdi></p>}
                 <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
                   {currentState(item)}{item.emailVerified === false ? ' · email not verified yet' : item.emailVerified ? ' · email verified' : ''}
                 </p>

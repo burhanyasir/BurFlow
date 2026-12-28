@@ -86,7 +86,7 @@ export function Step8FirstChat({ industry, agentId, messages, businessProfile, o
                 <svg className="w-10 h-10 mx-auto text-muted-foreground" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="1">
                   <path strokeLinecap="round" strokeLinejoin="round" d="M8.625 9.75a.375.375 0 11-.75 0 .375.375 0 01.75 0zm0 0H8.25m4.125 0a.375.375 0 11-.75 0 .375.375 0 01.75 0zm0 0H12m4.125 0a.375.375 0 11-.75 0 .375.375 0 01.75 0zm0 0h-.375m-13.5 3.01c0 1.6 1.123 2.994 2.707 3.227 1.087.16 2.185.283 3.293.369V21l4.184-4.183a1.14 1.14 0 01.778-.332 48.294 48.294 0 005.83-.498c1.585-.233 2.708-1.626 2.708-3.228V6.741c0-1.602-1.123-2.995-2.707-3.228A48.394 48.394 0 0012 3c-2.392 0-4.744.175-7.043.513C3.373 3.746 2.25 5.14 2.25 6.741v6.018z" />
                 </svg>
-                <p className="text-sm text-muted-foreground mt-3">{businessProfile ? businessProfile.welcomeMessage : `Try asking about what you offer, pricing, or ${kind === 'saas' ? 'how to book a demo' : kind === 'booking' ? 'how to book an appointment' : kind === 'store' ? 'shipping and returns' : 'how to get started'}.`}</p>
+                <p dir="auto" className="text-sm text-muted-foreground mt-3">{businessProfile ? businessProfile.welcomeMessage : `Try asking about what you offer, pricing, or ${kind === 'saas' ? 'how to book a demo' : kind === 'booking' ? 'how to book an appointment' : kind === 'store' ? 'shipping and returns' : 'how to get started'}.`}</p>
               </div>
             </div>
           )}
@@ -101,7 +101,7 @@ export function Step8FirstChat({ industry, agentId, messages, businessProfile, o
                     <Badge size="sm" variant="primary">Live</Badge>
                   </div>
                 )}
-                <p className="text-sm">{m.content}</p>
+                <p dir="auto" className="text-sm">{m.content}</p>
               </div>
             </div>
           ))}
@@ -130,6 +130,7 @@ export function Step8FirstChat({ industry, agentId, messages, businessProfile, o
             <label htmlFor="step8-test-message" className="sr-only">Test message for your AI sales agent</label>
             <input
               id="step8-test-message"
+              dir="auto"
               className="min-h-11 min-w-0 flex-1 rounded-xl border border-hairline bg-surface px-4 py-2.5 text-sm text-foreground focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
               placeholder="Type a message…"
               value={input}
