@@ -254,13 +254,14 @@ export function KnowledgeQualityPanel() {
                   )}
                   {draft && (
                     <div className="mt-3 space-y-3">
-                      {draft.title && <p className="text-sm font-medium">{draft.title}</p>}
-                      {draft.description && <p className="text-xs text-muted-foreground">{draft.description}</p>}
+                      {draft.title && <p dir="auto" className="text-sm font-medium">{draft.title}</p>}
+                      {draft.description && <p dir="auto" className="text-xs text-muted-foreground">{draft.description}</p>}
                       <label className="block text-xs font-semibold text-muted-foreground" htmlFor={`kq-answer-${gap.clusterId}`}>
                         Your answer (added to your business info only when you approve)
                       </label>
                       <textarea
                         id={`kq-answer-${gap.clusterId}`}
+                        dir="auto"
                         className="w-full rounded-xl border border-hairline bg-surface px-3 py-2 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                         rows={3}
                         value={draft.answer}

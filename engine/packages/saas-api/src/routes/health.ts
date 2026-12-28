@@ -6,6 +6,7 @@ import { installedEmailFrom, isCustomerDeliverableSender, isEmailConfigured, isM
 import { encryptionKeyStatus } from '../services/db-connector';
 import { optionalEnvMissingCount, parseTrustProxy, resolveAppVersion, resolveBuildCommit } from '../utils/env-config';
 import { backgroundJobStatuses } from '../utils/background-jobs';
+import { chatTurnStats } from '../utils/chat-turn-stats';
 import { readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { healthProbeRateLimit, HEALTH_PROBE_MAX_PER_MIN } from '../middleware/rate-limit';
@@ -403,6 +404,18 @@ export function createHealthRoutes(db: SqlDatabase, opts: HealthRouteOptions = {
       // allHealthy (see background-jobs.ts): a monitor keyword-
       // checks the degraded status / staleJobs / backloggedJobs.
       backgroundJobs: backgroundJobStatuses(),
+      // Chat-turn outcomes (ops 1553): lag/uptime/DB/jobs could all
+      // read healthy while every visitor turn hit the chat deadline
+      // or fell back — the intermittent-unavailable rounds had no
+      // counter anywhere a monitor could see. Recent-window counts
+      // by outcome + slow/p95/max latency + first-turn-after-boot
+      // (cold-wake separator), counts/latencies only, NOT part of
+      // allHealthy (see chat-turn-stats.ts): a monitor keyword-
+      // checks '"chat":{"status":"degraded"'. Ops 1653 adds the
+      // pre-route half: CHAT_BUSY cap rejections (never admitted
+      // turns) + the live in-flight gauge, so saturation separates
+      // from cold-wake/provider fallback in one probe.
+      chat: chatTurnStats(),
       // Ops-gate proof for the staged load harness: it refuses any
       // non-localhost stage PASS unless trustProxyTwoHops is true, so
       // the value must be emitted here — it never was, and the prod

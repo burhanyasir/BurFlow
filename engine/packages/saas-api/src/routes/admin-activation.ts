@@ -94,7 +94,7 @@ export function createActivationRoutes(
       if (!isValidEntityId(conversationId)) {
         return res.status(400).json({ error: 'conversationId must be a valid id', field: 'conversationId' });
       }
-      const conversation = conversationRepo.findById(conversationId);
+      const conversation = conversationRepo.findById(conversationId, tenantId);
       if (!conversation || conversation.tenantId !== tenantId) {
         return res.status(400).json({ error: 'conversationId does not belong to this workspace', field: 'conversationId' });
       }
@@ -182,7 +182,7 @@ export function createActivationRoutes(
     try {
       const err = validateUUID(req.params.id, 'id');
       if (err) return res.status(400).json({ error: err.message, field: err.field });
-      const target = suggestionRepo.findById(req.params.id);
+      const target = suggestionRepo.findById(req.params.id, req.tenantId!);
       if (!target || target.tenantId !== req.tenantId) return res.status(404).json({ error: 'Suggestion not found' });
       if (!suggestionRepo.dismiss(req.params.id, req.tenantId!)) {
         return res.status(409).json({ error: 'Suggestion already handled' });
@@ -198,7 +198,7 @@ export function createActivationRoutes(
     try {
       const err = validateUUID(req.params.id, 'id');
       if (err) return res.status(400).json({ error: err.message, field: err.field });
-      const target = suggestionRepo.findById(req.params.id);
+      const target = suggestionRepo.findById(req.params.id, req.tenantId!);
       if (!target || target.tenantId !== req.tenantId) return res.status(404).json({ error: 'Suggestion not found' });
       if (!suggestionRepo.apply(req.params.id, req.tenantId!)) {
         return res.status(409).json({ error: 'Suggestion already handled' });

@@ -1,6 +1,7 @@
 import { Request, Response, NextFunction, RequestHandler } from 'express';
 import { createRateLimit } from './rate-limit';
 import { parseStrictEnvInt, MAX_CHAT_IN_FLIGHT_CAP } from '../utils/env-config';
+import { recordChatBusyRejection, registerChatConcurrencyGauge } from '../utils/chat-turn-stats';
 
 /**
  * Load guards for the public chat mount (sell-gate hunt 2026-12-20
@@ -90,10 +91,15 @@ export function createChatConcurrencyCap(opts: ChatConcurrencyCapOptions = {}): 
   const maxInFlight = resolveChatMaxInFlight(opts.maxInFlight);
   const retryAfterSeconds = opts.retryAfterSeconds ?? CHAT_BUSY_RETRY_AFTER_SECONDS;
   let inFlight = 0;
+  // Ops 1653: rejected visitors never become pipeline turns, so
+  // checks.chat read healthy through saturation. Register the live
+  // gauge and count each rejection (counts only, no tenant/IP).
+  registerChatConcurrencyGauge(() => ({ inFlight, maxInFlight }));
 
   return (req: Request, res: Response, next: NextFunction) => {
     if (req.method !== 'POST') return next();
     if (inFlight >= maxInFlight) {
+      recordChatBusyRejection();
       res.setHeader('Retry-After', String(retryAfterSeconds));
       return res.status(503).json({
         error: CHAT_BUSY_MESSAGE,

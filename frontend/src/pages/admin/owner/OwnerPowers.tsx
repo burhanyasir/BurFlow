@@ -61,6 +61,7 @@ export default function OwnerPowers({ tenants, notify }: {
   const [health, setHealth] = useState<Health | null>(null);
   const [healthError, setHealthError] = useState(false);
   const [unmatched, setUnmatched] = useState<Unmatched[] | null>(null);
+  const [unmatchedTotal, setUnmatchedTotal] = useState<number | null>(null);
   const [unmatchedError, setUnmatchedError] = useState(false);
   const [usage, setUsage] = useState<UsageItem[] | null>(null);
   const [usageError, setUsageError] = useState(false);
@@ -75,13 +76,19 @@ export default function OwnerPowers({ tenants, notify }: {
   const load = useCallback(async () => {
     const [h, u, us] = await Promise.allSettled([
       ownerFetch<Health>('/platform-health'),
-      ownerFetch<{ items: Unmatched[] }>('/billing/unmatched'),
+      ownerFetch<{ items: Unmatched[]; total?: number }>('/billing/unmatched'),
       ownerFetch<{ items: UsageItem[] }>('/usage?limit=8'),
     ]);
     if (h.status === 'fulfilled') { setHealth(h.value); setHealthError(false); }
     else setHealthError(true);
     // A failed load must not look like "no payments waiting".
-    if (u.status === 'fulfilled') { setUnmatched(u.value.items || []); setUnmatchedError(false); }
+    if (u.status === 'fulfilled') {
+      setUnmatched(u.value.items || []);
+      // dash1753: heading count is the server total, not the page
+      // length — past the page limit it undercounted the queue.
+      setUnmatchedTotal(typeof u.value.total === 'number' ? u.value.total : (u.value.items || []).length);
+      setUnmatchedError(false);
+    }
     else setUnmatchedError(true);
     if (us.status === 'fulfilled') { setUsage(us.value.items || []); setUsageError(false); }
     else setUsageError(true);
@@ -190,7 +197,7 @@ export default function OwnerPowers({ tenants, notify }: {
           className="mt-3 min-h-11 w-full rounded-full border border-hairline bg-surface px-4 text-sm sm:max-w-sm"
         >
           <option value="">Choose a business…</option>
-          {tenants.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+          {tenants.map((t) => <option key={t.id} value={t.id} dir="auto">{t.name}</option>)}
         </select>
         {visitorsError && <p className="mt-3 text-sm text-destructive">{visitorsError}</p>}
         {visitorsLoading && (
@@ -320,7 +327,7 @@ export default function OwnerPowers({ tenants, notify }: {
       )}
       {unmatched && unmatched.length > 0 && (
         <div className="mt-8">
-          <h3 className="text-sm font-bold">Payments that need matching ({unmatched.length})</h3>
+          <h3 className="text-sm font-bold">Payments that need matching ({unmatchedTotal ?? unmatched.length}){unmatchedTotal !== null && unmatchedTotal > unmatched.length ? <span className="font-normal text-muted-foreground"> — showing the newest {unmatched.length}</span> : null}</h3>
           <div className="mt-3 space-y-3">
             {unmatched.map((item) => (
               <div key={item.id} className="flex flex-wrap items-center gap-3 rounded-2xl bg-surface-2 p-4">
@@ -335,7 +342,7 @@ export default function OwnerPowers({ tenants, notify }: {
                   className="min-h-11 rounded-full border border-hairline bg-surface px-3 text-sm"
                 >
                   <option value="">Choose business…</option>
-                  {tenants.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+                  {tenants.map((t) => <option key={t.id} value={t.id} dir="auto">{t.name}</option>)}
                 </select>
                 <button type="button" disabled={busy === item.id} onClick={() => resolve(item)}
                   className="min-h-11 rounded-full bg-primary px-4 text-sm font-semibold text-primary-foreground disabled:opacity-50">

@@ -655,19 +655,36 @@ export function createDataSourceRoutes(db: SqlDatabase | any, options: DataSourc
       await ensureTables();
       const source = await getOwnedSource(tenantId, req.params.id);
       if (!source) return fail(res, 404, 'Data source not found');
-      // The store lists tenant-wide (tenantId, limit); filter to this
-      // source here. Fetch the store's cap so the sample is not
-      // starved by another source's newer records.
-      const result = await store.listSyncedRecords(tenantId, 1000);
+      // dash1553: query this source's records scoped, at the store's
+      // cap. The old tenant-wide newest-1000 fetch let another
+      // source's newer records starve this one to an empty sample,
+      // and `total` was counted after the sample slice, so a capped
+      // sample read as the complete count. The tenant/source filter
+      // below stays as defence in depth for injected stores.
+      const SCAN_CAP = 1000;
+      const result = await store.listSyncedRecords(tenantId, {
+        dataSourceId: req.params.id,
+        limit: SCAN_CAP,
+      });
       const records = Array.isArray(result) ? result : (result?.records ?? []);
-      const owned = records
-        .filter((r: any) => {
-          const owner = r?.tenantId ?? r?.tenant_id;
-          const recordSourceId = r?.dataSourceId ?? r?.data_source_id;
-          return (!owner || owner === tenantId) && recordSourceId === req.params.id;
-        })
-        .slice(0, limit);
-      res.json({ records: owned.map(toPublicRecord), total: owned.length, limit });
+      const owned = records.filter((r: any) => {
+        const owner = r?.tenantId ?? r?.tenant_id;
+        const recordSourceId = r?.dataSourceId ?? r?.data_source_id;
+        return (!owner || owner === tenantId) && recordSourceId === req.params.id;
+      });
+      const shown = owned.slice(0, limit);
+      // A full scan window may hide older records of this source, so
+      // the exact total is unknown then: total null + totalAtLeast,
+      // never an invented exact count.
+      const scanCapped = records.length >= SCAN_CAP;
+      res.json({
+        records: shown.map(toPublicRecord),
+        total: scanCapped ? null : owned.length,
+        totalAtLeast: owned.length,
+        capped: scanCapped || owned.length > shown.length,
+        scanCapped,
+        limit,
+      });
     } catch (err) {
       logFailure('records', tenantId, err, req.params.id);
       fail(res, 500, 'Failed to list synced records');

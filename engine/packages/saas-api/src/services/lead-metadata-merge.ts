@@ -137,7 +137,41 @@ export function mergeReminderEntry(
   reminderId: string,
   patch: (reminder: any, booking: any, metadata: Record<string, any>) => Record<string, any> | null,
 ): { lead: Lead | null; applied: boolean } {
-  return mergeLeadMetadata(repo, leadId, tenantId, (metadata) => {
+  return mergeLeadMetadata(
+    repo, leadId, tenantId, reminderEntryMutate(leadId, bookingId, reminderId, patch));
+}
+
+/** Async-pool twin of `mergeReminderEntry` (sup1632): identical
+ *  mutate/guards, driven by the awaited CAS seam. */
+export function mergeReminderEntryAsync(
+  mergeAsync: LeadMetadataMergeAsync,
+  leadId: string,
+  tenantId: string,
+  bookingId: string,
+  reminderId: string,
+  patch: (reminder: any, booking: any, metadata: Record<string, any>) => Record<string, any> | null,
+): Promise<{ lead: Lead | null; applied: boolean }> {
+  return mergeAsync(
+    leadId, tenantId, reminderEntryMutate(leadId, bookingId, reminderId, patch));
+}
+
+/** Awaited CAS merge seam (sup1632): same mutate contract as the
+ *  sync merge, driven by the async pool in prod. */
+export type LeadMetadataMergeAsync = (
+  leadId: string,
+  tenantId: string,
+  mutate: (metadata: Record<string, any>) => Record<string, any> | null,
+) => Promise<{ lead: Lead | null; applied: boolean }>;
+
+/** Shared reminder-entry mutate builder so the sync/async merges
+ *  cannot drift. */
+function reminderEntryMutate(
+  leadId: string,
+  bookingId: string,
+  reminderId: string,
+  patch: (reminder: any, booking: any, metadata: Record<string, any>) => Record<string, any> | null,
+): (metadata: Record<string, any>) => Record<string, any> | null {
+  return (metadata) => {
     const booking = findBookingCopy(metadata, leadId, bookingId);
     if (!booking || !Array.isArray(booking.reminders)) return null;
     const entry = booking.reminders.find((r: any) => r && r.id === reminderId);
@@ -158,5 +192,5 @@ export function mergeReminderEntry(
       }),
     }));
     return metadata;
-  });
+  };
 }
