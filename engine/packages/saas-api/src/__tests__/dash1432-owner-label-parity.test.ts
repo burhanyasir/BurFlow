@@ -85,7 +85,7 @@ describe('platform owner source / top-path rows', () => {
       topJourneys: [{ journey: '/ → /cart', sessions: 3 }],
     });
     expect(sections).toEqual([
-      { title: 'Common journeys', rows: [{ label: 'Home page → /cart', value: 3, display: '3' }] },
+      { title: 'Common journeys', rows: [{ label: 'Home page → /cart', value: 3, display: '3' }], path: true },
     ]);
   });
 });
@@ -103,7 +103,7 @@ describe('both surfaces consume the shared core (no raw labels, no dup maps)', (
     const tenant = read('components/dash/VisitorInsights.tsx');
     const owner = read('lib/owner-powers-core.ts');
     expect(tenant).toContain("from '../../lib/visitor-labels-core'");
-    expect(owner).toContain("from './visitor-labels-core'");
+    expect(owner).toContain("from './visitor-labels-core.ts'");
     // The duplicated literal maps are gone from both surfaces.
     expect(tenant).not.toContain("'Typed the address / bookmark'");
     expect(owner).not.toContain('OWNER_DWELL_LABELS');

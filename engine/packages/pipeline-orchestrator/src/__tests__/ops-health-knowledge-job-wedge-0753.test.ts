@@ -54,6 +54,7 @@ describe('ops 0753 backgroundJobs knowledge-job snapshot', () => {
       oldestActiveJobAgeMs: 60_000,
       stuckJobCount: 0,
       lastJobCompletedAt: new Date(NOW - 120_000).toISOString(),
+      queuedCount: null, oldestQueuedAgeMs: null, // ops 0832 backlog fields
     });
   });
 
@@ -85,7 +86,7 @@ describe('ops 0753 backgroundJobs knowledge-job snapshot', () => {
     }, NOW);
     expect(snap.status).toBe('healthy');
     expect((snap as any).knowledgeJobs).toEqual({
-      activeJobs: 0, oldestActiveJobAgeMs: null, stuckJobCount: 0, lastJobCompletedAt: null,
+      activeJobs: 0, oldestActiveJobAgeMs: null, stuckJobCount: 0, lastJobCompletedAt: null, queuedCount: null, oldestQueuedAgeMs: null,
     });
   });
 
@@ -97,7 +98,7 @@ describe('ops 0753 backgroundJobs knowledge-job snapshot', () => {
     expect(missing.status).toBe('degraded');
     expect((missing as any).stuckJobs).toEqual([]);
     expect((missing as any).knowledgeJobs).toEqual({
-      activeJobs: null, oldestActiveJobAgeMs: null, stuckJobCount: 0, lastJobCompletedAt: null,
+      activeJobs: null, oldestActiveJobAgeMs: null, stuckJobCount: 0, lastJobCompletedAt: null, queuedCount: null, oldestQueuedAgeMs: null,
     });
 
     const stopped = backgroundLoopStatuses({

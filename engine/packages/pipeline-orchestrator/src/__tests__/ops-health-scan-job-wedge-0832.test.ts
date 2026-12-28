@@ -55,6 +55,9 @@ describe('ops 0832 backgroundJobs scan-job snapshot', () => {
       activeScanAgeMs: 3 * 60_000,
       stuckScanCount: 0,
       lastScanSettledAt: new Date(NOW - 3 * 60_000).toISOString(),
+      // Ops 1032 due-scan backlog fields: absent probe reads null.
+      dueScanCount: null,
+      oldestDueScanAgeMs: null,
     });
   });
 
@@ -88,6 +91,7 @@ describe('ops 0832 backgroundJobs scan-job snapshot', () => {
     expect((snap as any).scanJobs).toEqual({
       activeScanAgeMs: null, stuckScanCount: 0,
       lastScanSettledAt: new Date(NOW - 60_000).toISOString(),
+      dueScanCount: null, oldestDueScanAgeMs: null,
     });
   });
 
@@ -99,6 +103,7 @@ describe('ops 0832 backgroundJobs scan-job snapshot', () => {
     expect((missing as any).stuckJobs).toEqual([]);
     expect((missing as any).scanJobs).toEqual({
       activeScanAgeMs: null, stuckScanCount: 0, lastScanSettledAt: null,
+      dueScanCount: null, oldestDueScanAgeMs: null,
     });
 
     const stopped = backgroundLoopStatuses({

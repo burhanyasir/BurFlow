@@ -254,17 +254,28 @@ export class KnowledgeWorker {
   getStatus(): {
     running: boolean; activeJobs: number; queuedCount: number; lastTickAtMs: number | null;
     oldestActiveJobStartedAtMs: number | null; stuckJobCount: number; lastJobCompletedAtMs: number | null;
+    oldestQueuedAtMs: number | null;
   } {
     const db = (this.pipeline as any).db as any;
     // -1 = count unavailable (queue table/DB broken). getStatus feeds
     // /api/health: it must report degraded state, never throw the
     // health endpoint into a 500 that hides every other check.
     let queuedCount = -1;
+    // Ops 0832 backlog age: when the oldest queued row entered
+    // 'queued'. updated_at (not queued_at) so a stale-lease reclaim
+    // restarts the wait clock instead of tripping the backlog signal
+    // instantly on an ancient queued_at. Same throw-free contract:
+    // broken table reads queuedCount=-1 + null age.
+    let oldestQueuedAtMs: number | null = null;
     if (db) {
       try {
-        const row = db.prepare("SELECT COUNT(*) as c FROM knowledge_queue WHERE status = 'queued'").get() as any;
+        const row = db.prepare(
+          "SELECT COUNT(*) as c, MIN(updated_at) as oldest FROM knowledge_queue WHERE status = 'queued'",
+        ).get() as any;
         queuedCount = row?.c || 0;
-      } catch { queuedCount = -1; }
+        const parsed = typeof row?.oldest === 'string' ? Date.parse(row.oldest) : NaN;
+        oldestQueuedAtMs = Number.isFinite(parsed) ? parsed : null;
+      } catch { queuedCount = -1; oldestQueuedAtMs = null; }
     }
     // Ops 0753: in-memory only, so a broken queue table cannot throw
     // here either. A job is stuck past the stale-processing lease —
@@ -283,6 +294,7 @@ export class KnowledgeWorker {
     return {
       running: this.running, activeJobs: this.activeJobs, queuedCount, lastTickAtMs: this.lastTickAtMs,
       oldestActiveJobStartedAtMs, stuckJobCount, lastJobCompletedAtMs: this.lastJobCompletedAtMs,
+      oldestQueuedAtMs,
     };
   }
 }

@@ -60,8 +60,15 @@ describe('security11: order-feed limiter tenant key is post-auth', () => {
   });
 
   it('control: visitor-behavior tenant key stays after publicChatAuth', () => {
+    // lat0032: this guard searched the mount for the literal
+    // 'visitor-behavior:' key prefix, which lives in
+    // routes/visitor-behavior.ts, never in index.ts — it failed on
+    // the base tree too (-1 > 32). Assert the real invariant: both
+    // behavior limiters mount after publicChatAuth has set
+    // req.tenantId, before the ingest routes.
     const behaviorAt = src.indexOf("app.use('/api/widget/behavior'");
-    const stmt = src.slice(behaviorAt, src.indexOf('createVisitorBehaviorIngestRoutes(db));', behaviorAt));
-    expect(stmt.indexOf('visitor-behavior:')).toBeGreaterThan(stmt.indexOf('publicChatAuth('));
+    const stmt = src.slice(behaviorAt, src.indexOf('createVisitorBehaviorIngestRoutes(', behaviorAt));
+    expect(stmt.indexOf('visitorBehaviorTenantLimiter')).toBeGreaterThan(stmt.indexOf('publicChatAuth('));
+    expect(stmt.indexOf('visitorBehaviorIpLimiter')).toBeGreaterThan(stmt.indexOf('publicChatAuth('));
   });
 });
