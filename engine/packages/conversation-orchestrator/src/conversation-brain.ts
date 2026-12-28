@@ -4878,7 +4878,11 @@ buyingIntentDetected: memory.buyingIntentDetected,
       .split(/\s+/).filter((w) => w.length > 2
         && !/^(well|how|much|what|price|cost|the|for|and|please|total|want|need|dog|cat|pet)$/.test(w))
       .map((w) => w.replace(/s$/, ''));
+    // Hunt1853: never headline a pack-titled duplicate record
+    // here — the per-unit pack record (A$49.98) headlined a
+    // 2-vest total ask; the single-form card prices the name.
     const card = allCards.find((c) => c.price && !isComboBundle(c.title)
+      && !/\b\d[- ]?pack\b/i.test(c.title)
       && !['harness', 'bandana', 'hammock', 'fountain', 'bottle', 'cleaner']
         .some((f) => new RegExp(`\\b${f}\\b`, 'i').test(c.title)
           && !new RegExp(`\\b${f}(?:e?s)?\\b`, 'i').test(message))
