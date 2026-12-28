@@ -128,6 +128,32 @@ export function chromeIconSvg(name: string, size = 14): string {
  * same host-font tofu class. Text stays the accessible name; the
  * arrow mirrors in RTL so it still points inline-end.
  */
+/**
+ * Numeric amount of a card price string ("A$59.95", "€29,95",
+ * "$1,299.00", "1.299,00 €") or null when it carries no plain amount
+ * (ranges, "from …" copy) — callers then keep tenant text as-is.
+ * Only used to suppress a compare-at that is not actually higher.
+ */
+export function cardPriceAmount(raw: unknown): number | null {
+  if (typeof raw !== 'string') return null;
+  const m = raw.match(/\d[\d.,\s]*\d|\d/);
+  if (!m) return null;
+  let s = m[0].replace(/\s/g, '');
+  const lastDot = s.lastIndexOf('.');
+  const lastComma = s.lastIndexOf(',');
+  if (lastDot >= 0 && lastComma >= 0) {
+    // Later separator is the decimal one; the other groups thousands.
+    s = lastComma > lastDot
+      ? s.replace(/\./g, '').replace(',', '.')
+      : s.replace(/,/g, '');
+  } else if (lastComma >= 0) {
+    // "29,95" decimal comma vs "1,299" thousands: 1-2 digits after = decimal.
+    s = /,\d{1,2}$/.test(s) ? s.replace(',', '.') : s.replace(/,/g, '');
+  }
+  const n = Number(s);
+  return Number.isFinite(n) ? n : null;
+}
+
 export function chromeLabelWithIcon(el: HTMLElement, text: string, icon: string, locale?: string): void {
   el.textContent = text;
   const span = document.createElement('span');
@@ -169,6 +195,21 @@ export function sanitizeWidgetImageUrl(raw: unknown, base?: string): string | nu
   if (/^data:image\/(?:png|jpe?g|gif|webp|avif);base64,[a-z0-9+/=\s]+$/i.test(trimmed)) return trimmed;
   const safe = sanitizeWidgetUrl(trimmed, base);
   return safe && /^https?:/i.test(safe) ? safe : null;
+}
+
+/** Cap what a widget-loaded image discloses about the host page.
+ *  Outbound links already carry rel="noreferrer", but an <img> with no
+ *  referrerPolicy inherits the host page's policy / UA default — on
+ *  older browsers and embedded webviews (default
+ *  no-referrer-when-downgrade) a cross-origin image host receives the
+ *  full host-page URL, path and query included, for a visitor who may
+ *  be on a checkout/account/reset page the widget does not control.
+ *  strict-origin-when-cross-origin sends only the store origin
+ *  cross-origin (domain-whitelist hotlink protection still passes,
+ *  unlike no-referrer) and nothing on an https->http downgrade.
+ *  Set before src so the cap is in place when the load starts. */
+function capImageReferrer(img: HTMLImageElement): void {
+  img.referrerPolicy = 'strict-origin-when-cross-origin';
 }
 
 /**
@@ -715,6 +756,8 @@ export class ChatWidget {
     this.preOpenSessionSet('dismissed', '1');
   }
   private preOpenQuestionEl: HTMLDivElement | null = null;
+  private preOpenStatusEl: HTMLSpanElement | null = null;
+  private preOpenEscapeEl: HTMLButtonElement | null = null;
   private behaviorTracker: BehaviorTracker | null = null;
   private proactivePrompt: ProactivePrompt | null = null;
   private widgetOpenedOnce = false;
@@ -787,6 +830,23 @@ export class ChatWidget {
    *  adjustment, restored exactly when the keyboard closes. */
   private keyboardSavedBox: Array<{ prop: string; value: string; priority: string }> | null = null;
   private boundVisualViewport = (): void => this.handleVisualViewport();
+  /** fe0253: which side of the 640px layout breakpoint the container's
+   *  inline box was built for. getContainerStyles bakes the mobile box
+   *  (left/right:10px, width:auto) or the desktop box (380px corner
+   *  panel) into the inline style, and the stylesheet media query only
+   *  rescues wide->narrow — narrow->wide (rotate to landscape, unfold,
+   *  exit split-screen, widen the window) kept the mobile box and the
+   *  panel stretched edge-to-edge for the rest of the session. */
+  private mobileLayout: boolean | null = null;
+  private boundViewportResize = (): void => {
+    if (typeof window === 'undefined') return;
+    const narrow = window.innerWidth < 640;
+    // Same breakpoint: leave the inline box alone — the visualViewport
+    // keyboard adjustment lives in it and must not flicker away.
+    if (narrow === this.mobileLayout) return;
+    this.mobileLayout = narrow;
+    this.updateBubbleAndContainerStyles();
+  };
   /** True only when the visitor explicitly clicked "Talk to a human" + confirmed dialog.
    *  Guards against the backend returning humanTakeover:true on a stale session or
    *  the SSE stream pushing TAKEOVER_STARTED for a session that was already in
@@ -1087,6 +1147,7 @@ export class ChatWidget {
     this.createChatWindow();
     this.setupSrAnnouncer();
     this.setupVisualViewport();
+    try { window.addEventListener('resize', this.boundViewportResize); } catch { /* ignore */ }
     this.loadMessages();
     // Cross-tab sync (P1-5): another tab on the same session writes the
     // shared transcript — merge its turns instead of letting the next
@@ -1313,6 +1374,7 @@ export class ChatWidget {
     this.configFetchController = null;
     this.configFetchInFlight = null;
     if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', this.boundVisibilityPoll);
+    try { window.removeEventListener('resize', this.boundViewportResize); } catch { /* ignore */ }
     this.teardownVisualViewport();
     this.restoreKeyboardBox();
     if (this.srAnnounceTimer) { clearTimeout(this.srAnnounceTimer); this.srAnnounceTimer = null; }
@@ -1327,6 +1389,9 @@ export class ChatWidget {
     this.container = null;
     this.bubbleEl = null;
     this.preOpenPanelEl = null;
+    this.preOpenStatusEl = null;
+    this.preOpenEscapeEl = null;
+    this.preOpenQuestionEl = null;
     this.messagesEl = null;
     this.inputEl = null;
     // Clear the global widget reference so a new instance can mount.
@@ -1863,6 +1928,7 @@ export class ChatWidget {
     statusDot.style.cssText = 'font-size:10px;color:#6B7280;margin-inline-start:auto;';
     statusDot.textContent = t('preopen.status', this.config.locale);
     header.appendChild(statusDot);
+    this.preOpenStatusEl = statusDot;
     const closeBtn = document.createElement('button');
     closeBtn.type = 'button';
     closeBtn.className = 'cw-preopen-close';
@@ -1898,6 +1964,7 @@ export class ChatWidget {
     const ec = this.config.primaryColor || '#006248';
     escapeLink.style.cssText = `display:block;width:100%;min-height:44px;padding:10px 14px;text-align:center;font-size:11.5px;color:${ec};font-weight:600;cursor:pointer;transition:background 0.15s ease;border-radius:0 0 14px 14px;border:0;background:transparent;font-family:inherit;`;
     chromeLabelWithIcon(escapeLink, t('preopen.escape', this.config.locale), 'arrow', this.config.locale);
+    this.preOpenEscapeEl = escapeLink;
     escapeLink.addEventListener('click', (e) => {
       e.stopPropagation();
       this.dismissPreOpenPanel(true);
@@ -2074,6 +2141,7 @@ export class ChatWidget {
       const logo = document.createElement('img');
       logo.className = 'cw-logo';
       logo.alt = '';
+      capImageReferrer(logo);
       logo.style.cssText = 'width:30px;height:30px;border-radius:50%;object-fit:cover;flex-shrink:0;background:#fff;border:1px solid rgba(255,255,255,0.25);';
       logo.src = logoUrl;
       info.appendChild(logo);
@@ -2254,8 +2322,8 @@ export class ChatWidget {
     const footer = document.createElement('div');
     footer.className = 'cw-footer';
     footer.style.cssText = 'padding:5px 0 8px;text-align:center;';
-    footer.innerHTML = `<span style="font-size:10px;color:#6B7280;letter-spacing:0.02em;">${t('input.footer', this.config.locale).replace(/<b>/g, `<b style="color:${this.sanitizeColor(this.config.primaryColor)};margin-inline-start:0.3em;">`)}</span>`;
     this.footerEl = footer;
+    this.renderFooterText();
     this.applyBrandingFooter();
     wrapper.appendChild(footer);
 
@@ -2563,6 +2631,14 @@ export class ChatWidget {
     this.isOpen = state === 'open';
     this.bubbleEl?.setAttribute('aria-expanded', String(this.isOpen));
     document.documentElement.classList.toggle('cw-widget-open', this.isOpen);
+
+    // Opening consumes the pre-open teaser on EVERY path (fe0153).
+    // Only a mouse click dismissed it before (via the document
+    // listener); keyboard Enter/Space, programmatic toggle() and
+    // auto-open left it merely CSS-hidden under html.cw-widget-open,
+    // so closing inside its lifetime brought the stale panel —
+    // proactive question/options included — straight back.
+    if (state === 'open') this.dismissPreOpenPanel(true);
 
     // --- bubble ---
     if (state === 'closed') {
@@ -3228,6 +3304,7 @@ export class ChatWidget {
         el.style.cssText = 'flex:0 0 auto;width:148px;max-width:72%;min-width:0;scroll-snap-align:start;border:1px solid #E5E7EB;border-radius:12px;overflow:hidden;background:#fff;text-decoration:none;color:#111827;display:flex;flex-direction:column;box-sizing:border-box;';
         if (safeImage) {
           const img = document.createElement('img');
+          capImageReferrer(img);
           img.src = safeImage; img.alt = ''; // title text next to it names the card/link
           // Eager, not lazy: at most 3 cards inside an already-open
           // chat, and lazy defers the horizontally offscreen 2nd/3rd
@@ -3258,13 +3335,40 @@ export class ChatWidget {
         title.style.cssText = 'font-size:12px;font-weight:600;line-height:1.3;overflow-wrap:anywhere;';
         body.appendChild(title);
         if (card.price) {
+          // Compare-at is the WAS price (text answers say "was X"):
+          // rendering both amounts bare in one bold style left the
+          // visitor unable to tell which price they pay, and a stale
+          // compare-at at/below the current price printed as a fake
+          // discount. Current price plain, was price struck + muted
+          // with a localized sr-only label, both <bdi>-isolated so an
+          // RTL panel cannot reorder the amounts (fe2232).
           const price = document.createElement('div');
-          price.textContent = card.compareAtPrice ? `${card.price}  ${card.compareAtPrice}` : card.price;
-          price.style.cssText = 'font-size:12.5px;font-weight:700;color:#0f766e;';
+          price.style.cssText = 'font-size:12.5px;font-weight:700;color:#0f766e;display:flex;gap:6px;flex-wrap:wrap;align-items:baseline;';
+          const current = document.createElement('bdi');
+          current.textContent = card.price;
+          price.appendChild(current);
+          const nowAmt = cardPriceAmount(card.price);
+          const wasAmt = card.compareAtPrice ? cardPriceAmount(card.compareAtPrice) : null;
+          const showWas = !!card.compareAtPrice
+            && !(nowAmt !== null && wasAmt !== null && wasAmt <= nowAmt);
+          if (showWas) {
+            const was = document.createElement('s');
+            was.style.cssText = 'font-size:11.5px;font-weight:500;color:#6B7280;text-decoration:line-through;';
+            const sr = document.createElement('span');
+            sr.className = 'cw-sr-only';
+            sr.style.cssText = 'position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0 0 0 0);clip-path:inset(50%);white-space:nowrap;border:0;';
+            sr.textContent = `${t('product.was', this.config.locale)} `;
+            was.appendChild(sr);
+            const wasBdi = document.createElement('bdi');
+            wasBdi.textContent = card.compareAtPrice;
+            was.appendChild(wasBdi);
+            price.appendChild(was);
+          }
           body.appendChild(price);
         }
         if (card.availability) {
           const avail = document.createElement('div');
+          avail.setAttribute('dir', 'auto');
           avail.textContent = card.availability;
           avail.style.cssText = 'font-size:11px;color:#6B7280;';
           body.appendChild(avail);
@@ -4291,7 +4395,8 @@ export class ChatWidget {
 
   private getContainerStyles(): string {
     const pos = this.config.position === 'bottom-left' ? 'left:20px;' : 'right:20px;';
-    if (typeof window !== 'undefined' && window.innerWidth < 640) {
+    this.mobileLayout = typeof window !== 'undefined' && window.innerWidth < 640;
+    if (this.mobileLayout) {
       return `position:fixed;left:10px;right:10px;bottom:10px;width:auto;height:min(70dvh, 600px);background:var(--cw-bg-color,#FAFBFC);z-index:999998;flex-direction:column;overflow:hidden;border-radius:20px;box-shadow:0 24px 80px rgba(15, 23, 42, 0.25),0 0 0 1px rgba(0,0,0,0.04);font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;padding-bottom:env(safe-area-inset-bottom,0px);`;
     }
     return `position:fixed;bottom:20px;${pos}width:380px;max-width:min(calc(100vw - 24px), 380px);height:min(640px, calc(100dvh - 80px));background:var(--cw-bg-color,#FAFBFC);border-radius:18px;box-shadow:0 24px 80px rgba(15, 23, 42, 0.22),0 0 0 1px rgba(0,0,0,0.04);z-index:999998;flex-direction:column;overflow:hidden;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;padding-bottom:env(safe-area-inset-bottom,0px);`;
@@ -4436,6 +4541,7 @@ export class ChatWidget {
           // alt=companyName made screen readers announce it twice and
           // the 'Logo' fallback was unlocalized chrome.
           logo.alt = '';
+          capImageReferrer(logo);
           logo.style.cssText = 'width:30px;height:30px;border-radius:50%;object-fit:cover;flex-shrink:0;background:#fff;border:1px solid rgba(255,255,255,0.25);';
           info.insertBefore(logo, info.firstChild);
           this.headerLogoEl = logo;
@@ -4480,6 +4586,36 @@ export class ChatWidget {
     this.inputEl?.setAttribute('aria-label', t('input.label', locale));
     // Send button doubles as Stop mid-stream; keep the name truthful.
     this.sendBtnEl?.setAttribute('aria-label', t(this.isStreaming ? 'input.stop' : 'input.send', locale));
+    // fe0432: the VISIBLE static chrome was still mount-locale — footer
+    // copy, human-button tooltip, pre-open status/prompt/escape and the
+    // default starter options/chips (welcomeSignature carries no locale,
+    // so the config poll never re-rendered them). An Urdu tenant mounting
+    // in English got an RTL panel with English footer/pre-open text.
+    const humanBtn = this.container?.querySelector('.cw-human') as HTMLElement | null;
+    if (humanBtn) humanBtn.title = t('human.button', locale);
+    this.renderFooterText();
+    this.applyBrandingFooter();
+    if (this.preOpenStatusEl) this.preOpenStatusEl.textContent = t('preopen.status', locale);
+    if (this.preOpenEscapeEl) {
+      chromeLabelWithIcon(this.preOpenEscapeEl, t('preopen.escape', locale), 'arrow', locale);
+    }
+    // An active proactive prompt owns the question + options (behaviour
+    // copy, not static chrome) — never clobber it mid-display.
+    if (!this.proactivePrompt) {
+      if (this.preOpenQuestionEl) this.preOpenQuestionEl.textContent = t('preopen.prompt', locale);
+      this.renderPreOpenOptions();
+    }
+    // Default starter chips under the welcome bubble: re-render only
+    // while they are still the untouched welcome surface — a visitor
+    // mid-conversation, mid-stream, or keyboard-focused on a chip keeps
+    // what they are looking at (tenant starter copy is unchanged either
+    // way, renderInitialActions reuses config.starterOptions).
+    const chipsEl = this.messagesEl?.querySelector('.cw-message-chips');
+    if (chipsEl && !this.isStreaming
+      && !this.messages.some((m) => m.role === 'user')
+      && !chipsEl.contains(document.activeElement)) {
+      this.renderInitialActions();
+    }
   }
 
   private updateBubbleAndContainerStyles(): void {
@@ -4572,6 +4708,13 @@ export class ChatWidget {
   private applyBrandingFooter(): void {
     if (!this.footerEl) return;
     this.footerEl.style.display = this.config.hideBranding ? 'none' : '';
+  }
+
+  /** Footer copy in the current locale (fe0432: re-rendered on a
+   *  remote-config locale change, not frozen at mount locale). */
+  private renderFooterText(): void {
+    if (!this.footerEl) return;
+    this.footerEl.innerHTML = `<span style="font-size:10px;color:#6B7280;letter-spacing:0.02em;">${t('input.footer', this.config.locale).replace(/<b>/g, `<b style="color:${this.sanitizeColor(this.config.primaryColor)};margin-inline-start:0.3em;">`)}</span>`;
   }
 
   private fetchRemoteConfig(): Promise<void> {

@@ -15,7 +15,8 @@
  * - The session key is a random per-tab value in sessionStorage; it is not
  *   derived from the device and the server stores only a one-way hash.
  * - Opt-out is honored before anything is recorded or sent: Do Not Track,
- *   a site-set denied flag (`window.BurFlowConsent = 'denied'` or
+ *   Global Privacy Control (`navigator.globalPrivacyControl`), a
+ *   site-set denied flag (`window.BurFlowConsent = 'denied'` or
  *   data-consent="denied"), or data-behavior="off" disables collection and
  *   behavior-based proactive prompts entirely. A site flag flipped to
  *   'granted' later in the page load (banner acceptance) starts
@@ -441,6 +442,22 @@ const MAX_FLUSH_FAILURES = 3;
 const FLUSH_TIMEOUT_MS = 15_000;
 const DEFAULT_HESITATION_MS = 25_000;
 
+/**
+ * Browser-level opt-out signals. Do Not Track was honoured, but
+ * Global Privacy Control (navigator.globalPrivacyControl === true —
+ * Firefox / DuckDuckGo / Brave and extensions; several US state laws
+ * require honouring it as an opt-out of tracking/sale/sharing) was
+ * never read, so a visitor who explicitly opted out in their browser
+ * still had journey signals recorded and sent. Both are static for
+ * the page load and win over a site/config 'granted' flag, exactly
+ * like DNT already did.
+ */
+function browserOptedOut(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const nav = navigator as any;
+  return nav.doNotTrack === '1' || nav.globalPrivacyControl === true;
+}
+
 function storageGet(key: string): string | null {
   try {
     return window.sessionStorage.getItem(key);
@@ -482,7 +499,15 @@ export class BehaviorTracker {
   private sentCount = 0;
   private seenPageViews = new Set<string>();
   private started = false;
-  private pageEnteredAt = 0;
+  /**
+   * Start of the current VISIBLE dwell segment, or null while the
+   * tab is hidden / has never been viewed (dash0253). Dwell and
+   * hesitation measure visible time only: a page opened in a
+   * background tab must not report its background life as time
+   * stayed, nor fire a proactive prompt nobody saw.
+   */
+  private dwellStartedAt: number | null = null;
+  private hesitationFiredForPage = false;
   private currentPath = '';
   private maxScrollPct = 0;
   private hesitationTimer: ReturnType<typeof setTimeout> | null = null;
@@ -557,9 +582,7 @@ export class BehaviorTracker {
   consentState(): ConsentState {
     if (this.opts.behaviorEnabled === false) return 'denied';
     if (this.opts.consent === 'denied') return 'denied';
-    if (typeof navigator !== 'undefined' && (navigator as any).doNotTrack === '1') {
-      return 'denied';
-    }
+    if (browserOptedOut()) return 'denied';
     const siteFlag = (window as any).BurFlowConsent;
     if (siteFlag === 'denied') return 'denied';
     if (this.opts.consent === 'granted' || siteFlag === 'granted') return 'granted';
@@ -575,14 +598,14 @@ export class BehaviorTracker {
    * banner pattern, where the site sets BurFlowConsent='denied'
    * before load and flips it to 'granted' when the visitor
    * accepts. Static denials (behavior off, config consent denied,
-   * Do Not Track) never flip, so they never wait.
+   * Do Not Track / Global Privacy Control) never flip, so they
+   * never wait — a banner acceptance must not start tracking a
+   * visitor whose browser says opt out.
    */
   private consentMayGrant(): boolean {
     if (this.opts.behaviorEnabled === false) return false;
     if (this.opts.consent === 'denied') return false;
-    if (typeof navigator !== 'undefined' && (navigator as any).doNotTrack === '1') {
-      return false;
-    }
+    if (browserOptedOut()) return false;
     return (window as any).BurFlowConsent === 'denied';
   }
 
@@ -646,9 +669,24 @@ export class BehaviorTracker {
     return this.opts.now ? this.opts.now() : Date.now();
   }
 
+  private isVisible(): boolean {
+    // document.hidden, matching chat-ui's poll gating.
+    return typeof document === 'undefined' || !document.hidden;
+  }
+
+  /** Visible dwell so far in this segment; 0 if never viewed. */
+  private visibleDwellMs(): number {
+    return this.dwellStartedAt === null
+      ? 0
+      : Math.max(0, this.now() - this.dwellStartedAt);
+  }
+
   private enterPage(): void {
     this.currentPath = window.location.pathname || '/';
-    this.pageEnteredAt = this.now();
+    // Background-open tab / route change while hidden: the dwell
+    // clock starts when the page is actually seen, not at load.
+    this.dwellStartedAt = this.isVisible() ? this.now() : null;
+    this.hesitationFiredForPage = false;
     this.maxScrollPct = 0;
     this.pageExitSent = false;
     const pageType = classifyBehaviorPath(this.currentPath);
@@ -664,16 +702,27 @@ export class BehaviorTracker {
 
   private armHesitation(pageType: BehaviorPageType): void {
     if (this.hesitationTimer) clearTimeout(this.hesitationTimer);
+    this.hesitationTimer = null;
     // Hesitation only matters where a buying decision happens.
     if (!['product', 'cart', 'checkout', 'pricing'].includes(pageType)) return;
+    if (this.hesitationFiredForPage) return;
+    // Never arm into a hidden tab (dash0253): the prompt would
+    // count as shown unseen. onVisibilityChange re-arms when the
+    // page is actually viewed, so the delay measures visible time.
+    if (!this.isVisible()) return;
     const delay = this.opts.hesitationMs ?? DEFAULT_HESITATION_MS;
     this.hesitationTimer = setTimeout(() => {
-      if (!this.started || this.opts.isEngaged()) return;
+      if (!this.started) return;
+      // Hidden between arming and firing: stay silent; the
+      // visible transition re-arms for the remaining look.
+      if (!this.isVisible()) return;
+      this.hesitationFiredForPage = true;
+      if (this.opts.isEngaged()) return;
       this.emit({
         type: 'hesitation',
         path: this.currentPath,
         pageType,
-        dwellMs: this.now() - this.pageEnteredAt,
+        dwellMs: this.visibleDwellMs(),
         scrollDepthPct: this.maxScrollPct,
       });
       this.maybeProactive('hesitation', pageType);
@@ -693,9 +742,10 @@ export class BehaviorTracker {
       type: 'page_exit',
       path: this.currentPath,
       pageType: classifyBehaviorPath(this.currentPath),
-      dwellMs: Math.max(0, this.now() - this.pageEnteredAt),
+      dwellMs: this.visibleDwellMs(),
       scrollDepthPct: this.maxScrollPct,
     });
+    this.dwellStartedAt = null;
   }
 
   private onPageHide = (): void => {
@@ -710,7 +760,10 @@ export class BehaviorTracker {
     // dwell segment so the eventual real exit is still measured.
     if (event.persisted && this.pageExitSent) {
       this.pageExitSent = false;
-      this.pageEnteredAt = this.now();
+      this.dwellStartedAt = this.isVisible() ? this.now() : null;
+      if (this.currentPath) {
+        this.armHesitation(classifyBehaviorPath(this.currentPath));
+      }
     }
   };
 
@@ -718,9 +771,16 @@ export class BehaviorTracker {
     if (document.visibilityState === 'hidden') {
       this.exitPage();
       void this.flush();
-    } else if (document.visibilityState === 'visible' && this.pageExitSent) {
+    } else if (document.visibilityState === 'visible'
+      && (this.pageExitSent || this.dwellStartedAt === null)) {
+      // First actual view of a background-open tab, or return
+      // after a hide: start a fresh visible dwell segment and
+      // arm hesitation from here (dash0253).
       this.pageExitSent = false;
-      this.pageEnteredAt = this.now();
+      this.dwellStartedAt = this.now();
+      if (this.currentPath) {
+        this.armHesitation(classifyBehaviorPath(this.currentPath));
+      }
     }
   };
 
@@ -786,7 +846,7 @@ export class BehaviorTracker {
       type: 'exit_intent',
       path: this.currentPath,
       pageType,
-      dwellMs: this.now() - this.pageEnteredAt,
+      dwellMs: this.visibleDwellMs(),
       scrollDepthPct: this.maxScrollPct,
     });
     this.maybeProactive('exit_intent', pageType);

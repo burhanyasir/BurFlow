@@ -137,7 +137,15 @@ describe('widget accessibility + mobile behaviour', () => {
   });
 
   it('handoff success is announced and receives focus', async () => {
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true }));
+    // Real endpoint shape (saas-api routes/widget-handoff.ts):
+    // res.json({ success: true, message, handoffId, created }).
+    // A bare { ok: true } stub has no json() body, so readOkJson
+    // (fe1832) rightly treats it as unverifiable — not success —
+    // and the form stays up with an inline error instead.
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ success: true, message: 'Your request has been received. Someone will reach out shortly.', handoffId: 'h1', created: true }),
+    }));
     const w = mount();
     w.toggle();
     (w as any).showHandoffForm();
@@ -145,6 +153,9 @@ describe('widget accessibility + mobile behaviour', () => {
     await (w as any).submitHandoff();
     const status = document.querySelector('.cw-handoff [role="status"]') as HTMLElement;
     expect(status).toBeTruthy();
+    // Announced means real text, programmatically focusable, focused.
+    expect(status.textContent).toContain('Request sent');
+    expect(status.getAttribute('tabindex')).toBe('-1');
     expect(document.activeElement).toBe(status);
   });
 
