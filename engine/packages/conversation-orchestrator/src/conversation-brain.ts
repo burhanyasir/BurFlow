@@ -1888,6 +1888,7 @@ function buildDynamicQuickReplies(
   memory: ConversationMemoryData,
   ciResult: ConversationIntelligenceResult,
   profile?: TenantCtaProfile,
+  tenantId?: string,
 ): SmartButton[] {
   if (plan.goal === 'finish_conversation') return [];
 
@@ -1898,7 +1899,7 @@ function buildDynamicQuickReplies(
     ? (profile.button_catalog as ButtonCandidate[])
     : BUTTON_CATALOG;
 
-  const historical = buttonTelemetry.snapshot().byButton;
+  const historical = buttonTelemetry.snapshot(tenantId).byButton;
   const recentLabels = new Set(memory.buttonsShown.filter(b => b.turnNumber >= memory.turnCount - 2).map(b => b.label.toLowerCase()));
   const messageTags = extractMessageTags(message);
 
@@ -1956,7 +1957,7 @@ function buildDynamicQuickReplies(
 
   recordShownButtons(memory, replies);
   for (const button of replies) {
-    buttonTelemetry.recordShown(button.id, button.label, button.category, undefined, memory.turnCount + 1);
+    buttonTelemetry.recordShown(button.id, button.label, button.category, undefined, memory.turnCount + 1, tenantId);
   }
 
   return replies;
@@ -2994,13 +2995,13 @@ async function processConversationBrainInner(input: BrainInput): Promise<BrainOu
     for (const buttonId of input.clickedButtonIds) {
       memory.buttonClicks.push(buttonId);
       if (!memory.buttonAcceptances.includes(buttonId)) memory.buttonAcceptances.push(buttonId);
-      buttonTelemetry.recordClicked(buttonId, buttonId, undefined, undefined, memory.turnCount + 1);
+      buttonTelemetry.recordClicked(buttonId, buttonId, undefined, undefined, memory.turnCount + 1, tenantId);
     }
   }
   if (input.ignoredButtonIds) {
     for (const buttonId of input.ignoredButtonIds) {
       if (!memory.buttonRejections.includes(buttonId)) memory.buttonRejections.push(buttonId);
-      buttonTelemetry.recordIgnored(buttonId, buttonId, undefined, undefined, memory.turnCount + 1);
+      buttonTelemetry.recordIgnored(buttonId, buttonId, undefined, undefined, memory.turnCount + 1, tenantId);
     }
   }
 
@@ -3595,7 +3596,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
             : { primaryCTA: 'contact_sales', label: 'Contact Our Team', link: '/contact', secondaryCTA: undefined, secondaryLabel: undefined, secondaryLink: undefined },
         quickReplies: zeroStarters.length
           ? zeroStarters.map((label, i) => ({ id: 'starter_' + i, label, action: 'send_text', payload: label, variant: i === 0 ? 'primary' : 'secondary', category: 'info', score: 60 - i * 5 }))
-          : buildDynamicQuickReplies(message, plan, memory, ciResult, (input as any).businessProfile),
+          : buildDynamicQuickReplies(message, plan, memory, ciResult, (input as any).businessProfile, tenantId),
         uiState: { buttons: [], suggestedActions: zeroStarters.map((label, i) => ({ id: 'starter_' + i, label, action: 'send_text', payload: label, variant: i === 0 ? 'primary' : 'secondary' })) },
         memory,
         legacyMemory: updatedLegacyShort,
@@ -6515,7 +6516,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
       })) as any[]
     : tenantOwnBusiness
       ? starterReplies()
-      : buildDynamicQuickReplies(message, plan, memory, ciResult, businessProfile);
+      : buildDynamicQuickReplies(message, plan, memory, ciResult, businessProfile, tenantId);
   // A tenant button catalog can carry stale platform defaults; every
   // label still passes the vertical gate, backfilled with starters.
   if (businessProfile && tenantOwnBusiness) {
@@ -6890,7 +6891,7 @@ funnelStage: ciResult.funnelStage,
   LLMHints: funnel=${llmFunnelHint || '—'} cta=${llmCtaHint || '—'} topics=${llmSuggestedTopics.join(', ') || '—'}`);
   }
 
-  const telemetrySnapshot = buttonTelemetry.snapshot();
+  const telemetrySnapshot = buttonTelemetry.snapshot(tenantId);
   const decisionTrace: DecisionTrace = {
     chosenButtons: quickReplies.map(btn => ({ id: btn.id, label: btn.label, category: btn.category, score: btn.score ?? 0 })),
     buttonScores: Object.fromEntries(quickReplies.map(btn => [btn.id, btn.score ?? 0])),
