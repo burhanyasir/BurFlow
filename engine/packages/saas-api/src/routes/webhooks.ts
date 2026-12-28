@@ -207,7 +207,7 @@ export function createWebhookRoutes(webhookRepo: WebhookRepository, deliveryRepo
       if (!webhook || webhook.tenantId !== req.tenantId) return res.status(404).json({ error: 'Webhook not found' });
       const page = Math.max(1, parseInt(req.query.page as string) || 1);
       const limit = Math.min(100, Math.max(1, parseInt(req.query.limit as string) || 20));
-      const result = deliveryRepo.listByWebhook(req.params.id, page, limit);
+      const result = deliveryRepo.listByWebhook(req.params.id, page, limit, req.tenantId!);
       res.json(result);
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'List deliveries failed');
@@ -227,7 +227,7 @@ export function createWebhookRoutes(webhookRepo: WebhookRepository, deliveryRepo
       if (!existing || existing.webhookId !== req.params.id || existing.tenantId !== req.tenantId) {
         return res.status(404).json({ error: 'Delivery not found' });
       }
-      const delivery = deliveryRepo.replay(req.params.deliveryId);
+      const delivery = deliveryRepo.replay(req.params.deliveryId, req.tenantId!);
       // Replay re-sends a PII-bearing payload; audit it like every
       // other webhook mutation (it was the only unaudited one).
       auditRepo.record(req.tenantId!, { userId: req.user!.sub, userName: req.user!.name, eventType: 'webhook.delivery_replayed', resourceType: 'webhook', resourceId: req.params.id, details: `Delivery ${req.params.deliveryId} replayed as ${delivery.id}` });

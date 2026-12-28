@@ -6,6 +6,7 @@ import type { SqlDatabase } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { requireJsonObject } from '../middleware/validate';
 import { purgeTenantKnowledgePipeline } from '../utils/knowledge-indexing';
+import { clearTenantDeletionCaches } from '../utils/tenant-deletion-caches';
 import { verifyDestructiveConfirmation, DESTRUCTIVE_CONFIRMATION_ERROR } from '../utils/reauth';
 import { invalidateWidgetAuthCache } from '../middleware/auth';
 import { invalidateTenantCache } from '../middleware/tenant';
@@ -57,6 +58,7 @@ export function createAccountRoutes(
         tenantRepo.delete(tenant.id);
         invalidateWidgetAuthCache(tenant.id);
         invalidateTenantCache(tenant.id);
+        clearTenantDeletionCaches(tenant.id); // security97
         purgeTenantKnowledgePipeline(opts?.knowledgeDb, tenant.id);
       }
       const deleted = userRepo.deleteAccount(user.id);

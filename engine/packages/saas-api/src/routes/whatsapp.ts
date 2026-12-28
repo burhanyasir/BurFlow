@@ -4,6 +4,7 @@ import {
   ConversationRepository, MessageRepository, UsageRepository,
   LeadService, WhatsAppClient, WhatsAppNotConfiguredError,
   extractContactDetails, mapScoreToBuyingIntent, hasContactInfo, WidgetConfigRepository,
+  type AsyncSqlDatabase, type LeadRepository,
 } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import {
@@ -17,7 +18,7 @@ import {
 import { executePipeline } from '../orchestrator';
 import { DEFAULT_TENANT_POLICY } from '../orchestrator/types';
 import { requireJsonObject, MESSAGE_MAX } from '../middleware/validate';
-import { dispatchLeadWebhook } from '../services/webhook-dispatcher';
+import { dispatchLeadWebhook, dispatchLeadWebhookAsync } from '../services/webhook-dispatcher';
 import { dispatchLeadNotifications, LeadNotificationConfig } from '../services/lead-notifier';
 import { detectEmergency, EMERGENCY_REPLY, detectDiagnosisRequest, DIAGNOSIS_REPLY, advanceBooking, bookingSummary, storeBookingBlockedReply, mismatchedBookingBlockedReply, type BookingDraft } from '../services/booking';
 import { consentRecord, isStopMessage, STOP_REPLY } from '../services/booking-lifecycle';
@@ -73,11 +74,19 @@ export interface WhatsAppRouteOptions {
   phoneNumberId?: string;
   /** Plan conversation-quota check (same rule as widget chat). When it
    * returns false the brain does not run; safety replies still send. */
-  checkConversationQuota?: (tenantId: string) => boolean;
+  checkConversationQuota?: (tenantId: string) => boolean | Promise<boolean>;
   /** Tenant profile store, to resolve the booking business type
    *  exactly as widget chat does (store tenants must not take
    *  appointment bookings over WhatsApp either). */
   widgetConfigRepo?: WidgetConfigRepository;
+  /** Async DB pool (optional, lat0253/lat0353/lat0432): when present,
+   *  WhatsApp lead reads/writes (capture, STOP opt-out, booking
+   *  persist/escape), the turn core (conversation find/create/
+   *  increment, message create, usage increment, widget-config get)
+   *  and the lead webhook enqueue (captured/qualified) ride the
+   *  chat-path async twins instead of freezing the event loop on
+   *  the sync bridge. Absent/null keeps exact sync behaviour. */
+  asyncDb?: AsyncSqlDatabase | null;
 }
 
 const HUB_SIGNATURE_HEADER = 'x-hub-signature-256';
@@ -114,6 +123,130 @@ export function createWhatsAppRoutes(options: WhatsAppRouteOptions): Router {
   const router = Router();
   const kb = kbProvider || new DefaultKnowledgeBaseProvider();
   const client = whatsappClient || new WhatsAppClient();
+  const asyncDb = options.asyncDb ?? null;
+
+  // Lead read/write seam (lat0253, mirroring chat.ts lat0153): pool
+  // only when asyncDb AND the async twin exist; exact sync fallback
+  // otherwise. Failures land in the same handler catches as the sync
+  // throws did (STOP/escape best-effort, booking saved=false retry
+  // reply, capture logged) — semantics unchanged, bridge avoided.
+  const findLeadBySession = async (tenantId: string, sessionId: string) => {
+    if (!leadOptions?.leadRepo) return null;
+    return asyncDb && typeof leadOptions.leadRepo.findBySessionAsync === 'function'
+      ? leadOptions.leadRepo.findBySessionAsync(asyncDb, tenantId, sessionId)
+      : leadOptions.leadRepo.findBySession(tenantId, sessionId);
+  };
+  const upsertLeadBySession = async (
+    data: Parameters<LeadRepository['upsertBySession']>[0],
+  ) => {
+    const repo = leadOptions!.leadRepo!;
+    return asyncDb && typeof repo.upsertBySessionAsync === 'function'
+      ? repo.upsertBySessionAsync(asyncDb, data)
+      : repo.upsertBySession(data);
+  };
+  const updateLeadById = async (
+    id: string, tenantId: string,
+    updates: Parameters<LeadRepository['updateLead']>[2],
+  ) => {
+    const repo = leadOptions!.leadRepo!;
+    return asyncDb && typeof repo.updateLeadAsync === 'function'
+      ? repo.updateLeadAsync(asyncDb, id, tenantId, updates)
+      : repo.updateLead(id, tenantId, updates);
+  };
+  const upsertLeadViaService = async (
+    input: Parameters<LeadService['upsertLead']>[0],
+  ) => {
+    const service = leadOptions!.leadService!;
+    return asyncDb && typeof service.upsertLeadAsync === 'function'
+      ? service.upsertLeadAsync(asyncDb, input)
+      : service.upsertLead(input);
+  };
+  // Lead webhook enqueue seam (lat0432, chat latency-1032 twin):
+  // captureLeadFromTurn is awaited before the reply record/send, and
+  // its two dispatches (lead.captured + lead.qualified) ran the sync
+  // listByTenant + per-webhook delivery INSERT/requery on the
+  // Atomics.wait bridge — freezing every visitor and delaying this
+  // reply. With the pool AND both repo twins present the enqueue
+  // rides dispatchLeadWebhookAsync; exact sync fallback otherwise
+  // (no pool, or partial repo fakes without twins). Awaited, not
+  // fire-and-forget, so semantics stay exact: captured before
+  // qualified, both complete before notify/reply, and failures stay
+  // isolated inside the dispatcher (never thrown into the turn).
+  const dispatchLeadWebhookTurn = async (
+    tenantId: string,
+    eventType: 'lead.captured' | 'lead.qualified',
+    payload: Record<string, unknown>,
+  ) => {
+    const webhookRepo = leadOptions!.webhookRepo!;
+    const webhookDeliveryRepo = leadOptions!.webhookDeliveryRepo!;
+    if (asyncDb
+      && typeof webhookRepo.listByTenantAsync === 'function'
+      && typeof webhookDeliveryRepo.createAsync === 'function') {
+      await dispatchLeadWebhookAsync(
+        webhookRepo, webhookDeliveryRepo, asyncDb, tenantId, eventType, payload,
+      );
+    } else {
+      dispatchLeadWebhook(webhookRepo, webhookDeliveryRepo, tenantId, eventType, payload);
+    }
+  };
+
+  // Turn-core seam (lat0353, mirroring chat.ts): conversation /
+  // message / usage / widget-config ops ride the async twins when
+  // the pool AND the twin exist; exact sync fallback otherwise
+  // (partial repo fakes without twins keep working, as lat0253's
+  // harness proved). Every site is awaited in the same order the
+  // sync calls ran, so failures land in the same handler catches /
+  // router 500 + claim-release path as the sync throws did.
+  const findConversationBySession = async (tenantId: string, sessionId: string) =>
+    asyncDb && typeof conversationRepo.findBySessionAsync === 'function'
+      ? conversationRepo.findBySessionAsync(asyncDb, tenantId, sessionId)
+      : conversationRepo.findBySession(tenantId, sessionId);
+  const createConversation = async (tenantId: string, sessionId: string) =>
+    asyncDb && typeof conversationRepo.createAsync === 'function'
+      ? conversationRepo.createAsync(asyncDb, tenantId, sessionId)
+      : conversationRepo.create(tenantId, sessionId);
+  const incrementMessageCount = async (id: string, tenantId: string) => {
+    if (asyncDb && typeof conversationRepo.incrementMessageCountAsync === 'function') {
+      await conversationRepo.incrementMessageCountAsync(asyncDb, id, 1, tenantId);
+    } else {
+      conversationRepo.incrementMessageCount(id, 1, tenantId);
+    }
+  };
+  const createMessage = async (data: Parameters<MessageRepository['create']>[0]) =>
+    asyncDb && typeof messageRepo.createAsync === 'function'
+      ? messageRepo.createAsync(asyncDb, data)
+      : messageRepo.create(data);
+  const incrementUsageMessages = async (tenantId: string, period: string) => {
+    if (asyncDb && typeof usageRepo.incrementMessagesAsync === 'function') {
+      await usageRepo.incrementMessagesAsync(asyncDb, tenantId, period);
+    } else {
+      usageRepo.incrementMessages(tenantId, period);
+    }
+  };
+  const getWidgetConfig = async (tenantId: string) => {
+    const repo = options.widgetConfigRepo!;
+    return asyncDb && typeof repo.getAsync === 'function'
+      ? repo.getAsync(asyncDb, tenantId)
+      : repo.get(tenantId);
+  };
+  // Assistant-reply record, repeated verbatim at every early-return
+  // branch: message row (seq +2) then the two count increments
+  // (user + assistant), awaited sequentially exactly as the sync
+  // calls ran — no merged amount, no parallel reordering.
+  const recordAssistantReply = async (
+    conversation: { id: string; messageCount: number },
+    tenantId: string, content: string,
+  ) => {
+    await createMessage({
+      conversationId: conversation.id,
+      tenantId,
+      role: 'assistant',
+      content,
+      sequenceNumber: conversation.messageCount + 2,
+    });
+    await incrementMessageCount(conversation.id, tenantId);
+    await incrementMessageCount(conversation.id, tenantId);
+  };
 
   const verifyToken = (): string => {
     const token = (options.verifyToken || process.env.WHATSAPP_VERIFY_TOKEN || '').trim();
@@ -137,7 +270,7 @@ export function createWhatsAppRoutes(options: WhatsAppRouteOptions): Router {
     return (options.phoneNumberId || process.env.WHATSAPP_PHONE_NUMBER_ID || '').trim();
   };
 
-  const captureLeadFromTurn = (input: {
+  const captureLeadFromTurn = async (input: {
     tenantId: string;
     sessionId: string;
     conversationId: string;
@@ -166,7 +299,7 @@ export function createWhatsAppRoutes(options: WhatsAppRouteOptions): Router {
         ? Math.max(input.buyingIntentScore, 60) : input.buyingIntentScore;
       if (!hasContactInfo(extracted) && effectiveScore < 60) return;
 
-      const result = leadOptions.leadService.upsertLead({
+      const result = await upsertLeadViaService({
         tenantId: input.tenantId,
         sessionId: input.sessionId,
         conversationId: input.conversationId,
@@ -198,10 +331,10 @@ export function createWhatsAppRoutes(options: WhatsAppRouteOptions): Router {
         updatedAt: result.lead.updatedAt,
       };
       if (result.isNew && leadOptions.webhookRepo && leadOptions.webhookDeliveryRepo) {
-        dispatchLeadWebhook(leadOptions.webhookRepo, leadOptions.webhookDeliveryRepo, input.tenantId, 'lead.captured', payload);
+        await dispatchLeadWebhookTurn(input.tenantId, 'lead.captured', payload);
       }
       if (result.qualificationChanged && result.lead.qualificationStatus === 'sales_qualified' && leadOptions.webhookRepo && leadOptions.webhookDeliveryRepo) {
-        dispatchLeadWebhook(leadOptions.webhookRepo, leadOptions.webhookDeliveryRepo, input.tenantId, 'lead.qualified', payload);
+        await dispatchLeadWebhookTurn(input.tenantId, 'lead.qualified', payload);
       }
 
       if (result.isNew || (result.qualificationChanged && result.lead.qualificationStatus === 'sales_qualified')) {
@@ -278,13 +411,13 @@ export function createWhatsAppRoutes(options: WhatsAppRouteOptions): Router {
     // Map the sender's phone number to a persistent session so follow-ups
     // continue the same conversation through the LLM brain pipeline.
     const sessionId = `whatsapp:${message.from}`;
-    let conversation = conversationRepo.findBySession(tenantId, sessionId);
+    let conversation = await findConversationBySession(tenantId, sessionId);
     if (!conversation) {
-      conversation = conversationRepo.create(tenantId, sessionId);
+      conversation = await createConversation(tenantId, sessionId);
     }
     const conversationId = conversation.id;
 
-    messageRepo.create({
+    await createMessage({
       conversationId,
       tenantId,
       role: 'user',
@@ -293,7 +426,7 @@ export function createWhatsAppRoutes(options: WhatsAppRouteOptions): Router {
     });
 
     const period = new Date().toISOString().slice(0, 7);
-    usageRepo.incrementMessages(tenantId, period);
+    await incrementUsageMessages(tenantId, period);
 
     // Safety intercepts run on WhatsApp exactly as on the widget:
     // a crisis, emergency or diagnosis request never reaches the
@@ -310,15 +443,7 @@ export function createWhatsAppRoutes(options: WhatsAppRouteOptions): Router {
       : detectEmergency(normalizedText) ? EMERGENCY_REPLY
       : detectDiagnosisRequest(normalizedText) ? DIAGNOSIS_REPLY : null;
     if (safetyReply) {
-      messageRepo.create({
-        conversationId,
-        tenantId,
-        role: 'assistant',
-        content: safetyReply,
-        sequenceNumber: conversation.messageCount + 2,
-      });
-      conversationRepo.incrementMessageCount(conversation.id);
-      conversationRepo.incrementMessageCount(conversation.id);
+      await recordAssistantReply(conversation, tenantId, safetyReply);
       const sendResult = await client.sendWhatsAppMessage(message.from, safetyReply);
       if (!sendResult.ok) {
         logger.error({ err: sendResult.error, status: sendResult.status, to: maskPhoneForLog(message.from) }, 'WhatsApp safety reply send failed');
@@ -330,22 +455,20 @@ export function createWhatsAppRoutes(options: WhatsAppRouteOptions): Router {
     // STOP/opt-out parity: record opt-out on the lead, confirm, stop.
     if (isStopMessage(normalizedText)) {
       try {
-        const prior: any = leadOptions?.leadRepo?.findBySession(tenantId, sessionId);
+        const prior: any = await findLeadBySession(tenantId, sessionId);
         const optOutMeta = { ...((prior?.metadata as any) || {}), optOut: true, consent: false, optOutAt: new Date().toISOString() };
         if (prior) {
           // updateLead, not a partial upsertBySession (wrote leadScore=NaN).
-          leadOptions!.leadRepo!.updateLead(prior.id, tenantId, { metadata: optOutMeta } as any);
+          await updateLeadById(prior.id, tenantId, { metadata: optOutMeta } as any);
         } else if (leadOptions?.leadRepo) {
-          leadOptions.leadRepo.upsertBySession({
+          await upsertLeadBySession({
             tenantId, sessionId, conversationId, phone: message.from,
             qualificationStatus: 'unqualified', leadScore: 0, buyingIntent: 'low',
             source: 'whatsapp', metadata: optOutMeta,
           } as any);
         }
       } catch { /* reply still sent */ }
-      messageRepo.create({ conversationId, tenantId, role: 'assistant', content: STOP_REPLY, sequenceNumber: conversation.messageCount + 2 });
-      conversationRepo.incrementMessageCount(conversation.id);
-      conversationRepo.incrementMessageCount(conversation.id);
+      await recordAssistantReply(conversation, tenantId, STOP_REPLY);
       const r = await client.sendWhatsAppMessage(message.from, STOP_REPLY);
       return r.ok ? { status: 200 } : { status: 502, error: 'Failed to deliver WhatsApp message' };
     }
@@ -364,7 +487,7 @@ export function createWhatsAppRoutes(options: WhatsAppRouteOptions): Router {
       let bookingBusinessType: string | undefined;
       if (options.widgetConfigRepo) {
         try {
-          const wc: any = options.widgetConfigRepo.get(tenantId);
+          const wc: any = await getWidgetConfig(tenantId);
           const profile: Record<string, unknown> = { ...(wc?.businessProfile || {}) };
           businessProfile = profile;
           if (wc?.companyName) profile.companyName = wc.companyName;
@@ -381,15 +504,13 @@ export function createWhatsAppRoutes(options: WhatsAppRouteOptions): Router {
       const storeBlocked = storeBookingBlockedReply(normalizedText, bookingBusinessType)
         || mismatchedBookingBlockedReply(normalizedText, bookingBusinessType);
       if (storeBlocked) {
-        messageRepo.create({ conversationId, tenantId, role: 'assistant', content: storeBlocked, sequenceNumber: conversation.messageCount + 2 });
-        conversationRepo.incrementMessageCount(conversation.id);
-        conversationRepo.incrementMessageCount(conversation.id);
+        await recordAssistantReply(conversation, tenantId, storeBlocked);
         const r = await client.sendWhatsAppMessage(message.from, storeBlocked);
         return r.ok ? { status: 200 } : { status: 502, error: 'Failed to deliver WhatsApp message' };
       }
       let existingDraft: BookingDraft | null = null;
       try {
-        const lead: any = leadOptions?.leadRepo?.findBySession(tenantId, sessionId);
+        const lead: any = await findLeadBySession(tenantId, sessionId);
         const stored = lead?.metadata?.booking as BookingDraft | undefined;
         // Same 2h draft TTL as widget chat: a stale collecting draft
         // must not hijack an unrelated message days later.
@@ -401,8 +522,8 @@ export function createWhatsAppRoutes(options: WhatsAppRouteOptions): Router {
         // Topic switch: tombstone the draft so it cannot restore and
         // hijack the next turn, then fall through to the pipeline.
         try {
-          const prior: any = leadOptions?.leadRepo?.findBySession(tenantId, sessionId);
-          if (prior) leadOptions!.leadRepo!.updateLead(prior.id, tenantId, {
+          const prior: any = await findLeadBySession(tenantId, sessionId);
+          if (prior) await updateLeadById(prior.id, tenantId, {
             metadata: { ...((prior.metadata as any) || {}), booking: { ...turn.draft, status: 'cancelled' } },
           } as any);
         } catch { /* pipeline still answers */ }
@@ -410,7 +531,7 @@ export function createWhatsAppRoutes(options: WhatsAppRouteOptions): Router {
         let saved = false;
         if (!turn.cancelled && (turn.draft.name || turn.draft.contact || turn.complete)) {
           try {
-            const prior: any = leadOptions?.leadRepo?.findBySession(tenantId, sessionId);
+            const prior: any = await findLeadBySession(tenantId, sessionId);
             const priorRequests: any[] = Array.isArray(prior?.metadata?.bookingRequests) ? prior.metadata.bookingRequests : [];
             const bookingRequests = turn.complete && !priorRequests.some((r: any) => r?.id === turn.draft.id)
               ? [...priorRequests, { ...turn.draft, source: 'whatsapp' }] : priorRequests;
@@ -421,14 +542,14 @@ export function createWhatsAppRoutes(options: WhatsAppRouteOptions): Router {
               ...(turn.complete ? consentRecord('whatsapp_booking_request') : {}),
             };
             if (leadOptions?.leadService) {
-              leadOptions.leadService.upsertLead({
+              await upsertLeadViaService({
                 tenantId, sessionId, conversationId,
                 email: turn.draft.email, phone: turn.draft.phone || message.from, name: turn.draft.name,
                 leadScore: turn.complete ? 90 : 75, buyingIntent: 'high', source: 'whatsapp', metadata,
               });
               saved = true;
             } else if (leadOptions?.leadRepo) {
-              leadOptions.leadRepo.upsertBySession({
+              await upsertLeadBySession({
                 tenantId, sessionId, conversationId,
                 email: turn.draft.email, phone: turn.draft.phone || message.from, name: turn.draft.name,
                 qualificationStatus: 'sales_qualified', leadScore: turn.complete ? 90 : 75,
@@ -443,25 +564,15 @@ export function createWhatsAppRoutes(options: WhatsAppRouteOptions): Router {
         const reply = turn.complete && !saved
           ? "I have all the details, but I could not save the request just now, so nothing has been sent yet. Please send 'retry' in a moment."
           : turn.reply;
-        messageRepo.create({ conversationId, tenantId, role: 'assistant', content: reply, sequenceNumber: conversation.messageCount + 2 });
-        conversationRepo.incrementMessageCount(conversation.id);
-        conversationRepo.incrementMessageCount(conversation.id);
+        await recordAssistantReply(conversation, tenantId, reply);
         const r = await client.sendWhatsAppMessage(message.from, reply);
         return r.ok ? { status: 200 } : { status: 502, error: 'Failed to deliver WhatsApp message' };
       }
     }
 
-    if (options.checkConversationQuota && !options.checkConversationQuota(tenantId)) {
+    if (options.checkConversationQuota && !(await options.checkConversationQuota(tenantId))) {
       const limitReply = 'This chat has reached its monthly conversation limit, so I can\'t reply right now. Please contact the business directly, or try again next month.';
-      messageRepo.create({
-        conversationId,
-        tenantId,
-        role: 'assistant',
-        content: limitReply,
-        sequenceNumber: conversation.messageCount + 2,
-      });
-      conversationRepo.incrementMessageCount(conversation.id);
-      conversationRepo.incrementMessageCount(conversation.id);
+      await recordAssistantReply(conversation, tenantId, limitReply);
       const sendResult = await client.sendWhatsAppMessage(message.from, limitReply);
       if (!sendResult.ok) {
         logger.error({ err: sendResult.error, status: sendResult.status, to: maskPhoneForLog(message.from) }, 'WhatsApp quota reply send failed');
@@ -498,7 +609,7 @@ export function createWhatsAppRoutes(options: WhatsAppRouteOptions): Router {
       ? pipelineResponse
       : CHAT_FALLBACK_RESPONSE;
 
-    captureLeadFromTurn({
+    await captureLeadFromTurn({
       tenantId,
       sessionId,
       conversationId,
@@ -508,16 +619,7 @@ export function createWhatsAppRoutes(options: WhatsAppRouteOptions): Router {
       orderContext,
     });
 
-    messageRepo.create({
-      conversationId,
-      tenantId,
-      role: 'assistant',
-      content: finalResponse,
-      sequenceNumber: conversation.messageCount + 2,
-    });
-
-    conversationRepo.incrementMessageCount(conversation.id);
-    conversationRepo.incrementMessageCount(conversation.id);
+    await recordAssistantReply(conversation, tenantId, finalResponse);
 
     const sendResult = await client.sendWhatsAppMessage(message.from, finalResponse);
     if (!sendResult.ok) {

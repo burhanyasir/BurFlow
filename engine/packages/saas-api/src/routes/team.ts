@@ -5,6 +5,7 @@ import {
   TeamRole, Invitation,
 } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
+import type { AsyncSqlDatabase } from '@conversation-engine/saas-core';
 import { requireJsonObject, validateRequiredString, validateRequiredEnum, validateEmail, validationError, validateUUID, LABEL_MAX } from '../middleware/validate';
 import { getEmailService, tryConsumeInviteEmailGlobal } from '../services/email';
 import { frontendBaseUrl } from '../services/frontend-url';
@@ -40,30 +41,39 @@ export function createTeamRoutes(
   tenantRepo: TenantRepository,
   userRepo: UserRepository,
   subRepo?: SubscriptionRepository,
+  asyncDb?: AsyncSqlDatabase | null,
 ): Router {
   const router = Router();
 
   // Database role wins over the JWT claim: older tokens stamped every
   // team member as owner, and demotions must apply immediately.
-  const effectiveRole = (req: Request): string => {
+  // Latency sup-2232: the role read rides the async pool when wired
+  // (sync bridge froze the event loop for every other visitor);
+  // exact sync fallback otherwise, no cache.
+  const effectiveRole = async (req: Request): Promise<string> => {
     const tenantId = req.tenantId || req.user?.tenantId;
     if (req.user?.sub && tenantId) {
       // Fail closed like middleware/roles: an unverifiable role is not
       // the JWT-claimed owner/admin role.
-      try { return tenantRepo.roleForUser(tenantId, req.user.sub) || 'viewer'; } catch { return 'viewer'; }
+      try {
+        const role = asyncDb && typeof tenantRepo.roleForUserAsync === 'function'
+          ? await tenantRepo.roleForUserAsync(asyncDb, tenantId, req.user.sub)
+          : tenantRepo.roleForUser(tenantId, req.user.sub);
+        return role || 'viewer';
+      } catch { return 'viewer'; }
     }
     return req.user?.role || '';
   };
 
-  const ownerOnly = (req: Request, res: Response, next: Function) => {
-    if (effectiveRole(req) !== 'owner') {
+  const ownerOnly = async (req: Request, res: Response, next: Function) => {
+    if ((await effectiveRole(req)) !== 'owner') {
       return res.status(403).json({ error: 'Owner access required' });
     }
     next();
   };
 
-  const adminOrOwner = (req: Request, res: Response, next: Function) => {
-    if (!['admin', 'owner'].includes(effectiveRole(req))) {
+  const adminOrOwner = async (req: Request, res: Response, next: Function) => {
+    if (!['admin', 'owner'].includes(await effectiveRole(req))) {
       return res.status(403).json({ error: 'Admin or owner access required' });
     }
     next();
@@ -293,7 +303,7 @@ export function createTeamRoutes(
         invitation.role, invitation.invitedBy,
       );
 
-      invitationRepo.accept(invitation.id);
+      invitationRepo.accept(invitation.id, invitation.tenantId);
 
       activityRepo.record(
         invitation.tenantId, user.id, user.name,
@@ -368,7 +378,7 @@ export function createTeamRoutes(
         return res.status(400).json({ error: 'Cannot change the workspace owner role. Transfer ownership first.' });
       }
 
-      const updated = teamRepo.updateRole(req.params.id, role as TeamRole);
+      const updated = teamRepo.updateRole(req.params.id, role as TeamRole, tenantId);
 
       activityRepo.record(
         tenantId, req.user!.sub, req.user!.name,
@@ -452,8 +462,9 @@ export function createInvitationAcceptRoutes(
   tenantRepo: TenantRepository,
   userRepo: UserRepository,
   subRepo?: SubscriptionRepository,
+  asyncDb?: AsyncSqlDatabase | null,
 ): Router {
-  const full = createTeamRoutes(teamRepo, invitationRepo, activityRepo, tenantRepo, userRepo, subRepo);
+  const full = createTeamRoutes(teamRepo, invitationRepo, activityRepo, tenantRepo, userRepo, subRepo, asyncDb);
   const router = Router();
   router.use((req: Request, res: Response, next: Function) => {
     if (/^\/invitations\/accept\/[^/]+$/.test(req.path)

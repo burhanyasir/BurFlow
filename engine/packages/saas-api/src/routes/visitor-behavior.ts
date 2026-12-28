@@ -1,11 +1,14 @@
 import { Router, Request, Response } from 'express';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
+import type { AsyncSqlDatabase } from '@conversation-engine/saas-core';
 import {
   getVisitorFunnelSummary,
   recordVisitorEvents,
+  recordVisitorEventsAsync,
   validateVisitorBatch,
 } from '../services/visitor-behavior';
 import { createTtlCache } from '../utils/ttl-cache';
+import { registerTenantDeletionCacheClearer } from '../utils/tenant-deletion-caches';
 import { createRateLimit } from '../middleware/rate-limit';
 
 /**
@@ -48,6 +51,10 @@ const logger = createLogger('saas-api:visitor-behavior');
  */
 const FUNNEL_CACHE_TTL_MS = 15_000;
 const funnelCache = createTtlCache<unknown>(FUNNEL_CACHE_TTL_MS);
+// security97: tenant deletion drops its cached visitor funnel.
+registerTenantDeletionCacheClearer((tenantId) => {
+  funnelCache.deletePrefix(`${tenantId}|`);
+});
 
 /** Drop a tenant's cached funnel (order-feed ingest calls this so a
  *  just-reported order is visible on the next dashboard read). */
@@ -70,15 +77,45 @@ interface BehaviorDb {
  * rate limit in index.ts. The tenant always comes from the verified token
  * (req.tenantId) — a tenant id in the body is ignored.
  */
-export function createVisitorBehaviorIngestRoutes(db: BehaviorDb): Router {
+export function createVisitorBehaviorIngestRoutes(
+  db: BehaviorDb,
+  asyncDb?: AsyncSqlDatabase | null,
+): Router {
   const router = Router();
-  router.post('/', (req: Request, res: Response) => {
+  router.post('/', async (req: Request, res: Response) => {
     const tenantId = req.tenantId;
     if (!tenantId) return res.status(403).json({ error: 'Tenant context required' });
+    // fe0753 + fe0832: honour browser opt-out signals server-side.
+    // The widget stops sending when navigator.globalPrivacyControl
+    // is true (fe0632) or navigator.doNotTrack === '1', but
+    // browsers also send `Sec-GPC: 1` / `DNT: 1` on every request
+    // when those are on — a stale cached widget, third-party embed
+    // or tampered client must not get journey signals recorded for
+    // a visitor who explicitly opted out, whatever consent flag
+    // the body claims. Drop before validation/record (both sync
+    // and asyncDb paths) and answer the normal 202 shape with
+    // recorded: 0 so a flushing widget clears its queue instead of
+    // requeueing the opted-out batch. Only the spec value "1"
+    // (whitespace-tolerant, mirroring the widget's === '1' DNT
+    // check) is an opt-out; either signal alone drops the batch,
+    // and absent/"0"/non-"1" values ingest exactly as before.
+    const headerOptedOut = (value: string | string[] | undefined): boolean =>
+      Array.isArray(value)
+        ? value.some((v) => typeof v === 'string' && v.trim() === '1')
+        : typeof value === 'string' && value.trim() === '1';
+    if (headerOptedOut(req.headers['sec-gpc']) || headerOptedOut(req.headers['dnt'])) {
+      return res.status(202).json({ recorded: 0 });
+    }
     const result = validateVisitorBatch(req.body, tenantId);
     if (!result.ok) return res.status(400).json({ error: result.error });
     try {
-      const recorded = recordVisitorEvents(db, tenantId, result.batch);
+      // lat0032: pool when wired (one dedupe read + one multi-row
+      // insert, event loop never frozen); exact sync fallback when
+      // no pool. A pool failure lands in the catch below as the
+      // same 500 the sync path always returned.
+      const recorded = asyncDb
+        ? await recordVisitorEventsAsync(asyncDb, tenantId, result.batch)
+        : recordVisitorEvents(db, tenantId, result.batch);
       funnelCache.deletePrefix(`${tenantId}|`);
       return res.status(202).json({ recorded });
     } catch (err: any) {

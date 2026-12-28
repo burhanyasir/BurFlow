@@ -12,7 +12,7 @@ import { resolveTenantBusinessKind } from '../services/order-feed';
 import { validateUUID, requireJsonObject, isValidEntityId } from '../middleware/validate';
 import { adminOrOwner } from '../middleware/roles';
 import type { AsyncSqlDatabase } from '@conversation-engine/saas-core';
-import { scanTenantConversations, messagesByConversationChunked, CONVERSATION_SCAN_BOUND } from '../services/conversation-scan';
+import { scanTenantConversations, messagesByConversationChunkedWithCoverage, CONVERSATION_SCAN_BOUND } from '../services/conversation-scan';
 
 const logger = createLogger('saas-api:activation');
 
@@ -30,10 +30,11 @@ function listRecentEntries(
   conversationRepo: ConversationRepository,
   messageRepo: MessageRepository,
   tenantId: string,
-): { entries: { conversation: any; messages: any[]; lead: null }[]; total: number; sampled: boolean; truncated: boolean } {
+): { entries: { conversation: any; messages: any[]; lead: null }[]; total: number; sampled: boolean; truncated: boolean; messageCappedConversations: number; perConversationMessageLimit: number } {
   const { conversations, total, sampled, truncated } =
     scanTenantConversations(conversationRepo, tenantId);
-  const messagesByConv = messagesByConversationChunked(messageRepo, conversations.map(c => c.id), 500);
+  const { messages: messagesByConv, messageCappedConversations, perConversationMessageLimit } =
+    messagesByConversationChunkedWithCoverage(messageRepo, conversations.map(c => c.id), 500, tenantId);
   return {
     entries: conversations.map(conv => ({
       conversation: conv,
@@ -43,6 +44,8 @@ function listRecentEntries(
     total,
     sampled,
     truncated,
+    messageCappedConversations,
+    perConversationMessageLimit,
   };
 }
 
@@ -144,7 +147,7 @@ export function createActivationRoutes(
       if (err) return res.status(400).json({ error: err.message, field: err.field });
       const target = unansweredRepo.findById(req.params.id);
       if (!target || target.tenantId !== req.tenantId) return res.status(404).json({ error: 'Question not found' });
-      unansweredRepo.resolve(req.params.id);
+      unansweredRepo.resolve(req.params.id, req.tenantId);
       res.json({ success: true });
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'Resolve unanswered failed');
@@ -246,14 +249,14 @@ export function createActivationRoutes(
   router.get('/insights/overview', adminOnly, (req: Request, res: Response) => {
     try {
       const days = Math.min(Math.max(parseInt(req.query.days as string || '30', 10), 1), 365);
-      const { entries, total, sampled, truncated } =
+      const { entries, total, sampled, truncated, messageCappedConversations, perConversationMessageLimit } =
         listRecentEntries(conversationRepo, messageRepo, req.tenantId!);
       // The insights table was never populated; compute real insights from the
       // stored conversations so the InsightsDashboard renders actual data in
       // the contract it expects ({ insights: InsightItem[] }).
       res.json({
         insights: computeInsightOverview(entries, days, db ? resolveTenantBusinessKind(db, req.tenantId!) : 'unknown'),
-        scannedConversations: entries.length, totalConversations: total, sampled, truncated,
+        scannedConversations: entries.length, totalConversations: total, sampled, truncated, messageCappedConversations, perConversationMessageLimit,
       });
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'Insights overview failed');
@@ -264,7 +267,7 @@ export function createActivationRoutes(
   router.get('/insights/trend', adminOnly, (req: Request, res: Response) => {
     try {
       const days = Math.min(Math.max(parseInt(req.query.days as string || '30', 10), 1), 365);
-      const { entries, total, sampled, truncated } =
+      const { entries, total, sampled, truncated, messageCappedConversations, perConversationMessageLimit } =
         listRecentEntries(conversationRepo, messageRepo, req.tenantId!);
       // Trends keep the TrendItem shape ({ metric, currentPeriod,
       // previousPeriod, change }) under `trends`, with the scan
@@ -273,7 +276,7 @@ export function createActivationRoutes(
       // dashboard accepts both shapes during rollout.
       res.json({
         trends: computeInsightTrends(entries, days, db ? resolveTenantBusinessKind(db, req.tenantId!) : 'unknown'),
-        scannedConversations: entries.length, totalConversations: total, sampled, truncated,
+        scannedConversations: entries.length, totalConversations: total, sampled, truncated, messageCappedConversations, perConversationMessageLimit,
       });
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'Insights trend failed');

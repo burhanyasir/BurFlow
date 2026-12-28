@@ -35,7 +35,7 @@ import {
 } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger, metrics } from '@conversation-engine/logger';
 import { authMiddleware, publicChatAuth, serverToServerAuth, requireAllowedOrigin, guardPublicWidgetRoutes, isDemoSeedAllowed, isQuotaExemptDemoTenant } from './middleware/auth';
-import { createRateLimit, loginIpEmailKey, loginEmailKey, hasEmailBody, signupGlobalRateLimit } from './middleware/rate-limit';
+import { createRateLimit, isGlobalRateLimitExempt, loginIpEmailKey, loginEmailKey, hasEmailBody, signupGlobalRateLimit } from './middleware/rate-limit';
 import { requireTenant, enforceTenantAccess } from './middleware/tenant';
 import { staffOrAbove, adminOrOwner } from './middleware/roles';
 import { requireVerifiedForPersistence } from './middleware/verified-persistence';
@@ -95,8 +95,8 @@ import { createAgentChatRoutes } from './routes/agent-chat';
 import { createWebsiteScannerRoutes } from './routes/website-scanner';
 import { createAgencyRoutes } from './routes/agency';
 import { createLeadCapturedNotifier } from './services/lead-notifier';
-import { assertStrongProductionSecret, parseTrustProxy, parseCorsOrigin, assertNoDangerousProductionFlags, requiresProductionHardening, parseStrictEnvInt, resolveMaxBodySize, resolveEmbeddingDimension, resolveEnvPath, resolveDatabasePath, OPTIONAL_WARN_ENV_VARS } from './utils/env-config';
-import { markBackgroundJob } from './utils/background-jobs';
+import { assertStrongProductionSecret, parseTrustProxy, parseCorsOrigin, assertNoDangerousProductionFlags, requiresProductionHardening, parseStrictEnvInt, resolveMaxBodySize, resolveEmbeddingDimension, resolveEnvPath, resolveDatabasePath, OPTIONAL_WARN_ENV_VARS, isEnvValueConfigured } from './utils/env-config';
+import { markBackgroundJob, markBackgroundJobBacklogProbe } from './utils/background-jobs';
 import { countTenantKnowledgeChunks, enqueueReindexIfKnowledgeEmpty } from './utils/knowledge-chunks';
 import { scheduleBootKnowledgeHealthCheck } from './utils/boot-health-check';
 import { embeddingProviderFromEnv, configuredEmbeddingApiKey, chosenEmbeddingKeyEnv, isPlaceholderEmbeddingKey, isMalformedEmbeddingKey } from './utils/knowledge-indexing';
@@ -164,7 +164,9 @@ if (PRODUCTION_HARDENING) {
 }
 
 for (const { key, purpose } of PRODUCTION_HARDENING ? OPTIONAL_WARN_ENV_VARS : []) {
-  if (!process.env[key]) {
+  // Blank/whitespace-only counts missing (ops 0032): consumers do
+  // not trim these, so a blank paste is a dead feature, not config.
+  if (!isEnvValueConfigured(process.env[key])) {
     logger.warn({ key, purpose }, `Missing optional environment variable ${key} — ${purpose}`);
   }
 }
@@ -563,11 +565,15 @@ app.use(compression({
 // polling hits /api/admin/* every 15s; it gets its own dedicated,
 // higher-capacity limiter below, so the public widget budget never
 // collides with admin dashboard traffic (the source of spurious 429s).
+// Exact GET/HEAD liveness paths are also exempt (load2153): security70
+// left liveness deliberately uncapped — a 429 there can restart-loop
+// the process — but this limiter mounts before the health routers, so
+// it capped liveness at 100/min/IP anyway. Detailed/ready stay capped.
 const globalRateLimit = createRateLimit({
   windowMs: RATE_LIMIT_WINDOW_MS,
   max: RATE_LIMIT_MAX,
   keyFn: (req) => req.ip || 'unknown',
-  skip: (req) => req.path.startsWith('/api/admin'),
+  skip: isGlobalRateLimitExempt,
 });
 app.use(globalRateLimit);
 
@@ -677,7 +683,7 @@ app.use('/api/auth/refresh', createRateLimit({ windowMs: 900000, max: 60 }));
 // reset, planted API keys / team members / invites / webhooks are
 // purged. See services/prehijack-purge.ts.
 const prehijackDeps: PrehijackPurgeDeps = { tenantRepo, apiKeyRepo, teamMemberRepo, invitationRepo, webhookRepo, widgetConfigRepo, db };
-app.use('/api/auth', createAuthRoutes(userRepo, tenantRepo, refreshTokenRepo, JWT_SECRET, widgetConfigRepo, kbJobQueue, signupEventRepo, undefined, prehijackDeps));
+app.use('/api/auth', createAuthRoutes(userRepo, tenantRepo, refreshTokenRepo, JWT_SECRET, widgetConfigRepo, kbJobQueue, signupEventRepo, undefined, prehijackDeps, asyncDb));
 app.use('/api/auth', createPasswordResetRoutes(userRepo, refreshTokenRepo, prehijackDeps));
 app.use('/api/auth', createVerifyRoutes(userRepo, JWT_SECRET, refreshTokenRepo, prehijackDeps));
 
@@ -721,7 +727,7 @@ const chatQuotaGuard = createQuotaGuard({
 // per-IP alone let rotating IPs flood one tenant's funnel/DB unbounded).
 // Mounted as an exact path so it never collides with the generic widget
 // router above.
-app.use('/api/widget/behavior', publicChatAuth(JWT_SECRET, apiKeyRepo, tenantRepo, userRepo, asyncDb), requireTenant(tenantRepo, { allowDemoTenants: isDemoSeedAllowed(), asyncDb }), requireAllowedOrigin(widgetConfigRepo, tenantRepo, asyncDb), visitorBehaviorIpLimiter, visitorBehaviorTenantLimiter, createVisitorBehaviorIngestRoutes(db));
+app.use('/api/widget/behavior', publicChatAuth(JWT_SECRET, apiKeyRepo, tenantRepo, userRepo, asyncDb), requireTenant(tenantRepo, { allowDemoTenants: isDemoSeedAllowed(), asyncDb }), requireAllowedOrigin(widgetConfigRepo, tenantRepo, asyncDb), visitorBehaviorIpLimiter, visitorBehaviorTenantLimiter, createVisitorBehaviorIngestRoutes(db, asyncDb));
 
 // Widget handoff route (uses widget token auth like /api/chat)
 const widgetHandoffAuth = publicChatAuth(JWT_SECRET, apiKeyRepo, tenantRepo, userRepo, asyncDb);
@@ -763,7 +769,7 @@ app.patch('/api/conversations/:id/resolve', auth, tenantGuard, staffOrAbove(), (
     if (!conv || conv.tenantId !== tenantId) {
       return res.status(404).json({ error: 'Conversation not found' });
     }
-    conversationRepo.updateStatus(conv.id, 'ended');
+    conversationRepo.updateStatus(conv.id, 'ended', tenantId);
     const handoff = handoffRepo.findBySession(tenantId, conv.sessionId);
     if (handoff && handoff.status === 'pending') {
       handoffRepo.resolve(handoff.id, tenantId, req.user?.sub || 'owner');
@@ -775,13 +781,13 @@ app.patch('/api/conversations/:id/resolve', auth, tenantGuard, staffOrAbove(), (
   }
 });
 
-app.use('/api/tenants', auth, tenantGuard, enforceTenantAccess(), createTenantRoutes(tenantRepo, userRepo, JWT_SECRET, { knowledgeDb: knowledgeDb || db, widgetConfigRepo }));
+app.use('/api/tenants', auth, tenantGuard, enforceTenantAccess(), createTenantRoutes(tenantRepo, userRepo, JWT_SECRET, { knowledgeDb: knowledgeDb || db, widgetConfigRepo, asyncDb }));
 // Account deletion is auth-only (no tenant guard): it must work even
 // when the caller's token is scoped to a workspace being deleted.
 app.use('/api/account', auth, createAccountRoutes(userRepo, tenantRepo, { knowledgeDb: knowledgeDb || db }));
 app.use('/api/tenants', auth, tenantGuard, enforceTenantAccess(), createKbStatusRoutes({ db, kbJobQueue }));
 app.use('/api/data-sources', auth, tenantGuard, enforceTenantAccess(), requireVerifiedForPersistence(userRepo), createDataSourceRoutes(db, { store: dataSourceStore, subRepo }));
-app.use('/api/api-keys', auth, tenantGuard, requireVerifiedForPersistence(userRepo), createApiKeyRoutes(enhancedApiKeyRepo, tenantRepo, auditLogRepo));
+app.use('/api/api-keys', auth, tenantGuard, requireVerifiedForPersistence(userRepo), createApiKeyRoutes(enhancedApiKeyRepo, tenantRepo, auditLogRepo, asyncDb));
 app.use('/api/conversations', auth, tenantGuard, createConversationRoutes(conversationRepo, messageRepo));
 app.use('/api/usage', auth, tenantGuard, createUsageRoutes(usageRepo));
 app.use('/api/knowledge-bases', auth, tenantGuard, createKnowledgeBaseRoutes(kbRepo, docRepo, subRepo));
@@ -903,7 +909,7 @@ app.use('/api/support', createSupportRoutes(userRepo, tenantRepo, conversationRe
 
 // Unified Action Inbox (dashboard bell): handoffs, booking requests,
 // unanswered questions and hot-lead follow-ups in one tenant-scoped queue.
-app.use('/api/admin/action-inbox', auth, tenantGuard, createActionInboxRoutes(db));
+app.use('/api/admin/action-inbox', auth, tenantGuard, createActionInboxRoutes(db, asyncDb));
 
 // Customer Activation routes
 app.use('/api/admin', auth, tenantGuard, createActivationRoutes(
@@ -980,8 +986,8 @@ app.use('/api/onboarding', auth, tenantGuard, createOnboardingRoutes(onboardingR
 // Team Management. Invitation accept is mounted first with auth only:
 // a team-only invitee has no tenant claim for the guard to verify yet
 // (the handler still requires the signed-in account to be the invitee).
-app.use('/api/team', auth, createInvitationAcceptRoutes(teamMemberRepo, invitationRepo, activityRepo, tenantRepo, userRepo, subRepo));
-app.use('/api/team', auth, tenantGuard, requireVerifiedForPersistence(userRepo), createTeamRoutes(teamMemberRepo, invitationRepo, activityRepo, tenantRepo, userRepo, subRepo));
+app.use('/api/team', auth, createInvitationAcceptRoutes(teamMemberRepo, invitationRepo, activityRepo, tenantRepo, userRepo, subRepo, asyncDb));
+app.use('/api/team', auth, tenantGuard, requireVerifiedForPersistence(userRepo), createTeamRoutes(teamMemberRepo, invitationRepo, activityRepo, tenantRepo, userRepo, subRepo, asyncDb));
 
 // Audit Log
 app.use('/api/audit', auth, tenantGuard, createAuditRoutes(auditLogRepo));
@@ -1005,18 +1011,31 @@ app.use('/api/webhooks/whatsapp', createWhatsAppRoutes({
   // default tenants with no WhatsApp lead alert at all.
   leadOptions: { leadService, leadRepo, webhookRepo, webhookDeliveryRepo, notifyLeadCaptured, getNotificationConfig: (tenantId) => widgetConfigRepo.get(tenantId) },
   widgetConfigRepo,
+  // lat0253: WhatsApp lead reads/writes ride the async pool (chat
+  // got this in lat0153; the WhatsApp mount never received the pool).
+  asyncDb,
   whatsappClient: (process.env.WHATSAPP_PHONE_NUMBER_ID || '').trim() && (process.env.WHATSAPP_TOKEN || '').trim()
     ? new WhatsAppClient({ phoneNumberId: (process.env.WHATSAPP_PHONE_NUMBER_ID || '').trim(), token: (process.env.WHATSAPP_TOKEN || '').trim() })
     : new WhatsAppClient(),
   tenantId: whatsappTenantId,
   phoneNumberId: (process.env.WHATSAPP_PHONE_NUMBER_ID || '').trim() || undefined,
   // Same conversation quota as the widget chat guard; WhatsApp turns
-  // previously bypassed the plan limit entirely.
-  checkConversationQuota: (tenantId: string) => {
+  // previously bypassed the plan limit entirely. lat0353: the
+  // subscription + usage reads ride the async pool when wired
+  // (exact sync fallback otherwise; unlimited still short-circuits
+  // before the usage read, as the sync closure did).
+  checkConversationQuota: async (tenantId: string) => {
     if (isQuotaExemptDemoTenant(tenantId)) return true;
-    const plan = effectivePlanId(subRepo.findByTenant(tenantId));
+    const sub = asyncDb && typeof subRepo.findByTenantAsync === 'function'
+      ? await subRepo.findByTenantAsync(asyncDb, tenantId)
+      : subRepo.findByTenant(tenantId);
+    const plan = effectivePlanId(sub);
     const limit = getPlanConfig(plan).conversationLimit;
-    return isUnlimited(limit) || usageRepo.getCurrentMonthConversations(tenantId) < limit;
+    if (isUnlimited(limit)) return true;
+    const used = asyncDb && typeof usageRepo.getCurrentMonthConversationsAsync === 'function'
+      ? await usageRepo.getCurrentMonthConversationsAsync(asyncDb, tenantId)
+      : usageRepo.getCurrentMonthConversations(tenantId);
+    return used < limit;
   },
 }));
 
@@ -1024,7 +1043,7 @@ app.use('/api/webhooks/whatsapp', createWhatsAppRoutes({
 app.use('/api/webhooks', auth, tenantGuard, requireVerifiedForPersistence(userRepo), createWebhookRoutes(webhookRepo, webhookDeliveryRepo, auditLogRepo));
 
 // Leads
-app.use('/api/leads', auth, tenantGuard, createLeadRoutes(leadRepo, webhookRepo, webhookDeliveryRepo, conversationRepo, tenantRepo, db));
+app.use('/api/leads', auth, tenantGuard, createLeadRoutes(leadRepo, webhookRepo, webhookDeliveryRepo, conversationRepo, tenantRepo, db, asyncDb));
 
 // Store order feed ingest (real "bought" signal): staff JWT or
 // write-permission API key only — never the public widget token, or
@@ -1228,6 +1247,15 @@ if (require.main === module) {
     try {
       webhookDeliveryWorker.start();
       markBackgroundJob('webhookDelivery', 'running', () => webhookDeliveryWorker.isRunning());
+      // Due-delivery backlog age (ops 1232): fresh heartbeat alone
+      // masks intake beating the sequential drain. Counts/age only.
+      markBackgroundJobBacklogProbe('webhookDelivery', () => {
+        const backlog = webhookDeliveryRepo.dueDeliveryBacklog();
+        return {
+          dueCount: backlog.dueCount,
+          oldestDueAtMs: backlog.oldestDueAt ? Date.parse(backlog.oldestDueAt) : null,
+        };
+      });
       logger.info('Webhook delivery worker started');
     } catch (err) {
       markBackgroundJob('webhookDelivery', 'failed_to_start');
@@ -1258,6 +1286,19 @@ if (require.main === module) {
     try {
       reminderSchedulerTimer = startReminderScheduler({
         leadRepo,
+        // sup1432: the 5-min tick's per-tenant 50-page lead scan
+        // rides the async pool when complete; absent seam =
+        // dispatch's exact sync scan. A pool error is caught per
+        // tenant in runReminderDispatchAllTenants (logged, next
+        // tenant still runs), never a sync retry.
+        searchLeadsAsync: asyncDb
+          && typeof (asyncDb as any).get === 'function'
+          && typeof (asyncDb as any).query === 'function'
+          && typeof leadRepo.searchLeadsAsync === 'function'
+          ? (tenantId, params) => leadRepo.searchLeadsAsync(
+            asyncDb, tenantId,
+            params as Parameters<typeof leadRepo.searchLeads>[1])
+          : undefined,
         send: (payload) => getEmailService().send(payload),
         emailConfigured: isEmailConfigured,
         replyToForTenant: (tenantId) =>
@@ -1283,6 +1324,16 @@ if (require.main === module) {
     try {
       kbIndexWorker.start();
       markBackgroundJob('kbIndex', 'running', () => kbIndexWorker.isRunning());
+      // Due-job backlog age (ops 1432): fresh poll heartbeat alone
+      // masks wedged concurrency slots / intake beating the drain.
+      // Counts/age only.
+      markBackgroundJobBacklogProbe('kbIndex', () => {
+        const backlog = kbIndexWorker.getQueue().dueJobBacklog();
+        return {
+          dueCount: backlog.dueCount,
+          oldestDueAtMs: backlog.oldestDueAt ? Date.parse(backlog.oldestDueAt) : null,
+        };
+      });
       logger.info('KB index worker started');
     } catch (err) {
       markBackgroundJob('kbIndex', 'failed_to_start');

@@ -7,6 +7,7 @@ import {
   TenantPolicy,
   DEFAULT_TENANT_POLICY,
 } from './types';
+import { registerTenantDeletionCacheClearer } from '../utils/tenant-deletion-caches';
 
 export function createInitialState(sessionId: string, tenantId: string, policy?: Partial<TenantPolicy>): OrchestratorState {
   return {
@@ -122,6 +123,17 @@ export class ConversationStateManager {
     this.timestamps.delete(key);
   }
 
+  /** Drop every session state for one tenant (security97 deletion). */
+  clearTenant(tenantId: string): void {
+    const prefix = `${tenantId}\u0000`;
+    for (const key of this.stores.keys()) {
+      if (key.startsWith(prefix)) this.stores.delete(key);
+    }
+    for (const key of this.timestamps.keys()) {
+      if (key.startsWith(prefix)) this.timestamps.delete(key);
+    }
+  }
+
   private evictStale(): void {
     const now = Date.now();
     for (const [id, ts] of this.timestamps) {
@@ -214,3 +226,5 @@ export class ConversationStateManager {
 }
 
 export const stateManager = new ConversationStateManager();
+// security97: tenant deletion drops its in-memory conversation state.
+registerTenantDeletionCacheClearer((tenantId) => stateManager.clearTenant(tenantId));

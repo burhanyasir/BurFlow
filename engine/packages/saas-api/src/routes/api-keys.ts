@@ -1,5 +1,5 @@
 import { Router, Request, Response } from 'express';
-import type { EnhancedApiKeyRepository, TenantRepository, AuditLogRepository, EnhancedApiKey } from '@conversation-engine/saas-core';
+import type { EnhancedApiKeyRepository, TenantRepository, AuditLogRepository, EnhancedApiKey, AsyncSqlDatabase } from '@conversation-engine/saas-core';
 import { normalizeApiKeyPermissions, defaultApiKeyPermissions, effectiveApiKeyPermissions, ResourceLimitError } from '@conversation-engine/saas-core';
 import {
   requireJsonObject, validateRequiredString, validateRequiredEnum,
@@ -14,18 +14,24 @@ export function createApiKeyRoutes(
   apiKeyRepo: EnhancedApiKeyRepository,
   tenantRepo: TenantRepository,
   auditRepo?: AuditLogRepository,
+  asyncDb?: AsyncSqlDatabase | null,
 ): Router {
   const router = Router();
   const logger = createLogger('saas-api:api-keys');
   const safeAuditRepo = auditRepo ?? ({ record: () => undefined } as unknown as AuditLogRepository);
 
-  const adminOnly = (req: Request, res: Response, next: Function) => {
+  const adminOnly = async (req: Request, res: Response, next: Function) => {
     // Database role wins over the JWT claim (older tokens stamped every
-    // team member as owner).
+    // team member as owner). Latency sup-2232: role read rides the
+    // async pool when wired; exact sync fallback otherwise, no cache.
     let role = req.user?.role || '';
     const tenantId = req.tenantId || req.user?.tenantId;
     if (req.user?.sub && tenantId) {
-      try { role = tenantRepo.roleForUser(tenantId, req.user.sub) || 'viewer'; } catch { role = 'viewer'; /* fail closed like middleware/roles: an unverifiable role is not the JWT-claimed admin role (security42) */ }
+      try {
+        role = (asyncDb && typeof tenantRepo.roleForUserAsync === 'function'
+          ? await tenantRepo.roleForUserAsync(asyncDb, tenantId, req.user.sub)
+          : tenantRepo.roleForUser(tenantId, req.user.sub)) || 'viewer';
+      } catch { role = 'viewer'; /* fail closed like middleware/roles: an unverifiable role is not the JWT-claimed admin role (security42) */ }
     }
     if (!['admin', 'owner'].includes(role)) {
       return res.status(403).json({ error: 'Admin access required' });

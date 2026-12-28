@@ -432,7 +432,7 @@ export function createAgentChatRoutes(
       sequenceNumber: conversation.messageCount + 1,
       sender: 'agent',
     });
-    conversationRepo.incrementMessageCount(conversation.id);
+    conversationRepo.incrementMessageCount(conversation.id, 1, req.tenantId!);
 
     // Reset the dead-man timer — operator is active
     handoff.onOperatorMessage(req.tenantId!, conversation.sessionId);

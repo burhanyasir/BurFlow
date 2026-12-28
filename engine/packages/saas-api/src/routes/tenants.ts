@@ -1,8 +1,9 @@
 import { Router, Request, Response } from 'express';
 import { TenantRepository, UserRepository, WidgetConfigRepository, generateToken, ResourceLimitError } from '@conversation-engine/saas-core';
-import type { SqlDatabase } from '@conversation-engine/saas-core';
+import type { SqlDatabase, AsyncSqlDatabase } from '@conversation-engine/saas-core';
 import { canonicalBusinessType } from '@conversation-engine/conversation-orchestrator';
 import { purgeTenantKnowledgePipeline } from '../utils/knowledge-indexing';
+import { clearTenantDeletionCaches } from '../utils/tenant-deletion-caches';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import {
   requireJsonObject, validateRequiredString, validateOptionalString,
@@ -76,8 +77,17 @@ function tenantBusiness(tenant: { settings: unknown }): { website?: string; indu
   };
 }
 
-export function createTenantRoutes(tenantRepo: TenantRepository, userRepo: UserRepository, jwtSecret?: string, opts?: { knowledgeDb?: SqlDatabase | null; widgetConfigRepo?: WidgetConfigRepository }): Router {
+export function createTenantRoutes(tenantRepo: TenantRepository, userRepo: UserRepository, jwtSecret?: string, opts?: { knowledgeDb?: SqlDatabase | null; widgetConfigRepo?: WidgetConfigRepository; asyncDb?: AsyncSqlDatabase | null }): Router {
   const router = Router();
+
+  // Latency hunt-2353: the PUT gate's DB-role read rides the async
+  // pool when wired (lat2032/lat2232 pattern); exact sync fallback
+  // otherwise. No cache: demotion bites on the next save, and a
+  // pool error lands in the handler catch (500, no update applied)
+  // exactly like a sync throw did — never a JWT-claimed role.
+  const roleForUser = async (tenantId: string, userId: string) => opts?.asyncDb && typeof tenantRepo.roleForUserAsync === 'function'
+    ? tenantRepo.roleForUserAsync(opts.asyncDb, tenantId, userId)
+    : tenantRepo.roleForUser(tenantId, userId);
 
   /**
    * Owner-selected industry is the explicit business type: map it to
@@ -208,7 +218,7 @@ export function createTenantRoutes(tenantRepo: TenantRepository, userRepo: UserR
     }
   });
 
-  router.put('/:id', requireJsonObject, (req: Request, res: Response) => {
+  router.put('/:id', requireJsonObject, async (req: Request, res: Response) => {
     try {
       if (!req.user) return res.status(401).json({ error: 'Not authenticated' });
 
@@ -222,7 +232,7 @@ export function createTenantRoutes(tenantRepo: TenantRepository, userRepo: UserR
       // here meant every admin save 403'd (2026-12-21 role P1). The DB
       // role in THIS tenant decides, so an admin of another workspace
       // still gets 403. Delete/members below stay owner-only.
-      const dbRole = tenantRepo.roleForUser(tenant.id, req.user.sub);
+      const dbRole = await roleForUser(tenant.id, req.user.sub);
       if (dbRole !== 'owner' && dbRole !== 'admin') return res.status(403).json({ error: 'Access denied' });
 
       const { name, settings, website, industry } = req.body;
@@ -355,6 +365,9 @@ export function createTenantRoutes(tenantRepo: TenantRepository, userRepo: UserR
       tenantRepo.delete(tenant.id);
       invalidateWidgetAuthCache(tenant.id);
       invalidateTenantCache(tenant.id);
+      // security97: drop every other in-process per-tenant cache
+      // (knowledge corpus, widget config, chat drafts/state, ...).
+      clearTenantDeletionCaches(tenant.id);
       // The knowledge pipeline (snapshots/vectors with the full text of
       // the customer's site) lives outside the tenant FK cascade.
       const purged = purgeTenantKnowledgePipeline(opts?.knowledgeDb, tenant.id);

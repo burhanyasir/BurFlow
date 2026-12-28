@@ -288,7 +288,7 @@ function loadEntries(
       ? []
       : batchMessages
         ? (messagesByConversation.get(conversation.id) || [])
-        : deps.messageRepo.listByConversation(conversation.id, 1, 500).messages
+        : deps.messageRepo.listByConversation(conversation.id, 1, 500, tenantId).messages
             .filter((m) => m.tenantId === tenantId),
     lead: leadByConversation.get(conversation.id) || leadBySession.get(conversation.sessionId) || null,
     ...(summarize
@@ -367,7 +367,7 @@ function planFollowupsNarrowed(
     }
   } else {
     for (const id of dueConversationIds) {
-      messagesByConversation.set(id, deps.messageRepo.listByConversation(id, 1, 500).messages
+      messagesByConversation.set(id, deps.messageRepo.listByConversation(id, 1, 500, tenantId).messages
         .filter((m) => m.tenantId === tenantId));
     }
   }
@@ -813,9 +813,10 @@ export function createCopilotAutopilotRoutes(deps: AutopilotDeps): Router {
     // the latest 500 and say when the window is partial;
     // structural fakes without the latest-window read keep the
     // old page read and report its window honestly.
+    // security95: tenant-scoped draft window + total.
     const window = typeof deps.messageRepo.listLatestByConversation === 'function'
-      ? deps.messageRepo.listLatestByConversation(conversation.id, 500)
-      : deps.messageRepo.listByConversation(conversation.id, 1, 500);
+      ? deps.messageRepo.listLatestByConversation(conversation.id, 500, req.tenantId!)
+      : deps.messageRepo.listByConversation(conversation.id, 1, 500, req.tenantId!);
     const lead = deps.leadRepo.findBySession(req.tenantId!, conversation.sessionId);
     // Per-type topic gate (same rule as the ROI booking count):
     // known store gets no booking draft topic, known booking/SaaS
@@ -926,7 +927,7 @@ export function createCopilotAutopilotRoutes(deps: AutopilotDeps): Router {
   const loadLead = (req: Request, res: Response): Lead | null => {
     const err = validateUUID(req.params.leadId, 'leadId');
     if (err) { res.status(400).json({ error: err.message, field: err.field }); return null; }
-    const lead = deps.leadRepo.findById(req.params.leadId);
+    const lead = deps.leadRepo.findById(req.params.leadId, req.tenantId!); // security108: scoped read
     if (!lead || lead.tenantId !== req.tenantId) {
       res.status(404).json({ error: 'Lead not found' });
       return null;
@@ -971,7 +972,7 @@ export function createCopilotAutopilotRoutes(deps: AutopilotDeps): Router {
       return metadata;
     });
     if (!claim.applied || !claimedState) {
-      const fresh = deps.leadRepo.findById(lead.id);
+      const fresh = deps.leadRepo.findById(lead.id, tenantId); // security108: scoped read
       if (fresh && consentOf(fresh) !== 'granted' && autopilotStateOf(fresh).status === 'queued') {
         return res.status(409).json({
           error: 'Recorded consent is required before sending. The draft stays queued.',
