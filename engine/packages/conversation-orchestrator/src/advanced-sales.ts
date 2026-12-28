@@ -13157,14 +13157,24 @@ export function namedSinglePriceReply(
       if (!tiedBases.has(b)) tiedBases.set(b, x.card);
     }
     if (tiedBases.size > 1) {
-      const rows51 = [...tiedBases.values()].map((card) => ({
-        card,
-        price: singleVariantPrice(card) || card.price || '',
-      })).filter((r) => r.price)
-        .filter((r, i, arr) => !arr.slice(0, i).some((prev) =>
-          isNearDuplicateListing(
-            { title: prev.card.title, value: moneyValue(prev.price) },
-            { title: r.card.title, value: moneyValue(r.price) })))
+      // Hunt1853: modifier-only siblings (vest harness) leave
+      // the bare-head set when head-noun candidates exist, and
+      // a lone stale duplicate drops beside the repeated
+      // canonical price — one product is not an options list.
+      const headBases51 = [...tiedBases.values()]
+        .filter((card) => headTermOf(card.title) === terms[0]);
+      const rows51 = dropStaleDuplicateRows1853(
+        (headBases51.length ? headBases51 : [...tiedBases.values()])
+          .map((card) => ({
+            card,
+            title: card.title,
+            price: singleVariantPrice(card) || card.price || '',
+            value: moneyValue(singleVariantPrice(card) || card.price || '') ?? -1,
+          })).filter((r) => r.price && r.value >= 0)
+          .filter((r, i, arr) => !arr.slice(0, i).some((prev) =>
+            isNearDuplicateListing(
+              { title: prev.card.title, value: moneyValue(prev.price) },
+              { title: r.card.title, value: moneyValue(r.price) }))))
         .slice(0, 4);
       const distinctPrices = new Set(rows51.map((r) => moneyValue(r.price)));
       if (rows51.length > 1 && distinctPrices.size > 1) {
@@ -13256,6 +13266,19 @@ export function namedSinglePriceReply(
     if (exact160.length
       && new Set(exact160.map((x) => baseProductTitle(x.card.title))).size === 1
       && exact160.length < top.length) top = exact160;
+  }
+  // Hunt1853: duplicate records of one product (repeated
+  // canonical price, lone stale duplicate, modifier-only
+  // sibling) resolve to the canonical single instead of
+  // nulling into a pack-price rescue.
+  if (top.length > 1 && terms.length === 1) {
+    const headTop1853 = top.filter((x) => x.headHit);
+    const pool1853 = headTop1853.length ? headTop1853 : top;
+    const kept1853 = dropStaleDuplicateRows1853(pool1853.map((x) => ({
+      x, title: x.card.title,
+      value: moneyValue(singleVariantPrice(x.card) || x.card.price || '') ?? -1,
+    })).filter((r) => r.value >= 0));
+    if (kept1853.length) top = kept1853.map((r) => r.x);
   }
   const prices = new Set(top.map((x) => singleVariantPrice(x.card) || x.card.price));
   const bases = new Set(top.map((x) => baseProductTitle(x.card.title)));
@@ -13447,6 +13470,12 @@ export function ambiguousBindingReply(
   if (deduped.some((r) => !isSiblingRow(r))) {
     deduped = deduped.filter((r) => !isSiblingRow(r));
   }
+  // Hunt1853: duplicate records of ONE product from duplicate
+  // sources (live PR #244: "Sale Dog Cooling Vest" A$84.95
+  // stale beside "Shop the Cooling Vest" / "Dog Cooling
+  // Vest" both A$59.95) are not three options — the repeated
+  // price is canonical, the lone stale duplicate drops.
+  deduped = dropStaleDuplicateRows1853(deduped);
   if (!deduped.length) return null;
   const distinctValues = new Set(deduped.map((r) => r.value));
   const exact = deduped.filter((r) => r.titleSet.size === terms.length
@@ -15045,32 +15074,36 @@ export function buildTotalsAnswer(
             && baseProductTitle(c.title) === segBase && singleVariantPrice(c));
           if (sib) segForms.set(1, { size: 1, price: boundSeg.price, value: segSingleVal, label: sib.title });
         }
+        // Hunt1853: duplicate pack candidates resolve
+        // canonically, never first-wins per-unit.
+        const segCands1853 = new Map<number, DuplicatePriceCandidate[]>();
+        const pushSeg1853 = (size: number, price: string, label: string) => {
+          const v = moneyValue(price);
+          if (v === null) return;
+          const list = segCands1853.get(size) || [];
+          list.push({ price, value: v, label });
+          segCands1853.set(size, list);
+        };
         for (const card of priced) {
           if (baseProductTitle(card.title) !== segBase || isComboBundle(card.title)) continue;
           const titledSize = packSizeOf(card.title);
           if (titledSize && card.price && !card.price.includes('–')) {
-            const v = moneyValue(card.price);
-            if (v !== null && !segForms.has(titledSize)) {
-              segForms.set(titledSize, { size: titledSize, price: card.price, value: v, label: card.title });
-            }
+            pushSeg1853(titledSize, card.price, card.title);
           }
           for (let sz = 2; sz <= 8; sz++) {
-            if (segForms.has(sz)) continue;
             const vp = packVariantPrice(card, sz);
-            if (vp) {
-              const v = moneyValue(vp.price);
-              if (v !== null) segForms.set(sz, { size: sz, price: vp.price, value: v, label: `${cleanDisplayTitle(boundSeg.card.title)} ${sz}-Pack` });
-            }
+            if (vp) pushSeg1853(sz, vp.price, `${cleanDisplayTitle(card.title)} ${sz}-Pack`);
           }
         }
         if (knowledge) {
           for (let sz = 2; sz <= 8; sz++) {
-            if (segForms.has(sz)) continue;
             const kp = packPriceFromKnowledge2153(knowledge, segBase, sz);
-            if (!kp) continue;
-            const v = moneyValue(kp);
-            if (v !== null) segForms.set(sz, { size: sz, price: kp, value: v, label: `${cleanDisplayTitle(boundSeg.card.title)} ${sz}-Pack` });
+            if (kp) pushSeg1853(sz, kp, `${cleanDisplayTitle(boundSeg.card.title)} ${sz}-Pack`);
           }
+        }
+        for (const [size, cands] of segCands1853) {
+          const win = canonicalDuplicateCandidate(cands, size);
+          if (win) segForms.set(size, { size, price: win.price, value: win.value, label: win.label });
         }
         const segFormList = [...segForms.values()].filter((f) => f.size <= qtySeg);
         const segBest: Array<{ cost: number; parts: SegForm[] } | null> =
@@ -15237,6 +15270,10 @@ function packPriceFromKnowledge2153(
   // only on "\n[" made the whole corpus one record headed by a
   // bundle chunk, and the head guard skipped every pack in it.
   const records2153 = kbBlocksHeadedProduct(knowledge);
+  // Hunt1853: every duplicate record's hit is a candidate;
+  // first-hit bound a per-unit pack record (A$49.98) ahead
+  // of the repeated real pack price (A$99.95).
+  const hits1853: DuplicatePriceCandidate[] = [];
   for (const block of records2153) {
     const low = block.toLowerCase();
     const headNoun1232 = baseTerms[baseTerms.length - 1];
@@ -15258,7 +15295,7 @@ function packPriceFromKnowledge2153(
       && headTitle1232.length <= 90
       && titleTerms(headTitle1232).map(stemTerm).every((t) =>
         baseStem1232.has(t)
-        || /^(australia|wet|wring|wear|guide|policy|shipping|delivery|product|products|summer|pet|pets|dog|dogs|cat|cats|puppy|puppies)$/.test(t));
+        || /^(australia|wet|wring|wear|guide|policy|shipping|delivery|product|products|summer|pet|pets|dog|dogs|cat|cats|puppy|puppies|save|saving|savings|off|discount|sale)$/.test(t));
     if (!everyTerm1232 && !subsetTitle1232) continue;
     // Brain1253 (kept in integrate): the pack mention's own record
     // head must name this product — a merged corpus block containing
@@ -15277,12 +15314,15 @@ function packPriceFromKnowledge2153(
       new RegExp(`\\b${f}\\b`).test(head) && !baseTerms.includes(f))) continue;
     // A headed record for a qualified sibling (extra title word
     // the base does not carry) never prices this product's pack.
+    // Hunt1853: sale/savings words in the head ("2-Pack (Save
+    // A$19.95)") are marketing, not a qualifier — excluding
+    // the record hid the listed pack price from the scan.
     const headTitle2153 = head.match(/^\[([^\]]{1,140})\]/)?.[1] || '';
     if (headTitle2153) {
       const headTerms2153 = titleTerms(headTitle2153).map(stemTerm);
       const baseStem2153 = new Set(baseTerms.map(stemTerm));
       if (headTerms2153.some((t) => !baseStem2153.has(t)
-        && !/^(australia|wet|wring|wear|guide|policy|shipping|delivery|product|products|summer|pet|pets|dog|dogs|cat|cats|puppy|puppies)$/.test(t))) continue;
+        && !/^(australia|wet|wring|wear|guide|policy|shipping|delivery|product|products|summer|pet|pets|dog|dogs|cat|cats|puppy|puppies|save|saving|savings|off|discount|sale)$/.test(t))) continue;
     }
     // Sup1632: a savings amount beside the pack mention
     // ("2-Pack (Save A$19.95)") is never the pack price —
@@ -15312,9 +15352,13 @@ function packPriceFromKnowledge2153(
     const sym = ({ AUD: 'A$', USD: 'US$', EUR: '€', GBP: '£', NZD: 'NZ$', CAD: 'CA$' } as Record<string, string>)[
         (raw.match(/\b(AUD|USD|EUR|GBP|NZD|CAD)\b/i)?.[1] || '').toUpperCase()]
       || raw.match(/^(A\$|US\$|NZ\$|CA\$|€|£|\$)/)?.[1] || '$';
-    return `${sym}${money2(value)}`;
+    hits1853.push({
+      price: `${sym}${money2(value)}`, value,
+      label: (block.split('\n')[0] || '').slice(0, 90),
+    });
   }
-  return null;
+  const win1853 = canonicalDuplicateCandidate(hits1853, size);
+  return win1853 ? win1853.price : null;
 }
 
 export interface SizeMeasurements {
@@ -16296,8 +16340,18 @@ function bareHeadCandidates(
   // A category adjective alone ("two cooling total?") is not a
   // product name: the token must be some candidate's head noun.
   if (!tied.some((x) => headTermOf(x.card.title) === stem)) return [];
-  return tied.length > 1 && new Set(tied.map((x) => x.value)).size > 1
-    ? tied.slice(0, 4) : [];
+  // Hunt1853: a modifier-only sibling (vest HARNESS beside
+  // the cooling vest) is a different product with its own
+  // head noun — bare "2 vest" listed it as a fourth option
+  // and a completer collapsed the list onto the per-unit
+  // pack card. Head-noun candidates are the ambiguity set;
+  // distinct head products (cat/dog hammock) stay tied.
+  const headTied1853 = tied.filter((x) => headTermOf(x.card.title) === stem);
+  const pool1853 = dropStaleDuplicateRows1853(
+    (headTied1853.length ? headTied1853 : tied)
+      .map((x) => ({ ...x, title: x.card.title })));
+  return pool1853.length > 1 && new Set(pool1853.map((x) => x.value)).size > 1
+    ? pool1853.slice(0, 4) : [];
 }
 
 const BARE_HEAD_FILLER = new Set(['ek', 'aik', 'one', 'do', 'teen', 'char',
@@ -16319,6 +16373,129 @@ function bareHeadToken(text: string): string | null {
     .split(/\s+/).filter((w) => w.length > 2 && !BARE_HEAD_FILLER.has(w)
       && !/^\d+$/.test(w));
   return toks.length === 1 ? toks[0] : null;
+}
+
+/**
+ * Hunt1853 canonical price among duplicate records of the
+ * SAME form (live PR #244: one vest recorded by two sources
+ * — single A$59.95 twice beside a stale A$84.95, 2-pack
+ * A$99.95 beside its per-vest amount A$49.98 recorded as a
+ * pack price — listed three wrong options for "3 vest" and
+ * totalled the per-unit amount as the pack). Class rules,
+ * generic for every catalogue:
+ *  - a candidate that is the per-unit amount of another
+ *    candidate for the same pack size (v x size ~= w, the
+ *    rounding a per-unit pitch carries) is not a pack price
+ *    and never binds while the real pack price is evidenced;
+ *  - otherwise the price repeated across distinct records
+ *    (mode, counted once per record label) is canonical —
+ *    a lone stale duplicate never outvotes it;
+ *  - with no repetition the cheapest evidenced price stands
+ *    (fix1547 stale-high duplicate / range-card rule), and a
+ *    lone candidate always stands, even priced below its
+ *    single (a pack-only offer with no competing record).
+ */
+interface DuplicatePriceCandidate { price: string; value: number; label: string }
+function canonicalDuplicateCandidate(
+  cands: DuplicatePriceCandidate[],
+  size: number,
+): DuplicatePriceCandidate | null {
+  if (!cands.length) return null;
+  let pool = cands;
+  if (size >= 2) {
+    const credible = pool.filter((c) => !pool.some((o) =>
+      o.value > c.value
+      && Math.abs(c.value * size - o.value) <= 0.01 * size + 0.011));
+    if (credible.length) pool = credible;
+  }
+  const counts = new Map<number, number>();
+  const counted = new Set<string>();
+  for (const c of pool) {
+    const key = `${c.label.toLowerCase()}|${c.value}`;
+    if (counted.has(key)) continue;
+    counted.add(key);
+    counts.set(c.value, (counts.get(c.value) || 0) + 1);
+  }
+  const maxCount = Math.max(...counts.values());
+  const modes = [...counts.entries()]
+    .filter(([, n]) => n === maxCount).map(([v]) => v);
+  const winner = maxCount >= 2 && modes.length === 1
+    ? modes[0]
+    : Math.min(...pool.map((c) => c.value));
+  return pool.find((c) => c.value === winner) || pool[0];
+}
+
+/**
+ * Hunt1853: drop lone stale-duplicate rows when one price
+ * repeats across duplicate-titled records of the same
+ * product (same head noun, >=2 shared title terms; a strict
+ * superset by a distinguishing term is a family extension —
+ * fountain beside fountain with filter — and never drops;
+ * distinct products sharing only the head noun never drop;
+ * no repeated price, no drop).
+ */
+function dropStaleDuplicateRows1853<T extends { title: string; value: number }>(
+  rows: T[],
+): T[] {
+  const marketing1853 = /^(sale|shop|buy|new|best|official|online|store)$/;
+  const counts = new Map<number, number>();
+  for (const r of rows) counts.set(r.value, (counts.get(r.value) || 0) + 1);
+  const modes = [...counts.entries()].filter(([, n]) => n >= 2);
+  if (modes.length !== 1) return rows;
+  const mode = modes[0][0];
+  const canonical = rows.filter((r) => r.value === mode);
+  const termsOf = (title: string) =>
+    new Set(titleTerms(title).map(stemTerm));
+  return rows.filter((r) => {
+    if (r.value === mode) return true;
+    const rTerms = termsOf(r.title);
+    const duplicate = canonical.some((c) => {
+      const cTerms = termsOf(c.title);
+      const shared = [...rTerms].filter((t) => cTerms.has(t));
+      if (shared.length < 2) return false;
+      if (headTermOf(r.title) !== headTermOf(c.title)) return false;
+      const extra = [...rTerms].filter((t) => !cTerms.has(t));
+      const missing = [...cTerms].filter((t) => !rTerms.has(t));
+      if (!missing.length
+        && extra.some((t) => !marketing1853.test(t))) return false;
+      return true;
+    });
+    return !duplicate;
+  });
+}
+
+/** Hunt1853: canonical listed price for one pack size of a
+ *  base product across its duplicate records — titled pack
+ *  cards (range ends included) plus pack variants. */
+function canonicalPackPrice1853(
+  cards: ProductCard[],
+  base: string,
+  size: number,
+): string | null {
+  const cands: DuplicatePriceCandidate[] = [];
+  for (const card of cards) {
+    if (baseProductTitle(card.title) !== base || isComboBundle(card.title)) continue;
+    if (packSizeOf(card.title) === size && card.price) {
+      for (const end of card.price.split('–')) {
+        const v = moneyValue(end.trim());
+        if (v !== null) cands.push({ price: end.trim(), value: v, label: card.title });
+      }
+      for (const vp of card.variantPrices || []) {
+        if (/\bsingle\b/i.test(vp.variant) && packSizeOf(vp.variant) !== size) continue;
+        const v = moneyValue(vp.price);
+        if (v !== null) cands.push({ price: vp.price, value: v, label: card.title });
+      }
+    }
+    const vp = packVariantPrice(card, size);
+    if (vp) {
+      const v = moneyValue(vp.price);
+      if (v !== null) {
+        cands.push({ price: vp.price, value: v, label: `${card.title} ${size}-Pack` });
+      }
+    }
+  }
+  const win = canonicalDuplicateCandidate(cands, size);
+  return win ? win.price : null;
 }
 
 /** Priced offer of one base product: every evidenced form — single
@@ -16345,6 +16522,10 @@ function offerOfBase(
     && singleVariantPrice(c));
   const singleValueFirst = singleCardFirst
     ? moneyValue(singleVariantPrice(singleCardFirst) || '') : null;
+  // Hunt1853: collect every duplicate candidate per size and
+  // resolve canonically (per-unit amount rejected, repeated
+  // price wins) instead of cheapest-wins binding A$49.98.
+  const packCands1853 = new Map<number, DuplicatePriceCandidate[]>();
   const considerPack = (size: number, price: string | null | undefined, formTitle = '') => {
     if (!price || price.includes('–')) return;
     const v = moneyValue(price);
@@ -16354,8 +16535,9 @@ function offerOfBase(
     if (isDuoPairForm(formTitle)
       && !(singleValueFirst !== null && v > singleValueFirst
         && v < singleValueFirst * 2)) return;
-    const held = packs.get(size);
-    if (!held || v < (moneyValue(held) ?? Infinity)) packs.set(size, price);
+    const list = packCands1853.get(size) || [];
+    list.push({ price, value: v, label: formTitle });
+    packCands1853.set(size, list);
   };
   for (const card of own) {
     const titled = packSizeOf(card.title);
@@ -16365,8 +16547,12 @@ function offerOfBase(
     }
     for (let size = 2; size <= 8; size++) {
       const vp = packVariantPrice(card, size);
-      if (vp) considerPack(size, vp.price);
+      if (vp) considerPack(size, vp.price, card.title);
     }
+  }
+  for (const [size, cands] of packCands1853) {
+    const win = canonicalDuplicateCandidate(cands, size);
+    if (win) packs.set(size, win.price);
   }
   const singleCard = own.find((c) => !isBundleForm(c.title)
     && singleVariantPrice(c));
@@ -16412,6 +16598,9 @@ function cheapestFormCombo(
   // and first-wins kept a stale duplicate over the current
   // price. Range ends and variant prices on the pack-titled
   // card are evidenced candidates for that size.
+  // Hunt1853: duplicate candidates per size resolve
+  // canonically, never cheapest-wins onto a per-unit amount.
+  const formCands1853 = new Map<number, DuplicatePriceCandidate[]>();
   const considerForm = (size: number, price: string | null | undefined, label: string, formTitle = '') => {
     if (!price || price.includes('–')) return;
     const v = moneyValue(price);
@@ -16419,10 +16608,9 @@ function cheapestFormCombo(
     if (isDuoPairForm(formTitle)
       && !(singleValue !== null && v > singleValue
         && v < singleValue * 2)) return;
-    const held = forms.get(size);
-    if (!held || v < held.value) {
-      forms.set(size, { size, price, value: v, label });
-    }
+    const list = formCands1853.get(size) || [];
+    list.push({ price, value: v, label });
+    formCands1853.set(size, list);
   };
   for (const card of cards) {
     if (baseProductTitle(card.title) !== base || isComboBundle(card.title)) continue;
@@ -16447,6 +16635,10 @@ function cheapestFormCombo(
       const kp = packPriceFromKnowledge2153(knowledge, base, s);
       if (kp) considerForm(s, kp, `${s}-Pack`);
     }
+  }
+  for (const [size, cands] of formCands1853) {
+    const win = canonicalDuplicateCandidate(cands, size);
+    if (win) forms.set(size, { size, price: win.price, value: win.value, label: win.label });
   }
   const formList = [...forms.values()]
     .filter((f) => f.size <= qty)
@@ -16546,7 +16738,7 @@ function bindForQuantity(
   // head-noun tie-break never fired. Bind on product terms only.
   const terms = new Set((text || '').toLowerCase().replace(/[^a-z0-9 ]/g, ' ')
     .split(/\s+/).filter((w) => w.length > 2
-      && !/^(two|three|four|five|six|seven|eight|nine|ten|pair|pack|total|price|cost|much|about|kitne|kitna|kitni|qeemat|keemat|hoga|hogi|honge|lun|lunga|loonga|loon|lena|kar|karte|karta|bhai|padega|chalega|chalegi|saal|warranty|guarantee|chahiye|mujhe|hai|hain|mein|par|liye|bulk|wholesale|discount|milega|milegi|milein|you|your|offer|offers|give|gives|any|some|each|per|extra|special|deal|deals|available|please|thanks|hello|purchase|purchasing|checkout|shipping|delivery|deliver|ship|free|charge|charges|included|include|includes|with|without|also|just|only|more|dono|banega|banegi|mila|milay|sakta|sakti|saktay|hota|hoti|wali|aik|aur|aap|phir|abhi|chaar|char|teen|paanch|panch|chhe|saat|aath|bata|batao|sath|saath|quantity)$/.test(w))
+      && !/^(two|three|four|five|six|seven|eight|nine|ten|pair|pack|single|total|price|cost|much|about|kitne|kitna|kitni|qeemat|keemat|hoga|hogi|honge|lun|lunga|loonga|loon|lena|kar|karte|karta|bhai|padega|chalega|chalegi|saal|warranty|guarantee|chahiye|mujhe|hai|hain|mein|par|liye|bulk|wholesale|discount|milega|milegi|milein|you|your|offer|offers|give|gives|any|some|each|per|extra|special|deal|deals|available|please|thanks|hello|purchase|purchasing|checkout|shipping|delivery|deliver|ship|free|charge|charges|included|include|includes|with|without|also|just|only|more|dono|banega|banegi|mila|milay|sakta|sakti|saktay|hota|hoti|wali|aik|aur|aap|phir|abhi|chaar|char|teen|paanch|panch|chhe|saat|aath|bata|batao|sath|saath|quantity)$/.test(w))
     .map(stemTerm));
   const scored = pool
     .map((card, index) => ({
@@ -16659,18 +16851,48 @@ function bindForQuantity(
   const commonPackAgrees = [...packSizes].some((size) =>
     offers.every((o) => o.packs.has(size))
     && new Set(offers.map((o) => o.packs.get(size))).size === 1);
+  // Hunt1853: duplicate bases of one product (variant titles
+  // sharing >=2 title terms — "sale dog cooling vest" /
+  // "shop the cooling vest" / "dog cooling vest") whose
+  // single price repeats across bases resolve to that
+  // canonical price; a lone stale duplicate single (A$84.95
+  // beside A$59.95 twice) is not a different offer. Distinct
+  // products sharing only the head noun (mats, hammocks)
+  // share one term and never resolve this way.
+  const singleCounts1853 = new Map<string, number>();
+  for (const o of offers) {
+    if (o.single) singleCounts1853.set(o.single, (singleCounts1853.get(o.single) || 0) + 1);
+  }
+  const canonicalSingle1853 = [...singleCounts1853.entries()]
+    .filter(([, n]) => n >= 2)
+    .sort((a, b) => b[1] - a[1])[0]?.[0] || null;
+  const duplicateBases1853 = headBases.every((base, i) =>
+    headBases.some((other, j) => j !== i
+      && titleTerms(base).filter((t) => titleTerms(other).includes(t)).length >= 2));
+  const canonicalOffer1853 = !!canonicalSingle1853 && duplicateBases1853
+    && [...singleCounts1853.values()].filter((n) => n >= 2).length === 1;
   const sameOffer = anyForm && packsAgree
-    && (singlePrices.size <= 1 || commonPackAgrees);
+    && (singlePrices.size <= 1 || commonPackAgrees || canonicalOffer1853);
   if (!sameOffer) return [];
   const winner = headBases
     .map((base, i) => ({
       base,
       hasPack: offers[i].packs.size > 0,
+      hasSingle: !!offers[i].single,
+      canonical: canonicalSingle1853 !== null
+        && offers[i].single === canonicalSingle1853,
       richness: Math.max(...pool
         .filter((c) => baseProductTitle(c.title) === base)
         .map(cardRichness)),
     }))
-    .sort((a, b) => Number(b.hasPack) - Number(a.hasPack)
+    // Hunt1853: a pack-only duplicate base (savings-amount
+    // title variant) must not outrank the base carrying the
+    // single — the anchor then reads single-not-listed and
+    // rounds up to whole packs beside a listed single.
+    .sort((a, b) => Number(b.canonical) - Number(a.canonical)
+      || Number(b.hasSingle && b.hasPack) - Number(a.hasSingle && a.hasPack)
+      || Number(b.hasSingle) - Number(a.hasSingle)
+      || Number(b.hasPack) - Number(a.hasPack)
       || b.richness - a.richness)[0].base;
   return scored
     .filter((s) => baseProductTitle(s.card.title) === winner)
@@ -17458,22 +17680,25 @@ export function buildMultiItemTotalReply(
     if (singlePrice && singleValue !== null) {
       forms.set(1, { size: 1, price: singlePrice, value: singleValue, label: anchor.title });
     }
+    // Hunt1853: duplicate pack candidates resolve canonically
+    // — first-wins bound the per-unit A$49.98 record.
+    const formCands1853 = new Map<number, DuplicatePriceCandidate[]>();
+    const pushCand1853 = (size: number, price: string, label: string) => {
+      const v = moneyValue(price);
+      if (v === null) return;
+      const list = formCands1853.get(size) || [];
+      list.push({ price, value: v, label });
+      formCands1853.set(size, list);
+    };
     for (const card of priced) {
       if (baseProductTitle(card.title) !== base || isComboBundle(card.title)) continue;
       const titledSize = packSizeOf(card.title);
       if (titledSize && card.price && !card.price.includes('–')) {
-        const v = moneyValue(card.price);
-        if (v !== null && !forms.has(titledSize)) {
-          forms.set(titledSize, { size: titledSize, price: card.price, value: v, label: card.title });
-        }
+        pushCand1853(titledSize, card.price, card.title);
       }
       for (let sz = 2; sz <= 8; sz++) {
-        if (forms.has(sz)) continue;
         const vp = packVariantPrice(card, sz);
-        if (vp) {
-          const v = moneyValue(vp.price);
-          if (v !== null) forms.set(sz, { size: sz, price: vp.price, value: v, label: `${cleanDisplayTitle(anchor.title)} ${sz}-Pack` });
-        }
+        if (vp) pushCand1853(sz, vp.price, `${cleanDisplayTitle(card.title)} ${sz}-Pack`);
       }
     }
     // Brain1953: a pack form listed only in the knowledge text
@@ -17481,17 +17706,13 @@ export function buildMultiItemTotalReply(
     // total — same rule as the one-product quantity builder.
     if (knowledge) {
       for (let sz = 2; sz <= 8; sz++) {
-        if (forms.has(sz)) continue;
         const kp = packPriceFromKnowledge2153(knowledge, base, sz);
-        if (!kp) continue;
-        const v = moneyValue(kp);
-        if (v !== null) {
-          forms.set(sz, {
-            size: sz, price: kp, value: v,
-            label: `${cleanDisplayTitle(anchor.title)} ${sz}-Pack`,
-          });
-        }
+        if (kp) pushCand1853(sz, kp, `${cleanDisplayTitle(anchor.title)} ${sz}-Pack`);
       }
+    }
+    for (const [size, cands] of formCands1853) {
+      const win = canonicalDuplicateCandidate(cands, size);
+      if (win) forms.set(size, { size, price: win.price, value: win.value, label: win.label });
     }
     const formList = [...forms.values()]
       .filter((f) => f.size <= qty)
@@ -17929,7 +18150,10 @@ function buildQuantityAnswerInner(
           ? priced171.filter((c) => baseProductTitle(c.title) === base171)
             .map((c) => packVariantPrice(c, size171)).find(Boolean)
           : null;
-        const packPrice171 = packCard171?.price || variantPack171?.price || null;
+        // Hunt1853: canonical duplicate pack price, never a
+        // first-found per-unit record.
+        const packPrice171 = canonicalPackPrice1853(priced171, base171, size171)
+          || packCard171?.price || variantPack171?.price || null;
         const packValue171 = packPrice171 ? moneyValue(packPrice171) : null;
         if (packPrice171 && packValue171 !== null) {
           const cur171 = currencyOf(packPrice171);
@@ -18024,7 +18248,9 @@ function buildQuantityAnswerInner(
         const singlePrice = singleCard ? singleVariantPrice(singleCard) : null;
         const packCard = pricedAll.find((c) => packSizeOf(c.title) === packSize
           && baseProductTitle(c.title) === baseAll && c.price && !c.price.includes('–'));
-        const packPrice = packCard?.price
+        // Hunt1853: canonical duplicate pack price.
+        const packPrice = canonicalPackPrice1853(pricedAll, baseAll, packSize)
+          || packCard?.price
           || pricedAll.filter((c) => baseProductTitle(c.title) === baseAll)
             .map((c) => packVariantPrice(c, packSize)?.price).find(Boolean)
           || null;
@@ -18063,7 +18289,9 @@ function buildQuantityAnswerInner(
         const baseAll = baseProductTitle(anchorAll.title);
         const packCard = pricedAll.find((c) => packSizeOf(c.title) === packSize
           && baseProductTitle(c.title) === baseAll && c.price && !c.price.includes('–'));
-        const packPrice = packCard?.price
+        // Hunt1853: canonical duplicate pack price.
+        const packPrice = canonicalPackPrice1853(pricedAll, baseAll, packSize)
+          || packCard?.price
           || pricedAll.filter((c) => baseProductTitle(c.title) === baseAll)
             .map((c) => packVariantPrice(c, packSize)?.price).find(Boolean)
           || null;
@@ -18094,15 +18322,15 @@ function buildQuantityAnswerInner(
       : [];
     if (token47 && candidates47.length) {
       const priced47 = dedupeRichestCards(cards.filter((c) => c.price));
-      const options47 = candidates47.map((cand) => {
+      const optionRows47 = candidates47.map((cand) => {
         const combo47 = ambiguityCombo(priced47, cand, qty);
         const total47 = `${currencyOf(cand.price)}${money2(combo47.value)}`;
         const packParts47 = combo47.parts.filter((x) => x.size >= 2);
         if (!packParts47.length) {
-          return `${qty} × ${cleanDisplayTitle(cand.card.title)} (${cand.price}) — total ${total47}`;
+          return { total47, text: `${qty} × ${cleanDisplayTitle(cand.card.title)} (${cand.price}) — total ${total47}` };
         }
         if (combo47.parts.length === 1) {
-          return `${cleanDisplayTitle(cand.card.title)} ${qty}-Pack (${combo47.parts[0].price}) — total ${total47}`;
+          return { total47, text: `${cleanDisplayTitle(cand.card.title)} ${qty}-Pack (${combo47.parts[0].price}) — total ${total47}` };
         }
         const bySize47 = new Map<number, { count: number; price: string }>();
         for (const part47 of combo47.parts) {
@@ -18116,8 +18344,18 @@ function buildQuantityAnswerInner(
             ? `${g47.count > 1 ? `${g47.count} × ` : ''}${cleanDisplayTitle(cand.card.title)} single (${g47.price})`
             : `${g47.count > 1 ? `${g47.count} × ` : ''}${cleanDisplayTitle(cand.card.title)} ${size47}-Pack (${g47.price})`)
           .join(' + ');
-        return `${desc47} — total ${total47}`;
-      }).join('; ');
+        return { total47, text: `${desc47} — total ${total47}` };
+      });
+      // Hunt1853: duplicate records whose canonical totals all
+      // agree are one answer, not an options list — the
+      // clarifier downstream collapsed into the per-unit
+      // pack card's price live-shaped.
+      if (new Set(optionRows47.map((r) => r.total47)).size === 1) {
+        return language === 'roman-urdu'
+          ? `${qty} ka total ${optionRows47[0].total47} hoga — ${optionRows47[0].text.replace(/ — total .*$/, '')}.`
+          : `The total for ${qty} would be ${optionRows47[0].total47} — ${optionRows47[0].text.replace(/ — total .*$/, '')}.`;
+      }
+      const options47 = optionRows47.map((r) => r.text).join('; ');
       return language === 'roman-urdu'
         ? `Yahan "${token47}" naam ke ${candidates47.length} products listed hain, is liye ${candidates47.length === 2 ? 'dono totals' : 'ye totals'} ye hain: ${options47}. Aap konsa wala keh rahe hain?`
         : `${candidates47.length} listed products match "${token47}", so both totals are: ${options47}. Which one did you mean?`;
@@ -18301,7 +18539,9 @@ function buildQuantityAnswerInner(
         ? [single, anchor].filter(Boolean)
           .map((c) => packVariantPrice(c as ProductCard, packForm46.size || 2)).find(Boolean)
         : null;
-      const packPrice46 = packCard46?.price || variantPack46?.price || null;
+      const packPrice46 = canonicalPackPrice1853(
+        priced, base, packSizeOf(packCard46?.title || '') || packForm46.size || 2)
+        || packCard46?.price || variantPack46?.price || null;
       const packValue46 = packPrice46 ? moneyValue(packPrice46) : null;
       if (packPrice46 && packValue46 !== null) {
         const cur46 = currencyOf(packPrice46);
@@ -18328,13 +18568,25 @@ function buildQuantityAnswerInner(
     || (singleVal1632 !== null && c.price && !c.price.includes('–')
       && (moneyValue(c.price) ?? 0) > singleVal1632
       && (moneyValue(c.price) ?? Infinity) < singleVal1632 * 2);
-  const packCard2153 = priced.find((c) => packSizeOf(c.title) === qty
+  const packCardFound2153 = priced.find((c) => packSizeOf(c.title) === qty
     && baseProductTitle(c.title) === base && duoPlausible1632(c))
     || priced.find((c) => {
       const size = packSizeOf(c.title);
       return !!size && qty % size === 0 && baseProductTitle(c.title) === base
         && duoPlausible1632(c);
     });
+  // Hunt1853: first-found duplicate pack card may be the
+  // per-unit record (A$49.98) — price the form canonically
+  // across duplicate records of this base.
+  const packCard2153 = packCardFound2153
+    ? (() => {
+        const size = packSizeOf(packCardFound2153.title) || qty;
+        const canonical = canonicalPackPrice1853(priced, base, size);
+        return canonical && canonical !== packCardFound2153.price
+          ? { ...packCardFound2153, price: canonical }
+          : packCardFound2153;
+      })()
+    : packCardFound2153;
   // Pack as a VARIANT of the named product ("XS / 2-Pack" on the
   // vest card) is the same-product pack, priced on the card.
   const variantPack = !packCard2153
@@ -18383,6 +18635,9 @@ function buildQuantityAnswerInner(
     // duplicate pack records merge into a range card whose
     // pack form was invisible here (qty>=3 totalled singles
     // live), and first-wins kept a stale duplicate price.
+    // Hunt1853: duplicate candidates resolve canonically
+    // (per-unit A$49.98 never binds as the 2-pack price).
+    const formCands1853 = new Map<number, DuplicatePriceCandidate[]>();
     const considerForm1547 = (size: number, price: string | null | undefined, label: string, formTitle = '') => {
       if (!price || price.includes('–')) return;
       const v = moneyValue(price);
@@ -18391,8 +18646,9 @@ function buildQuantityAnswerInner(
       if (isDuoPairForm(formTitle)
         && !(singleVal1632 !== null && v > singleVal1632
           && v < singleVal1632 * 2)) return;
-      const held = forms.get(size);
-      if (!held || v < held.value) forms.set(size, { size, price, value: v, label });
+      const list = formCands1853.get(size) || [];
+      list.push({ price, value: v, label });
+      formCands1853.set(size, list);
     };
     for (const card of priced) {
       if (baseProductTitle(card.title) !== base || isComboBundle(card.title)) continue;
@@ -18421,6 +18677,10 @@ function buildQuantityAnswerInner(
           considerForm1547(s, kp, `${cleanDisplayTitle(anchor.title)} ${s}-Pack`);
         }
       }
+    }
+    for (const [size, cands] of formCands1853) {
+      const win = canonicalDuplicateCandidate(cands, size);
+      if (win) forms.set(size, { size, price: win.price, value: win.value, label: win.label });
     }
     const formList = [...forms.values()]
       .filter((f) => f.size <= qty)
@@ -18887,7 +19147,13 @@ export function correctNamedPriceHeadline(
   // Headline price is the asked form's price: single variant for a
   // plain/single ask, never the variant range and never the pack
   // variant's amount presented as the product price.
-  const topPrice = formPriceOf(top, message)
+  // Hunt1853: a bound duplicate pack card may be the per-unit
+  // record (A$49.98) — headline the canonical pack price.
+  const topPackSize1853 = packSizeOf(top.title);
+  const topPrice = (topPackSize1853 && !/\bsingle\b/i.test(message)
+      ? canonicalPackPrice1853(cards, baseProductTitle(top.title), topPackSize1853)
+      : null)
+    || formPriceOf(top, message)
     || singleVariantPrice(top) || top.price;
   const topAmount = (topPrice.match(/\d[\d,]*(?:\.\d{1,2})?/) || [])[0];
   const sentences = answer.split(/(?<=[.!?])\s+/).map((s) => s.trim()).filter(Boolean);
@@ -32289,6 +32555,37 @@ const specAttrRe = /\b(ram|storage|ssd|hdd|processor|cpu|gpu|graphics|display|re
       const qb = qualifierScore(b);
       return qa.matched === qb.matched && qa.extra === qb.extra;
     };
+    // Hunt1853: duplicate records of one form at conflicting
+    // prices are not a price-options tie — the per-unit
+    // amount (A$49.98 beside the A$99.95 2-pack) drops and
+    // the repeated canonical price binds. Returns the
+    // canonical amount when the pool resolves, else null
+    // (genuine distinct-product ties keep listing options).
+    const canonicalAmount1853 = (
+      rows: Array<{ title: string; amount: string | undefined }>,
+    ): string | null => {
+      const cands = rows
+        .map((r) => ({
+          title: r.title,
+          amount: r.amount,
+          value: r.amount ? moneyValue(prettyAmt(r.amount)) : null,
+        }))
+        .filter((r): r is { title: string; amount: string; value: number } =>
+          !!r.amount && r.value !== null);
+      if (cands.length < 2) return null;
+      const size = Math.max(1, ...cands.map((c) => packSizeOf(c.title) || 1));
+      const win = canonicalDuplicateCandidate(
+        cands.map((c) => ({ price: c.amount, value: c.value, label: c.title })),
+        size);
+      if (!win) return null;
+      const distinct = new Set(cands.map((c) => c.value));
+      const modeCount = cands.filter((c) => c.value === win.value).length;
+      const perUnitDropped = size >= 2 && cands.some((c) =>
+        c.value < win.value
+        && Math.abs(c.value * size - win.value) <= 0.01 * size + 0.011);
+      return (modeCount >= 2 || perUnitDropped) && distinct.size > 1
+        ? win.price : null;
+    };
     // MatBinding1853 (live 18:53): a named-price candidate
     // binds only when its TITLE/product identity covers the
     // words the visitor named — a bundle or other product
@@ -32391,8 +32688,12 @@ const specAttrRe = /\b(ram|storage|ssd|hdd|processor|cpu|gpu|graphics|display|re
     candidateAmounts2153 = [...unitCandidates, ...cardCandidates]
       .map((u) => amountOf(u)?.replace(/[^0-9.]/g, '')).filter(Boolean) as string[];
     const rankedUnits = rankByHead(unitPool, unitTitle, unitQualifierTitle);
-    const unit = rankedUnits[0];
-    const unitTie = rankedUnits.length > 1
+    const canonicalUnitAmt1853 = canonicalAmount1853(
+      rankedUnits.map((u) => ({ title: unitTitle(u), amount: amountOf(u) })));
+    const unit = (canonicalUnitAmt1853
+      ? rankedUnits.find((u) => amountOf(u) === canonicalUnitAmt1853)
+      : undefined) || rankedUnits[0];
+    const unitTie = !canonicalUnitAmt1853 && rankedUnits.length > 1
       && headScore(unitTitle(rankedUnits[0]))
         - headScore(unitTitle(rankedUnits[1])) <= 2
       && qualifierScore(unitQualifierTitle(rankedUnits[0])).matched
@@ -32465,14 +32766,18 @@ const specAttrRe = /\b(ram|storage|ssd|hdd|processor|cpu|gpu|graphics|display|re
       candidateAmounts2153.push(...blockCandidates
         .map((b) => amountOf(b)?.replace(/[^0-9.]/g, '')).filter(Boolean) as string[]);
       const rankedBlocks = rankByHead(effectiveBlockPool, blockTitle, headOf);
-      const block = rankedBlocks[0];
+      const canonicalBlockAmt1853 = canonicalAmount1853(
+        rankedBlocks.map((b) => ({ title: blockTitle(b), amount: amountOf(b) })));
+      const block = (canonicalBlockAmt1853
+        ? rankedBlocks.find((b) => amountOf(b) === canonicalBlockAmt1853)
+        : undefined) || rankedBlocks[0];
       // Brain0753: one unnamed qualifier apart is still a
       // genuine ambiguity ("teeth cleaning dental" beside
       // Dental Cleaning $120 and Deep Dental Cleaning $200 —
       // visitor never said deep, so both options list; the
       // dentist's Teeth Cleaning GBP 65 wins by a wide margin
       // over Dental Checkup and binds alone).
-      const blockTie = rankedBlocks.length > 1
+      const blockTie = !canonicalBlockAmt1853 && rankedBlocks.length > 1
         && headScore(blockTitle(rankedBlocks[0]))
           - headScore(blockTitle(rankedBlocks[1])) <= 2
         && qualifierScore(headOf(rankedBlocks[0])).matched
@@ -36573,6 +36878,11 @@ export function verticalDetailCompletion(
       let label = m[1].replace(/^.*[.\n\]]\s*/, '').replace(/^\s*(?:and|or|,)\s*/i, '').trim();
       label = label.split(/\s+/).slice(-6).join(' ');
       if (/^(price|variant|product|total|fees|services|menu|policy)$/i.test(label) || /[|:]/.test(label)) continue;
+      // Hunt1853: a form word alone ("Pack A$49.98 each",
+      // "Single A$59.95") is not a product identity — binding
+      // it totalled "2 x Pack + Single" over the typed pack
+      // answer live (PR #244).
+      if (/^(packs?|singles?|bundles?|combos?)$/i.test(label)) continue;
       // Brain0653: a period-qualified amount ("Starter plan
       // $278/year") is not the bare listed price — quoting it
       // without its period appended "Starter plan ki listed
@@ -36660,8 +36970,14 @@ export function verticalDetailCompletion(
   // Quantity / two-item total: "2 margherita aur ek garlic
   // bread total", "cat desexing aur microchip dono ka total",
   // "joining fee aur pehle hafte ka total".
+  // Hunt1853: a pack-form segment ("2 vest pack aur 1 single
+  // vest") is priced by the typed pack builders, never here
+  // — this completer read the pack SIZE as a count and
+  // replaced the exact total with "2 x Pack A$49.98 +
+  // Single A$59.95 = A$159.91" live (PR #244).
   if (/\b(total|dono ka|dono karwaun|parega|hoga)\b/i.test(msg)
     && !/\b(nahi|nahin|not)\b/i.test(msg)
+    && !/\bpacks?\b/i.test(msg)
     && /\b(aur|and|,)\b/i.test(msg)) {
     const qtyWords: Record<string, number> = { ek: 1, do: 2, teen: 3, char: 4, paanch: 5, one: 1, two: 2, three: 3, four: 4 };
     const segments = lower.split(/\s+(?:aur|and)\s+|,/).map((s) => s.trim()).filter(Boolean);
