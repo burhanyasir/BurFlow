@@ -602,7 +602,7 @@ export function createAdminRoutes(
     try {
       const err = validateUUID(req.params.id, 'id');
       if (err) return res.status(400).json({ error: err.message, field: err.field });
-      const conversation = conversationRepo.findById(req.params.id);
+      const conversation = conversationRepo.findById(req.params.id, req.tenantId);
       if (!conversation || conversation.tenantId !== req.tenantId) {
         return res.status(404).json({ error: 'Session not found' });
       }
@@ -690,7 +690,7 @@ export function createAdminRoutes(
   });
 
   const requireSession = (req: Request, res: Response): ReturnType<ConversationRepository['findById']> | null => {
-    const conversation = conversationRepo.findById(req.params.id);
+    const conversation = conversationRepo.findById(req.params.id, req.tenantId);
     if (!conversation || conversation.tenantId !== req.tenantId) {
       res.status(404).json({ error: 'Session not found' });
       return null;
@@ -872,9 +872,9 @@ export function createAdminRoutes(
     const onPool = enrichOnPool();
     const linkedById = onPool
       ? await conversationRepo.findByIdsAsync(asyncDb!,
-        leads.map(l => l.conversationId).filter(Boolean) as string[])
+        leads.map(l => l.conversationId).filter(Boolean) as string[], tenantId)
       : conversationRepo.findByIds(
-        leads.map(l => l.conversationId).filter(Boolean) as string[]);
+        leads.map(l => l.conversationId).filter(Boolean) as string[], tenantId);
     const convBySession = onPool
       ? await conversationRepo.findBySessionsAsync(asyncDb!,
         tenantId, leads.map(l => l.sessionId))

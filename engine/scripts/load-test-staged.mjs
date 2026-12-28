@@ -2917,7 +2917,7 @@ async function main() {
         && ('error' in detailed.body.checks.database || 'code' in detailed.body.checks.database),
       // error keys inside checks.email/dataSourceEncryption/ops
       // PASSed — only checks.database was captured (1232 mock).
-      detailedChecksHasErrorKey: ['email', 'dataSourceEncryption', 'migrations', 'ops', 'eventLoop', 'backgroundJobs'].some((k) => {
+      detailedChecksHasErrorKey: ['email', 'dataSourceEncryption', 'migrations', 'ops', 'eventLoop', 'backgroundJobs', 'chat'].some((k) => {
         const block = detailed.body?.checks?.[k];
         return !!block && typeof block === 'object' && ('error' in block || 'code' in block);
       }),
@@ -2936,6 +2936,9 @@ async function main() {
       // applied/expected/pending counts (migrations 2->5) and
       // ops.optionalEnvMissingCount (ops 3->4): dead background jobs,
       // half-applied migrations and boot env warnings were invisible.
+      // Ops 1553 added checks.chat (checks 7->8): chat-turn outcomes
+      // (answered/fallback/error-fallback, slow, first-turn) were
+      // invisible while visitor turns fell back.
       bodyShapeBad: !!health.body && typeof health.body === 'object' && !(
         Object.keys(health.body).length === 16
         && ['status', 'service', 'version', 'database', 'commit', 'rssMb', 'heapUsedMb', 'heapTotalMb',
@@ -2950,8 +2953,8 @@ async function main() {
           'uptime', 'checks', 'startedAt', 'timestamp']
           .every((k) => k in detailed.body)
         && !!detailed.body.checks && typeof detailed.body.checks === 'object'
-        && Object.keys(detailed.body.checks).length === 7
-        && ['database', 'email', 'dataSourceEncryption', 'migrations', 'ops', 'eventLoop', 'backgroundJobs'].every((k) => k in detailed.body.checks)
+        && Object.keys(detailed.body.checks).length === 8
+        && ['database', 'email', 'dataSourceEncryption', 'migrations', 'ops', 'eventLoop', 'backgroundJobs', 'chat'].every((k) => k in detailed.body.checks)
         && Object.keys(detailed.body.checks.database || {}).every((k) => ['status', 'latencyMs', 'asyncPool'].includes(k))
         && Object.keys(detailed.body.checks.email || {}).length === 2
         && Object.keys(detailed.body.checks.dataSourceEncryption || {}).length === 1
