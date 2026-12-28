@@ -1,6 +1,7 @@
 import { Request, Response, NextFunction, RequestHandler } from 'express';
 import { getPlanConfig, isUnlimited, effectivePlanId, type EntitlementSubscription } from '@conversation-engine/saas-core';
 import { registerTenantDeletionCacheClearer } from '../utils/tenant-deletion-caches';
+import { recordChatAdmissionFailure } from '../utils/chat-turn-stats';
 
 export interface QuotaGuardOptions {
   /** May be async (async DB pool): freshness/fail-closed semantics
@@ -77,7 +78,11 @@ export function createQuotaGuard(opts: QuotaGuardOptions): QuotaGuardHandler {
     if (opts.isQuotaExemptTenant?.(tenantId, req)) return next();
 
     const failClosed = (err: unknown) => {
-      // Fail closed — reject if we can't verify quota
+      // Fail closed — reject if we can't verify quota. Ops 1853:
+      // on the chat mount the visitor is rejected pre-route, so
+      // count it in checks.chat (the 429 quota-exceeded path below
+      // is a plan state and deliberately stays uncounted).
+      recordChatAdmissionFailure('quota_check', req);
       console.error(`[QuotaGuard] DB error checking quota for tenant ${tenantId}:`, err);
       return res.status(503).json({
         error: 'Unable to verify conversation quota',

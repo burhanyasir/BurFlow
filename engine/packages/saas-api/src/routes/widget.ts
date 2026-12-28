@@ -4,7 +4,7 @@ import { WidgetConfigRepository, TenantRepository, UserRepository, OnboardingPro
 import type { DnsLookupAll } from '@conversation-engine/saas-core';
 import type { WidgetDerivedDefaults } from '@conversation-engine/saas-core';
 import type { AsyncSqlDatabase, SqlDatabase } from '@conversation-engine/saas-core';
-import { loadWidgetKnowledgeChunks, registerKnowledgeCacheClearer } from '../utils/knowledge-chunks';
+import { loadWidgetKnowledgeChunks, loadWidgetKnowledgeChunksAsync, registerKnowledgeCacheClearer } from '../utils/knowledge-chunks';
 import { registerTenantDeletionCacheClearer } from '../utils/tenant-deletion-caches';
 import { resolveHomepageTenant } from '../utils/homepage-tenant';
 import {
@@ -894,7 +894,18 @@ export function createWidgetRoutes(
   // Knowledge deletion/rescan invalidates through the shared registry
   // (clearTenantKnowledgeCache); this closure cache was unreachable
   // before, so deleted products stayed in public starter options.
-  registerKnowledgeCacheClearer((tenantId) => { chunksCache.delete(tenantId); });
+  // Latency 1853: in-flight pool chunk loads, deduped like config, plus
+  // a per-tenant generation bumped on every clear so a load that started
+  // before a knowledge deletion/rescan (or tenant deletion) can neither
+  // serve nor re-cache the corpus it read across the invalidation.
+  const chunksInFlight = new Map<string, Promise<any[]>>();
+  const chunksGeneration = new Map<string, number>();
+  const clearChunks = (tenantId: string) => {
+    chunksCache.delete(tenantId);
+    chunksInFlight.delete(tenantId);
+    chunksGeneration.set(tenantId, (chunksGeneration.get(tenantId) || 0) + 1);
+  };
+  registerKnowledgeCacheClearer(clearChunks);
   const companyNameCache = new Map<string, { name: string | undefined; ts: number }>();
   function getConfigCached(tenantId: string): any {
     const cached = configCache.get(tenantId);
@@ -916,7 +927,7 @@ export function createWidgetRoutes(
   // same-id demo re-bootstrap inherited it).
   registerTenantDeletionCacheClearer((tenantId) => {
     configCache.delete(tenantId);
-    chunksCache.delete(tenantId);
+    clearChunks(tenantId);
     companyNameCache.delete(tenantId);
     configInFlight.delete(tenantId);
   });
@@ -967,6 +978,51 @@ export function createWidgetRoutes(
       chunksCache.delete(tenantId);
       return [];
     }
+  }
+
+  /**
+   * Async-pool twin of loadKnowledgeChunks (latency 1853): identical
+   * 10-min cache, empty-eviction and 15-min stale-on-error contract,
+   * but a cache miss rides the pool instead of freezing the event
+   * loop on the sync bridge, and concurrent misses share one query.
+   * No pool = exact sync loader. A pool error degrades inside the
+   * twin (snapshot store / empty) — never a sync-bridge retry.
+   */
+  async function loadKnowledgeChunksAsync(
+    tenantId: string,
+  ): Promise<Array<{ content?: string; metadata?: Record<string, unknown> }>> {
+    const cached = chunksCache.get(tenantId);
+    if (cached && Date.now() - cached.ts < 600_000) return cached.chunks;
+    if (!asyncDb || typeof asyncDb.query !== 'function') return loadKnowledgeChunks(tenantId);
+    const inFlight = chunksInFlight.get(tenantId);
+    if (inFlight) return inFlight;
+    const generation = chunksGeneration.get(tenantId) || 0;
+    let fetchPromise!: Promise<any[]>;
+    fetchPromise = (async () => {
+      try {
+        const chunks = await loadWidgetKnowledgeChunksAsync(asyncDb, knowledgeDb, tenantId, primaryDb);
+        if ((chunksGeneration.get(tenantId) || 0) !== generation) {
+          // Cleared (knowledge/tenant deletion) while loading: the
+          // corpus read across the invalidation is neither served
+          // nor cached; the next load re-reads.
+          return [];
+        }
+        if (chunks.length > 0) {
+          chunksCache.set(tenantId, { chunks, ts: Date.now() });
+          return chunks;
+        }
+        chunksCache.delete(tenantId);
+        return chunks;
+      } catch {
+        if (cached && Date.now() - cached.ts < 15 * 60_000) return cached.chunks;
+        chunksCache.delete(tenantId);
+        return [];
+      } finally {
+        if (chunksInFlight.get(tenantId) === fetchPromise) chunksInFlight.delete(tenantId);
+      }
+    })();
+    chunksInFlight.set(tenantId, fetchPromise);
+    return fetchPromise;
   }
 
 
@@ -1429,7 +1485,7 @@ export function createWidgetRoutes(
       let derived: WidgetDerivedDefaults | undefined;
       let knowledgeText = '';
       try {
-        const chunks = loadKnowledgeChunks(tenantId);
+        const chunks = await loadKnowledgeChunksAsync(tenantId);
         if (chunks.length) {
           derived = deriveWidgetDefaults(chunks);
           knowledgeText = chunks.map((c) => c.content || '').join('\n').slice(0, 30000);
@@ -1511,7 +1567,7 @@ export function createWidgetRoutes(
       let derived: WidgetDerivedDefaults | undefined;
       let knowledgeText = '';
       try {
-        const chunks = loadKnowledgeChunks(tenantId);
+        const chunks = await loadKnowledgeChunksAsync(tenantId);
         if (chunks.length) {
           derived = deriveWidgetDefaults(chunks);
           knowledgeText = chunks.map((c) => c.content || '').join('\n').slice(0, 30000);

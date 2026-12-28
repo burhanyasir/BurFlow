@@ -47,6 +47,25 @@ const MAX_NOTES_LENGTH = 2000;
 // payment lists returned the whole table in one synchronous read.
 const SUPPORT_LIST_LIMIT = 200;
 
+// dash1853: newest-first + LIMIT cut the queue, not history — 200
+// newer closed tickets / approved payments pushed the oldest
+// still-waiting item out of the owner inbox page, and the FE badges
+// (derived from the loaded page) read zero waiting / "All clear"
+// while a customer or payment sat unanswered; a pending payment
+// hidden that way never gets approved. Waiting items sort first,
+// oldest waiting first (the order OwnerInbox already renders), then
+// the rest newest-first, so the cap only cuts history. Exact totals
+// ship alongside so badges never undercount past the cap.
+const TICKET_QUEUE_ORDER = `CASE status WHEN 'open' THEN 0 WHEN 'replied' THEN 1 ELSE 2 END,
+  CASE WHEN status = 'open' THEN updated_at ELSE '' END ASC, updated_at DESC, id ASC`;
+const PAYMENT_QUEUE_ORDER = `CASE status WHEN 'pending' THEN 0 ELSE 1 END,
+  CASE WHEN status = 'pending' THEN created_at ELSE '' END ASC, created_at DESC, id ASC`;
+
+function countRows(db: SqlDatabase, sql: string, args: any[] = []): number {
+  const row = db.prepare(sql).get(...args) as any;
+  return Number(row?.n) || 0;
+}
+
 /** Trimmed string within cap, or null when missing/wrong type/oversized. */
 function boundedString(value: unknown, maxLength: number): string | null {
   if (typeof value !== 'string') return null;
@@ -182,12 +201,21 @@ export function createSupportRoutes(
   router.get('/inbox', ownerOnly, (_req: Request, res: Response) => {
     try {
       // Bounded: this owner inbox previously returned every row of three
-      // tables in one synchronous bridge read. Newest 200 of each.
-      const tickets = db.prepare('SELECT * FROM support_tickets ORDER BY updated_at DESC LIMIT 200').all();
-      const payments = db.prepare('SELECT * FROM payment_confirmations ORDER BY created_at DESC LIMIT 200').all();
-      const subRequests = db.prepare('SELECT * FROM subscription_requests WHERE status = ? ORDER BY created_at DESC LIMIT 200').all('pending');
+      // tables in one synchronous bridge read. 200 of each, waiting
+      // first (dash1853) so the cap cuts history, never the queue;
+      // exact totals ship so nothing is silently truncated.
+      const tickets = db.prepare(`SELECT * FROM support_tickets ORDER BY ${TICKET_QUEUE_ORDER} LIMIT ${SUPPORT_LIST_LIMIT}`).all();
+      const payments = db.prepare(`SELECT * FROM payment_confirmations ORDER BY ${PAYMENT_QUEUE_ORDER} LIMIT ${SUPPORT_LIST_LIMIT}`).all();
+      const subRequests = db.prepare(`SELECT * FROM subscription_requests WHERE status = ? ORDER BY created_at ASC, id ASC LIMIT ${SUPPORT_LIST_LIMIT}`).all('pending');
 
-      res.json({ tickets, payments, subRequests });
+      res.json({
+        tickets, payments, subRequests,
+        ticketsTotal: countRows(db, 'SELECT COUNT(*) AS n FROM support_tickets'),
+        ticketsWaitingTotal: countRows(db, "SELECT COUNT(*) AS n FROM support_tickets WHERE status = 'open'"),
+        paymentsTotal: countRows(db, 'SELECT COUNT(*) AS n FROM payment_confirmations'),
+        paymentsWaitingTotal: countRows(db, "SELECT COUNT(*) AS n FROM payment_confirmations WHERE status = 'pending'"),
+        subRequestsTotal: countRows(db, "SELECT COUNT(*) AS n FROM subscription_requests WHERE status = 'pending'"),
+      });
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'Inbox load failed');
       res.status(500).json({ error: 'Failed to load inbox' });
@@ -280,9 +308,19 @@ export function createSupportRoutes(
       const args: any[] = [];
       if (!isPlatformOwner) { clauses.push('user_email = ?'); args.push(typeof payload.email === 'string' ? payload.email : ''); }
       if (status !== 'all') { clauses.push('status = ?'); args.push(status); }
-      const sql = `SELECT * FROM support_tickets${clauses.length ? ` WHERE ${clauses.join(' AND ')}` : ''} ORDER BY updated_at DESC LIMIT ${SUPPORT_LIST_LIMIT}`;
+      const where = clauses.length ? ` WHERE ${clauses.join(' AND ')}` : '';
+      const sql = `SELECT * FROM support_tickets${where} ORDER BY ${TICKET_QUEUE_ORDER} LIMIT ${SUPPORT_LIST_LIMIT}`;
       const rows = db.prepare(sql).all(...args);
-      res.json({ tickets: rows });
+      // dash1853: total = exact filtered count; waitingTotal = exact
+      // open count in the caller's scope (independent of the status
+      // filter) so the owner badge never undercounts past the cap.
+      const total = countRows(db, `SELECT COUNT(*) AS n FROM support_tickets${where}`, args);
+      const waitingClauses = isPlatformOwner ? [] : ['user_email = ?'];
+      const waitingArgs = isPlatformOwner ? [] : [typeof payload.email === 'string' ? payload.email : ''];
+      const waitingTotal = countRows(db,
+        `SELECT COUNT(*) AS n FROM support_tickets WHERE ${[...waitingClauses, "status = 'open'"].join(' AND ')}`,
+        waitingArgs);
+      res.json({ tickets: rows, total, waitingTotal });
     } catch (err: any) { res.status(500).json({ error: 'Failed' }); }
   });
 
@@ -390,10 +428,17 @@ export function createSupportRoutes(
     try {
       const status = (req.query.status as string) || 'all';
       const sql = status === 'all'
-        ? `SELECT * FROM payment_confirmations ORDER BY created_at DESC LIMIT ${SUPPORT_LIST_LIMIT}`
-        : `SELECT * FROM payment_confirmations WHERE status = ? ORDER BY created_at DESC LIMIT ${SUPPORT_LIST_LIMIT}`;
+        ? `SELECT * FROM payment_confirmations ORDER BY ${PAYMENT_QUEUE_ORDER} LIMIT ${SUPPORT_LIST_LIMIT}`
+        : `SELECT * FROM payment_confirmations WHERE status = ? ORDER BY ${PAYMENT_QUEUE_ORDER} LIMIT ${SUPPORT_LIST_LIMIT}`;
       const rows = (status === 'all' ? db.prepare(sql).all() : db.prepare(sql).all(status)) as any[];
-      res.json({ payments: rows.map(r => ({ ...r, billing_period: normalizeBillingPeriod(r.billing_period) ?? 'month' })) });
+      const total = status === 'all'
+        ? countRows(db, 'SELECT COUNT(*) AS n FROM payment_confirmations')
+        : countRows(db, 'SELECT COUNT(*) AS n FROM payment_confirmations WHERE status = ?', [status]);
+      const waitingTotal = countRows(db, "SELECT COUNT(*) AS n FROM payment_confirmations WHERE status = 'pending'");
+      res.json({
+        payments: rows.map(r => ({ ...r, billing_period: normalizeBillingPeriod(r.billing_period) ?? 'month' })),
+        total, waitingTotal,
+      });
     } catch (err: any) { res.status(500).json({ error: 'Failed' }); }
   });
 

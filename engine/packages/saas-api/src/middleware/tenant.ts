@@ -3,6 +3,7 @@ import { isConfiguredOwnerEmail } from '../utils/owner-email';
 import { TenantRepository } from '@conversation-engine/saas-core';
 import type { AsyncSqlDatabase } from '@conversation-engine/saas-core';
 import { createLogger } from '@conversation-engine/logger';
+import { recordChatAdmissionFailure } from '../utils/chat-turn-stats';
 
 const logger = createLogger('saas-api:tenant');
 
@@ -117,6 +118,10 @@ export function requireTenant(tenantRepo: TenantRepository, opts?: { allowDemoTe
           tenant = tenantRepo.findById(tenantId);
         }
       } catch (err) {
+        // Ops 1853: on the chat mount this 500 rejects a visitor
+        // pre-route — count it in checks.chat (gate inside the
+        // recorder keeps dashboard mounts out of the signal).
+        recordChatAdmissionFailure('account_lookup', req);
         next(err);
         return;
       }
@@ -192,6 +197,7 @@ export function requireTenant(tenantRepo: TenantRepository, opts?: { allowDemoTe
             ? repo.roleForUser(tenantId, user.sub)
             : null;
       } catch (err) {
+        recordChatAdmissionFailure('account_lookup', req);
         next(err);
         return;
       }

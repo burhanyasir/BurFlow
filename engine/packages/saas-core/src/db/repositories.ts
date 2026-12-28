@@ -1734,11 +1734,16 @@ export class KnowledgeBaseRepository {
     this.db.prepare(
       'INSERT INTO knowledge_bases (id, tenant_id, name, description, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)'
     ).run(id, tenantId, name, description || null, now, now);
-    return this.findById(id)!;
+    return this.findById(id, tenantId)!;
   }
 
-  findById(id: string): KnowledgeBase | null {
-    const row = this.db.prepare('SELECT * FROM knowledge_bases WHERE id = ?').get(id) as any;
+  // security113: optional tenantId scopes the id-keyed read to the
+  // row's own tenant (foreign name/description must not load before
+  // the route 404); unscoped legacy callers unchanged.
+  findById(id: string, tenantId?: string): KnowledgeBase | null {
+    const row = (tenantId
+      ? this.db.prepare('SELECT * FROM knowledge_bases WHERE id = ? AND tenant_id = ?').get(id, tenantId)
+      : this.db.prepare('SELECT * FROM knowledge_bases WHERE id = ?').get(id)) as any;
     return row ? this.mapRow(row) : null;
   }
 
@@ -1821,11 +1826,16 @@ export class KbDocumentRepository {
     if (result.changes === 0) {
       throw new Error('KbDocumentRepository.create: knowledge base not found for tenant');
     }
-    return this.findById(id)!;
+    return this.findById(id, data.tenantId)!;
   }
 
-  findById(id: string): KbDocument | null {
-    const row = this.db.prepare('SELECT * FROM kb_documents WHERE id = ?').get(id) as any;
+  // security113: optional tenantId scopes the id-keyed read to the
+  // row's own tenant (foreign filename/sourceUrl must not load
+  // before the route 404); unscoped legacy callers unchanged.
+  findById(id: string, tenantId?: string): KbDocument | null {
+    const row = (tenantId
+      ? this.db.prepare('SELECT * FROM kb_documents WHERE id = ? AND tenant_id = ?').get(id, tenantId)
+      : this.db.prepare('SELECT * FROM kb_documents WHERE id = ?').get(id)) as any;
     return row ? this.mapRow(row) : null;
   }
 

@@ -5,6 +5,7 @@ import type { ApiKeyRepository, AsyncSqlDatabase } from '@conversation-engine/sa
 import { DEMO_TENANT_IDS } from './tenant';
 import { isExplicitDevOrTestEnv } from '../utils/env-config';
 import { getWidgetSecret, verifyWidgetTokenPayload, WidgetTokenPayload } from '../utils/widget-token';
+import { recordChatAdmissionFailure } from '../utils/chat-turn-stats';
 
 function verifyTokenWithAlg(token: string, secret: string): JwtPayload | null {
   try {
@@ -562,6 +563,9 @@ export function publicChatAuth(secret: string, apiKeyRepo?: ApiKeyRepository, te
               ? await resolveTenantAsync(asyncDb, tenantRepo, tenantId)
               : resolveTenant(tenantRepo, tenantId);
           } catch {
+            // Ops 1853: visitor rejected before the chat route —
+            // count it where a monitor can see it (checks.chat).
+            recordChatAdmissionFailure('account_lookup', req);
             return res.status(503).json({ error: 'Tenant lookup unavailable' });
           }
           if (!resolved) {
@@ -632,7 +636,10 @@ export function publicChatAuth(secret: string, apiKeyRepo?: ApiKeyRepository, te
           return next();
         }
       } catch {
-        // DB lookup failure — fall through to 401
+        // DB lookup failure — fall through to 401. Ops 1853: the
+        // 401 masks a server-side failure from the visitor; count
+        // it where a monitor can see it (checks.chat).
+        recordChatAdmissionFailure('auth_lookup', req);
       }
     }
 
@@ -766,7 +773,12 @@ export function requireAllowedOrigin(
         const result = asyncDb
           ? await validatePublicWidgetTenantAsync(asyncDb, tenantRepo, widgetConfigRepo, tenantId, req)
           : validatePublicWidgetTenant(tenantRepo, widgetConfigRepo, tenantId, req);
-        if (!result.ok) return res.status(result.status).json({ error: result.error, ...(result.code ? { code: result.code } : {}) });
+        if (!result.ok) {
+          // Ops 1853: a 5xx here is a lookup failure rejecting the
+          // visitor pre-route (checks.chat); 4xx stays uncounted.
+          if (result.status >= 500) recordChatAdmissionFailure('origin_lookup', req);
+          return res.status(result.status).json({ error: result.error, ...(result.code ? { code: result.code } : {}) });
+        }
         req.tenantId = result.tenantId;
         return next();
       }
@@ -776,10 +788,14 @@ export function requireAllowedOrigin(
       const origin = asyncDb
         ? await checkAllowedOriginAsync(asyncDb, widgetConfigRepo, tenantId, req)
         : checkAllowedOrigin(widgetConfigRepo, tenantId, req);
-      if (!origin.ok) return res.status(origin.status).json({ error: origin.error, ...(origin.code ? { code: origin.code } : {}) });
+      if (!origin.ok) {
+        if (origin.status >= 500) recordChatAdmissionFailure('origin_lookup', req);
+        return res.status(origin.status).json({ error: origin.error, ...(origin.code ? { code: origin.code } : {}) });
+      }
       return next();
     } catch {
       // Express 4 does not catch async rejections; fail closed, never hang.
+      recordChatAdmissionFailure('origin_lookup', req);
       return res.status(503).json({ error: 'Tenant lookup unavailable' });
     }
   };

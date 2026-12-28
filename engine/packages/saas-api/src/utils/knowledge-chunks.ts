@@ -1,5 +1,5 @@
 import { isPostgresDatabase } from '@conversation-engine/saas-core';
-import type { SqlDatabase } from '@conversation-engine/saas-core';
+import type { AsyncSqlDatabase, SqlDatabase } from '@conversation-engine/saas-core';
 
 /** Clearers for route-closure knowledge caches (widget chunksCache).
  *  clearTenantKnowledgeCache only knew the provider registry, so a
@@ -73,39 +73,42 @@ export function dedupeSnapshotChunks<T extends Record<string, any>>(snapshots: T
  * production. Loaders here take both handles explicitly and query each
  * store on the database that actually holds it.
  */
-export function loadWidgetKnowledgeChunks(
-  primaryDb: SqlDatabase | undefined,
-  knowledgeDb: SqlDatabase | undefined,
-  tenantId: string,
-): WidgetKnowledgeChunk[] {
-  // 1. Durable chunks from the primary db (works on PostgreSQL and SQLite).
-  if (primaryDb) {
-    try {
-      const rows = primaryDb.prepare(
-        `SELECT kb_chunks.content, kb_chunks.metadata FROM kb_chunks
+/** Shared by the sync loader and its async-pool twin so the two can
+ *  never drift (latency 1853). */
+const WIDGET_CHUNKS_SQL = `SELECT kb_chunks.content, kb_chunks.metadata FROM kb_chunks
          LEFT JOIN kb_documents ON kb_documents.id = kb_chunks.document_id
            AND kb_documents.tenant_id = kb_chunks.tenant_id
          WHERE kb_chunks.tenant_id = ? AND kb_chunks.content IS NOT NULL AND LENGTH(kb_chunks.content) > 0
            AND (kb_documents.id IS NULL OR kb_documents.status NOT IN
              ('deleted', 'failed', 'error', 'queued', 'pending', 'processing', 'parsing', 'normalizing', 'chunking', 'embedding'))
-         ORDER BY kb_chunks.created_at DESC LIMIT 50`,
-      ).all(tenantId) as Array<{ content: string; metadata: string | null }>;
-      const chunks = rows
-        .filter((r) => typeof r.content === 'string' && r.content.length > 0)
-        .map((r) => {
-          let metadata: Record<string, unknown> | undefined;
-          try { metadata = r.metadata ? JSON.parse(r.metadata) : undefined; } catch { metadata = undefined; }
-          return { content: r.content, metadata };
-        });
-      if (chunks.length > 0) return chunks;
-    } catch {
-      // Table may not exist on a fresh install — fall through to snapshots.
-    }
-  }
+         ORDER BY kb_chunks.created_at DESC LIMIT 50`;
 
-  // 2. Pipeline snapshots from the SQLite knowledge store. When there is no
-  //    dedicated knowledge db, snapshots live on the primary SQLite db; a
-  //    PostgreSQL primary never holds them, so skip it in that case.
+function mapChunkRows(
+  rows: Array<{ content: string; metadata: unknown }>,
+): WidgetKnowledgeChunk[] {
+  return rows
+    .filter((r) => typeof r.content === 'string' && r.content.length > 0)
+    .map((r) => {
+      let metadata: Record<string, unknown> | undefined;
+      if (typeof r.metadata === 'string' && r.metadata) {
+        try { metadata = JSON.parse(r.metadata); } catch { metadata = undefined; }
+      } else if (r.metadata && typeof r.metadata === 'object' && !Array.isArray(r.metadata)) {
+        // The async pool returns jsonb already parsed; the sync bridge
+        // returned the JSON text. Same value either way.
+        metadata = r.metadata as Record<string, unknown>;
+      }
+      return { content: r.content, metadata };
+    });
+}
+
+function loadSnapshotChunks(
+  knowledgeDb: SqlDatabase | undefined,
+  primaryDb: SqlDatabase | undefined,
+  tenantId: string,
+): WidgetKnowledgeChunk[] {
+  // Pipeline snapshots from the SQLite knowledge store. When there is no
+  // dedicated knowledge db, snapshots live on the primary SQLite db; a
+  // PostgreSQL primary never holds them, so skip it in that case.
   const snapshotDb = knowledgeDb || (primaryDb && !isPostgresDatabase(primaryDb) ? primaryDb : undefined);
   if (snapshotDb && !isPostgresDatabase(snapshotDb)) {
     try {
@@ -121,8 +124,54 @@ export function loadWidgetKnowledgeChunks(
       return [];
     }
   }
-
   return [];
+}
+
+export function loadWidgetKnowledgeChunks(
+  primaryDb: SqlDatabase | undefined,
+  knowledgeDb: SqlDatabase | undefined,
+  tenantId: string,
+): WidgetKnowledgeChunk[] {
+  // 1. Durable chunks from the primary db (works on PostgreSQL and SQLite).
+  if (primaryDb) {
+    try {
+      const rows = primaryDb.prepare(WIDGET_CHUNKS_SQL)
+        .all(tenantId) as Array<{ content: string; metadata: string | null }>;
+      const chunks = mapChunkRows(rows);
+      if (chunks.length > 0) return chunks;
+    } catch {
+      // Table may not exist on a fresh install — fall through to snapshots.
+    }
+  }
+  return loadSnapshotChunks(knowledgeDb, primaryDb, tenantId);
+}
+
+/**
+ * Async-pool twin of loadWidgetKnowledgeChunks (latency 1853): the
+ * kb_chunks read rides the pool instead of blocking the event loop on
+ * the sync Atomics.wait bridge during a public widget-config cache
+ * miss. Same SQL/params/order, same empty/error fall-through to the
+ * local SQLite snapshot store — that store is a different database,
+ * not a sync-bridge retry of the pool query, which must never happen
+ * during a Neon stall. Callers without a pool keep the sync loader.
+ */
+export async function loadWidgetKnowledgeChunksAsync(
+  asyncDb: AsyncSqlDatabase,
+  knowledgeDb: SqlDatabase | undefined,
+  tenantId: string,
+  primaryDb?: SqlDatabase,
+): Promise<WidgetKnowledgeChunk[]> {
+  try {
+    const rows = await asyncDb.query(WIDGET_CHUNKS_SQL, [tenantId]) as Array<{
+      content: string; metadata: unknown;
+    }>;
+    const chunks = mapChunkRows(rows);
+    if (chunks.length > 0) return chunks;
+  } catch {
+    // Table may not exist on a fresh install — fall through to snapshots,
+    // exactly like the sync loader's catch.
+  }
+  return loadSnapshotChunks(knowledgeDb, primaryDb, tenantId);
 }
 
 /**
