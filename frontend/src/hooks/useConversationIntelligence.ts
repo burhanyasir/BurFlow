@@ -461,6 +461,14 @@ export interface VisitorFunnel {
     clicked: number;
     dismissed: number;
     clickRatePct: number | null;
+    /** Null when dismissed exceed shown in-window (dash1953); absent on old payloads. */
+    dismissRatePct?: number | null;
+    /** Distinct visitors behind the prompt events (dash2053); absent on old payloads. */
+    shownSessions?: number;
+    clickedSessions?: number;
+    dismissedSessions?: number;
+    clickVisitorRatePct?: number | null;
+    dismissVisitorRatePct?: number | null;
     variants?: {
       variant: 'a' | 'b' | 'unassigned';
       shown: number;
@@ -487,7 +495,10 @@ export function useVisitorFunnel(days = 30, compare = false, enabled = true) {
     setLoading(true);
     setError(null);
     try {
-      const res = await fetchJson<VisitorFunnel>(`/analytics/visitor-funnel?days=${days}${compare ? '&compare=1' : ''}`);
+      // Owner's timezone so "Visitors each day" buckets by local
+      // calendar day, not UTC (dash2153).
+      const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+      const res = await fetchJson<VisitorFunnel>(`/analytics/visitor-funnel?days=${days}${compare ? '&compare=1' : ''}${tz ? `&tz=${encodeURIComponent(tz)}` : ''}`);
       setData(res);
     } catch (err: any) {
       setError(err.message);

@@ -25,7 +25,9 @@ export interface FirstSuccessDashboard {
   widgetInstalled: boolean;
   conversationsToday: number;
   averageConfidence: number;
-  groundedAnswerRate: number;
+  // null = not measured (dash2253): no per-answer grounded signal
+  // is stored, so the API ships null instead of a fabricated rate.
+  groundedAnswerRate: number | null;
   firstUnansweredQuestion: string | null;
   completionPercentage: number;
   currentStep: string | null;
@@ -56,7 +58,14 @@ export function useOnboarding() {
     try {
       const [progRes, dashRes, checkRes] = await Promise.allSettled([
         apiClient.get<{ progress: OnboardingProgress }>('/onboarding/progress'),
-        apiClient.get<FirstSuccessDashboard>('/onboarding/first-success-dashboard'),
+        // Owner's timezone so "Chats today" buckets by local
+        // calendar day, not UTC (dash2253, dash2153 parity).
+        apiClient.get<FirstSuccessDashboard>(
+          `/onboarding/first-success-dashboard${(() => {
+            const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+            return tz ? `?tz=${encodeURIComponent(tz)}` : '';
+          })()}`,
+        ),
         apiClient.get<ActivationChecklist>('/onboarding/activation-checklist'),
       ]);
       if (progRes.status === 'fulfilled') setProgress(progRes.value.progress);

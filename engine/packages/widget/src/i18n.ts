@@ -53,7 +53,9 @@ export type TranslationKey =
   | 'agent.label'
   | 'error.unavailable'
   | 'error.busy'
+  | 'error.rate_limited'
   | 'error.quota'
+  | 'error.chat_unavailable'
   | 'error.stream'
   | 'welcome.title'
   | 'welcome.meta'
@@ -240,7 +242,14 @@ const en: Record<string, string> = {
   // English only for now; other locales fall back to this via t().
   'error.busy': "We're handling a lot of chats right now — please wait a few seconds and tap Try again.",
   // English only for now; other locales fall back to this via t().
+  // Generic rate limit (ops2253): temporary, Try again stays.
+  'error.rate_limited': "You're sending messages a bit too fast — please wait a moment and tap Try again.",
+  // English only for now; other locales fall back to this via t().
   'error.quota': "This chat has reached its monthly conversation limit, so I can't reply right now. Please contact the business directly, or try again next month.",
+  // English only for now; other locales fall back to this via t().
+  // Terminal widget gate (paused / domain not allowed, ops2053):
+  // no Try-again promise, no owner-setting leak.
+  'error.chat_unavailable': "This chat isn't available on this website right now. Please contact the business directly.",
   'error.stream': 'Connection error. Please try again.',
   'welcome.title': 'HOW CAN I HELP?',
   'welcome.meta': 'Pick a topic or type your question',
