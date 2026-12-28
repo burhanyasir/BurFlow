@@ -331,7 +331,7 @@ export function createTeamRoutes(
       if (err) return res.status(400).json({ error: err.message, field: err.field });
 
       const tenantId = req.tenantId!;
-      const member = teamRepo.findById(req.params.id);
+      const member = teamRepo.findById(req.params.id, tenantId); // security114: scoped read
       if (!member || member.tenantId !== tenantId) return res.status(404).json({ error: 'Member not found' });
 
       if (member.userId === req.user!.sub) {
@@ -370,7 +370,7 @@ export function createTeamRoutes(
       const roleErr = validateRequiredEnum(role, 'role', VALID_TEAM_ROLES);
       if (roleErr) return validationError(res, [roleErr]);
 
-      const member = teamRepo.findById(req.params.id);
+      const member = teamRepo.findById(req.params.id, tenantId); // security114: scoped read
       if (!member || member.tenantId !== tenantId) return res.status(404).json({ error: 'Member not found' });
 
       const tenant = tenantRepo.findById(tenantId);

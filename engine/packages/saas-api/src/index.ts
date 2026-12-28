@@ -79,7 +79,7 @@ import { createHardeningRoutes } from './routes/hardening';
 import { validateUUID } from './middleware/validate';
 import { errorHandler, requestContextMiddleware, createNotFoundHandler } from './middleware/structured-error';
 import { createQuotaGuard } from './middleware/quota-guard';
-import { createChatMountIpLimiter, createChatConcurrencyCap } from './middleware/chat-load';
+import { createChatMountIpLimiter, createChatConcurrencyCap, createChatMountBudget } from './middleware/chat-load';
 import { configureHttpServer, closeHttpServerGracefully } from './http-server';
 import { setEmailProvider, getEmailService, isEmailConfigured, isCustomerDeliverableSender, isMalformedMailKey, isPlaceholderMailKey, resolveReplyTo } from './services/email';
 import { startReminderScheduler, bookingReminderBacklog } from './services/reminder-dispatch';
@@ -529,7 +529,9 @@ app.use(helmet({
 // the request origin and must run BEFORE the CORS_ORIGIN-gated global cors —
 // otherwise a missing CORS_ORIGIN would emit no Access-Control-Allow-Origin
 // header and every embedded widget would be blocked by the browser.
-const publicCors = cors({ origin: true, credentials: false, exposedHeaders: ['X-Request-Id'] });
+// Ops2253: expose the rate-limit wait headers too — cross-origin
+// widget/API clients could not read Retry-After at all before.
+const publicCors = cors({ origin: true, credentials: false, exposedHeaders: ['X-Request-Id', 'Retry-After', 'RateLimit-Limit', 'RateLimit-Remaining', 'RateLimit-Reset'] });
 app.use('/api/widget', publicCors);
 app.use('/api/chat', publicCors);
 // Support has both public (user ticket submit) and owner-only (ticket/payment mgmt)
@@ -541,7 +543,7 @@ app.use('/api/public', publicCors);
 // Serve widget dist files at /widget/* (snippet points to /widget/widget.js)
 const widgetDistPath = join(__dirname, '..', '..', 'widget', 'dist');
 app.use('/widget', express.static(widgetDistPath, { maxAge: '1h', index: false }));
-app.use(cors({ origin: CORS_ORIGIN === false ? false : (CORS_ORIGIN || false), credentials: true, exposedHeaders: ['X-Request-Id'] }));
+app.use(cors({ origin: CORS_ORIGIN === false ? false : (CORS_ORIGIN || false), credentials: true, exposedHeaders: ['X-Request-Id', 'Retry-After', 'RateLimit-Limit', 'RateLimit-Remaining', 'RateLimit-Reset'] }));
 // Never compress SSE: zlib buffers small writes, so the flushed
 // headers, ': connected' and heartbeat pings never reached the widget
 // until the full answer was ready (live probe 2026-12-24: first byte
@@ -690,7 +692,16 @@ app.use('/api/auth', createVerifyRoutes(userRepo, JWT_SECRET, refreshTokenRepo, 
 // Widget public routes. Token minting is rate-limited per IP+tenant, and the
 // guard fail-closes mint/config for nonexistent, inactive, or (in
 // production) demo tenants and for configured domain allowlists.
-app.use('/api/widget/public-token', createRateLimit({
+// Lat2253: token mint, behaviour ingest and handoff share the
+// chat mount's 7s budget stamp — the same sequential pool stages
+// (guard/auth tenant resolve, tenant row, origin config, handler
+// reads/insert) previously ran unstamped on these mounts, so a
+// wedged stage held the visitor to the widget's 15-30s client
+// timeouts. Expiry answers coded CHAT_BUSY; 401/403/404/429
+// verdicts keep exact status/code (stages only convert budget
+// expiry). The stamp is scoped to the mint path only — the rest
+// of the widget router (dashboard config saves) stays unstamped.
+app.use('/api/widget/public-token', createChatMountBudget(), createRateLimit({
   windowMs: 60_000,
   max: 60,
   keyFn: (req) => `widget-token:${req.ip || 'unknown'}:${typeof req.query.tenantId === 'string' ? req.query.tenantId : ''}`,
@@ -727,11 +738,11 @@ const chatQuotaGuard = createQuotaGuard({
 // per-IP alone let rotating IPs flood one tenant's funnel/DB unbounded).
 // Mounted as an exact path so it never collides with the generic widget
 // router above.
-app.use('/api/widget/behavior', publicChatAuth(JWT_SECRET, apiKeyRepo, tenantRepo, userRepo, asyncDb), requireTenant(tenantRepo, { allowDemoTenants: isDemoSeedAllowed(), asyncDb }), requireAllowedOrigin(widgetConfigRepo, tenantRepo, asyncDb), visitorBehaviorIpLimiter, visitorBehaviorTenantLimiter, createVisitorBehaviorIngestRoutes(db, asyncDb));
+app.use('/api/widget/behavior', createChatMountBudget(), publicChatAuth(JWT_SECRET, apiKeyRepo, tenantRepo, userRepo, asyncDb), requireTenant(tenantRepo, { allowDemoTenants: isDemoSeedAllowed(), asyncDb }), requireAllowedOrigin(widgetConfigRepo, tenantRepo, asyncDb), visitorBehaviorIpLimiter, visitorBehaviorTenantLimiter, createVisitorBehaviorIngestRoutes(db, asyncDb));
 
 // Widget handoff route (uses widget token auth like /api/chat)
 const widgetHandoffAuth = publicChatAuth(JWT_SECRET, apiKeyRepo, tenantRepo, userRepo, asyncDb);
-app.post('/api/widget/handoff', widgetHandoffAuth, requireAllowedOrigin(widgetConfigRepo, tenantRepo, asyncDb), widgetHandoffIpLimiter, widgetHandoffTenantLimiter, createWidgetHandoffHandler({
+app.post('/api/widget/handoff', createChatMountBudget(), widgetHandoffAuth, requireAllowedOrigin(widgetConfigRepo, tenantRepo, asyncDb), widgetHandoffIpLimiter, widgetHandoffTenantLimiter, createWidgetHandoffHandler({
   conversationRepo,
   handoffRepo,
   leadRepo,
@@ -862,7 +873,12 @@ app.use('/api/public', createRateLimit({ windowMs: 60_000, max: 30, keyFn: (req)
 // middleware, so rate-limited/abusive or over-cap POSTs are rejected
 // without paying sync DB ops on the bridge. Both are POST-only;
 // history/events polls keep their existing path and budgets.
-app.use('/api/chat', createChatMountIpLimiter(), createChatConcurrencyCap(), publicChatAuth(JWT_SECRET, apiKeyRepo, tenantRepo, userRepo, asyncDb), requireTenant(tenantRepo, { allowDemoTenants: isDemoSeedAllowed(), asyncDb }), requireAllowedOrigin(widgetConfigRepo, tenantRepo, asyncDb), chatQuotaGuard, createChatRoutes(conversationRepo, messageRepo, usageRepo, chatKbProvider, {
+// Lat2153: shared mount-chain budget stamped first — auth/tenant/
+// origin/quota pool ops race one 7s budget (the handler's pre-brain
+// budget, anchored here) and expiry answers coded CHAT_BUSY instead
+// of holding the turn past the widget ladder into generic
+// unavailable. See middleware/chat-load.ts.
+app.use('/api/chat', createChatMountBudget(), createChatMountIpLimiter(), createChatConcurrencyCap(), publicChatAuth(JWT_SECRET, apiKeyRepo, tenantRepo, userRepo, asyncDb), requireTenant(tenantRepo, { allowDemoTenants: isDemoSeedAllowed(), asyncDb }), requireAllowedOrigin(widgetConfigRepo, tenantRepo, asyncDb), chatQuotaGuard, createChatRoutes(conversationRepo, messageRepo, usageRepo, chatKbProvider, {
   leadService,
   leadRepo,
   webhookRepo,
@@ -882,6 +898,11 @@ app.use('/api/chat', createChatMountIpLimiter(), createChatConcurrencyCap(), pub
   },
   analyticsRepo,
   getStarterOptions: (tenantId) => widgetConfigRepo.get(tenantId)?.starterOptions,
+  // Lat1953: pool twin so starter-chip analytics never pays a
+  // sync-bridge widget-config read on a cache miss.
+  getStarterOptionsAsync: asyncDb
+    ? async (tenantId) => (await widgetConfigRepo.getAsync(asyncDb, tenantId))?.starterOptions
+    : undefined,
   dataSourceStore,
 }, sessionHandoff, unansweredRepo, widgetConfigRepo, subRepo, asyncDb));
 // Whop is the sole billing provider.

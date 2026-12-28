@@ -145,7 +145,7 @@ export function createActivationRoutes(
     try {
       const err = validateUUID(req.params.id, 'id');
       if (err) return res.status(400).json({ error: err.message, field: err.field });
-      const target = unansweredRepo.findById(req.params.id);
+      const target = unansweredRepo.findById(req.params.id, req.tenantId!); // security114: scoped read
       if (!target || target.tenantId !== req.tenantId) return res.status(404).json({ error: 'Question not found' });
       unansweredRepo.resolve(req.params.id, req.tenantId);
       res.json({ success: true });

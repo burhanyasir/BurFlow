@@ -40,7 +40,7 @@ export function createKnowledgeBaseRoutes(kbRepo: KnowledgeBaseRepository, docRe
     const idErr = validateUUID(req.params.id, 'id');
     if (idErr) return validationError(res, [idErr]);
 
-    const kb = kbRepo.findById(req.params.id);
+    const kb = kbRepo.findById(req.params.id, req.user.tenantId);
     if (!kb || kb.tenantId !== req.user.tenantId) return res.status(404).json({ error: 'Knowledge base not found' });
     res.json({ knowledgeBase: kb });
   });
@@ -51,7 +51,7 @@ export function createKnowledgeBaseRoutes(kbRepo: KnowledgeBaseRepository, docRe
     const idErr = validateUUID(req.params.id, 'id');
     if (idErr) return validationError(res, [idErr]);
 
-    const kb = kbRepo.findById(req.params.id);
+    const kb = kbRepo.findById(req.params.id, req.user.tenantId);
     if (!kb || kb.tenantId !== req.user.tenantId) return res.status(404).json({ error: 'Knowledge base not found' });
     kbRepo.delete(kb.id, req.user.tenantId);
     res.json({ message: 'Knowledge base deleted' });
@@ -63,7 +63,7 @@ export function createKnowledgeBaseRoutes(kbRepo: KnowledgeBaseRepository, docRe
     const idErr = validateUUID(req.params.id, 'id');
     if (idErr) return validationError(res, [idErr]);
 
-    const kb = kbRepo.findById(req.params.id);
+    const kb = kbRepo.findById(req.params.id, req.user.tenantId);
     if (!kb || kb.tenantId !== req.user.tenantId) return res.status(404).json({ error: 'Knowledge base not found' });
     const docs = docRepo.listByKnowledgeBase(kb.id, req.user.tenantId);
     res.json({ documents: docs });
@@ -75,7 +75,7 @@ export function createKnowledgeBaseRoutes(kbRepo: KnowledgeBaseRepository, docRe
     const idErr = validateUUID(req.params.id, 'id');
     if (idErr) return validationError(res, [idErr]);
 
-    const kb = kbRepo.findById(req.params.id);
+    const kb = kbRepo.findById(req.params.id, req.user.tenantId);
     if (!kb || kb.tenantId !== req.user.tenantId) return res.status(404).json({ error: 'Knowledge base not found' });
 
     const { filename, sourceType, sourceUrl } = req.body;

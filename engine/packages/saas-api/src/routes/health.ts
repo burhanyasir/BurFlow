@@ -414,7 +414,11 @@ export function createHealthRoutes(db: SqlDatabase, opts: HealthRouteOptions = {
       // checks '"chat":{"status":"degraded"'. Ops 1653 adds the
       // pre-route half: CHAT_BUSY cap rejections (never admitted
       // turns) + the live in-flight gauge, so saturation separates
-      // from cold-wake/provider fallback in one probe.
+      // from cold-wake/provider fallback in one probe. Ops 1753:
+      // persistence-degraded turns. Ops 1853: pre-route admission
+      // failures by kind (auth/account/origin/quota lookup DB
+      // errors rejecting visitors before the route) — the SELECT-1
+      // database probe beside this cannot see those.
       chat: chatTurnStats(),
       // Ops-gate proof for the staged load harness: it refuses any
       // non-localhost stage PASS unless trustProxyTwoHops is true, so

@@ -13,7 +13,7 @@ import {
 import { effectivePlanId } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger, logAuditEvent } from '@conversation-engine/logger';
 import { requireJsonObject, MESSAGE_MAX, isValidSessionId } from '../middleware/validate';
-import { createRateLimit } from '../middleware/rate-limit';
+import { createRateLimit, normalizeIpForRateLimit } from '../middleware/rate-limit';
 import { CHAT_RATE_LIMIT_WINDOW_MS, CHAT_MAX_MESSAGES_PER_IP, CHAT_RATE_LIMIT_MESSAGE } from '../middleware/chat-load';
 import { startSseHeartbeat } from '../middleware/sse-heartbeat';
 import { openSessionEventStream } from '../services/takeover-events';
@@ -65,6 +65,41 @@ export const CHAT_FALLBACK_SUGGESTED_OPTIONS = [
   'Shipping & delivery',
   'Size help',
 ];
+
+/**
+ * Lat2053: whole-turn time budgets. The 12s deadline used to cover
+ * the pipeline only, while ~8 sequential pre-brain pool ops (starter
+ * analytics, conversation, idempotency, plan/usage, user-message
+ * insert, handoff re-read, widget config, booking-lead restore)
+ * each carried pool queue wait (connectionTimeoutMillis 4s) plus
+ * query_timeout 5s. A wedged/cold pool could hold a turn past the
+ * widget's 25s stream attempt before the deadline even started;
+ * the widget then retried into the same saturated pool (max 5 vs
+ * 20 in-flight turns) and ended in generic "temporarily
+ * unavailable". Now every pre-pipeline await races one shared
+ * pre-brain budget anchored at request start; once it is exhausted
+ * later ops are not dispatched at all, and the existing per-op
+ * catches decide semantics (degraded answer, fail-open handoff,
+ * honest booking-not-saved, crisis reply still sent). The pipeline
+ * deadline is additionally capped by the remaining turn budget, so
+ * a slow pre-brain stage cannot push the turn past the widget
+ * ladder. 7s + 12s = 19s leaves headroom under the 25s stream
+ * attempt for the mount chain and network. Lat2153: the mount
+ * chain itself now races that same 7s budget from mount entry
+ * (middleware/chat-load.ts CHAT_MOUNT_BUDGET_MS, keep in sync) and
+ * the handler inherits the mount anchor, so mount time counts
+ * against the pre-brain and whole-turn budgets instead of
+ * stacking in front of them.
+ */
+export const CHAT_PRE_BRAIN_BUDGET_MS = 7_000;
+export const CHAT_PIPELINE_DEADLINE_MS = 12_000;
+export const CHAT_TURN_BUDGET_MS = 19_000;
+
+export interface ChatRouteBudgets {
+  preBrainBudgetMs?: number;
+  pipelineDeadlineMs?: number;
+  turnBudgetMs?: number;
+}
 
 // Per-IP+tenant (not per-IP alone): one tenant's abusive or busy
 // traffic from a shared NAT/office IP must not starve every other
@@ -150,7 +185,10 @@ export const MAX_EVENT_STREAMS_PER_IP = 20;
 export const MAX_EVENT_STREAMS_PER_TENANT = 200;
 const eventStreamsByIp = new Map<string, number>();
 const eventStreamsByTenant = new Map<string, number>();
-function acquireEventStream(ip: string, tenantId: string): (() => void) | null {
+function acquireEventStream(rawIp: string, tenantId: string): (() => void) | null {
+  // Same /64 identity as the rate limiters (ops2153): rotating the
+  // IPv6 host part must not mint fresh per-IP stream budgets.
+  const ip = normalizeIpForRateLimit(rawIp);
   const byIp = eventStreamsByIp.get(ip) || 0;
   const byTenant = eventStreamsByTenant.get(tenantId) || 0;
   if (byIp >= MAX_EVENT_STREAMS_PER_IP || byTenant >= MAX_EVENT_STREAMS_PER_TENANT) return null;
@@ -183,6 +221,28 @@ function getCachedStarterOptions(
   if (cached && Date.now() - cached.ts < 60_000) return cached.options;
   try {
     const options = getStarterOptions(tenantId) || [];
+    if (starterOptionsCache.size >= 1000) starterOptionsCache.clear();
+    starterOptionsCache.set(tenantId, { options, ts: Date.now() });
+    return options;
+  } catch {
+    return cached?.options || [];
+  }
+}
+
+/**
+ * Async-pool twin of getCachedStarterOptions (lat1953): same 60s
+ * per-tenant cache and stale-on-error, but a cold/expired miss reads
+ * through the pool instead of freezing the event loop on the sync
+ * bridge once a minute per tenant.
+ */
+async function getCachedStarterOptionsAsync(
+  getStarterOptionsAsync: (tenantId: string) => Promise<string[] | undefined>,
+  tenantId: string,
+): Promise<string[]> {
+  const cached = starterOptionsCache.get(tenantId);
+  if (cached && Date.now() - cached.ts < 60_000) return cached.options;
+  try {
+    const options = await getStarterOptionsAsync(tenantId) || [];
     if (starterOptionsCache.size >= 1000) starterOptionsCache.clear();
     starterOptionsCache.set(tenantId, { options, ts: Date.now() });
     return options;
@@ -277,6 +337,9 @@ export interface LeadCaptureOptions {
   notifyLeadCaptured?: (lead: Lead, context: { message: string }) => void;
   analyticsRepo?: AnalyticsRepository;
   getStarterOptions?: (tenantId: string) => string[] | undefined;
+  /** Async-pool twin of getStarterOptions (lat1953): preferred when
+   *  the pool is wired, so a cache miss never pays a sync-bridge op. */
+  getStarterOptionsAsync?: (tenantId: string) => Promise<string[] | undefined>;
   /**
    * Tenant external-DB connector store. When present, questions that
    * look like database/record lookups are answered from the tenant's
@@ -285,6 +348,9 @@ export interface LeadCaptureOptions {
    */
   dataSourceStore?: InstanceType<typeof DataSourceStore> | {
     listSyncedRecords: (tenantId: string, limit?: number) => Promise<any> | any;
+    listSyncedRecordsAsync?: (
+      asyncDb: AsyncSqlDatabase, tenantId: string, limit?: number,
+    ) => Promise<any>;
   };
 }
 
@@ -377,7 +443,14 @@ export function createChatRoutes(
   // the sync bridge. Absent/null keeps every path on the sync repos
   // exactly as before. Lead writes ride the pool too (lat0153).
   asyncDb?: AsyncSqlDatabase | null,
+  // Lat2053 turn budgets (tests shrink them; prod uses defaults).
+  budgets?: ChatRouteBudgets,
 ): Router {
+  const positiveMs = (v: number | undefined, fallback: number) =>
+    typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : fallback;
+  const preBrainBudgetMs = positiveMs(budgets?.preBrainBudgetMs, CHAT_PRE_BRAIN_BUDGET_MS);
+  const pipelineDeadlineMs = positiveMs(budgets?.pipelineDeadlineMs, CHAT_PIPELINE_DEADLINE_MS);
+  const turnBudgetMs = positiveMs(budgets?.turnBudgetMs, CHAT_TURN_BUDGET_MS);
   // Async-or-sync repo helpers: one seam so call sites stay identical
   // in behaviour whichever backend is wired.
   const findConversationBySession = async (tenantId: string, sessionId: string) =>
@@ -570,13 +643,77 @@ export function createChatRoutes(
   };
 
   const handleChatRequest = async (req: Request, res: Response, stream = false) => {
-    const startTime = Date.now();
+    // Lat2153: inherit the mount-chain anchor when present so the
+    // pre-brain/whole-turn budgets below cover auth/tenant/origin/
+    // quota time too. Direct router mounts (tests, no stamp) keep
+    // anchoring at handler start exactly as before.
+    const mountStartedAt = (req as any).chatTurnStartedAt;
+    const startTime = typeof mountStartedAt === 'number'
+      && Number.isFinite(mountStartedAt) && mountStartedAt <= Date.now()
+      ? mountStartedAt
+      : Date.now();
     const traceId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     // Known-so-far ids so the outer catch can still return a usable
     // 200 fallback (never a 5xx/empty bubble) for a visitor question.
     let fallbackSessionId: string | undefined;
     let fallbackConversationId: string | undefined;
     const wantsSseEarly = stream && !String(req.headers.accept || '').includes('application/json');
+    // Lat2053 pre-brain budget: race every pre-pipeline op against
+    // the time left in the shared budget. The op is a thunk so an
+    // already-exhausted budget never dispatches it into the pool.
+    // A timed-out op keeps running server-side (bounded by the
+    // pool's own queue/query timeouts); its late settle is absorbed
+    // by the race handlers, never an unhandled rejection. Sync
+    // no-pool ops cannot be interrupted mid-call (Atomics.wait
+    // freezes timers too) — the budget still bounds how many of
+    // them a turn will start.
+    const preBrain = async <T>(label: string, op: () => Promise<T> | T): Promise<T> => {
+      const remainingMs = preBrainBudgetMs - (Date.now() - startTime);
+      if (remainingMs <= 0) {
+        throw new Error(`chat pre-brain budget ${preBrainBudgetMs}ms exceeded before ${label}`);
+      }
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        return await Promise.race([
+          Promise.resolve().then(op),
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(
+              () => reject(new Error(`chat pre-brain budget ${preBrainBudgetMs}ms exceeded during ${label}`)),
+              remainingMs,
+            );
+          }),
+        ]);
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    };
+    const pbFindConversation = (tenantId: string, sessionId: string) =>
+      preBrain('conversation lookup', () => findConversationBySession(tenantId, sessionId));
+    const pbCreateConversation = (tenantId: string, sessionId: string) =>
+      preBrain('conversation create', () => createConversation(tenantId, sessionId));
+    const pbCreateMessage = (data: Parameters<MessageRepository['create']>[0]) =>
+      preBrain('message insert', () => createMessage(data));
+    const pbIncrementMessageCount = (id: string, amount = 1, tenantId?: string) =>
+      preBrain('message count', () => incrementMessageCount(id, amount, tenantId));
+    const pbFindTurn = (conversationId: string, tenantId: string, key: string) =>
+      preBrain('idempotency lookup', () => findTurnByIdempotencyKey(conversationId, tenantId, key));
+    const pbFindLead = (tenantId: string, sessionId: string) =>
+      preBrain('lead lookup', () => findLeadBySession(tenantId, sessionId));
+    const pbUpsertLead = (data: Parameters<LeadRepository['upsertBySession']>[0]) =>
+      preBrain('lead upsert', () => upsertLeadBySession(data));
+    const pbUpdateLead = (id: string, tenantId: string, updates: Partial<Lead>) =>
+      preBrain('lead update', () => updateLeadById(id, tenantId, updates));
+    const pbUpsertLeadViaService = (input: Parameters<LeadService['upsertLead']>[0]) =>
+      preBrain('lead upsert', () => upsertLeadViaService(input));
+    const pbGetOrCreateUsage = (tenantId: string, period: string) =>
+      preBrain('usage lookup', () => getOrCreateUsage(tenantId, period));
+    const pbIncrementUsageMessages = (tenantId: string, period: string) =>
+      preBrain('usage increment', () => incrementUsageMessages(tenantId, period));
+    const pbWidgetConfig = (repo: WidgetConfigRepository, tenantId: string, db?: AsyncSqlDatabase | null) =>
+      preBrain('widget config', () => getCachedWidgetConfig(repo, tenantId, db));
+    const pbStarterOptionsAsync = (
+      fn: (tenantId: string) => Promise<string[] | undefined>, tenantId: string,
+    ) => preBrain('starter options', () => getCachedStarterOptionsAsync(fn, tenantId));
     try {
       const body: unknown = req.body;
       const { message, sessionId, idempotencyKey, timezone } = (typeof body === 'object' && body !== null ? body : {}) as { message: unknown; sessionId?: string; idempotencyKey?: string; timezone?: unknown };
@@ -632,7 +769,8 @@ export function createChatRoutes(
       const convSessionId = sessionId || `session_${randomUUID()}`;
       fallbackSessionId = convSessionId;
 
-      if (leadOptions?.analyticsRepo && leadOptions?.getStarterOptions) {
+      if (leadOptions?.analyticsRepo
+        && (leadOptions?.getStarterOptions || leadOptions?.getStarterOptionsAsync)) {
         try {
           // Latency 2026-12-25 (Team 3): getStarterOptions is a sync
           // widget-config DB read in prod wiring and ran on EVERY
@@ -640,11 +778,17 @@ export function createChatRoutes(
           // more Atomics.wait bridge op that can freeze the event
           // loop on a dropped connection. Starter options change
           // rarely and only gate chip-click analytics: cache 60s
-          // per tenant, stale-on-error.
-          const starterOptions = getCachedStarterOptions(leadOptions.getStarterOptions, tenantId!);
+          // per tenant, stale-on-error. Lat1953: with the pool wired
+          // the cold/expired miss itself rides the pool via the
+          // async seam — the sync callback is never touched.
+          const starterOptions = asyncDb && leadOptions.getStarterOptionsAsync
+            ? await pbStarterOptionsAsync(leadOptions.getStarterOptionsAsync, tenantId!)
+            : leadOptions.getStarterOptions
+              ? getCachedStarterOptions(leadOptions.getStarterOptions, tenantId!)
+              : [];
           if (starterOptions.some(option => option.trim() === normalizedText.trim())) {
             if (asyncDb) {
-              await leadOptions.analyticsRepo.recordAsync(asyncDb, tenantId!, 'starter_chip_click', { option: normalizedText, sessionId: convSessionId });
+              await preBrain('starter analytics', () => leadOptions.analyticsRepo!.recordAsync(asyncDb!, tenantId!, 'starter_chip_click', { option: normalizedText, sessionId: convSessionId }));
             } else {
               leadOptions.analyticsRepo.record(tenantId!, 'starter_chip_click', { option: normalizedText, sessionId: convSessionId });
             }
@@ -672,10 +816,10 @@ export function createChatRoutes(
       let conversation: any = null;
       try {
         conversation = sessionId
-          ? await findConversationBySession(tenantId!, sessionId)
+          ? await pbFindConversation(tenantId!, sessionId)
           : null;
         if (!conversation) {
-          conversation = await createConversation(tenantId!, convSessionId);
+          conversation = await pbCreateConversation(tenantId!, convSessionId);
         }
       } catch (err: any) {
         markPersistenceDegraded();
@@ -703,7 +847,7 @@ export function createChatRoutes(
       if (!persistenceDegraded && typeof idempotencyKey === 'string' && idempotencyKey) {
         let priorTurn: { user: any; assistant: any } | null = null;
         try {
-          priorTurn = await findTurnByIdempotencyKey(conversationId, tenantId!, idempotencyKey);
+          priorTurn = await pbFindTurn(conversationId, tenantId!, idempotencyKey);
         } catch { /* lookup failure: fall through, insert path still guards */ }
         if (priorTurn?.assistant) {
           const replayPayload = {
@@ -787,16 +931,16 @@ export function createChatRoutes(
         };
         if (!persistenceDegraded) {
           try {
-            if (!userMessageAlreadyStored) await createMessage({
+            if (!userMessageAlreadyStored) await pbCreateMessage({
               conversationId: conversation.id, tenantId: tenantId!, role: 'user',
               content: normalizedText, sequenceNumber: conversation.messageCount + 1,
               idempotencyKey: idempotencyKey || undefined,
             });
-            await createMessage({
+            await pbCreateMessage({
               conversationId: conversation.id, tenantId: tenantId!, role: 'assistant',
               content: crisis.reply, sequenceNumber: conversation.messageCount + 2,
             });
-            await incrementMessageCount(conversation.id, 2, tenantId);
+            await pbIncrementMessageCount(conversation.id, 2, tenantId);
           } catch { /* answer still returned */ }
         }
         if (stream && !String(req.headers.accept || '').includes('application/json')) {
@@ -819,17 +963,17 @@ export function createChatRoutes(
       // quota/booking/brain so "STOP" never becomes a sales turn.
       if (isStopMessage(normalizedText)) {
         try {
-          const prior: any = await findLeadBySession(tenantId!, convSessionId);
+          const prior: any = await pbFindLead(tenantId!, convSessionId);
           const optOutMeta = { ...((prior?.metadata as any) || {}), optOut: true, consent: false, optOutAt: new Date().toISOString() };
           if (prior) {
             // updateLead, not a partial upsertBySession: the partial
             // upsert wrote leadScore=NaN over the existing lead.
-            await updateLeadById(prior.id, tenantId!, { metadata: optOutMeta } as any);
+            await pbUpdateLead(prior.id, tenantId!, { metadata: optOutMeta } as any);
           } else if (leadOptions?.leadRepo) {
             // No lead yet: still record the opt-out so a later lead
             // captured on this session inherits it instead of being
             // reminded/followed up after a STOP.
-            await upsertLeadBySession({
+            await pbUpsertLead({
               tenantId: tenantId!, sessionId: convSessionId, conversationId: conversation.id,
               qualificationStatus: 'unqualified', leadScore: 0, buyingIntent: 'low',
               source: 'chat', metadata: optOutMeta,
@@ -845,9 +989,9 @@ export function createChatRoutes(
         };
         if (!persistenceDegraded) {
           try {
-            if (!userMessageAlreadyStored) await createMessage({ conversationId: conversation.id, tenantId: tenantId!, role: 'user', content: normalizedText, sequenceNumber: conversation.messageCount + 1, idempotencyKey: idempotencyKey || undefined });
-            await createMessage({ conversationId: conversation.id, tenantId: tenantId!, role: 'assistant', content: STOP_REPLY, sequenceNumber: conversation.messageCount + 2 });
-            await incrementMessageCount(conversation.id, 2, tenantId);
+            if (!userMessageAlreadyStored) await pbCreateMessage({ conversationId: conversation.id, tenantId: tenantId!, role: 'user', content: normalizedText, sequenceNumber: conversation.messageCount + 1, idempotencyKey: idempotencyKey || undefined });
+            await pbCreateMessage({ conversationId: conversation.id, tenantId: tenantId!, role: 'assistant', content: STOP_REPLY, sequenceNumber: conversation.messageCount + 2 });
+            await pbIncrementMessageCount(conversation.id, 2, tenantId);
           } catch { /* answer still returned */ }
         }
         if (stream && !String(req.headers.accept || '').includes('application/json')) {
@@ -877,22 +1021,33 @@ export function createChatRoutes(
       } else {
         try {
           const sub = subRepo
-            ? (asyncDb ? await subRepo.findByTenantAsync(asyncDb, tenantId!) : subRepo.findByTenant(tenantId!))
+            ? (asyncDb ? await preBrain('subscription lookup', () => subRepo.findByTenantAsync(asyncDb, tenantId!)) : subRepo.findByTenant(tenantId!))
             : null;
           // Entitled plan: stored-plan reading kept a cancelled
           // Advanced workspace on the $500 spend cap (and legacy
           // 'enterprise' fell through to the $50 default).
           planId = effectivePlanId(sub);
-          currentCost = (await getOrCreateUsage(tenantId!, period)).costUsd || 0;
+          currentCost = (await pbGetOrCreateUsage(tenantId!, period)).costUsd || 0;
           planCostCache.set(tenantId!, { planId, cost: currentCost, ts: Date.now() });
         } catch { markPersistenceDegraded(); }
       }
       const SPEND_CAP_USD = SPEND_CAPS[planId] || 50;
       if (currentCost >= SPEND_CAP_USD) {
         console.warn(`[Chat] SPEND CAP REACHED — tenant=${tenantId} cost=$${currentCost.toFixed(2)} cap=$${SPEND_CAP_USD}`);
+        // Month-terminal like the conversation quota (quota1153):
+        // without a code the widget read this 429 as a transient
+        // rate limit, burned the full retry ladder on doomed POSTs
+        // and ended in generic "temporarily unavailable" (ops
+        // 1953). Visitor-facing copy only — no plan/cost/cap, the
+        // reader is on the business's site, not the owner. Keep
+        // the literal in sync with the widget's
+        // MONTHLY_SPEND_LIMIT_MESSAGE sentinel.
+        const spendLimitMessage = "This chat has reached its monthly response limit, so I can't reply right now. Please contact the business directly, or try again next month.";
         return res.status(429).json({
           error: 'Monthly spend limit reached',
-          response: "I've reached my response limit for this month. Please contact our support team for assistance.",
+          code: 'MONTHLY_SPEND_LIMIT_REACHED',
+          message: spendLimitMessage,
+          response: spendLimitMessage,
           sessionId: convSessionId,
           conversationId: conversation.id,
         });
@@ -900,7 +1055,7 @@ export function createChatRoutes(
 
       if (!persistenceDegraded && !userMessageAlreadyStored) {
         try {
-          await createMessage({
+          await pbCreateMessage({
             conversationId: conversation.id,
             tenantId: tenantId!,
             role: 'user',
@@ -917,7 +1072,7 @@ export function createChatRoutes(
           if (typeof idempotencyKey === 'string' && idempotencyKey) {
             let racedTurn: { user: any; assistant: any } | null = null;
             try {
-              racedTurn = await findTurnByIdempotencyKey(conversationId, tenantId!, idempotencyKey);
+              racedTurn = await pbFindTurn(conversationId, tenantId!, idempotencyKey);
             } catch { /* fall through to degraded */ }
             if (racedTurn) {
               return res.status(429).json({
@@ -939,7 +1094,20 @@ export function createChatRoutes(
       // bypassed. The visitor receives an acknowledgement that a rep
       // is reading; all subsequent replies come from the agent API.
       let aiManaged = true;
-      try { aiManaged = !handoff || handoff.isAiManaged(tenantId!, convSessionId); } catch { aiManaged = true; }
+      if (handoff && asyncDb) {
+        // Lat1953: isAiManaged() is an uncached sync findBySession
+        // on the Atomics.wait bridge — it ran on EVERY turn, even
+        // though this route already loaded the conversation through
+        // the pool above. Re-read through the pool instead (same
+        // freshness as the sync check, no event-loop freeze); a
+        // failed read keeps the old fail-open-to-AI semantics.
+        try {
+          const fresh = await pbFindConversation(tenantId!, convSessionId);
+          aiManaged = !fresh || fresh.sessionState === 'ai_managed';
+        } catch { aiManaged = true; }
+      } else {
+        try { aiManaged = !handoff || handoff.isAiManaged(tenantId!, convSessionId); } catch { aiManaged = true; }
+      }
       if (handoff && !aiManaged) {
         console.log(`[TRACE:${traceId}] Human takeover active — AI bypassed`);
         (logger as any).info({ event: 'chat_message_handoff', tenantId, conversationId: conversation.id }, 'Human takeover active — AI response suppressed');
@@ -1022,7 +1190,7 @@ export function createChatRoutes(
       let bookingBusinessType: string | undefined;
       if (widgetConfigRepo) {
         try {
-          const wc = await getCachedWidgetConfig(widgetConfigRepo, tenantId!, asyncDb);
+          const wc = await pbWidgetConfig(widgetConfigRepo, tenantId!, asyncDb);
           const profile: Record<string, unknown> = { ...(wc?.businessProfile || {}) };
           if (wc?.companyName) profile.companyName = wc.companyName;
           if (wc?.allowedDomains?.length) {
@@ -1066,11 +1234,11 @@ export function createChatRoutes(
         };
         if (!persistenceDegraded) {
           try {
-            await createMessage({
+            await pbCreateMessage({
               conversationId: conversation.id, tenantId: tenantId!, role: 'assistant',
               content: EMERGENCY_REPLY, sequenceNumber: conversation.messageCount + 2,
             });
-            await incrementMessageCount(conversation.id, 2, tenantId);
+            await pbIncrementMessageCount(conversation.id, 2, tenantId);
           } catch { /* answer still returned */ }
         }
         if (stream && !String(req.headers.accept || '').includes('application/json')) {
@@ -1120,11 +1288,11 @@ export function createChatRoutes(
         };
         if (!persistenceDegraded) {
           try {
-            await createMessage({
+            await pbCreateMessage({
               conversationId: conversation.id, tenantId: tenantId!, role: 'assistant',
               content: diagnosisReply, sequenceNumber: conversation.messageCount + 2,
             });
-            await incrementMessageCount(conversation.id, 2, tenantId);
+            await pbIncrementMessageCount(conversation.id, 2, tenantId);
           } catch { /* answer still returned */ }
         }
         if (stream && !String(req.headers.accept || '').includes('application/json')) {
@@ -1174,14 +1342,14 @@ export function createChatRoutes(
         };
         if (!persistenceDegraded) {
           try {
-            await createMessage({
+            await pbCreateMessage({
               conversationId: conversation.id, tenantId: tenantId!, role: 'assistant',
               content: storeBlockedReply, sequenceNumber: conversation.messageCount + 2,
             });
-            await incrementMessageCount(conversation.id, 2, tenantId);
+            await pbIncrementMessageCount(conversation.id, 2, tenantId);
           } catch { /* answer still returned */ }
         }
-        try { await incrementUsageMessages(tenantId!, period); } catch { /* non-critical */ }
+        try { await pbIncrementUsageMessages(tenantId!, period); } catch { /* non-critical */ }
         if (stream && !String(req.headers.accept || '').includes('application/json')) {
           res.setHeader('Content-Type', 'text/event-stream');
           res.setHeader('Cache-Control', 'no-cache');
@@ -1208,7 +1376,7 @@ export function createChatRoutes(
         let existingDraft = getBookingDraft(tenantId!, convSessionId);
         if (!existingDraft && leadOptions?.leadRepo) {
           try {
-            const lead = await findLeadBySession(tenantId!, convSessionId);
+            const lead = await pbFindLead(tenantId!, convSessionId);
             const stored = (lead?.metadata as any)?.booking as BookingDraft | undefined;
             if (stored && stored.status === 'collecting' &&
                 Date.now() - new Date(stored.updatedAt).getTime() < BOOKING_DRAFT_TTL_MS) {
@@ -1222,9 +1390,9 @@ export function createChatRoutes(
           // to the normal pipeline for the new intent.
           setBookingDraft(tenantId!, convSessionId, null);
           try {
-            const prior = await findLeadBySession(tenantId!, convSessionId);
+            const prior = await pbFindLead(tenantId!, convSessionId);
             if (prior) {
-              await upsertLeadBySession({
+              await pbUpsertLead({
                 tenantId: tenantId!, sessionId: convSessionId, conversationId: conversation.id,
                 metadata: { ...((prior.metadata as any) || {}), booking: { ...turn.draft, status: 'cancelled' } },
               } as any);
@@ -1245,7 +1413,7 @@ export function createChatRoutes(
               // customer's booking history into this session's lead
               // (and the repo no longer merges by email — see
               // LeadRepository.upsertBySession).
-              const prior = await findLeadBySession(tenantId!, convSessionId);
+              const prior = await pbFindLead(tenantId!, convSessionId);
               const priorRequests: any[] = Array.isArray((prior?.metadata as any)?.bookingRequests)
                 ? (prior!.metadata as any).bookingRequests : [];
               // Double-submit / re-booking the identical slot minutes
@@ -1270,7 +1438,7 @@ export function createChatRoutes(
                 metadata.crm = seedBookingCrm((prior?.metadata as any) || null, draft);
               }
               if (leadOptions?.leadService) {
-                const result = await upsertLeadViaService({
+                const result = await pbUpsertLeadViaService({
                   tenantId: tenantId!, sessionId: convSessionId, conversationId: conversation.id,
                   email: draft.email, phone: draft.phone, name: draft.name,
                   leadScore: turn.complete ? 90 : 75, buyingIntent: 'high',
@@ -1278,7 +1446,7 @@ export function createChatRoutes(
                 });
                 savedLead = result?.lead || null;
               } else if (leadOptions?.leadRepo) {
-                savedLead = (await upsertLeadBySession({
+                savedLead = (await pbUpsertLead({
                   tenantId: tenantId!, sessionId: convSessionId, conversationId: conversation.id,
                   email: draft.email, phone: draft.phone, name: draft.name,
                   qualificationStatus: 'sales_qualified', leadScore: turn.complete ? 90 : 75,
@@ -1300,9 +1468,9 @@ export function createChatRoutes(
             // the lead restores on the next message and cancel undoes
             // itself.
             try {
-              const prior = await findLeadBySession(tenantId!, convSessionId);
+              const prior = await pbFindLead(tenantId!, convSessionId);
               if (prior) {
-                await upsertLeadBySession({
+                await pbUpsertLead({
                   tenantId: tenantId!, sessionId: convSessionId, conversationId: conversation.id,
                   metadata: { ...((prior.metadata as any) || {}), booking: { ...draft, status: 'cancelled' } },
                 } as any);
@@ -1333,14 +1501,14 @@ export function createChatRoutes(
 
           if (!persistenceDegraded) {
             try {
-              await createMessage({
+              await pbCreateMessage({
                 conversationId: conversation.id, tenantId: tenantId!, role: 'assistant',
                 content: reply, sequenceNumber: conversation.messageCount + 2,
               });
-              await incrementMessageCount(conversation.id, 2, tenantId);
+              await pbIncrementMessageCount(conversation.id, 2, tenantId);
             } catch { /* answer still returned */ }
           }
-          try { await incrementUsageMessages(tenantId!, period); } catch { /* non-critical */ }
+          try { await pbIncrementUsageMessages(tenantId!, period); } catch { /* non-critical */ }
 
           const bookingPayload = {
             response: reply,
@@ -1408,15 +1576,22 @@ export function createChatRoutes(
             || (detected && typeof detected === 'object'
               && detected.isDbQuestion !== false && detected.detected !== false);
           if (isDbQuestion) {
-            const listed: any = await (leadOptions.dataSourceStore as any)
-              .listSyncedRecords(tenantId!, 500);
+            // Lat1953: price/stock asks are core sales questions and
+            // this LIMIT-500 read ran uncached on the sync bridge
+            // for every one of them — tenants with no synced
+            // records included. Pool twin when wired; exact sync
+            // call otherwise.
+            const store: any = leadOptions.dataSourceStore;
+            const listed: any = asyncDb && typeof store.listSyncedRecordsAsync === 'function'
+              ? await preBrain('synced records', () => store.listSyncedRecordsAsync(asyncDb, tenantId!, 500))
+              : await preBrain('synced records', () => store.listSyncedRecords(tenantId!, 500));
             const records: any[] = (Array.isArray(listed) ? listed : (listed?.records ?? []))
               .filter((r: any) => {
                 const owner = r?.tenantId ?? r?.tenant_id;
                 return !owner || owner === tenantId;
               });
             if (records.length) {
-              const answered: any = await answerFromSyncedRecords(records, normalizedText, { tenantId: tenantId! });
+              const answered: any = await preBrain('synced-record answer', () => answerFromSyncedRecords(records, normalizedText, { tenantId: tenantId! }));
               const rawReply = typeof answered === 'string'
                 ? answered
                 : (answered?.response ?? answered?.answer ?? answered?.text);
@@ -1432,14 +1607,14 @@ export function createChatRoutes(
 
                 if (!persistenceDegraded) {
                   try {
-                    await createMessage({
+                    await pbCreateMessage({
                       conversationId: conversation.id, tenantId: tenantId!, role: 'assistant',
                       content: reply, sequenceNumber: conversation.messageCount + 2,
                     });
-                    await incrementMessageCount(conversation.id, 2, tenantId);
+                    await pbIncrementMessageCount(conversation.id, 2, tenantId);
                   } catch { /* answer still returned */ }
                 }
-                try { await incrementUsageMessages(tenantId!, period); } catch { /* non-critical */ }
+                try { await pbIncrementUsageMessages(tenantId!, period); } catch { /* non-critical */ }
 
                 const dbPayload = {
                   response: reply,
@@ -1514,7 +1689,7 @@ export function createChatRoutes(
       let systemPromptHint: string | undefined;
       if (widgetConfigRepo) {
         try {
-          const wc = await getCachedWidgetConfig(widgetConfigRepo, tenantId!, asyncDb);
+          const wc = await pbWidgetConfig(widgetConfigRepo, tenantId!, asyncDb);
           businessProfile = wc?.businessProfile ? { ...wc.businessProfile } : {};
           // Inject companyName so the brain's no-knowledge prompt can greet by name
           if (wc?.companyName) {
@@ -1545,8 +1720,25 @@ export function createChatRoutes(
 
       // Hard deadline: whatever hangs downstream (provider, retrieval,
       // lock), the visitor always gets a JSON answer instead of an
-      // empty bubble. Brain ceiling is 10s; 18s leaves room for it.
-      const CHAT_DEADLINE_MS = 12_000;
+      // empty bubble. Lat2053: capped by the remaining whole-turn
+      // budget, so time already spent pre-brain shrinks the pipeline
+      // window instead of stacking on top of it; a turn budget
+      // already spent never dispatches the pipeline at all.
+      const remainingTurnMs = turnBudgetMs - (Date.now() - startTime);
+      if (remainingTurnMs <= 0) {
+        createContextLogger(logger).error(
+          { traceId, elapsedMs: Date.now() - startTime },
+          'Chat turn budget spent before pipeline — returning honest fallback',
+        );
+        return sendChatFallback(res, {
+          sse: wantsSse,
+          sessionId: convSessionId,
+          conversationId: conversation.id,
+          strategy: 'deadline_fallback',
+          latencyMs: Date.now() - startTime,
+        });
+      }
+      const CHAT_DEADLINE_MS = Math.min(pipelineDeadlineMs, remainingTurnMs);
       const pipelineStartedAt = Date.now();
       let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
       const pipelineResult = await Promise.race([
@@ -1913,7 +2105,27 @@ export function createChatRoutes(
     res.on('close', close);
 
     // If the session is already under human control when the visitor
-    // subscribes, push the current state immediately.
+    // subscribes, push the current state immediately. Lat1953: with
+    // the pool wired, one pool read answers both state and agent —
+    // getSessionState() was a sync-bridge findBySession on every
+    // SSE subscribe (and an uncaught throw there 500'd the stream).
+    if (asyncDb) {
+      try {
+        const conversation = await findConversationBySession(tenantId, sessionId);
+        if (conversation?.sessionState === 'human_takeover' && !res.writableEnded) {
+          writeSseEvent(res, {
+            type: 'TAKEOVER_STARTED',
+            sessionId,
+            conversationId: conversation.id,
+            payload: { agentId: conversation.assignedAgentId },
+          });
+        }
+      } catch (err: any) {
+        // Stream stays open; the next takeover event still arrives live.
+        createContextLogger(logger).error({ err }, 'Takeover state lookup failed — stream left open');
+      }
+      return;
+    }
     const state = handoff ? handoff.getSessionState(tenantId, sessionId) : 'ai_managed';
     if (state === 'human_takeover') {
       try {

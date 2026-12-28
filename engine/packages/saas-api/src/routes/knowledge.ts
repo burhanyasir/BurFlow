@@ -685,7 +685,7 @@ export function createKnowledgeRoutes(deps: KnowledgeRouteDeps): Router {
     }
 
     const tenantId = req.user.tenantId;
-    const gap = deps.unansweredRepo.findById(req.params.id);
+    const gap = deps.unansweredRepo.findById(req.params.id, tenantId); // security114: scoped read
     if (!gap || gap.tenantId !== tenantId) {
       return res.status(404).json({ error: 'Unanswered question not found' });
     }

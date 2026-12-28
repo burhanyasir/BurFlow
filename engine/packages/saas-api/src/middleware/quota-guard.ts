@@ -1,6 +1,13 @@
 import { Request, Response, NextFunction, RequestHandler } from 'express';
 import { getPlanConfig, isUnlimited, effectivePlanId, type EntitlementSubscription } from '@conversation-engine/saas-core';
 import { registerTenantDeletionCacheClearer } from '../utils/tenant-deletion-caches';
+import { recordChatAdmissionFailure } from '../utils/chat-turn-stats';
+import {
+  raceChatMountStage,
+  hasChatMountBudget,
+  isChatMountBudgetExceeded,
+  sendChatMountBusy,
+} from './chat-load';
 
 export interface QuotaGuardOptions {
   /** May be async (async DB pool): freshness/fail-closed semantics
@@ -77,24 +84,32 @@ export function createQuotaGuard(opts: QuotaGuardOptions): QuotaGuardHandler {
     if (opts.isQuotaExemptTenant?.(tenantId, req)) return next();
 
     const failClosed = (err: unknown) => {
-      // Fail closed — reject if we can't verify quota
+      // Fail closed — reject if we can't verify quota. Ops 1853:
+      // on the chat mount the visitor is rejected pre-route, so
+      // count it in checks.chat (the 429 quota-exceeded path below
+      // is a plan state and deliberately stays uncounted).
+      recordChatAdmissionFailure('quota_check', req);
+      // Lat2153: shared mount-budget expiry is the coded busy
+      // terminal, not the generic quota-verification 503.
+      if (isChatMountBudgetExceeded(err)) return sendChatMountBusy(res);
       console.error(`[QuotaGuard] DB error checking quota for tenant ${tenantId}:`, err);
       return res.status(503).json({
         error: 'Unable to verify conversation quota',
         code: 'QUOTA_CHECK_FAILED',
-        message: 'The service is temporarily unable to verify your plan limits. Please try again shortly.',
+        message: 'The service is temporarily unable to verify availability. Please try again shortly.',
       });
     };
 
-    const withCount = (plan: string, limit: number, used: number) => {
+    const withCount = (_plan: string, limit: number, used: number) => {
       if (used >= limit) {
+        // security115: visitor-facing mount (public widget token, no
+        // owner session) — plan/limit/used/upgradeUrl leaked the
+        // tenant's plan and exact usage volume to any visitor, the
+        // same class ops1953 closed for the spend-cap 429. Owner
+        // surfaces (billing, plan-enforcement 402) keep plan detail.
         return res.status(429).json({
-          error: 'Conversation limit reached for this billing period',
+          error: 'Monthly conversation limit reached',
           code: 'CONVERSATION_QUOTA_EXCEEDED',
-          limit,
-          used,
-          plan,
-          upgradeUrl: '/dashboard/billing',
           message: fallbackMessage,
           // Same graceful copy under the chat `response` key so any
           // widget/client rendering response shows the limit message
@@ -112,7 +127,14 @@ export function createQuotaGuard(opts: QuotaGuardOptions): QuotaGuardHandler {
       if (cached && Date.now() - cached.ts < countCacheTtlMs && cached.used < limit) {
         return withCount(plan, limit, cached.used);
       }
-      const usedOrPromise = opts.getCurrentMonthConversations(tenantId);
+      // Lat2153: on the budgeted chat mount the count read races
+      // the remaining shared budget (thunk: an exhausted budget
+      // dispatches nothing). Unstamped mounts keep the exact
+      // sync/async behaviour below.
+      const usedOrPromise = hasChatMountBudget(req)
+        ? raceChatMountStage(req, 'quota count',
+            () => opts.getCurrentMonthConversations(tenantId))
+        : opts.getCurrentMonthConversations(tenantId);
       const store = (used: number) => {
         if (countCacheTtlMs > 0) {
           if (countCache.size >= QUOTA_COUNT_CACHE_MAX) countCache.clear();
@@ -129,7 +151,10 @@ export function createQuotaGuard(opts: QuotaGuardOptions): QuotaGuardHandler {
 
     try {
       if (!opts.getSubscription) return withPlan(opts.getPlan?.(tenantId) || 'free');
-      const subOrPromise = opts.getSubscription(tenantId);
+      const subOrPromise = hasChatMountBudget(req)
+        ? raceChatMountStage(req, 'quota subscription',
+            () => opts.getSubscription!(tenantId))
+        : opts.getSubscription(tenantId);
       return isPromise(subOrPromise)
         ? subOrPromise.then(
             (sub) => { try { return withPlan(effectivePlanId(sub)); } catch (err) { return failClosed(err); } },

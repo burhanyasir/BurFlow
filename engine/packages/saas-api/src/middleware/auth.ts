@@ -5,6 +5,12 @@ import type { ApiKeyRepository, AsyncSqlDatabase } from '@conversation-engine/sa
 import { DEMO_TENANT_IDS } from './tenant';
 import { isExplicitDevOrTestEnv } from '../utils/env-config';
 import { getWidgetSecret, verifyWidgetTokenPayload, WidgetTokenPayload } from '../utils/widget-token';
+import { recordChatAdmissionFailure } from '../utils/chat-turn-stats';
+import {
+  raceChatMountStage,
+  isChatMountBudgetExceeded,
+  sendChatMountBusy,
+} from './chat-load';
 
 function verifyTokenWithAlg(token: string, secret: string): JwtPayload | null {
   try {
@@ -170,11 +176,17 @@ async function resolveTenantAsync(
   asyncDb: AsyncSqlDatabase,
   tenantRepo: TenantRepository,
   idOrSlug: string,
+  req?: Request,
 ): Promise<TenantLike | null> {
   const cached = tenantCache.get(idOrSlug);
   if (cached && Date.now() - cached.ts < TENANT_CACHE_TTL_MS) return cached.tenant;
   try {
-    const tenant = (await tenantRepo.findByIdOrSlugAsync(asyncDb, idOrSlug)) as TenantLike | null;
+    // Lat2153: on the chat mount this read races the shared mount
+    // budget; expiry lands in the catch below, so the stale-cache
+    // fallback keeps its exact semantics and only a cache-less
+    // wedge surfaces as the coded busy terminal at the caller.
+    const tenant = (await raceChatMountStage(req as Request, 'tenant resolve',
+      () => tenantRepo.findByIdOrSlugAsync(asyncDb, idOrSlug))) as TenantLike | null;
     if (tenant) setBounded(tenantCache, idOrSlug, { tenant, ts: Date.now() });
     else tenantCache.delete(idOrSlug);
     return tenant;
@@ -284,7 +296,11 @@ export function initialAllowedDomains(websiteUrl?: unknown): string[] {
 
 type OriginCheck =
   | { ok: true }
-  | { ok: false; status: number; error: string; code?: string };
+  // mountBudgetExceeded (lat2153/2253): the failure was shared
+  // mount budget expiry, so stamped mounts (chat, token mint,
+  // behaviour, handoff) answer coded CHAT_BUSY instead of the
+  // generic lookup 503. Unstamped mounts never set the flag.
+  | { ok: false; status: number; error: string; code?: string; mountBudgetExceeded?: boolean };
 
 /**
  * Fail-closed origin check for one tenant.
@@ -318,9 +334,13 @@ function evaluateOrigin(config: WidgetGateConfig | null, req: Request): OriginCh
     return { ok: true };
   }
   const host = requestOriginHost(req);
-  if (!host) return { ok: false, status: 403, error: 'Domain not allowed' };
+  // ops2053: code every terminal gate refusal (mirrors
+  // widgetOriginGate's DOMAIN_NOT_ALLOWED) — a bare 403 reads as an
+  // expired widget token, so the widget burned a doomed token mint
+  // + retry before generic "temporarily unavailable".
+  if (!host) return { ok: false, status: 403, error: 'Domain not allowed', code: 'DOMAIN_NOT_ALLOWED' };
   if (!originMatchesAllowlist(host, allowed as string[])) {
-    return { ok: false, status: 403, error: 'Domain not allowed' };
+    return { ok: false, status: 403, error: 'Domain not allowed', code: 'DOMAIN_NOT_ALLOWED' };
   }
   return { ok: true };
 }
@@ -363,14 +383,20 @@ async function checkAllowedOriginAsync(
   if (fresh && Date.now() - fresh.ts < TENANT_CACHE_TTL_MS) {
     config = fresh.config;
   } else try {
-    config = (await widgetConfigRepo.getAsync(asyncDb, tenantId)) as WidgetGateConfig | null;
+    // Lat2153: races the shared mount budget on the chat mount;
+    // expiry takes the stale-allowlist path below, never allow-all.
+    config = (await raceChatMountStage(req, 'widget config',
+      () => widgetConfigRepo.getAsync(asyncDb, tenantId))) as WidgetGateConfig | null;
     if (config) setBounded(widgetConfigCache, tenantId, { config, ts: Date.now() });
-  } catch {
+  } catch (err) {
     const cached = widgetConfigCache.get(tenantId);
     if (cached && Date.now() - cached.ts < TENANT_CACHE_STALE_MS) {
       config = cached.config;
     } else {
-      return { ok: false, status: 503, error: 'Widget configuration unavailable' };
+      return {
+        ok: false, status: 503, error: 'Widget configuration unavailable',
+        ...(isChatMountBudgetExceeded(err) ? { mountBudgetExceeded: true } : {}),
+      };
     }
   }
   return evaluateOrigin(config, req);
@@ -386,7 +412,7 @@ function validatePublicWidgetTenant(
   widgetConfigRepo: WidgetConfigRepository,
   requestedId: string,
   req: Request,
-): { ok: true; tenantId: string } | { ok: false; status: number; error: string; code?: string } {
+): { ok: true; tenantId: string } | { ok: false; status: number; error: string; code?: string; mountBudgetExceeded?: boolean } {
   let tenant: TenantLike | null;
   try {
     tenant = resolveTenant(tenantRepo, requestedId);
@@ -413,7 +439,7 @@ function validatePublicWidgetTenant(
 
 type PublicTenantValidation =
   | { ok: true; tenantId: string }
-  | { ok: false; status: number; error: string; code?: string };
+  | { ok: false; status: number; error: string; code?: string; mountBudgetExceeded?: boolean };
 
 /** Async-pool twin of validatePublicWidgetTenant (latency-0632):
  *  identical statuses/codes/enumeration uniformity, pool reads only. */
@@ -426,9 +452,12 @@ async function validatePublicWidgetTenantAsync(
 ): Promise<PublicTenantValidation> {
   let tenant: TenantLike | null;
   try {
-    tenant = await resolveTenantAsync(asyncDb, tenantRepo, requestedId);
-  } catch {
-    return { ok: false, status: 503, error: 'Tenant lookup unavailable' };
+    tenant = await resolveTenantAsync(asyncDb, tenantRepo, requestedId, req);
+  } catch (err) {
+    return {
+      ok: false, status: 503, error: 'Tenant lookup unavailable',
+      ...(isChatMountBudgetExceeded(err) ? { mountBudgetExceeded: true } : {}),
+    };
   }
   if (!tenant) return { ok: false, status: 404, error: 'Tenant not found' };
   if (isDemoTenant(tenant, requestedId) && !isDemoSeedAllowed()) {
@@ -538,7 +567,22 @@ export function publicChatAuth(secret: string, apiKeyRepo?: ApiKeyRepository, te
       const payload = verifyTokenWithAlg(authHeader.slice(7), secret);
       // A revoked dashboard JWT must not keep chat access; fall through
       // to widget/API-key auth, which a revoked session does not hold.
-      if (payload && payload.tenantId && await checkTokenVersionAsync(payload, userRepo, asyncDb) === 'ok') {
+      let tokenVersion: Awaited<ReturnType<typeof checkTokenVersionAsync>> | undefined;
+      if (payload && payload.tenantId) {
+        try {
+          // Lat2153: a wedged token-version read must not hold the
+          // turn past the widget ladder or mask as a 401 fallthrough.
+          tokenVersion = await raceChatMountStage(req, 'token version',
+            () => checkTokenVersionAsync(payload, userRepo, asyncDb));
+        } catch (err) {
+          if (isChatMountBudgetExceeded(err)) {
+            recordChatAdmissionFailure('auth_lookup', req);
+            return sendChatMountBusy(res);
+          }
+          throw err;
+        }
+      }
+      if (payload && payload.tenantId && tokenVersion === 'ok') {
         req.user = payload;
         req.tenantId = payload.tenantId;
         return next();
@@ -559,9 +603,15 @@ export function publicChatAuth(secret: string, apiKeyRepo?: ApiKeyRepository, te
           let resolved: TenantLike | null;
           try {
             resolved = asyncDb
-              ? await resolveTenantAsync(asyncDb, tenantRepo, tenantId)
+              ? await resolveTenantAsync(asyncDb, tenantRepo, tenantId, req)
               : resolveTenant(tenantRepo, tenantId);
-          } catch {
+          } catch (err) {
+            // Ops 1853: visitor rejected before the chat route —
+            // count it where a monitor can see it (checks.chat).
+            recordChatAdmissionFailure('account_lookup', req);
+            // Lat2153: budget expiry is the coded busy terminal,
+            // not a generic lookup 503 the widget renders unavailable.
+            if (isChatMountBudgetExceeded(err)) return sendChatMountBusy(res);
             return res.status(503).json({ error: 'Tenant lookup unavailable' });
           }
           if (!resolved) {
@@ -591,7 +641,8 @@ export function publicChatAuth(secret: string, apiKeyRepo?: ApiKeyRepository, te
         // (revoked/expired excluded next request, no cache), no
         // sync-bridge block. Null pool = exact sync fallback.
         const record = asyncDb && typeof apiKeyRepo.findByPrefixAsync === 'function'
-          ? await apiKeyRepo.findByPrefixAsync(asyncDb, prefix)
+          ? await raceChatMountStage(req, 'api key lookup',
+              () => apiKeyRepo.findByPrefixAsync!(asyncDb, prefix))
           : apiKeyRepo.findByPrefix(prefix);
         // findByPrefix already excludes revoked/expired keys; the explicit
         // fail-closed expiry check keeps this path correct even if a
@@ -599,7 +650,7 @@ export function publicChatAuth(secret: string, apiKeyRepo?: ApiKeyRepository, te
         if (record && !isApiKeyExpired(record.expiresAt) && verifyApiKey(apiKey, record.keyHash)) {
           if (tenantRepo) {
             const tenant = asyncDb
-              ? await resolveTenantAsync(asyncDb, tenantRepo, record.tenantId)
+              ? await resolveTenantAsync(asyncDb, tenantRepo, record.tenantId, req)
               : resolveTenant(tenantRepo, record.tenantId);
             if (!tenant || !isServableTenant(tenant)) {
               return res.status(403).json({ error: 'Tenant is not active' });
@@ -623,16 +674,32 @@ export function publicChatAuth(secret: string, apiKeyRepo?: ApiKeyRepository, te
               code: 'API_KEY_PERMISSION_DENIED',
             });
           }
-          if (asyncDb && typeof apiKeyRepo.updateLastUsedAsync === 'function') {
-            await apiKeyRepo.updateLastUsedAsync(asyncDb, record.id, record.tenantId);
-          } else {
-            apiKeyRepo.updateLastUsed(record.id, record.tenantId);
+          try {
+            if (asyncDb && typeof apiKeyRepo.updateLastUsedAsync === 'function') {
+              await raceChatMountStage(req, 'api key last-used',
+                () => apiKeyRepo.updateLastUsedAsync!(asyncDb, record.id, record.tenantId));
+            } else {
+              apiKeyRepo.updateLastUsed(record.id, record.tenantId);
+            }
+          } catch (err) {
+            // Lat2153: auth is already proven; last-used is
+            // bookkeeping and must not reject or hold the turn when
+            // the mount budget runs out (the write either continues
+            // in the background or is skipped this turn). Real DB
+            // errors keep the existing fallthrough below.
+            if (!isChatMountBudgetExceeded(err)) throw err;
           }
           req.tenantId = record.tenantId;
           return next();
         }
-      } catch {
-        // DB lookup failure — fall through to 401
+      } catch (err) {
+        // DB lookup failure — fall through to 401. Ops 1853: the
+        // 401 masks a server-side failure from the visitor; count
+        // it where a monitor can see it (checks.chat).
+        recordChatAdmissionFailure('auth_lookup', req);
+        // Lat2153: budget expiry is not an auth failure — coded
+        // busy terminal instead of a masked 401 + token refresh.
+        if (isChatMountBudgetExceeded(err)) return sendChatMountBusy(res);
       }
     }
 
@@ -766,7 +833,15 @@ export function requireAllowedOrigin(
         const result = asyncDb
           ? await validatePublicWidgetTenantAsync(asyncDb, tenantRepo, widgetConfigRepo, tenantId, req)
           : validatePublicWidgetTenant(tenantRepo, widgetConfigRepo, tenantId, req);
-        if (!result.ok) return res.status(result.status).json({ error: result.error, ...(result.code ? { code: result.code } : {}) });
+        if (!result.ok) {
+          // Ops 1853: a 5xx here is a lookup failure rejecting the
+          // visitor pre-route (checks.chat); 4xx stays uncounted.
+          if (result.status >= 500) recordChatAdmissionFailure('origin_lookup', req);
+          // Lat2153: mount-budget expiry inside the origin stage is
+          // the coded busy terminal, not a generic lookup 503.
+          if (result.mountBudgetExceeded) return sendChatMountBusy(res);
+          return res.status(result.status).json({ error: result.error, ...(result.code ? { code: result.code } : {}) });
+        }
         req.tenantId = result.tenantId;
         return next();
       }
@@ -776,10 +851,15 @@ export function requireAllowedOrigin(
       const origin = asyncDb
         ? await checkAllowedOriginAsync(asyncDb, widgetConfigRepo, tenantId, req)
         : checkAllowedOrigin(widgetConfigRepo, tenantId, req);
-      if (!origin.ok) return res.status(origin.status).json({ error: origin.error, ...(origin.code ? { code: origin.code } : {}) });
+      if (!origin.ok) {
+        if (origin.status >= 500) recordChatAdmissionFailure('origin_lookup', req);
+        if (origin.mountBudgetExceeded) return sendChatMountBusy(res);
+        return res.status(origin.status).json({ error: origin.error, ...(origin.code ? { code: origin.code } : {}) });
+      }
       return next();
     } catch {
       // Express 4 does not catch async rejections; fail closed, never hang.
+      recordChatAdmissionFailure('origin_lookup', req);
       return res.status(503).json({ error: 'Tenant lookup unavailable' });
     }
   };
@@ -822,7 +902,15 @@ export function guardPublicWidgetRoutes(
       const requestedId = typeof req.query.tenantId === 'string' ? req.query.tenantId : '';
       if (!requestedId) return next(); // route returns the 400 for a missing id
       const result = asyncDb ? await validatePublicWidgetTenantAsync(asyncDb, tenantRepo, widgetConfigRepo, requestedId, req) : validatePublicWidgetTenant(tenantRepo, widgetConfigRepo, requestedId, req);
-      if (!result.ok) return res.status(result.status).json({ error: result.error, ...(result.code ? { code: result.code } : {}) });
+      if (!result.ok) {
+        // Lat2253: the token-mint mount is budget-stamped; expiry is
+        // the coded busy terminal, not a generic lookup 503. Real
+        // verdicts (404 suspended/demo, 403 allowlist/paused) keep
+        // their exact status/code — mountBudgetExceeded is set only
+        // on budget expiry, never on those paths.
+        if (result.mountBudgetExceeded) return sendChatMountBusy(res);
+        return res.status(result.status).json({ error: result.error, ...(result.code ? { code: result.code } : {}) });
+      }
       req.tenantId = result.tenantId;
       return next();
     }
@@ -833,7 +921,15 @@ export function guardPublicWidgetRoutes(
       let requestedId = configById[1];
       try { requestedId = decodeURIComponent(requestedId); } catch { /* keep raw */ }
       const result = asyncDb ? await validatePublicWidgetTenantAsync(asyncDb, tenantRepo, widgetConfigRepo, requestedId, req) : validatePublicWidgetTenant(tenantRepo, widgetConfigRepo, requestedId, req);
-      if (!result.ok) return res.status(result.status).json({ error: result.error, ...(result.code ? { code: result.code } : {}) });
+      if (!result.ok) {
+        // Lat2253: the token-mint mount is budget-stamped; expiry is
+        // the coded busy terminal, not a generic lookup 503. Real
+        // verdicts (404 suspended/demo, 403 allowlist/paused) keep
+        // their exact status/code — mountBudgetExceeded is set only
+        // on budget expiry, never on those paths.
+        if (result.mountBudgetExceeded) return sendChatMountBusy(res);
+        return res.status(result.status).json({ error: result.error, ...(result.code ? { code: result.code } : {}) });
+      }
       req.tenantId = result.tenantId;
       // The route looks config up by the path segment; rewrite a slug to the
       // resolved id so it cannot fall back to demo branding for a real tenant.
@@ -895,7 +991,15 @@ export function guardPublicWidgetRoutes(
       }
       if (!claimedTenantId) return next();
       const result = asyncDb ? await validatePublicWidgetTenantAsync(asyncDb, tenantRepo, widgetConfigRepo, claimedTenantId, req) : validatePublicWidgetTenant(tenantRepo, widgetConfigRepo, claimedTenantId, req);
-      if (!result.ok) return res.status(result.status).json({ error: result.error, ...(result.code ? { code: result.code } : {}) });
+      if (!result.ok) {
+        // Lat2253: the token-mint mount is budget-stamped; expiry is
+        // the coded busy terminal, not a generic lookup 503. Real
+        // verdicts (404 suspended/demo, 403 allowlist/paused) keep
+        // their exact status/code — mountBudgetExceeded is set only
+        // on budget expiry, never on those paths.
+        if (result.mountBudgetExceeded) return sendChatMountBusy(res);
+        return res.status(result.status).json({ error: result.error, ...(result.code ? { code: result.code } : {}) });
+      }
       req.tenantId = result.tenantId;
       return next();
     }

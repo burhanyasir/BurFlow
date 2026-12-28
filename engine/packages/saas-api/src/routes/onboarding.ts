@@ -8,6 +8,35 @@ import type { AsyncSqlDatabase } from '@conversation-engine/saas-core';
 import { normalizeWebsiteUrl } from '../utils/website-url';
 import { isBoundedJsonObject } from '../utils/bounded-json';
 import { canonicalBusinessType } from '@conversation-engine/conversation-orchestrator';
+import { isValidTimezone, zonedTimeToUtc } from '../services/booking-calendar';
+
+/**
+ * UTC bounds [start, end) of the owner's local calendar day
+ * containing `now` (dash2253): "Chats today" bucketed by UTC date
+ * put a Sydney/Karachi owner's this-morning chats on yesterday
+ * and last evening's on today (the dash2153 daily-visitors class,
+ * next surface). Absent/invalid zone keeps the UTC day — a zone
+ * is never invented. Local-midnight bounds keep DST 23/25h days
+ * exact, same construction as the visitor daily chart.
+ */
+export function firstSuccessDayBounds(
+  now: Date,
+  timezone?: string,
+): { todayStart: string; todayEnd: string } {
+  const tz = isValidTimezone(timezone) ? timezone : 'UTC';
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit',
+  }).formatToParts(now);
+  const get = (type: string) => parts.find((p) => p.type === type)?.value || '';
+  const localDate = `${get('year')}-${get('month')}-${get('day')}`;
+  const [y, m, d] = localDate.split('-').map(Number);
+  const nextDate = new Date(Date.UTC(y, m - 1, d + 1)).toISOString().slice(0, 10);
+  const start = zonedTimeToUtc(localDate, '00:00', tz)
+    || new Date(`${localDate}T00:00:00.000Z`);
+  const end = zonedTimeToUtc(nextDate, '00:00', tz)
+    || new Date(`${nextDate}T00:00:00.000Z`);
+  return { todayStart: start.toISOString(), todayEnd: end.toISOString() };
+}
 
 const logger = createLogger('saas-api:onboarding');
 
@@ -198,7 +227,13 @@ export function createOnboardingRoutes(
   router.get('/first-success-dashboard', auth, (req: Request, res: Response) => {
     if (!req.user) return res.status(401).json({ error: 'Not authenticated' });
     try {
-      const dashboard = onboardingRepo.getFirstSuccessDashboard(req.user.tenantId!);
+      // Owner's browser timezone buckets "Chats today" by local
+      // day (dash2253); absent/invalid keeps the UTC day.
+      const timezone = typeof req.query.tz === 'string' ? req.query.tz : undefined;
+      const dashboard = onboardingRepo.getFirstSuccessDashboard(
+        req.user.tenantId!,
+        firstSuccessDayBounds(new Date(), timezone),
+      );
       res.json(dashboard);
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'First success dashboard failed');
