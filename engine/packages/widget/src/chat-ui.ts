@@ -688,6 +688,19 @@ export class ChatWidget {
   private widgetState: 'closed' | 'open' = 'closed';
   private isStreaming = false;
   private abortController: AbortController | null = null;
+  /** fe1653: generation of the live stream turn. Stop/Restart bump it
+   *  so the stopped turn's late callbacks, watchdog and safety-net
+   *  tail can never touch shared state (isStreaming, typing, send
+   *  button) belonging to a newer turn sent immediately after. */
+  private streamGeneration = 0;
+  /** fe1753: generation of the conversation itself. Restart/unmount
+   *  bump it so a Talk-to-Human or handoff-submit request started in
+   *  the old session cannot, when it settles late, release the new
+   *  session's send lock, clear its latches, pop/wipe its lead form,
+   *  write a fake error into it, or mark it submitted. Stop does NOT
+   *  bump this — stopping a stream must not cancel a lead submit. */
+  private conversationGeneration = 0;
+  private activeStreamMsg: ChatMessage | null = null;
   private container: HTMLDivElement | null = null;
   private messagesEl: HTMLDivElement | null = null;
   private inputEl: HTMLTextAreaElement | null = null;
@@ -811,6 +824,12 @@ export class ChatWidget {
   };
   /** Visible banner shown when the widget cannot reach the backend. */
   private connectionErrorEl: HTMLDivElement | null = null;
+  /** fe1553: visible busy notice for a blocked send (chip/teaser/card/
+   *  typed while a turn streams or another tab holds the send lock).
+   *  The SR announcer alone left sighted visitors with a teaser that
+   *  closed and no reply or explanation (VM visual 2026-12-28). */
+  private busyNoticeEl: HTMLDivElement | null = null;
+  private busyNoticeTimer: ReturnType<typeof setTimeout> | null = null;
   /** A4: body-level visually-hidden polite announcer. The messages log
    *  (role="log", aria-relevant="additions") never reliably announces a
    *  streamed reply because tokens mutate text inside an existing node,
@@ -853,6 +872,9 @@ export class ChatWidget {
    *  human_takeover state from a prior page load. */
   private humanTakeoverRequested = false;
   private humanRequestInFlight = false;
+  /** fe1753: conversation generation owning the in-flight human
+   *  request — a stale settle may only clear its own latch. */
+  private humanRequestGeneration: number | null = null;
   private lastAgentSeq = 0;
   /** Per-tab identity for the cross-tab send lock (P1-5). Persisted in
    *  sessionStorage so a hard refresh mid-turn reclaims its OWN lock
@@ -879,6 +901,9 @@ export class ChatWidget {
    *  write must not resurrect them from another tab's stored copy. */
   private removedMessageIds = new Set<string>();
   private handoffSubmitting = false;
+  /** fe1753: conversation generation owning the in-flight handoff
+   *  submit — a stale settle may only clear its own latch. */
+  private handoffSubmittingGeneration: number | null = null;
   private boundStorageSync = (e: StorageEvent) => this.handleStorageSync(e);
   private get placeholders(): string[] {
     const type = canonicalWidgetTypeText(this.businessProfile);
@@ -1348,6 +1373,14 @@ export class ChatWidget {
 
   unmount(): void {
     try { window.removeEventListener('storage', this.boundStorageSync); } catch { /* ignore */ }
+    // fe1753: in-flight human/handoff requests settle after teardown;
+    // invalidate their conversation so they cannot render into a
+    // detached (or remounted) widget or clear a newer latch.
+    this.conversationGeneration++;
+    this.humanRequestInFlight = false;
+    this.humanRequestGeneration = null;
+    this.handoffSubmitting = false;
+    this.handoffSubmittingGeneration = null;
     this.releaseSendLock();
     this.behaviorTracker?.stop();
     this.behaviorTracker = null;
@@ -1386,6 +1419,9 @@ export class ChatWidget {
     this.preOpenPanelEl?.remove();
     this.connectionErrorEl?.remove();
     this.connectionErrorEl = null;
+    if (this.busyNoticeTimer) { clearTimeout(this.busyNoticeTimer); this.busyNoticeTimer = null; }
+    this.busyNoticeEl?.remove();
+    this.busyNoticeEl = null;
     this.container = null;
     this.bubbleEl = null;
     this.preOpenPanelEl = null;
@@ -1483,6 +1519,36 @@ export class ChatWidget {
         if (this.srAnnouncerEl === el && el.textContent === text) el.textContent = '';
       }, clearAfterMs);
     }, 50);
+  }
+
+  /** fe1553: a blocked send must be visible, not only announced.
+   *  Transient neutral banner (role=status) beside the launcher/chat,
+   *  auto-removed so it never becomes stale chrome; a repeat blocked
+   *  click re-shows it and resets the timer. */
+  private showBusyNotice(): void {
+    const text = t('error.busy', this.config.locale);
+    this.announceStatus(text);
+    if (typeof document === 'undefined') return;
+    if (!this.busyNoticeEl) {
+      const el = document.createElement('div');
+      el.className = 'cw-busy-notice';
+      el.setAttribute('role', 'status');
+      const side = this.config.position === 'bottom-left' ? 'left:20px;' : 'right:20px;';
+      // Stack above the connection-error banner when both are up.
+      const bottom = this.connectionErrorEl ? 'bottom:150px;' : 'bottom:80px;';
+      el.style.cssText = `position:fixed;${bottom}${side}max-width:min(280px,calc(100vw - 40px));padding:10px 14px;border-radius:12px;background:#111827;color:#fff;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;font-size:13px;line-height:1.4;box-shadow:0 8px 32px rgba(0,0,0,0.25);z-index:999998;`;
+      this.busyNoticeEl = el;
+      document.body.appendChild(el);
+    }
+    this.busyNoticeEl.setAttribute('lang', detectLocale(this.config.locale));
+    this.busyNoticeEl.setAttribute('dir', dirForLocale(this.config.locale));
+    this.busyNoticeEl.textContent = text;
+    if (this.busyNoticeTimer) clearTimeout(this.busyNoticeTimer);
+    this.busyNoticeTimer = setTimeout(() => {
+      this.busyNoticeTimer = null;
+      this.busyNoticeEl?.remove();
+      this.busyNoticeEl = null;
+    }, 6000);
   }
 
   /** True when keyboard/SR focus sits inside `el`. Background
@@ -2035,9 +2101,11 @@ export class ChatWidget {
         }
         this.dismissPreOpenPanel(true);
         if (!this.isOpen) this.toggle();
-        setTimeout(() => {
-          if (this.inputEl) { this.inputEl.value = text; this.send(); }
-        }, 150);
+        // fe1553: send the prompt directly — staging it through the
+        // composer after a 150ms timer destroyed an unsent draft and
+        // hit send()'s silent blocked branches (teaser closed, no
+        // reply, no explanation: VM visual 2026-12-28 WagBreeze).
+        this.sendPromptText(text);
       });
       wrap.appendChild(row);
     });
@@ -2398,11 +2466,11 @@ export class ChatWidget {
     } catch { /* private mode */ }
     return false;
   }
-  private handoffDraftKey(): string {
-    return `cw-handoff-draft:${this.config.tenantId || 'default'}:${this.config.sessionId || 'session'}`;
+  private handoffDraftKey(sessionId?: string): string {
+    return `cw-handoff-draft:${this.config.tenantId || 'default'}:${sessionId || this.config.sessionId || 'session'}`;
   }
-  private handoffSubmittedKey(): string {
-    return `cw-handoff-submitted:${this.config.tenantId || 'default'}:${this.config.sessionId || 'session'}`;
+  private handoffSubmittedKey(sessionId?: string): string {
+    return `cw-handoff-submitted:${this.config.tenantId || 'default'}:${sessionId || this.config.sessionId || 'session'}`;
   }
   private isHandoffSubmitted(): boolean {
     try { return window.sessionStorage.getItem(this.handoffSubmittedKey()) === '1'; } catch { return false; }
@@ -2537,7 +2605,18 @@ export class ChatWidget {
     // Persist the draft before the request: even a tab close mid-submit
     // keeps the typed details for the next explicit reopen.
     this.saveHandoffDraft();
+    // fe1753: capture the owning conversation + session + form. A
+    // Restart (new session, maybe a new form already open) or a
+    // dismiss/reopen while this submit is in flight must not let its
+    // late settle wipe the new form, fake an error into it, steal
+    // focus, or mark the new session submitted.
+    const generation = this.conversationGeneration;
+    const sessionId = this.config.sessionId;
+    const formStillCurrent = () => generation === this.conversationGeneration
+      && this.handoffShown
+      && !!submitBtn && !!this.handoffEl?.contains(submitBtn);
     this.handoffSubmitting = true;
+    this.handoffSubmittingGeneration = generation;
     // aria-disabled, not disabled: disabling the button while it holds
     // keyboard focus drops focus to <body>, and the failure path never
     // restored it. Double-send is already blocked by handoffSubmitting.
@@ -2550,6 +2629,7 @@ export class ChatWidget {
     // inline and submit re-enabled for retry (P1-6) — previously the form
     // was replaced by error text and the lead was silently lost.
     const showInlineError = (key: string) => {
+      if (!formStillCurrent()) return;
       const errEl = this.handoffEl?.querySelector('.cw-handoff-error') as HTMLElement | null;
       if (errEl) { errEl.textContent = t(key, this.config.locale); errEl.style.display = 'block'; }
     };
@@ -2567,21 +2647,27 @@ export class ChatWidget {
       const res = await fetch(`${this.config.apiUrl}/api/widget/handoff`, {
         method: 'POST',
         headers,
-        body: JSON.stringify({ sessionId: this.config.sessionId, visitorEmail: email, phone, message }),
+        body: JSON.stringify({ sessionId, visitorEmail: email, phone, message }),
         signal: controller?.signal,
       });
       // fe1832: success only on the endpoint's JSON answer — a 200
       // proxy HTML/empty body never recorded the lead, so it takes
       // the inline-error path with form + typed values kept.
       if ((await readOkJson(res)).kind === 'json') {
+        // fe1753: record the truth for the session that submitted,
+        // even if the visitor has since restarted/dismissed — but
+        // never mark the new session, and only render success into
+        // the very form that submitted (still open).
         try {
-          window.sessionStorage.setItem(this.handoffSubmittedKey(), '1');
-          window.sessionStorage.removeItem(this.handoffDraftKey());
+          window.sessionStorage.setItem(this.handoffSubmittedKey(sessionId), '1');
+          window.sessionStorage.removeItem(this.handoffDraftKey(sessionId));
         } catch { /* private mode */ }
-        this.handoffEl.innerHTML = `<div style="display:flex;align-items:center;gap:8px;padding:8px 0;"><p role="status" tabindex="-1" style="flex:1;font-size:12px;color:#047857;margin:0;"><span aria-hidden="true" style="display:inline-flex;vertical-align:-2px;margin-inline-end:5px;">${chromeIconSvg('check', 13)}</span>${t('handoff.success', this.config.locale)}</p><button type="button" class="cw-handoff-close" aria-label="${t('handoff.close', this.config.locale)}">&times;</button></div>`;
-        this.handoffEl.querySelector('.cw-handoff-close')?.addEventListener('click', () => this.dismissHandoffForm());
-        // Replacing the form would otherwise drop focus to <body>.
-        (this.handoffEl.querySelector('p[tabindex]') as HTMLElement | null)?.focus();
+        if (formStillCurrent() && this.handoffEl) {
+          this.handoffEl.innerHTML = `<div style="display:flex;align-items:center;gap:8px;padding:8px 0;"><p role="status" tabindex="-1" style="flex:1;font-size:12px;color:#047857;margin:0;"><span aria-hidden="true" style="display:inline-flex;vertical-align:-2px;margin-inline-end:5px;">${chromeIconSvg('check', 13)}</span>${t('handoff.success', this.config.locale)}</p><button type="button" class="cw-handoff-close" aria-label="${t('handoff.close', this.config.locale)}">&times;</button></div>`;
+          this.handoffEl.querySelector('.cw-handoff-close')?.addEventListener('click', () => this.dismissHandoffForm());
+          // Replacing the form would otherwise drop focus to <body>.
+          (this.handoffEl.querySelector('p[tabindex]') as HTMLElement | null)?.focus();
+        }
       } else {
         showInlineError('handoff.error');
       }
@@ -2593,12 +2679,17 @@ export class ChatWidget {
       // here — success, HTTP failure, network throw, or timeout
       // abort — so an explicit retry is never blocked.
       if (timer) clearTimeout(timer);
-      this.handoffSubmitting = false;
-      const btn = this.handoffEl?.querySelector('.cw-handoff-submit') as HTMLButtonElement | null;
-      if (btn) {
-        btn.removeAttribute('aria-disabled');
-        btn.style.opacity = '';
-        btn.style.cursor = '';
+      // fe1753: only the owning conversation's settle clears the
+      // latch, and only its own button is re-enabled — a stale
+      // settle must not unlock a new session's in-flight submit.
+      if (this.handoffSubmittingGeneration === generation) {
+        this.handoffSubmitting = false;
+        this.handoffSubmittingGeneration = null;
+      }
+      if (submitBtn) {
+        submitBtn.removeAttribute('aria-disabled');
+        submitBtn.style.opacity = '';
+        submitBtn.style.cursor = '';
       }
     }
   }
@@ -2727,15 +2818,23 @@ export class ChatWidget {
       this.announceStatus(t('input.too_long', this.config.locale));
       return;
     }
-    if (!text || this.isStreaming) return;
+    if (!text) return;
+    if (this.isStreaming) {
+      // Enter during a streaming turn: text stays, visitor is told
+      // visibly (fe1553) instead of a silent no-op.
+      this.showBusyNotice();
+      return;
+    }
     // Cross-tab double-send guard (P1-5): another tab is mid-turn on
     // this session — keep the typed text instead of sending a duplicate.
     // Never swallow silently (chip-no-reply 2026-12-26): a chip click
     // dropped here showed no bubble and no reply, while typed after
     // the lock expired worked. Tell the visitor; text stays put.
+    // fe1553: visible notice too — the SR announce alone was silent
+    // for sighted visitors.
     const idempotencyKey = this.isAwaitingToken() ? '' : this.claimSendLock(text);
     if (idempotencyKey === null) {
-      this.announceStatus(t('error.busy', this.config.locale));
+      this.showBusyNotice();
       return;
     }
 
@@ -2767,28 +2866,54 @@ export class ChatWidget {
     setTimeout(() => targets.forEach((el) => el.remove()), 250);
   }
 
-  private sendStarterPrompt(text: string): void {
-    if (!text || this.isStreaming) return;
-    const idempotencyKey = this.isAwaitingToken() ? '' : this.claimSendLock(text);
-    if (idempotencyKey === null) {
-      this.announceStatus(t('error.busy', this.config.locale));
-      return;
-    }
+  /** fe1553: every programmatic prompt (teaser option, in-chat chip,
+   *  product-card ask, action button) sends through here, directly —
+   *  never by overwriting the composer, which destroyed an unsent
+   *  draft and funnelled chips into send()'s silent blocked
+   *  branches. A blocked prompt (turn streaming, other tab holds the
+   *  send lock) shows the visible busy notice and stages its text in
+   *  the composer only when empty, so retry is one tap and a draft
+   *  is never destroyed. */
+  private sendPromptText(text: string): void {
+    const prompt = text?.trim();
+    if (!prompt) return;
+    const blocked = () => {
+      if (this.inputEl && !this.inputEl.value.trim()) {
+        this.inputEl.value = prompt;
+        this.updateCharCounter();
+        this.updateSendButton();
+      }
+      this.showBusyNotice();
+    };
+    if (this.isStreaming) { blocked(); return; }
+    const idempotencyKey = this.isAwaitingToken() ? '' : this.claimSendLock(prompt);
+    if (idempotencyKey === null) { blocked(); return; }
     this.fadeOutStarterChips();
     this.clearUiState();
+    this.behaviorTracker?.recordMessageSent();
     if (this.isAwaitingToken()) {
-      this.queueSend(text);
+      this.queueSend(prompt);
       return;
     }
-    this.addMessage({ role: 'user', content: text });
-    if (isHighIntentLeadMessage(text)) this.maybeShowHandoffForm({ explicit: true });
-    this.streamResponse(text, idempotencyKey || undefined);
+    this.addMessage({ role: 'user', content: prompt });
+    if (isHighIntentLeadMessage(prompt)) this.maybeShowHandoffForm({ explicit: true });
+    this.streamResponse(prompt, idempotencyKey || undefined);
   }
 
   private async requestHumanAgent(): Promise<void> {
-    if (this.isStreaming || this.humanRequestInFlight) return;
-    if (this.claimSendLock('__human_request__') === null) return;
+    if (this.isStreaming || this.humanRequestInFlight) { this.showBusyNotice(); return; }
+    const lockKey = this.claimSendLock('__human_request__');
+    if (lockKey === null) { this.showBusyNotice(); return; }
+    // fe1753: capture the owning conversation. Restart mints a new
+    // session (and a new session-scoped send lock) while this fetch
+    // is in flight; its late settle must not release the new turn's
+    // lock, clear a new request's latch, or pop the lead form into
+    // the fresh conversation.
+    const generation = this.conversationGeneration;
+    const sessionId = this.config.sessionId;
+    const isCurrentConversation = () => generation === this.conversationGeneration;
     this.humanRequestInFlight = true;
+    this.humanRequestGeneration = generation;
     this.humanTakeoverRequested = true;
     const msg = t('human.request', this.config.locale);
     // Conversation summary for the owner alert / handoff row: last turns,
@@ -2811,7 +2936,7 @@ export class ChatWidget {
       if (this.config.widgetToken) headers['x-widget-token'] = this.config.widgetToken;
       const res = await fetch(`${this.config.apiUrl}/api/support/request-human`, {
         method: 'POST', headers,
-        body: JSON.stringify({ sessionId: this.config.sessionId, tenantId: this.config.tenantId, message: summary }),
+        body: JSON.stringify({ sessionId, tenantId: this.config.tenantId, message: summary }),
         signal: controller?.signal,
       });
       // Honest confirmation: the request is recorded and the team is
@@ -2822,14 +2947,18 @@ export class ChatWidget {
       // proxy HTML/empty body created no handoff and notified
       // nobody, so it shows the honest failure copy instead.
       const sent = (await readOkJson(res)).kind === 'json';
-      assistantMsg.content = sent ? t('human.sent', this.config.locale) : t('human.failure', this.config.locale);
-      if (sent) this.maybeShowHandoffForm({ explicit: true });
+      if (isCurrentConversation()) {
+        assistantMsg.content = sent ? t('human.sent', this.config.locale) : t('human.failure', this.config.locale);
+        if (sent) this.maybeShowHandoffForm({ explicit: true });
+      }
       if (!sent) console.warn(`[BurFlow Widget] Talk to Human failed: HTTP ${res.status}`);
     } catch (err: any) {
       // fe1632: generic frame only — err.message must not print
       // on the tenant page (raw error material / snippet risk).
       console.warn('[BurFlow Widget] Talk to Human error: request failed.');
-      assistantMsg.content = t('human.network_error', this.config.locale);
+      if (isCurrentConversation()) {
+        assistantMsg.content = t('human.network_error', this.config.locale);
+      }
     } finally {
       // lat2232: cleared only once the request settles, so a fast
       // answer is never aborted afterwards.
@@ -2837,10 +2966,20 @@ export class ChatWidget {
       // Previously isStreaming was set here and never cleared, so one
       // click permanently blocked send()/chips for the session.
       assistantMsg.streaming = false;
-      this.humanRequestInFlight = false;
-      this.releaseSendLock();
-      this.updateMessageContent(assistantMsg);
-      this.scrollToBottom();
+      // fe1753: only the owning conversation's settle clears the
+      // latch; the lock release is key-guarded (an unguarded release
+      // after Restart deleted the NEW session's turn lock, since
+      // the lock key follows the current sessionId). lockKey ''
+      // means no storage lock was claimed — nothing to release.
+      if (this.humanRequestGeneration === generation) {
+        this.humanRequestInFlight = false;
+        this.humanRequestGeneration = null;
+      }
+      if (lockKey) this.releaseSendLock(lockKey);
+      if (isCurrentConversation()) {
+        this.updateMessageContent(assistantMsg);
+        this.scrollToBottom();
+      }
     }
   }
 
@@ -2865,9 +3004,14 @@ export class ChatWidget {
         || t('error.unavailable', this.config.locale);
     }
     this.updateMessageContent(assistantMsg);
-    this.hideTypingIndicator();
-    this.isStreaming = false;
-    this.updateSendButton();
+    // fe1653: only the turn that owns the live stream may clear the
+    // shared streaming state — a stale/queued bubble settling late
+    // must not un-stream a newer turn.
+    if (!this.activeStreamMsg || this.activeStreamMsg === assistantMsg) {
+      this.hideTypingIndicator();
+      this.isStreaming = false;
+      this.updateSendButton();
+    }
     // A local fallback answer is a real answer, not a failure —
     // only failure copy (which names Try again) gets the button.
     const isFailureCopy = assistantMsg.content === t('error.unavailable', this.config.locale)
@@ -2884,7 +3028,7 @@ export class ChatWidget {
       tryAgainBtn.addEventListener('mouseenter', () => { tryAgainBtn.style.background = '#F3F4F6'; });
       tryAgainBtn.addEventListener('mouseleave', () => { tryAgainBtn.style.background = '#fff'; });
       tryAgainBtn.addEventListener('click', () => {
-        if (this.isStreaming) return;
+        if (this.isStreaming) { this.showBusyNotice(); return; }
         // Retry the SAME turn: keep the original user bubble (the
         // old input+send() path duplicated it) and reuse the
         // original idempotency key so a turn the server already
@@ -2892,7 +3036,7 @@ export class ChatWidget {
         const key = this.isAwaitingToken()
           ? ''
           : this.claimSendLock(userMessage, idempotencyKey);
-        if (key === null) return;
+        if (key === null) { this.showBusyNotice(); return; }
         this.removedMessageIds.add(assistantMsg.id);
         this.messages = this.messages.filter((m) => m.id !== assistantMsg.id);
         const el = this.messagesEl?.querySelector(`[data-message-id="${assistantMsg.id}"]`);
@@ -2914,6 +3058,8 @@ export class ChatWidget {
     existingMsg?: ChatMessage,
   ): Promise<void> {
     const turnKey = idempotencyKey || this.activeIdempotencyKey || undefined;
+    const generation = ++this.streamGeneration;
+    const isCurrentTurn = () => generation === this.streamGeneration;
     this.isStreaming = true;
     this.updateSendButton();
     // Stale-clear: last turn's product cards/citations must never render
@@ -2953,6 +3099,7 @@ export class ChatWidget {
     const assistantMsg = existingMsg
       ?? this.addMessage({ role: 'assistant', content: '', streaming: true });
     assistantMsg.streaming = true;
+    this.activeStreamMsg = assistantMsg;
     this.scrollToBottom();
     this.renderTypingIndicator();
 
@@ -2976,7 +3123,7 @@ export class ChatWidget {
     // and abort the ladder — Try again / a re-ask replays the same
     // idempotency key and collects the stored answer if it lands.
     const watchdog = setTimeout(() => {
-      if (!assistantMsg.streaming) return;
+      if (!isCurrentTurn() || !assistantMsg.streaming) return;
       if (!assistantMsg.content.replace(/[✨\s]/g, '')) {
         this.showUnavailable(assistantMsg, userMessage, undefined, turnKey);
       } else {
@@ -2996,18 +3143,20 @@ export class ChatWidget {
       tenantId: this.config.tenantId,
       apiKey: this.config.apiKey,
       widgetToken: this.config.widgetToken,
-      onTokenRefreshed: (token: string) => { this.config.widgetToken = token; },
+      onTokenRefreshed: (token: string) => { if (isCurrentTurn()) this.config.widgetToken = token; },
       sessionId: this.config.sessionId,
       message: userMessage,
       idempotencyKey: turnKey,
       signal: this.abortController.signal,
       onToken: (delta) => {
+        if (!isCurrentTurn()) return;
         assistantMsg.content += delta;
         this.updateMessageContent(assistantMsg);
         this.scrollToBottom();
       },
       onDone: () => {},
       onUiState: (uiState, cta, suggestedOptions, quickReplies, productCards, citations) => {
+        if (!isCurrentTurn()) return;
         this.uiState = uiState || this.uiState || null;
         // Cards may arrive top-level (not nested in uiState) — merge so
         // renderProductCards always sees this turn's cards.
@@ -3029,12 +3178,14 @@ export class ChatWidget {
         this.renderUiState();
       },
       onHumanTakeover: () => {
+        if (!isCurrentTurn()) return;
         if (this.humanTakeoverRequested) {
           this.showTakeoverBanner();
           this.hideStarterChips();
         }
       },
       onComplete: (fullContent) => {
+        if (!isCurrentTurn()) return;
         if (fullContent) assistantMsg.content = fullContent;
         if (!assistantMsg.content.replace(/[\u2728\s]/g, '')) {
           this.showUnavailable(assistantMsg, userMessage, undefined, turnKey);
@@ -3068,6 +3219,7 @@ export class ChatWidget {
         }
       },
       onError: (error) => {
+        if (!isCurrentTurn()) return;
         // Over-cap busy (503 CHAT_BUSY after the retry ladder) gets
         // honest busy copy, not the generic unavailable bubble.
         // Monthly quota exhausted gets honest limit copy (quota1153);
@@ -3085,6 +3237,11 @@ export class ChatWidget {
       },
       });
     } catch {
+      if (!isCurrentTurn()) {
+        clearTimeout(watchdog);
+        this.releaseSendLock(turnKey);
+        return;
+      }
       // streamChat routes failures to onError; this only guards against an
       // unexpected throw leaving the UI stuck in its streaming state (and
       // an unhandled rejection from send()). Fill the bubble too — an
@@ -3100,6 +3257,14 @@ export class ChatWidget {
     }
 
     clearTimeout(watchdog);
+    if (!isCurrentTurn()) {
+      // Stopped/restarted turn settling late: its bubble was already
+      // finalized by abort(); never run the safety net over a newer
+      // turn (fe1653). Lock release stays key-guarded.
+      this.releaseSendLock(turnKey);
+      return;
+    }
+    if (this.activeStreamMsg === assistantMsg) this.activeStreamMsg = null;
     // Safety net: a stream that settled without onComplete/onError
     // (silent abort) still owes the visitor a visible reply.
     if (!assistantMsg.content.replace(/[\u2728\s]/g, '')) {
@@ -3115,9 +3280,32 @@ export class ChatWidget {
   }
 
   abort(): void {
+    // fe1653: invalidate the live turn first — its fetch settles
+    // asynchronously, and a typed/chip send (or restart + send) can
+    // start a newer turn before that settle lands. Without the
+    // generation bump the old tail cleared isStreaming/typing for
+    // the new turn and rendered fake "temporarily unavailable" for
+    // a turn the visitor stopped on purpose.
+    this.streamGeneration++;
+    const stoppedMsg = this.activeStreamMsg;
+    this.activeStreamMsg = null;
     this.abortController?.abort();
     this.abortController = null;
     this.isStreaming = false;
+    if (stoppedMsg?.streaming) {
+      stoppedMsg.streaming = false;
+      if (stoppedMsg.content.replace(/[\u2728\s]/g, '')) {
+        // Partial reply stays as-is, finalized (cursor off, persisted).
+        this.updateMessageContent(stoppedMsg);
+      } else {
+        // Nothing arrived: drop the empty placeholder instead of
+        // leaving a blank bubble or inventing an unavailable error.
+        this.removedMessageIds.add(stoppedMsg.id);
+        this.messages = this.messages.filter((m) => m.id !== stoppedMsg.id);
+        this.messagesEl?.querySelector(`[data-message-id="${stoppedMsg.id}"]`)?.remove();
+      }
+      this.hideTypingIndicator();
+    }
     this.updateSendButton();
   }
 
@@ -3127,6 +3315,14 @@ export class ChatWidget {
       || this.focusInside(this.actionPanel);
     this.releaseSendLock();
     const oldMsgKey = this.getMessageStorageKey();
+    // fe1753: a fresh conversation owns fresh human/handoff latches;
+    // requests still in flight from the old session settle as stale
+    // (generation mismatch) and cannot touch this conversation.
+    this.conversationGeneration++;
+    this.humanRequestInFlight = false;
+    this.humanRequestGeneration = null;
+    this.handoffSubmitting = false;
+    this.handoffSubmittingGeneration = null;
     this.abort();
     this.clearPendingSends();
     this.welcomeMessageId = null;
@@ -3144,7 +3340,12 @@ export class ChatWidget {
       this.messagesEl.innerHTML = '';
     }
     if (this.takeoverEl) this.takeoverEl.style.display = 'none';
-    if (this.handoffEl) this.handoffEl.style.display = 'none';
+    if (this.handoffEl) {
+      this.handoffEl.style.display = 'none';
+      // fe1753: the old session's typed lead details must not linger
+      // in the DOM of the fresh conversation.
+      this.handoffEl.innerHTML = '';
+    }
     this.clearUiState();
     this.config.sessionId = generateSessionId();
     const key = this.getSessionStorageKey();
@@ -3392,9 +3593,7 @@ export class ChatWidget {
           chromeLabelWithIcon(ask, cta.label, 'arrow', this.config.locale);
           ask.style.cssText = 'font-size:11.5px;font-weight:600;color:#0f766e;margin-top:2px;padding:4px 0;min-height:44px;background:none;border:none;cursor:pointer;text-align:start;font-family:inherit;';
           ask.addEventListener('click', () => {
-            if (this.isStreaming) return;
-            if (this.inputEl) this.inputEl.value = cta.payload;
-            this.send();
+            this.sendPromptText(cta.payload);
           });
           body.appendChild(ask);
         }
@@ -3500,16 +3699,15 @@ export class ChatWidget {
       btn.addEventListener('mouseenter', () => { btn.style.transform = 'translateY(-1px)'; btn.style.boxShadow = '0 2px 8px rgba(0,0,0,0.1)'; });
       btn.addEventListener('mouseleave', () => { btn.style.transform = ''; btn.style.boxShadow = ''; });
       btn.addEventListener('click', () => {
-        if (this.isStreaming) return;
         // Store widgets never follow platform funnel navigation, even
         // from a stale backend chip: fall back to asking in chat.
         const funnelOnStore = action === 'navigate' && this.isStoreWidget()
           && /sign ?up|trial|demo/i.test(`${label} ${payload}`);
         if (!funnelOnStore && action === 'navigate' && payload && this.openSafeUrl(payload)) {
         } else {
-          if (this.inputEl) this.inputEl.value = payload || label;
-          this.clearUiState();
-          this.send();
+          // fe1553: direct prompt send — no composer overwrite, no
+          // silent return while a turn is streaming.
+          this.sendPromptText(payload || label);
         }
       });
       container.appendChild(btn);
@@ -3846,24 +4044,18 @@ export class ChatWidget {
     switch (button.action) {
       case 'send_text':
       case 'select_choice':
-        if (button.payload) {
-          this.inputEl!.value = String(button.payload);
-          this.send();
-        }
+        if (button.payload) this.sendPromptText(String(button.payload));
         break;
       case 'navigate':
       case 'open_modal':
         if (this.isStoreWidget() && /sign ?up|trial|demo/i.test(`${button.label} ${button.payload}`)) {
-          if (this.inputEl) { this.inputEl.value = button.label; this.send(); }
+          this.sendPromptText(button.label);
         } else {
           this.openSafeUrl(button.payload);
         }
         break;
       default:
-        if (button.payload) {
-          this.inputEl!.value = String(button.payload);
-          this.send();
-        }
+        if (button.payload) this.sendPromptText(String(button.payload));
         break;
     }
   }

@@ -225,6 +225,24 @@ export class TenantRepository {
     return Number(row?.c ?? 0);
   }
 
+  /** Every tenant id — scheduler enumeration (reminder 5-min tick,
+   *  autopilot hourly tick). Verbatim SQL the schedulers inlined. */
+  listIds(): string[] {
+    return (this.db.prepare(TenantRepository.LIST_IDS_SQL).all() as Array<{ id: string }>)
+      .map((r) => r.id);
+  }
+
+  /** Async-pool twin of listIds (latency-1653): same SQL, same set —
+   *  both scheduler ticks enumerated tenants on the sync bridge before
+   *  any per-tenant work, so one Neon stall froze visitor chat at the
+   *  top of every tick even after the per-tenant scans went async. */
+  async listIdsAsync(asyncDb: AsyncSqlDatabase): Promise<string[]> {
+    const rows = await asyncDb.query<{ id: string }>(TenantRepository.LIST_IDS_SQL);
+    return rows.map((r) => r.id);
+  }
+
+  private static readonly LIST_IDS_SQL = 'SELECT id FROM tenants';
+
   create(data: { name: string; ownerId: string; parentTenantId?: string; customDomain?: string; website?: string; industry?: string; notificationEmail?: string }): Tenant {
     if (this.countByOwner(data.ownerId) >= MAX_WORKSPACES_PER_OWNER) {
       throw new ResourceLimitError(
@@ -801,15 +819,23 @@ export class ConversationRepository {
     return { id, tenantId, sessionId, startedAt: now, messageCount: 0, status: 'active', sessionState: 'ai_managed', flagged: false, archived: false, tags: [], notes: [] } as Conversation;
   }
 
-  findById(id: string): Conversation | null {
-    const row = this.db.prepare('SELECT * FROM conversations WHERE id = ?').get(id) as any;
+  // security109: optional tenantId scopes the id-keyed read to the
+  // row's own tenant (sessionId/userId/tags/staff notes of another
+  // tenant's conversation must not load before the caller's 404
+  // check); unscoped legacy/owner callers unchanged.
+  findById(id: string, tenantId?: string): Conversation | null {
+    const row = (tenantId
+      ? this.db.prepare('SELECT * FROM conversations WHERE id = ? AND tenant_id = ?').get(id, tenantId)
+      : this.db.prepare('SELECT * FROM conversations WHERE id = ?').get(id)) as any;
     return row ? this.mapRow(row) : null;
   }
 
   /** Async-pool mirror of `findById` (hunt0753 leads webhook-trigger
    * guard read): same SQL, same mapRow. */
-  async findByIdAsync(asyncDb: AsyncSqlDatabase, id: string): Promise<Conversation | null> {
-    const row = await asyncDb.get('SELECT * FROM conversations WHERE id = ?', [id]);
+  async findByIdAsync(asyncDb: AsyncSqlDatabase, id: string, tenantId?: string): Promise<Conversation | null> {
+    const row = tenantId
+      ? await asyncDb.get('SELECT * FROM conversations WHERE id = ? AND tenant_id = ?', [id, tenantId])
+      : await asyncDb.get('SELECT * FROM conversations WHERE id = ?', [id]);
     return row ? this.mapRow(row) : null;
   }
 
@@ -828,14 +854,16 @@ export class ConversationRepository {
     return row ? this.mapRow(row) : null;
   }
 
-  /** Batch findById for dashboard enrichment (one query, bounded). */
-  findByIds(ids: string[]): Map<string, Conversation> {
+  /** Batch findById for dashboard enrichment (one query, bounded).
+   * security109: optional tenantId scopes the batch in SQL instead
+   * of loading foreign conversations to filter them out in JS. */
+  findByIds(ids: string[], tenantId?: string): Map<string, Conversation> {
     const out = new Map<string, Conversation>();
     const clean = [...new Set(ids.filter(Boolean))].slice(0, 500);
     if (clean.length === 0) return out;
     const rows = this.db.prepare(
-      `SELECT * FROM conversations WHERE id IN (${clean.map(() => '?').join(', ')})`,
-    ).all(...clean) as any[];
+      `SELECT * FROM conversations WHERE id IN (${clean.map(() => '?').join(', ')})${tenantId ? ' AND tenant_id = ?' : ''}`,
+    ).all(...clean, ...(tenantId ? [tenantId] : [])) as any[];
     for (const row of rows) out.set(row.id, this.mapRow(row));
     return out;
   }
@@ -854,13 +882,13 @@ export class ConversationRepository {
 
   /** Async-pool mirror of `findByIds` (hunt1353 admin lead
    * enrichment): same SQL, same 500 cap, same mapRow. */
-  async findByIdsAsync(asyncDb: AsyncSqlDatabase, ids: string[]): Promise<Map<string, Conversation>> {
+  async findByIdsAsync(asyncDb: AsyncSqlDatabase, ids: string[], tenantId?: string): Promise<Map<string, Conversation>> {
     const out = new Map<string, Conversation>();
     const clean = [...new Set(ids.filter(Boolean))].slice(0, 500);
     if (clean.length === 0) return out;
     const rows = await asyncDb.query(
-      `SELECT * FROM conversations WHERE id IN (${clean.map(() => '?').join(', ')})`,
-      clean,
+      `SELECT * FROM conversations WHERE id IN (${clean.map(() => '?').join(', ')})${tenantId ? ' AND tenant_id = ?' : ''}`,
+      tenantId ? [...clean, tenantId] : clean,
     ) as any[];
     for (const row of rows) out.set(row.id, this.mapRow(row));
     return out;
@@ -880,10 +908,11 @@ export class ConversationRepository {
     return out;
   }
 
-  listByTenant(
-    tenantId: string, page = 1, limit = 20, status?: string, q?: string,
+  /** Shared WHERE/SQL builder so sync/async listByTenant cannot drift. */
+  private listByTenantQuery(
+    tenantId: string, page: number, limit: number, status?: string, q?: string,
     opts?: { includeLastMessage?: boolean },
-  ): { conversations: (Conversation & { lastMessage?: string })[]; total: number } {
+  ): { totalSql: string; rowsSql: string; params: any[] } {
     let whereClause = 'WHERE c.tenant_id = ?';
     const params: any[] = [tenantId];
     if (status) {
@@ -904,7 +933,6 @@ export class ConversationRepository {
         OR EXISTS (SELECT 1 FROM messages sm WHERE sm.conversation_id = c.id AND sm.tenant_id = c.tenant_id AND LOWER(sm.content) LIKE LOWER(?) ESCAPE '\\'))`;
       params.push(pattern, pattern);
     }
-    const total = (this.db.prepare(`SELECT COUNT(*) as c FROM conversations c ${whereClause}`).get(...params) as any).c;
     // security91: the last_message subquery drags the full
     // latest-message body of every row into JS. The heavy
     // consumers (autopilot loadEntries paging 5,000, the
@@ -916,10 +944,38 @@ export class ConversationRepository {
     const lastMessageSelect = opts?.includeLastMessage === false
       ? ''
       : `, (SELECT m.content FROM messages m WHERE m.conversation_id = c.id AND m.tenant_id = c.tenant_id ORDER BY m.sequence_number DESC LIMIT 1) as last_message`;
-    const rows = this.db.prepare(
-      `SELECT c.*${lastMessageSelect} FROM conversations c ${whereClause} ORDER BY c.started_at DESC LIMIT ? OFFSET ?`
-    ).all(...params, limit, (page - 1) * limit) as any[];
+    return {
+      totalSql: `SELECT COUNT(*) as c FROM conversations c ${whereClause}`,
+      rowsSql: `SELECT c.*${lastMessageSelect} FROM conversations c ${whereClause} ORDER BY c.started_at DESC LIMIT ? OFFSET ?`,
+      params: [...params, limit, (page - 1) * limit],
+    };
+  }
+
+  listByTenant(
+    tenantId: string, page = 1, limit = 20, status?: string, q?: string,
+    opts?: { includeLastMessage?: boolean },
+  ): { conversations: (Conversation & { lastMessage?: string })[]; total: number } {
+    const { totalSql, rowsSql, params } = this.listByTenantQuery(tenantId, page, limit, status, q, opts);
+    const total = (this.db.prepare(totalSql).get(...params.slice(0, -2)) as any).c;
+    const rows = this.db.prepare(rowsSql).all(...params) as any[];
     return { conversations: rows.map(r => ({ ...this.mapRow(r), lastMessage: r.last_message || undefined })), total };
+  }
+
+  /** Async-pool mirror of `listByTenant` (hunt1553 autopilot
+   * loadEntries paging): same SQL builder, same ordering, same
+   * lastMessage opt-out, same mapRow. */
+  async listByTenantAsync(
+    asyncDb: AsyncSqlDatabase,
+    tenantId: string, page = 1, limit = 20, status?: string, q?: string,
+    opts?: { includeLastMessage?: boolean },
+  ): Promise<{ conversations: (Conversation & { lastMessage?: string })[]; total: number }> {
+    const { totalSql, rowsSql, params } = this.listByTenantQuery(tenantId, page, limit, status, q, opts);
+    const totalRow = await asyncDb.get(totalSql, params.slice(0, -2)) as any;
+    const rows = await asyncDb.query(rowsSql, params) as any[];
+    return {
+      conversations: rows.map(r => ({ ...this.mapRow(r), lastMessage: r.last_message || undefined })),
+      total: totalRow.c,
+    };
   }
 
   /**
@@ -940,14 +996,7 @@ export class ConversationRepository {
    * conversation older than the window counts for nothing,
    * exactly as the full scan. Tenant-scoped throughout.
    */
-  listPeriodInWindow(
-    tenantId: string,
-    scanLimit: number,
-    cutoffIso: string,
-  ): { conversations: Conversation[]; total: number; scanned: number } {
-    const total = (this.db.prepare('SELECT COUNT(*) as c FROM conversations WHERE tenant_id = ?').get(tenantId) as any).c;
-    const rows = this.db.prepare(
-      `SELECT c.* FROM conversations c
+  private static readonly PERIOD_WINDOW_SQL = `SELECT c.* FROM conversations c
        JOIN (
          SELECT id FROM conversations
          WHERE tenant_id = ?
@@ -955,12 +1004,41 @@ export class ConversationRepository {
          LIMIT ?
        ) AS conversation_window ON conversation_window.id = c.id
        WHERE c.tenant_id = ? AND c.started_at >= ?
-       ORDER BY c.started_at DESC`,
-    ).all(tenantId, scanLimit, tenantId, cutoffIso) as any[];
+       ORDER BY c.started_at DESC`;
+
+  listPeriodInWindow(
+    tenantId: string,
+    scanLimit: number,
+    cutoffIso: string,
+  ): { conversations: Conversation[]; total: number; scanned: number } {
+    const total = (this.db.prepare('SELECT COUNT(*) as c FROM conversations WHERE tenant_id = ?').get(tenantId) as any).c;
+    const rows = this.db.prepare(ConversationRepository.PERIOD_WINDOW_SQL)
+      .all(tenantId, scanLimit, tenantId, cutoffIso) as any[];
     return {
       conversations: rows.map((r) => this.mapRow(r)),
       total,
       scanned: Math.min(total, scanLimit),
+    };
+  }
+
+  /** Async-pool mirror of `listPeriodInWindow` (hunt1553): same
+   * window SQL, same total/scanned shaping. */
+  async listPeriodInWindowAsync(
+    asyncDb: AsyncSqlDatabase,
+    tenantId: string,
+    scanLimit: number,
+    cutoffIso: string,
+  ): Promise<{ conversations: Conversation[]; total: number; scanned: number }> {
+    const totalRow = await asyncDb.get(
+      'SELECT COUNT(*) as c FROM conversations WHERE tenant_id = ?', [tenantId],
+    ) as any;
+    const rows = await asyncDb.query(
+      ConversationRepository.PERIOD_WINDOW_SQL, [tenantId, scanLimit, tenantId, cutoffIso],
+    ) as any[];
+    return {
+      conversations: rows.map((r) => this.mapRow(r)),
+      total: totalRow.c,
+      scanned: Math.min(totalRow.c, scanLimit),
     };
   }
 
@@ -1320,17 +1398,9 @@ export class MessageRepository {
    * counts here. Ids are chunked at the repo's 500 bound;
    * conversations with no messages are absent from the map.
    */
-  summarizeByConversations(
-    tenantId: string,
-    conversationIds: string[],
-    perConversationLimit = 500,
-  ): Map<string, ConversationMessageSummary> {
-    const out = new Map<string, ConversationMessageSummary>();
-    const ids = [...new Set(conversationIds.filter(Boolean))];
-    for (let i = 0; i < ids.length; i += 500) {
-      const chunk = ids.slice(i, i + 500);
-      const rows = this.db.prepare(
-        `WITH windowed AS (
+  /** Shared summary SQL so sync/async summarize cannot drift. */
+  private summarizeSql(chunkSize: number): string {
+    return `WITH windowed AS (
            SELECT m.conversation_id, m.role, m.content, m.created_at, m.sequence_number,
              ROW_NUMBER() OVER (
                PARTITION BY m.conversation_id ORDER BY m.sequence_number ASC
@@ -1338,7 +1408,7 @@ export class MessageRepository {
            FROM messages m
            JOIN conversations c ON c.id = m.conversation_id AND c.tenant_id = ?
            WHERE m.tenant_id = ?
-             AND m.conversation_id IN (${chunk.map(() => '?').join(', ')})
+             AND m.conversation_id IN (${Array.from({ length: chunkSize }, () => '?').join(', ')})
          ),
          capped AS (
            SELECT * FROM windowed WHERE rn <= ?
@@ -1386,19 +1456,59 @@ export class MessageRepository {
            s.last_visitor_preview, r.first_reply_at
          FROM message_summary s
          LEFT JOIN first_reply r
-           ON r.conversation_id = s.conversation_id AND r.reply_rn = 1`,
-      ).all(tenantId, tenantId, ...chunk, perConversationLimit) as any[];
-      for (const row of rows) {
-        out.set(row.conversation_id, {
-          messageCount: Number(row.message_count ?? 0),
-          firstVisitorAt: row.first_visitor_at || null,
-          firstReplyAt: row.first_reply_at || null,
-          lastRole: row.last_role || null,
-          lastVisitorAt: row.last_visitor_at || null,
-          lastVisitorPreview: row.last_visitor_preview ?? null,
-          maxCreatedAt: row.max_created_at || null,
-        });
-      }
+           ON r.conversation_id = s.conversation_id AND r.reply_rn = 1`;
+  }
+
+  private shapeSummaries(
+    out: Map<string, ConversationMessageSummary>, rows: any[],
+  ): void {
+    for (const row of rows) {
+      out.set(row.conversation_id, {
+        messageCount: Number(row.message_count ?? 0),
+        firstVisitorAt: row.first_visitor_at || null,
+        firstReplyAt: row.first_reply_at || null,
+        lastRole: row.last_role || null,
+        lastVisitorAt: row.last_visitor_at || null,
+        lastVisitorPreview: row.last_visitor_preview ?? null,
+        maxCreatedAt: row.max_created_at || null,
+      });
+    }
+  }
+
+  summarizeByConversations(
+    tenantId: string,
+    conversationIds: string[],
+    perConversationLimit = 500,
+  ): Map<string, ConversationMessageSummary> {
+    const out = new Map<string, ConversationMessageSummary>();
+    const ids = [...new Set(conversationIds.filter(Boolean))];
+    for (let i = 0; i < ids.length; i += 500) {
+      const chunk = ids.slice(i, i + 500);
+      const rows = this.db.prepare(this.summarizeSql(chunk.length))
+        .all(tenantId, tenantId, ...chunk, perConversationLimit) as any[];
+      this.shapeSummaries(out, rows);
+    }
+    return out;
+  }
+
+  /** Async-pool mirror of `summarizeByConversations` (hunt1553
+   * autopilot overview/SLA/channels/ROI summaries): same SQL, same
+   * 500-id chunking, same tenant scope, same shaping. */
+  async summarizeByConversationsAsync(
+    asyncDb: AsyncSqlDatabase,
+    tenantId: string,
+    conversationIds: string[],
+    perConversationLimit = 500,
+  ): Promise<Map<string, ConversationMessageSummary>> {
+    const out = new Map<string, ConversationMessageSummary>();
+    const ids = [...new Set(conversationIds.filter(Boolean))];
+    for (let i = 0; i < ids.length; i += 500) {
+      const chunk = ids.slice(i, i + 500);
+      const rows = await asyncDb.query(
+        this.summarizeSql(chunk.length),
+        [tenantId, tenantId, ...chunk, perConversationLimit],
+      ) as any[];
+      this.shapeSummaries(out, rows);
     }
     return out;
   }
@@ -1696,9 +1806,21 @@ export class KbDocumentRepository {
   create(data: { knowledgeBaseId: string; tenantId: string; filename: string; sourceType: KbDocument['sourceType']; sourceUrl?: string }): KbDocument {
     const id = generateId();
     const now = new Date().toISOString();
-    this.db.prepare(
-      'INSERT INTO kb_documents (id, knowledge_base_id, tenant_id, filename, source_type, source_url, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
-    ).run(id, data.knowledgeBaseId, data.tenantId, data.filename, data.sourceType, data.sourceUrl || null, now, now);
+    // security111: linkage-create minting — refuse a knowledge base
+    // that is not the document tenant's own, atomically in the
+    // INSERT (security98/99 scoped the reads/writes that assumed a
+    // planted cross-tenant row could exist; this stops minting
+    // one). One generic error: foreign and missing KBs are
+    // indistinguishable to the caller.
+    const result = this.db.prepare(
+      `INSERT INTO kb_documents (id, knowledge_base_id, tenant_id, filename, source_type, source_url, created_at, updated_at)
+       SELECT ?, ?, ?, ?, ?, ?, ?, ?
+       WHERE EXISTS (SELECT 1 FROM knowledge_bases WHERE id = ? AND tenant_id = ?)`
+    ).run(id, data.knowledgeBaseId, data.tenantId, data.filename, data.sourceType, data.sourceUrl || null, now, now,
+      data.knowledgeBaseId, data.tenantId);
+    if (result.changes === 0) {
+      throw new Error('KbDocumentRepository.create: knowledge base not found for tenant');
+    }
     return this.findById(id)!;
   }
 
@@ -2908,11 +3030,17 @@ export class KnowledgeSuggestionRepository {
       data.description ? String(data.description).slice(0, SUGGESTION_DESCRIPTION_MAX) : null,
       data.impactScore, now,
     );
-    return this.findById(id)!;
+    return this.findById(id, data.tenantId)!;
   }
 
-  findById(id: string): KnowledgeSuggestion | null {
-    const row = this.db.prepare(`SELECT ${SUGGESTION_READ_COLS} FROM knowledge_suggestions WHERE id = ?`).get(id) as any;
+  // security110: optional tenantId scopes the read in SQL — the
+  // dismiss/apply routes compared tenantId only after loading the
+  // foreign row (title/description derived from that tenant's
+  // unanswered questions). Unscoped legacy calls unchanged.
+  findById(id: string, tenantId?: string): KnowledgeSuggestion | null {
+    const row = (tenantId
+      ? this.db.prepare(`SELECT ${SUGGESTION_READ_COLS} FROM knowledge_suggestions WHERE id = ? AND tenant_id = ?`).get(id, tenantId)
+      : this.db.prepare(`SELECT ${SUGGESTION_READ_COLS} FROM knowledge_suggestions WHERE id = ?`).get(id)) as any;
     return row ? this.mapRow(row) : null;
   }
 
@@ -3452,11 +3580,17 @@ export class EnhancedApiKeyRepository {
     try { this.db.prepare('ALTER TABLE tenant_api_keys ADD COLUMN updated_at TEXT;').run(); } catch {}
     this.db.prepare('UPDATE tenant_api_keys SET created_by = ?, permissions = ?, updated_at = ? WHERE id = ?')
       .run(createdBy, JSON.stringify(permissions || []), now, id);
-    return { key: raw, record: this.findById(id)! };
+    return { key: raw, record: this.findById(id, tenantId)! };
   }
 
-  findById(id: string): EnhancedApiKey | null {
-    const row = this.db.prepare('SELECT * FROM tenant_api_keys WHERE id = ?').get(id) as any;
+  // security112: optional tenantId scopes the read in SQL — the
+  // api-keys routes compared tenantId only after loading the
+  // foreign row, whose mapRow carries keyHash + salt. Unscoped
+  // legacy calls unchanged.
+  findById(id: string, tenantId?: string): EnhancedApiKey | null {
+    const row = (tenantId
+      ? this.db.prepare('SELECT * FROM tenant_api_keys WHERE id = ? AND tenant_id = ?').get(id, tenantId)
+      : this.db.prepare('SELECT * FROM tenant_api_keys WHERE id = ?').get(id)) as any;
     return row ? this.mapRow(row) : null;
   }
 
@@ -3471,7 +3605,7 @@ export class EnhancedApiKeyRepository {
   }
 
   rotate(id: string, tenantId: string): { key: string; record: EnhancedApiKey } | null {
-    const existing = this.findById(id);
+    const existing = this.findById(id, tenantId);
     // A revoked or expired key stays dead: rotation must not resurrect it
     // (the old UPDATE left revoked_at/expires_at untouched yet returned a
     // fresh secret, handing the caller a key that could never — or, before
@@ -3483,7 +3617,7 @@ export class EnhancedApiKeyRepository {
       'UPDATE tenant_api_keys SET key_prefix = ?, key_hash = ?, salt = ?, updated_at = ? WHERE id = ? AND tenant_id = ? AND revoked_at IS NULL'
     ).run(prefix, hash, salt, now, id, tenantId);
     if (result.changes !== 1) return null;
-    return { key: raw, record: this.findById(id)! };
+    return { key: raw, record: this.findById(id, tenantId)! };
   }
 
   revoke(id: string, tenantId: string): boolean {
@@ -4294,6 +4428,18 @@ function boundBookingHistory(booking: any): any {
   };
 }
 
+/** Parse the stored metadata text for a CAS merge (shared by the
+ *  sync/async twins so they cannot drift): corrupt or non-object
+ *  blobs merge onto {} rather than crash. */
+function parseLeadMetadataRaw(raw: string | null): Record<string, any> {
+  if (!raw) return {};
+  try {
+    const value = JSON.parse(raw);
+    if (value && typeof value === 'object' && !Array.isArray(value)) return value;
+  } catch { /* corrupt blob: merge onto {} rather than crash */ }
+  return {};
+}
+
 /** Apply the bookingRequests (security53), crm tags/activity
  * (security55) and booking statusHistory (security56) bounds to a
  * metadata blob about to be stored, without mutating the caller's
@@ -4514,6 +4660,36 @@ export class LeadRepository {
    * are chunked at the repo's 500 bound; a lead matching both
    * arms (or two chunks) is returned once.
    */
+  /** Shared candidate-arm SQL so sync/async cannot drift. */
+  private candidateArmSql(column: string, chunkSize: number): string {
+    return `SELECT l.* FROM leads l
+           JOIN (
+             SELECT id FROM leads
+             WHERE tenant_id = ?
+             ORDER BY created_at DESC
+             LIMIT ?
+           ) AS lead_window ON lead_window.id = l.id
+           WHERE l.tenant_id = ? AND l.${column} IN (${Array.from({ length: chunkSize }, () => '?').join(', ')})
+           ORDER BY l.created_at DESC`;
+  }
+
+  private candidateArms(
+    conversationIds: string[], sessionIds: string[],
+  ): Array<{ column: string; ids: string[] }> {
+    return [
+      { column: 'conversation_id', ids: [...new Set(conversationIds.filter(Boolean))] },
+      { column: 'session_id', ids: [...new Set(sessionIds.filter(Boolean))] },
+    ];
+  }
+
+  private shapeCandidates(byId: Map<string, Lead>, total: number): { leads: Lead[]; total: number } {
+    // Chunked arms return per-chunk newest-first; restore the one
+    // global newest-first order the paged scan produced.
+    const leads = [...byId.values()]
+      .sort((a, b) => (a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : 0));
+    return { leads, total };
+  }
+
   findCandidatesForConversations(
     tenantId: string,
     conversationIds: string[],
@@ -4522,34 +4698,46 @@ export class LeadRepository {
   ): { leads: Lead[]; total: number } {
     const total = (this.db.prepare('SELECT COUNT(*) as c FROM leads WHERE tenant_id = ?').get(tenantId) as any).c;
     const byId = new Map<string, Lead>();
-    const arms: Array<{ column: string; ids: string[] }> = [
-      { column: 'conversation_id', ids: [...new Set(conversationIds.filter(Boolean))] },
-      { column: 'session_id', ids: [...new Set(sessionIds.filter(Boolean))] },
-    ];
-    for (const { column, ids } of arms) {
+    for (const { column, ids } of this.candidateArms(conversationIds, sessionIds)) {
       for (let i = 0; i < ids.length; i += 500) {
         const chunk = ids.slice(i, i + 500);
-        const rows = this.db.prepare(
-          `SELECT l.* FROM leads l
-           JOIN (
-             SELECT id FROM leads
-             WHERE tenant_id = ?
-             ORDER BY created_at DESC
-             LIMIT ?
-           ) AS lead_window ON lead_window.id = l.id
-           WHERE l.tenant_id = ? AND l.${column} IN (${chunk.map(() => '?').join(', ')})
-           ORDER BY l.created_at DESC`,
-        ).all(tenantId, scanLimit, tenantId, ...chunk) as any[];
+        const rows = this.db.prepare(this.candidateArmSql(column, chunk.length))
+          .all(tenantId, scanLimit, tenantId, ...chunk) as any[];
         for (const row of rows) {
           if (!byId.has(row.id)) byId.set(row.id, this.mapRow(row));
         }
       }
     }
-    // Chunked arms return per-chunk newest-first; restore the one
-    // global newest-first order the paged scan produced.
-    const leads = [...byId.values()]
-      .sort((a, b) => (a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : 0));
-    return { leads, total };
+    return this.shapeCandidates(byId, total);
+  }
+
+  /** Async-pool mirror of `findCandidatesForConversations`
+   * (hunt1553): same window SQL, same 500-id chunking, same
+   * first-row-wins + global newest-first shaping. */
+  async findCandidatesForConversationsAsync(
+    asyncDb: AsyncSqlDatabase,
+    tenantId: string,
+    conversationIds: string[],
+    sessionIds: string[],
+    scanLimit: number,
+  ): Promise<{ leads: Lead[]; total: number }> {
+    const totalRow = await asyncDb.get(
+      'SELECT COUNT(*) as c FROM leads WHERE tenant_id = ?', [tenantId],
+    ) as any;
+    const byId = new Map<string, Lead>();
+    for (const { column, ids } of this.candidateArms(conversationIds, sessionIds)) {
+      for (let i = 0; i < ids.length; i += 500) {
+        const chunk = ids.slice(i, i + 500);
+        const rows = await asyncDb.query(
+          this.candidateArmSql(column, chunk.length),
+          [tenantId, scanLimit, tenantId, ...chunk],
+        ) as any[];
+        for (const row of rows) {
+          if (!byId.has(row.id)) byId.set(row.id, this.mapRow(row));
+        }
+      }
+    }
+    return this.shapeCandidates(byId, totalRow.c);
   }
 
   /**
@@ -4572,16 +4760,18 @@ export class LeadRepository {
    * older than the window counts for nothing, exactly as the
    * full scan. Tenant-scoped throughout.
    */
-  channelLeadSummary(
-    tenantId: string,
-    scanLimit: number,
-  ): { emailCount: number; queuedCount: number; lastUpdatedAt: string | null } {
-    const windowJoin = `JOIN (
+  private static readonly LEAD_WINDOW_JOIN = `JOIN (
              SELECT id FROM leads
              WHERE tenant_id = ?
              ORDER BY created_at DESC
              LIMIT ?
            ) AS lead_window ON lead_window.id = l.id`;
+
+  channelLeadSummary(
+    tenantId: string,
+    scanLimit: number,
+  ): { emailCount: number; queuedCount: number; lastUpdatedAt: string | null } {
+    const windowJoin = LeadRepository.LEAD_WINDOW_JOIN;
     const agg = this.db.prepare(
       `SELECT
          SUM(CASE WHEN l.email IS NOT NULL AND l.email <> '' THEN 1 ELSE 0 END) AS email_count,
@@ -4595,6 +4785,12 @@ export class LeadRepository {
        ${windowJoin}
        WHERE l.tenant_id = ? AND l.metadata LIKE '%queued%'`,
     ).all(tenantId, scanLimit, tenantId) as any[];
+    return this.shapeChannelSummary(agg, candidates);
+  }
+
+  private shapeChannelSummary(
+    agg: any, candidates: any[],
+  ): { emailCount: number; queuedCount: number; lastUpdatedAt: string | null } {
     let queuedCount = 0;
     for (const row of candidates) {
       const metadata = row.metadata ? JSON.parse(row.metadata) : {};
@@ -4608,6 +4804,32 @@ export class LeadRepository {
       queuedCount,
       lastUpdatedAt: agg?.last_updated_at || null,
     };
+  }
+
+  /** Async-pool mirror of `channelLeadSummary` (hunt1553): same
+   * window join, same aggregates, same exact-parse verification. */
+  async channelLeadSummaryAsync(
+    asyncDb: AsyncSqlDatabase,
+    tenantId: string,
+    scanLimit: number,
+  ): Promise<{ emailCount: number; queuedCount: number; lastUpdatedAt: string | null }> {
+    const windowJoin = LeadRepository.LEAD_WINDOW_JOIN;
+    const agg = await asyncDb.get(
+      `SELECT
+         SUM(CASE WHEN l.email IS NOT NULL AND l.email <> '' THEN 1 ELSE 0 END) AS email_count,
+         MAX(l.updated_at) AS last_updated_at
+       FROM leads l
+       ${windowJoin}
+       WHERE l.tenant_id = ?`,
+      [tenantId, scanLimit, tenantId],
+    ) as any;
+    const candidates = await asyncDb.query(
+      `SELECT l.metadata FROM leads l
+       ${windowJoin}
+       WHERE l.tenant_id = ? AND l.metadata LIKE '%queued%'`,
+      [tenantId, scanLimit, tenantId],
+    ) as any[];
+    return this.shapeChannelSummary(agg, candidates);
   }
 
   /**
@@ -4645,12 +4867,7 @@ export class LeadRepository {
     queuedCount: number;
     sentCount: number;
   } {
-    const windowJoin = `JOIN (
-             SELECT id FROM leads
-             WHERE tenant_id = ?
-             ORDER BY created_at DESC
-             LIMIT ?
-           ) AS lead_window ON lead_window.id = l.id`;
+    const windowJoin = LeadRepository.LEAD_WINDOW_JOIN;
     const agg = this.db.prepare(
       `SELECT
          SUM(CASE WHEN l.created_at >= ? THEN 1 ELSE 0 END) AS period_leads,
@@ -4670,6 +4887,12 @@ export class LeadRepository {
               OR l.metadata LIKE '%queued%'
               OR l.metadata LIKE '%lastSentAt%')`,
     ).all(tenantId, scanLimit, tenantId) as any[];
+    return this.shapeRoiSummary(agg, candidates, cutoffIso);
+  }
+
+  private shapeRoiSummary(
+    agg: any, candidates: any[], cutoffIso: string,
+  ): ReturnType<LeadRepository['roiLeadSummary']> {
     const cutoff = new Date(cutoffIso).getTime();
     let bookingRequests = 0;
     let queuedCount = 0;
@@ -4702,11 +4925,59 @@ export class LeadRepository {
     };
   }
 
+  /** Async-pool mirror of `roiLeadSummary` (hunt1553): same window
+   * join, same aggregates, same exact-parse verification. */
+  async roiLeadSummaryAsync(
+    asyncDb: AsyncSqlDatabase,
+    tenantId: string,
+    scanLimit: number,
+    cutoffIso: string,
+  ): Promise<ReturnType<LeadRepository['roiLeadSummary']>> {
+    const windowJoin = LeadRepository.LEAD_WINDOW_JOIN;
+    const agg = await asyncDb.get(
+      `SELECT
+         SUM(CASE WHEN l.created_at >= ? THEN 1 ELSE 0 END) AS period_leads,
+         SUM(CASE WHEN l.created_at >= ?
+                   AND l.qualification_status = 'sales_qualified' THEN 1 ELSE 0 END) AS qualified_leads,
+         SUM(CASE WHEN l.created_at >= ?
+                   AND l.source = 'whatsapp' THEN 1 ELSE 0 END) AS whatsapp_leads
+       FROM leads l
+       ${windowJoin}
+       WHERE l.tenant_id = ?`,
+      [cutoffIso, cutoffIso, cutoffIso, tenantId, scanLimit, tenantId],
+    ) as any;
+    const candidates = await asyncDb.query(
+      `SELECT l.metadata, l.created_at FROM leads l
+       ${windowJoin}
+       WHERE l.tenant_id = ?
+         AND (l.metadata LIKE '%booking%'
+              OR l.metadata LIKE '%queued%'
+              OR l.metadata LIKE '%lastSentAt%')`,
+      [tenantId, scanLimit, tenantId],
+    ) as any[];
+    return this.shapeRoiSummary(agg, candidates, cutoffIso);
+  }
+
   findByTenant(tenantId: string, page = 1, limit = 20): { leads: Lead[]; total: number } {
     const total = (this.db.prepare('SELECT COUNT(*) as c FROM leads WHERE tenant_id = ?').get(tenantId) as any).c;
     const rows = this.db.prepare('SELECT * FROM leads WHERE tenant_id = ? ORDER BY created_at DESC LIMIT ? OFFSET ?')
       .all(tenantId, limit, (page - 1) * limit) as any[];
     return { leads: rows.map(r => this.mapRow(r)), total };
+  }
+
+  /** Async-pool mirror of `findByTenant` (hunt1553 autopilot lead
+   * paging): same SQL, same ordering, same mapRow. */
+  async findByTenantAsync(
+    asyncDb: AsyncSqlDatabase, tenantId: string, page = 1, limit = 20,
+  ): Promise<{ leads: Lead[]; total: number }> {
+    const totalRow = await asyncDb.get(
+      'SELECT COUNT(*) as c FROM leads WHERE tenant_id = ?', [tenantId],
+    ) as any;
+    const rows = await asyncDb.query(
+      'SELECT * FROM leads WHERE tenant_id = ? ORDER BY created_at DESC LIMIT ? OFFSET ?',
+      [tenantId, limit, (page - 1) * limit],
+    ) as any[];
+    return { leads: rows.map(r => this.mapRow(r)), total: totalRow.c };
   }
 
   update(id: string, data: Partial<{
@@ -4865,14 +5136,7 @@ export class LeadRepository {
         .get(id, tenantId) as any;
       if (!row) return { lead: null, applied: false };
       const raw: string | null = row.metadata ?? null;
-      let parsed: Record<string, any> = {};
-      if (raw) {
-        try {
-          const value = JSON.parse(raw);
-          if (value && typeof value === 'object' && !Array.isArray(value)) parsed = value;
-        } catch { /* corrupt blob: merge onto {} rather than crash */ }
-      }
-      const next = mutate(parsed);
+      const next = mutate(parseLeadMetadataRaw(raw));
       if (next === null) return { lead: this.mapRow(row), applied: false };
       const result = this.db.prepare(
         `UPDATE leads SET metadata = ?, updated_at = ?
@@ -4884,6 +5148,40 @@ export class LeadRepository {
       // Loop re-reads and re-runs mutate on the fresh state.
     }
     return { lead: this.findById(id, tenantId), applied: false };
+  }
+
+  /** Async-pool mirror of `mergeLeadMetadata` (sup1632): verbatim
+   *  CAS SQL, attempts and abort semantics, no sync bridge. Reminder
+   *  claim/outcome/patch merges ran the sync variant per due entry
+   *  on the 5-min scheduler tick + manual run, freezing visitors
+   *  behind each read+CAS+re-read. */
+  async mergeLeadMetadataAsync(
+    asyncDb: AsyncSqlDatabase,
+    id: string,
+    tenantId: string,
+    mutate: (metadata: Record<string, any>) => Record<string, any> | null,
+    maxAttempts = 3,
+  ): Promise<{ lead: Lead | null; applied: boolean }> {
+    for (let attempt = 0; attempt < Math.max(1, maxAttempts); attempt++) {
+      const row = await asyncDb.get(
+        'SELECT * FROM leads WHERE id = ? AND tenant_id = ?', [id, tenantId]) as any;
+      if (!row) return { lead: null, applied: false };
+      const raw: string | null = row.metadata ?? null;
+      const next = mutate(parseLeadMetadataRaw(raw));
+      if (next === null) return { lead: this.mapRow(row), applied: false };
+      const result = await asyncDb.run(
+        `UPDATE leads SET metadata = ?, updated_at = ?
+         WHERE id = ? AND tenant_id = ?
+           AND (metadata = ? OR (metadata IS NULL AND ? IS NULL))`,
+        [JSON.stringify(boundLeadMetadata(next)), new Date().toISOString(), id, tenantId, raw, raw],
+      );
+      if (result.changes > 0) {
+        return { lead: await this.findByIdAsync(asyncDb, id, tenantId), applied: true };
+      }
+      // Lost the race: another writer landed between read and write.
+      // Loop re-reads and re-runs mutate on the fresh state.
+    }
+    return { lead: await this.findByIdAsync(asyncDb, id, tenantId), applied: false };
   }
 
   searchLeads(
@@ -5513,6 +5811,21 @@ export class KbChunkRepository {
   constructor(private db: SqlDatabase) {}
 
   insertMany(knowledgeBaseId: string, tenantId: string, documentId: string, chunks: KbChunkInsert[]): number {
+    // security111: linkage-create minting — both parents must be the
+    // chunk tenant's own rows, or tenant-A chunks plant under
+    // tenant B's KB/document. Same-tenant KB/document mismatch
+    // stays allowed (scanner reuses a findBySourceUrl document
+    // minted under another own KB); only cross-tenant linkage and
+    // missing parents refuse, with one generic error.
+    const kb = this.db.prepare(
+      'SELECT 1 AS ok FROM knowledge_bases WHERE id = ? AND tenant_id = ?',
+    ).get(knowledgeBaseId, tenantId);
+    const doc = this.db.prepare(
+      'SELECT 1 AS ok FROM kb_documents WHERE id = ? AND tenant_id = ?',
+    ).get(documentId, tenantId);
+    if (!kb || !doc) {
+      throw new Error('KbChunkRepository.insertMany: knowledge base or document not found for tenant');
+    }
     const now = new Date().toISOString();
     const insert = this.db.prepare(
       `INSERT INTO kb_chunks (id, document_id, knowledge_base_id, tenant_id, content, embedding, metadata, created_at)
