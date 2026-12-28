@@ -4,23 +4,24 @@ import {
   LeadRepository, LeadService, WebhookRepository, WebhookDeliveryRepository, ConversationRepository,
   TenantRepository, Lead, QualificationStatus, BuyingIntentLevel,
 } from '@conversation-engine/saas-core';
+import type { AsyncSqlDatabase } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { requireJsonObject, validationError, validateUUID } from '../middleware/validate';
-import { dispatchLeadWebhook } from '../services/webhook-dispatcher';
+import { dispatchLeadWebhook, dispatchLeadWebhookAsync } from '../services/webhook-dispatcher';
 import { toCsv } from '../utils/csv-formatter';
 import { stripSessionIds } from '../utils/strip-session-ids';
 import { isBoundedJsonObject } from '../utils/bounded-json';
 import { adminOrOwner, staffOrAbove } from '../middleware/roles';
 import {
   crmOf, validateCrmPatch, hasCrmPatch, applyCrmPatch,
-  parseCrmFilter, hasCrmFilter, matchesCrmFilter, scanLeadsForCrmFilter, scanAllLeadsPaged, CRM_STAGES,
+  parseCrmFilter, hasCrmFilter, matchesCrmFilter, scanAllLeadsPagedAsync, CRM_STAGES,
 } from '../services/lead-crm';
 import {
   buildIcsCalendar, buildReminders, isValidTimezone, zonedTimeToUtc, REMINDER_DELIVERY_NOTE,
   nextBookingSequence,
 } from '../services/booking-calendar';
 import { buildRevenueAttribution, validateRevenueInput } from '../services/revenue-attribution';
-import { resolveTenantBusinessKind, type BusinessKind } from '../services/order-feed';
+import { resolveTenantBusinessKind, resolveTenantBusinessKindAsync, type BusinessKind } from '../services/order-feed';
 import { bookingCardLabel, bookingCtaLabel } from '../services/booking';
 import { validateDateRange } from '../services/date-range';
 import { explainLeadScore } from '../services/lead-scoring';
@@ -94,15 +95,137 @@ export function createLeadRoutes(
   // attribution booking counts). Absent = unknown kind = recorded
   // data rescue, never a guessed gate.
   db?: any,
+  asyncDb?: AsyncSqlDatabase | null,
 ): Router {
   const router = Router();
+  // Latency hunt-2353: the assignee membership read rides the async
+  // pool when wired (lat2032/lat2232 pattern); exact sync fallback
+  // otherwise. No cache, and a pool error lands in the handler catch
+  // (500, lead untouched) exactly like a sync throw did.
+  const roleForUser = async (tenantId: string, userId: string) => asyncDb && tenantRepo && typeof tenantRepo.roleForUserAsync === 'function'
+    ? tenantRepo.roleForUserAsync(asyncDb, tenantId, userId)
+    : tenantRepo!.roleForUser(tenantId, userId);
   const leadService = new LeadService(leadRepo);
-  // Per-kind scoring wording; no db = unknown = rescue wording.
-  const serialize = (lead: Lead) => serializeLead(
-    lead, db ? resolveTenantBusinessKind(db, lead.tenantId) : 'unknown');
+  // Webhook-trigger write/enqueue seams (sup0632, lat0432 residual):
+  // POST /webhook ran upsertLead + dispatchLeadWebhook x2 fully sync
+  // on the Atomics.wait bridge (upsert find/insert/requery; each
+  // dispatch listByTenant + per-webhook delivery INSERT/requery),
+  // freezing every visitor on a staff/CRM burst even though prod
+  // already wires asyncDb here. Pool only when asyncDb AND the async
+  // twins exist; exact sync fallback otherwise (no pool, or partial
+  // repo fakes without twins). Awaited, not chat's fire-and-forget:
+  // webhookDeliveriesEnqueued must stay exact, captured enqueues
+  // before qualified, and an upsert pool error lands in the handler
+  // catch (500) exactly like the sync throw did. Dispatcher failures
+  // stay isolated inside dispatchLeadWebhookAsync, as sync dispatch
+  // isolated them.
+  const upsertLeadViaService = async (
+    input: Parameters<LeadService['upsertLead']>[0],
+  ) => (asyncDb
+    && typeof leadService.upsertLeadAsync === 'function'
+    && typeof leadRepo.upsertBySessionAsync === 'function'
+    ? leadService.upsertLeadAsync(asyncDb, input)
+    : leadService.upsertLead(input));
+  const dispatchLeadWebhookTrigger = async (
+    tenantId: string,
+    eventType: 'lead.captured' | 'lead.qualified',
+    payload: Record<string, unknown>,
+  ): Promise<number> => {
+    if (asyncDb
+      && typeof webhookRepo!.listByTenantAsync === 'function'
+      && typeof webhookDeliveryRepo!.createAsync === 'function') {
+      return dispatchLeadWebhookAsync(
+        webhookRepo!, webhookDeliveryRepo!, asyncDb, tenantId, eventType, payload,
+      );
+    }
+    return dispatchLeadWebhook(webhookRepo!, webhookDeliveryRepo!, tenantId, eventType, payload);
+  };
+  // Webhook-trigger guard reads (hunt0753, sup0632 residual): the
+  // leadId lookup and the conversationId tenant check still ran
+  // sync findById on the bridge before the pooled upsert/dispatch.
+  // Same seam shape: pool only when asyncDb AND the async twin
+  // exist, exact sync fallback otherwise; tenant check, 404s and
+  // ordering unchanged, a pool error lands in the handler catch
+  // (500, nothing written) exactly like the sync throw did.
+  // security108: tenant-scoped read — foreign id reads as not found
+  // in SQL, not after loading another tenant's lead PII.
+  const findLeadById = async (id: string, tenantId: string) => (asyncDb
+    && typeof leadRepo.findByIdAsync === 'function'
+    ? leadRepo.findByIdAsync(asyncDb, id, tenantId)
+    : leadRepo.findById(id, tenantId));
+  const findConversationById = async (id: string) => (asyncDb
+    && conversationRepo
+    && typeof conversationRepo.findByIdAsync === 'function'
+    ? conversationRepo.findByIdAsync(asyncDb, id)
+    : conversationRepo?.findById(id));
+  // Business-kind resolve (sup0832, hunt0753 residual): serialize()
+  // ran sync resolveTenantBusinessKind on EVERY lead — up to 3 sync
+  // bridge reads per POST /webhook, 100 per list page, 10,000 per
+  // JSON export — freezing visitors behind staff bursts even though
+  // prod wires asyncDb and the twin exists since lat0232. Resolve
+  // once per request: pool only when asyncDb with its get twin
+  // exists, exact sync fallback otherwise, no db + no pool = honest
+  // 'unknown' rescue wording. Pool failure keeps the twin's
+  // honest-'unknown' verdict, like the sync unreadable-table path;
+  // never a sync retry.
+  const resolveKind = async (tenantId: string): Promise<BusinessKind> => (asyncDb
+    && typeof (asyncDb as any).get === 'function'
+    ? resolveTenantBusinessKindAsync(asyncDb as any, tenantId)
+    : db ? resolveTenantBusinessKind(db, tenantId) : 'unknown');
+  const serialize = (lead: Lead, kind: BusinessKind) => serializeLead(lead, kind);
+  // Staff lead reads/writes (sup1032, sup0832 residual): plain list,
+  // email lookup, export (up to 10,000 rows), GET/PATCH/DELETE /:id
+  // still ran sync on the bridge even though prod wires asyncDb and
+  // findById/updateLead twins exist since lat0153 (searchLeads and
+  // delete twins added with this slice). Same seam shape: pool only
+  // when asyncDb AND the async twin exist, exact sync fallback
+  // otherwise; a pool error lands in the handler catch (500) exactly
+  // like the sync throw did, never a sync retry. The CRM-filtered
+  // list, pipeline, bookings and revenue scans ride the same seam
+  // via scanAllLeadsPagedAsync below (hunt1153); admin-router scans
+  // and the single-booking deep scan stay sync — residuals.
+  const searchLeads = async (
+    tenantId: string,
+    params: Parameters<LeadRepository['searchLeads']>[1],
+  ) => (asyncDb
+    && typeof (asyncDb as any).get === 'function'
+    && typeof (asyncDb as any).query === 'function'
+    && typeof leadRepo.searchLeadsAsync === 'function'
+    ? leadRepo.searchLeadsAsync(asyncDb, tenantId, params)
+    : leadRepo.searchLeads(tenantId, params));
+  const findLeadByEmail = async (tenantId: string, email: string) => (asyncDb
+    && typeof (asyncDb as any).get === 'function'
+    && typeof leadRepo.findByEmailAsync === 'function'
+    ? leadRepo.findByEmailAsync(asyncDb, tenantId, email)
+    : leadRepo.findByEmail(tenantId, email));
+  const updateLead = async (id: string, tenantId: string, updates: Partial<Lead>) => (asyncDb
+    && typeof (asyncDb as any).get === 'function'
+    && typeof (asyncDb as any).run === 'function'
+    && typeof leadRepo.updateLeadAsync === 'function'
+    ? leadRepo.updateLeadAsync(asyncDb, id, tenantId, updates)
+    : leadRepo.updateLead(id, tenantId, updates));
+  const deleteLead = async (id: string, tenantId: string) => (asyncDb
+    && typeof (asyncDb as any).run === 'function'
+    && typeof leadRepo.deleteAsync === 'function'
+    ? leadRepo.deleteAsync(asyncDb, id, tenantId)
+    : leadRepo.delete(id, tenantId));
+  // Paged lead scans (hunt1153, lat1032 residual): CRM-filtered
+  // list, pipeline, bookings/calendar/reminders and revenue paged
+  // up to 50 pages x 1000 rows sync via scanAllLeadsPaged — the
+  // heaviest owner-dashboard reads in this router — though prod
+  // wires asyncDb and searchLeadsAsync exists. Drive the async
+  // twin with the searchLeads seam above, so pool-vs-sync choice,
+  // SQL, ordering, page cap and truncated flag are identical by
+  // construction; a pool error lands in the handler catch (500,
+  // no partial data) exactly like the sync throw, never a retry.
+  const scanLeads = (tenantId: string, baseFilters: Record<string, unknown> = {}) =>
+    scanAllLeadsPagedAsync(
+      (t, params) => searchLeads(t, params as Parameters<LeadRepository['searchLeads']>[1]),
+      tenantId, baseFilters,
+    );
 
   // Bulk lead PII: staff and above (viewer is read-only, no bulk PII).
-  router.get('/', staffOrAbove(), (req: Request, res: Response) => {
+  router.get('/', staffOrAbove(), async (req: Request, res: Response) => {
     try {
       const tenantId = req.tenantId!;
       const page = Math.max(1, parseInt(req.query.page as string) || 1);
@@ -128,7 +251,7 @@ export function createLeadRoutes(
         // Heavy-scan budget (security82): claimed after validation,
         // before the 50k scan; the plain paginated list stays free.
         if (!claimHeavyScan(req, res)) return;
-        const scan = scanLeadsForCrmFilter(leadRepo, tenantId, {
+        const scan = await scanLeads(tenantId, {
           status, search, minScore, startDate, endDate,
         });
         const matched = scan.leads
@@ -140,21 +263,22 @@ export function createLeadRoutes(
           totalLeads: scan.total,
         };
       } else if (email) {
-        const byEmail = leadRepo.findByEmail(tenantId, email);
+        const byEmail = await findLeadByEmail(tenantId, email);
         result = {
           leads: byEmail ? [byEmail] : [],
           total: byEmail ? 1 : 0,
         };
         scanCoverage = { truncated: false, scannedLeads: result.total, totalLeads: result.total };
       } else {
-        result = leadRepo.searchLeads(tenantId, {
+        result = await searchLeads(tenantId, {
           status, search, minScore, startDate, endDate, page, limit,
         });
         scanCoverage = { truncated: false, scannedLeads: result.total, totalLeads: result.total };
       }
 
+      const kind = await resolveKind(tenantId);
       res.json({
-        leads: result.leads.map(serialize),
+        leads: result.leads.map((lead) => serialize(lead, kind)),
         total: result.total,
         page,
         limit,
@@ -171,14 +295,14 @@ export function createLeadRoutes(
   // unassigned open leads over a bounded scan. Includes recorded /
   // expected revenue totals, so staff-or-above like the lead list and
   // revenue-attribution routes (viewer must not read money totals).
-  router.get('/pipeline', staffOrAbove(), (req: Request, res: Response) => {
+  router.get('/pipeline', staffOrAbove(), async (req: Request, res: Response) => {
     try {
       // Paged scan to the shared 50k bound (hunt0453): the newest-1000
       // read capped stage/overdue/unassigned/value counts as exact
       // past 1000 leads — its truncated flag reached no dashboard
       // surface. Past the bound, truncated still says so honestly.
       if (!claimHeavyScan(req, res)) return;
-      const { leads, total } = scanAllLeadsPaged(leadRepo, req.tenantId!);
+      const { leads, total } = await scanLeads(req.tenantId!);
       const stages: Record<string, number> = Object.fromEntries(CRM_STAGES.map(s => [s, 0]));
       let overdue = 0;
       let unassignedOpen = 0;
@@ -271,16 +395,16 @@ export function createLeadRoutes(
     };
   }
 
-  function collectBookings(tenantId: string) {
-    return collectBookingsWithScan(tenantId).bookings;
+  async function collectBookings(tenantId: string) {
+    return (await collectBookingsWithScan(tenantId)).bookings;
   }
 
   // Bookings live on leads, scanned paged to the shared 50k bound.
   // Past the bound the oldest requests are absent — scannedLeads /
   // totalLeads / truncated say so instead of `total` posing as the
   // whole queue (hunt0453; the list/reminders had no flag at all).
-  function collectBookingsWithScan(tenantId: string) {
-    const scan = scanAllLeadsPaged(leadRepo, tenantId);
+  async function collectBookingsWithScan(tenantId: string) {
+    const scan = await scanLeads(tenantId);
     const leads = scan.leads;
     const bookings: ReturnType<typeof serializeBooking>[] = [];
     for (const lead of leads) {
@@ -331,7 +455,7 @@ export function createLeadRoutes(
         && BOOKING_STATUSES.includes(b.status),
     );
     // Legacy bookings carry the lead id as their id.
-    const byId = leadRepo.findById(bookingId);
+    const byId = leadRepo.findById(bookingId, tenantId); // security108: scoped read
     if (byId && byId.tenantId === tenantId && matches(byId)) return byId;
     const candidate = leadRepo.findBookingCandidates(tenantId, bookingId).find(matches);
     if (candidate) return candidate;
@@ -355,7 +479,7 @@ export function createLeadRoutes(
     });
   }
 
-  router.get('/bookings', staffOrAbove(), (req: Request, res: Response) => {
+  router.get('/bookings', staffOrAbove(), async (req: Request, res: Response) => {
     try {
       const kind = typeof req.query.kind === 'string' ? req.query.kind : undefined;
       const status = typeof req.query.status === 'string' ? req.query.status : undefined;
@@ -366,7 +490,7 @@ export function createLeadRoutes(
       // calendar .ics pays the security80 export budget for; claimed
       // after validation so junk status consumes nothing.
       if (!claimHeavyScan(req, res)) return;
-      const scan = collectBookingsWithScan(req.tenantId!);
+      const scan = await collectBookingsWithScan(req.tenantId!);
       const bookings = scan.bookings
         .filter(b => (!kind || b.kind === kind) && (!status || b.status === status));
       res.json({
@@ -393,7 +517,7 @@ export function createLeadRoutes(
     return res.send(ics);
   }
 
-  router.get('/bookings/calendar.ics', staffOrAbove(), (req: Request, res: Response) => {
+  router.get('/bookings/calendar.ics', staffOrAbove(), async (req: Request, res: Response) => {
     try {
       const status = typeof req.query.status === 'string' ? req.query.status : 'confirmed';
       if (status !== 'all' && !BOOKING_STATUSES.includes(status as BookingStatus)) {
@@ -402,7 +526,7 @@ export function createLeadRoutes(
       // Bulk export budget (security80): claimed after validation,
       // before the 50k-lead scan; junk status consumes nothing.
       if (!claimBulkExport(req, res)) return;
-      const scan = collectBookingsWithScan(req.tenantId!);
+      const scan = await collectBookingsWithScan(req.tenantId!);
       const bookings = scan.bookings
         .filter(b => status === 'all' || b.status === status);
       res.setHeader('X-Scan-Truncated', String(scan.truncated));
@@ -434,10 +558,10 @@ export function createLeadRoutes(
 
   // Reminder queue across confirmed bookings, with each entry's real
   // status (queued/sent/failed/expired/cancelled) from the scheduler.
-  router.get('/bookings/reminders', staffOrAbove(), (req: Request, res: Response) => {
+  router.get('/bookings/reminders', staffOrAbove(), async (req: Request, res: Response) => {
     try {
       if (!claimHeavyScan(req, res)) return;
-      const scan = collectBookingsWithScan(req.tenantId!);
+      const scan = await collectBookingsWithScan(req.tenantId!);
       const reminders = scan.bookings
         .flatMap(b => (Array.isArray(b.reminders) ? b.reminders : []))
         .filter((r: any) => r && r.status !== 'cancelled')
@@ -466,6 +590,18 @@ export function createLeadRoutes(
       if (!claimHeavyScan(req, res)) return;
       const result = await runReminderDispatchForTenant({
         leadRepo,
+        // sup1432: manual run's 50-page lead scan rides the pool
+        // when complete (same condition as the searchLeads seam
+        // above); absent seam = dispatch's exact sync scan. Pool
+        // error lands in the handler catch (500), no sync retry.
+        searchLeadsAsync: asyncDb
+          && typeof (asyncDb as any).get === 'function'
+          && typeof (asyncDb as any).query === 'function'
+          && typeof leadRepo.searchLeadsAsync === 'function'
+          ? (tenantId, params) => leadRepo.searchLeadsAsync(
+            asyncDb, tenantId,
+            params as Parameters<LeadRepository['searchLeads']>[1])
+          : undefined,
         send: (payload) => getEmailService().send(payload),
         emailConfigured: isEmailConfigured,
         replyToForTenant: (tenantId) => tenantRepo?.findById(tenantId)?.notificationEmail,
@@ -479,7 +615,7 @@ export function createLeadRoutes(
   });
 
   // ROI centre: assisted revenue from values recorded on leads only.
-  router.get('/revenue-attribution', staffOrAbove(), (req: Request, res: Response) => {
+  router.get('/revenue-attribution', staffOrAbove(), async (req: Request, res: Response) => {
     try {
       const startDate = typeof req.query.startDate === 'string' ? req.query.startDate : undefined;
       const endDate = typeof req.query.endDate === 'string' ? req.query.endDate : undefined;
@@ -488,11 +624,11 @@ export function createLeadRoutes(
       // Heavy-scan budget (security82): 10k read + 50k booking scan.
       if (!claimHeavyScan(req, res)) return;
       const CAP = 10000;
-      const { leads, total } = leadRepo.searchLeads(req.tenantId!, { page: 1, limit: CAP, maxLimit: CAP });
-      res.json(buildRevenueAttribution(leads, collectBookings(req.tenantId!), {
+      const { leads, total } = await searchLeads(req.tenantId!, { page: 1, limit: CAP, maxLimit: CAP });
+      res.json(buildRevenueAttribution(leads, await collectBookings(req.tenantId!), {
         startDate, endDate, truncated: total > leads.length,
         // Known store: no booking/demo counts in the ROI funnel.
-        includeBookings: !db || resolveTenantBusinessKind(db, req.tenantId!) !== 'store',
+        includeBookings: (await resolveKind(req.tenantId!)) !== 'store',
       }));
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'Revenue attribution failed');
@@ -704,7 +840,7 @@ export function createLeadRoutes(
         }
         // Newer state won during the await: report what is actually
         // stored now, not the decision this request made.
-        const freshLead = recorded.lead || leadRepo.findById(lead.id) || persisted;
+        const freshLead = recorded.lead || leadRepo.findById(lead.id, req.tenantId!) || persisted; // security108: scoped read
         const freshBooking = findBookingCopy(freshLead.metadata, lead.id, bookingId);
         return res.json({
           booking: serializeBooking(freshLead, freshBooking || updatedBooking),
@@ -719,7 +855,7 @@ export function createLeadRoutes(
   });
 
   // Bulk lead PII export is admin/owner only; viewers keep the list view.
-  router.get('/export', adminOrOwner(), (req: Request, res: Response) => {
+  router.get('/export', adminOrOwner(), async (req: Request, res: Response) => {
     try {
       const tenantId = req.tenantId!;
       const format = (req.query.format as string || 'csv').toLowerCase();
@@ -738,7 +874,7 @@ export function createLeadRoutes(
       // the ceiling to a bounded 10k and signals truncation honestly
       // instead of pretending the file is complete.
       const EXPORT_CAP = 10000;
-      const result = leadRepo.searchLeads(tenantId, {
+      const result = await searchLeads(tenantId, {
         status, search, minScore, startDate, endDate, page: 1, limit: EXPORT_CAP, maxLimit: EXPORT_CAP,
       });
       const leads = result.leads;
@@ -755,7 +891,8 @@ export function createLeadRoutes(
         res.setHeader('Content-Disposition', 'attachment; filename="leads-export.json"');
         // serializeLead carries sessionId for the dashboard join; the
         // exported file must not (security31, incl. nested metadata).
-        return res.send(JSON.stringify(stripSessionIds(leads.map(serialize)), null, 2));
+        const kind = await resolveKind(tenantId);
+        return res.send(JSON.stringify(stripSessionIds(leads.map((lead) => serialize(lead, kind))), null, 2));
       }
 
       const csv = toCsv(EXPORT_HEADERS, leads.map(leadToCsvRow));
@@ -768,12 +905,12 @@ export function createLeadRoutes(
     }
   });
 
-  router.patch('/:id', staffOrAbove(), requireJsonObject, (req: Request, res: Response) => {
+  router.patch('/:id', staffOrAbove(), requireJsonObject, async (req: Request, res: Response) => {
     try {
       const err = validateUUID(req.params.id, 'id');
       if (err) return res.status(400).json({ error: err.message, field: err.field });
 
-      const lead = leadRepo.findById(req.params.id);
+      const lead = await findLeadById(req.params.id, req.tenantId!);
       if (!lead || lead.tenantId !== req.tenantId) {
         return res.status(404).json({ error: 'Lead not found' });
       }
@@ -853,7 +990,7 @@ export function createLeadRoutes(
           // assigning to a foreign user id would leak the lead's
           // existence and strand it with someone who cannot open it.
           const assigneeId = patch.assignedToUserId === 'me' ? (req.user as any)?.sub : patch.assignedToUserId;
-          const role = tenantRepo ? tenantRepo.roleForUser(req.tenantId!, assigneeId) : null;
+          const role = tenantRepo ? await roleForUser(req.tenantId!, assigneeId) : null;
           if (!tenantRepo || !role) {
             errors.push('assignedToUserId must be a member of this workspace');
           } else {
@@ -872,24 +1009,24 @@ export function createLeadRoutes(
       if (crmMetadata) updates.metadata = crmMetadata;
 
       if (revenueMetadata) updates.metadata = revenueMetadata;
-      const updated = leadRepo.updateLead(lead.id, req.tenantId!, updates);
-      res.json({ lead: serialize(updated!) });
+      const updated = await updateLead(lead.id, req.tenantId!, updates);
+      res.json({ lead: serialize(updated!, await resolveKind(req.tenantId!)) });
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'Update lead failed');
       res.status(500).json({ error: 'Failed to update lead' });
     }
   });
 
-  router.get('/:id', staffOrAbove(), (req: Request, res: Response) => {
+  router.get('/:id', staffOrAbove(), async (req: Request, res: Response) => {
     try {
       const err = validateUUID(req.params.id, 'id');
       if (err) return res.status(400).json({ error: err.message, field: err.field });
 
-      const lead = leadRepo.findById(req.params.id);
+      const lead = await findLeadById(req.params.id, req.tenantId!);
       if (!lead || lead.tenantId !== req.tenantId) {
         return res.status(404).json({ error: 'Lead not found' });
       }
-      res.json({ lead: serialize(lead) });
+      res.json({ lead: serialize(lead, await resolveKind(req.tenantId!)) });
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'Get lead failed');
       res.status(500).json({ error: 'Failed to get lead' });
@@ -898,11 +1035,11 @@ export function createLeadRoutes(
 
   // Delete one lead (visitor erasure). Admin/owner only, like the
   // bulk export: viewers/support keep read access, not destruction.
-  router.delete('/:id', adminOrOwner(), (req: Request, res: Response) => {
+  router.delete('/:id', adminOrOwner(), async (req: Request, res: Response) => {
     try {
       const err = validateUUID(req.params.id, 'id');
       if (err) return res.status(400).json({ error: err.message, field: err.field });
-      const deleted = leadRepo.delete(req.params.id, req.tenantId!);
+      const deleted = await deleteLead(req.params.id, req.tenantId!);
       if (!deleted) return res.status(404).json({ error: 'Lead not found' });
       res.status(204).send();
     } catch (err: any) {
@@ -911,7 +1048,7 @@ export function createLeadRoutes(
     }
   });
 
-  router.post('/webhook', staffOrAbove(), requireJsonObject, (req: Request, res: Response) => {
+  router.post('/webhook', staffOrAbove(), requireJsonObject, async (req: Request, res: Response) => {
     try {
       const tenantId = req.tenantId!;
       const body = req.body as Record<string, any>;
@@ -921,7 +1058,7 @@ export function createLeadRoutes(
       let qualificationChanged = false;
 
       if (body.leadId) {
-        lead = leadRepo.findById(String(body.leadId));
+        lead = await findLeadById(String(body.leadId), tenantId);
         if (!lead || lead.tenantId !== tenantId) {
           return res.status(404).json({ error: 'Lead not found' });
         }
@@ -940,7 +1077,7 @@ export function createLeadRoutes(
           if (typeof data.conversationId !== 'string') {
             return res.status(400).json({ error: 'conversationId must be a string', field: 'conversationId' });
           }
-          const conversation = conversationRepo?.findById(data.conversationId);
+          const conversation = await findConversationById(data.conversationId);
           if (!conversation || conversation.tenantId !== tenantId) {
             return res.status(404).json({ error: 'Conversation not found', field: 'conversationId' });
           }
@@ -1030,7 +1167,7 @@ export function createLeadRoutes(
           }
         }
 
-        const result = leadService.upsertLead({
+        const result = await upsertLeadViaService({
           tenantId,
           sessionId: String(sessionId),
           conversationId,
@@ -1051,22 +1188,27 @@ export function createLeadRoutes(
         qualificationChanged = result.qualificationChanged;
       }
 
+      // Non-null here: both branches either set lead or returned
+      // (404 unknown leadId / 400 no contact). Captured as a const
+      // because the awaited dispatches below reset let-narrowing.
+      const savedLead = lead!;
+      const kind = await resolveKind(tenantId);
       let deliveries = 0;
       if (webhookRepo && webhookDeliveryRepo) {
         // lead.captured once, when the lead is actually new. The old
         // source==='api' clause re-fired it on every repost of an
         // existing api lead (duplicate downstream CRM entries).
         if (isNew) {
-          deliveries += dispatchLeadWebhook(webhookRepo, webhookDeliveryRepo, tenantId, 'lead.captured', serialize(lead));
+          deliveries += await dispatchLeadWebhookTrigger(tenantId, 'lead.captured', serialize(savedLead, kind));
         }
-        if (qualificationChanged && lead.qualificationStatus === 'sales_qualified') {
-          deliveries += dispatchLeadWebhook(webhookRepo, webhookDeliveryRepo, tenantId, 'lead.qualified', serialize(lead));
+        if (qualificationChanged && savedLead.qualificationStatus === 'sales_qualified') {
+          deliveries += await dispatchLeadWebhookTrigger(tenantId, 'lead.qualified', serialize(savedLead, kind));
         }
       }
 
       res.json({
         success: true,
-        lead: serialize(lead),
+        lead: serialize(savedLead, kind),
         isNew,
         qualificationChanged,
         webhookDeliveriesEnqueued: deliveries,

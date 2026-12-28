@@ -393,13 +393,15 @@ export function createHealthRoutes(db: SqlDatabase, opts: HealthRouteOptions = {
         status: encryptionKeyStatus(),
       },
       migrations: await migrationStatus(),
-      // Background-job start states + tick staleness (ops 0553/0632):
-      // the four jobs start non-fatally in the listen callback, so a
-      // dead autopilot / reminder / webhook / KB worker previously
-      // read as status ok, and a wedged tick read running forever.
-      // States + last-tick timestamps only, NOT part of allHealthy
-      // (see background-jobs.ts): a monitor keyword-checks the
-      // degraded status / staleJobs instead.
+      // Background-job start states + tick staleness (ops 0553/0632)
+      // + queue backlog age (1232): the four jobs start non-fatally
+      // in the listen callback, so a dead autopilot / reminder /
+      // webhook / KB worker previously read as status ok, a wedged
+      // tick read running forever, and a webhook queue draining
+      // slower than intake read healthy behind a fresh heartbeat.
+      // States + timestamps + counts/ages only, NOT part of
+      // allHealthy (see background-jobs.ts): a monitor keyword-
+      // checks the degraded status / staleJobs / backloggedJobs.
       backgroundJobs: backgroundJobStatuses(),
       // Ops-gate proof for the staged load harness: it refuses any
       // non-localhost stage PASS unless trustProxyTwoHops is true, so

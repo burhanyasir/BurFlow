@@ -14,11 +14,12 @@ import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { validateUUID } from '../middleware/validate';
 import { billingPeriodFromBody, approvalPeriodEnd } from '../utils/billing-period';
 import { purgeTenantKnowledgePipeline } from '../utils/knowledge-indexing';
+import { clearTenantDeletionCaches } from '../utils/tenant-deletion-caches';
 import { getVisitorFunnelSummary } from '../services/visitor-behavior';
 import { initialAllowedDomains, invalidateWidgetAuthCache } from '../middleware/auth';
 import { invalidateTenantCache } from '../middleware/tenant';
 import { configuredOwnerEmail } from '../utils/owner-email';
-import { resolveAppVersion } from '../utils/env-config';
+import { resolveAppVersion, isEnvValueConfigured } from '../utils/env-config';
 
 const logger = createLogger('saas-api:owner-admin');
 
@@ -243,6 +244,9 @@ export function createOwnerAdminRoutes(
         usage: {
           currentMonth: currentUsage,
           history: usageHistory.records,
+          // dash1353: history is the newest 12 months only — ship the
+          // full month total so the panel discloses the cut.
+          historyTotal: usageHistory.total,
         },
         stats: {
           totalConversations: convs.total,
@@ -594,6 +598,7 @@ export function createOwnerAdminRoutes(
       if (!deleted) return res.status(404).json({ error: 'Tenant not found' });
       purgeTenantKnowledgePipeline(knowledgeDb || db, tenantId);
       invalidateTenantCaches(tenantId);
+      clearTenantDeletionCaches(tenantId); // security97
 
       createContextLogger(logger).info({ tenantId }, 'Owner deleted tenant');
       res.json({ ok: true });
@@ -943,8 +948,12 @@ function buildOverview(db: any, tenantRepo: any, subRepo: any, conversationRepo:
   const tenantsWithoutKnowledge = Math.max(0, tenants.length - tenantsWithKnowledge);
 
   const whopKeys = ['STARTER_MONTHLY','STARTER_YEARLY','PRO_MONTHLY','PRO_YEARLY','ADVANCED_MONTHLY','ADVANCED_YEARLY'];
-  const checkoutConfigured = whopKeys.filter(k => Boolean(process.env[`WHOP_CHECKOUT_${k}`])).length;
-  const planIdsConfigured = whopKeys.filter(k => Boolean(process.env[`WHOP_PLAN_${k}`])).length;
+  // Blank/whitespace-only is not configured (ops 0032): a blank
+  // paste counted toward whop.ready while checkout/webhook
+  // consumers got an unusable value.
+  const checkoutConfigured = whopKeys.filter(k => isEnvValueConfigured(process.env[`WHOP_CHECKOUT_${k}`])).length;
+  const planIdsConfigured = whopKeys.filter(k => isEnvValueConfigured(process.env[`WHOP_PLAN_${k}`])).length;
+  const webhookSecretSet = isEnvValueConfigured(process.env.WHOP_WEBHOOK_SECRET);
 
   const bridgeDead = (db as any)?.bridgeDead === true;
   let dbLatencyMs: number | null = null;
@@ -985,7 +994,7 @@ function buildOverview(db: any, tenantRepo: any, subRepo: any, conversationRepo:
     ).map(r => ({ id: r.id, email: r.email, phone: r.phone, name: r.name, leadScore: r.lead_score, buyingIntent: r.buying_intent, createdAt: r.created_at, tenantName: r.tenant_name })),
     recentConversations: rows(
       `SELECT c.id, c.status, c.message_count, c.started_at, t.name as tenant_name,
-        (SELECT m.content FROM messages m WHERE m.conversation_id = c.id ORDER BY m.sequence_number DESC LIMIT 1) as last_message
+        (SELECT m.content FROM messages m WHERE m.conversation_id = c.id AND m.tenant_id = c.tenant_id ORDER BY m.sequence_number DESC LIMIT 1) as last_message
        FROM conversations c LEFT JOIN tenants t ON t.id = c.tenant_id ORDER BY c.started_at DESC LIMIT 8`,
     ).map(r => ({ id: r.id, status: r.status, messageCount: r.message_count, startedAt: r.started_at, tenantName: r.tenant_name, lastMessage: r.last_message ? String(r.last_message).slice(0, 140) : null })),
     topTenants: rows(
@@ -997,9 +1006,9 @@ function buildOverview(db: any, tenantRepo: any, subRepo: any, conversationRepo:
       checkoutConfigured,
       checkoutTotal: whopKeys.length,
       planIdsConfigured,
-      webhookSecretSet: Boolean(process.env.WHOP_WEBHOOK_SECRET),
+      webhookSecretSet,
       portalUrl: process.env.WHOP_PORTAL_URL || 'https://whop.com/hub',
-      ready: checkoutConfigured === whopKeys.length && planIdsConfigured === whopKeys.length && Boolean(process.env.WHOP_WEBHOOK_SECRET),
+      ready: checkoutConfigured === whopKeys.length && planIdsConfigured === whopKeys.length && webhookSecretSet,
     },
     system: {
       status: bridgeDead || dbLatencyMs === null ? 'degraded' : 'ok',

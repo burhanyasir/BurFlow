@@ -340,9 +340,24 @@ export const OPTIONAL_WARN_ENV_VARS: { key: string; purpose: string }[] = [
   { key: 'WHOP_PLAN_ADVANCED_YEARLY', purpose: 'Whop plan ID for Advanced yearly webhook mapping — checkout/webhook degraded until set, app still starts' },
 ];
 
+/**
+ * Is an env value actually configured? Whitespace-only (a blank or
+ * newline paste in a dashboard) is NOT: consumers of the optional
+ * vars do not trim (PIPELINE_URL "   " fetches "   /api/...",
+ * WHOP_WEBHOOK_SECRET "   " HMACs with spaces and refuses every
+ * webhook), so raw truthiness claimed configured while the feature
+ * was dead. Mirrors validate-env.js get() trimming, so preflight
+ * and runtime agree on "not set" (ops 0032). A real value with
+ * surrounding whitespace still counts as set here; validate-env
+ * separately warns to fix the dashboard value.
+ */
+export function isEnvValueConfigured(raw: string | undefined): boolean {
+  return typeof raw === 'string' && raw.trim().length > 0;
+}
+
 /** How many optional-warn vars are unset/blank right now (boot parity). */
 export function optionalEnvMissingCount(env: NodeJS.ProcessEnv = process.env): number {
-  return OPTIONAL_WARN_ENV_VARS.filter(({ key }) => !env[key]).length;
+  return OPTIONAL_WARN_ENV_VARS.filter(({ key }) => !isEnvValueConfigured(env[key])).length;
 }
 
 export const DEFAULT_APP_VERSION = '1.0.0';

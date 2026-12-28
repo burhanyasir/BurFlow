@@ -59,6 +59,25 @@
  * The snapshot surfaces a scanJobs block and stuckJobs can name
  * websiteScanScheduler, still outside readiness/allHealthy.
  * Ages/counts only, no tenant or scan ids.
+ *
+ * Queue backlog (ops 0832 dec28): poll fresh + jobs settling (not
+ * stale, not stuck) can still starve the queue when intake beats
+ * throughput — queued=<count> alone cannot tell five fresh documents
+ * from five waiting six hours. The snapshot surfaces
+ * knowledgeJobs.queuedCount + oldestQueuedAgeMs and backloggedJobs
+ * names knowledgeWorker past 60m oldest-queued wait (2x the lease,
+ * 720 polls), still outside readiness/allHealthy.
+ *
+ * Due-scan backlog (ops 1032): the scan-side twin. Tick fresh + no
+ * active/stuck scan can still starve recurring scans — the tick is
+ * sequential, capped at 20 due scans x 600s deadline, and a tick
+ * throwing before claiming anything is caught/logged with the
+ * heartbeat refreshed, so due scans pile up un-run behind a healthy
+ * snapshot while tenant knowledge silently goes stale. The snapshot
+ * surfaces scanJobs.dueScanCount + oldestDueScanAgeMs and
+ * backloggedJobs names websiteScanScheduler past 4h oldest-due wait
+ * (beyond one full worst-case tick, 20 x 600s = 200min, plus
+ * margin), still outside readiness/allHealthy.
  */
 
 export type BackgroundLoopName = 'knowledgeWorker' | 'websiteScanScheduler';
@@ -72,6 +91,8 @@ export type BackgroundLoopState = 'running' | 'stopped' | 'not_started';
 export const KNOWLEDGE_WORKER_STALE_AFTER_MS = 5 * 60_000; // 5s poll -> 60x
 export const WEBSITE_SCAN_SCHEDULER_STALE_AFTER_MS = 4 * 60 * 60_000;
 export const WEBSITE_SCAN_STUCK_AFTER_MS = 30 * 60_000;
+export const KNOWLEDGE_QUEUE_BACKLOG_AFTER_MS = 60 * 60_000;
+export const DUE_SCAN_BACKLOG_AFTER_MS = 4 * 60 * 60_000;
 // Per-scan bound: the crawl deadline hard-caps at 600s, and 30m is
 // reclaimStaleCrawling's own stranded-crawling bound — past it the
 // system already calls the scan stuck, so health may too. Post-crawl
@@ -94,10 +115,17 @@ export interface BackgroundLoopProbe {
   oldestActiveJobStartedAtMs?: number | null;
   stuckJobCount?: number;
   lastJobCompletedAtMs?: number | null;
+  /** Ops 0832 backlog facts (knowledgeWorker probe only). */
+  queuedCount?: number;
+  oldestQueuedAtMs?: number | null;
   /** Ops 0832 per-scan facts (websiteScanScheduler probe only;
    *  absent on the knowledge probe). */
   activeScanStartedAtMs?: number | null;
   lastScanSettledAtMs?: number | null;
+  /** Ops 1032 due-scan backlog facts (websiteScanScheduler probe
+   *  only; -1 count = probe unavailable). */
+  dueScanCount?: number;
+  oldestDueScanAtMs?: number | null;
 }
 
 export function backgroundLoopStatuses(
@@ -109,16 +137,21 @@ export function backgroundLoopStatuses(
   lastTickAt: Record<BackgroundLoopName, string | null>;
   staleJobs: BackgroundLoopName[];
   stuckJobs: BackgroundLoopName[];
+  backloggedJobs: BackgroundLoopName[];
   knowledgeJobs: {
     activeJobs: number | null;
     oldestActiveJobAgeMs: number | null;
     stuckJobCount: number;
     lastJobCompletedAt: string | null;
+    queuedCount: number | null;
+    oldestQueuedAgeMs: number | null;
   };
   scanJobs: {
     activeScanAgeMs: number | null;
     stuckScanCount: number;
     lastScanSettledAt: string | null;
+    dueScanCount: number | null;
+    oldestDueScanAgeMs: number | null;
   };
 } {
   const jobs = {} as Record<BackgroundLoopName, BackgroundLoopState>;
@@ -166,6 +199,28 @@ export function backgroundLoopStatuses(
     ...(scheduler?.running && stuckScanCount > 0 ? ['websiteScanScheduler' as const] : []),
   ];
   if (stuckJobs.length > 0) degraded = true;
+  // Ops 0832 backlog: oldest queued document waiting past the bound
+  // while the worker runs. Non-running workers already degrade via
+  // state, so they are not listed, but the raw age stays visible.
+  const oldestQueuedMs = knowledge?.oldestQueuedAtMs;
+  const oldestQueuedAgeMs = typeof oldestQueuedMs === 'number'
+    ? Math.max(0, nowMs - oldestQueuedMs) : null;
+  // Ops 1032 due-scan backlog: oldest already-due scan waiting
+  // past one full worst-case tick while the scheduler runs.
+  // Non-running schedulers already degrade via state, so they are
+  // not listed, but the raw count/age stay visible.
+  const oldestDueMs = scheduler?.oldestDueScanAtMs;
+  const oldestDueScanAgeMs = typeof oldestDueMs === 'number'
+    ? Math.max(0, nowMs - oldestDueMs) : null;
+  const backloggedJobs: BackgroundLoopName[] = [
+    ...(knowledge?.running && oldestQueuedAgeMs !== null
+      && oldestQueuedAgeMs > KNOWLEDGE_QUEUE_BACKLOG_AFTER_MS
+      ? ['knowledgeWorker' as const] : []),
+    ...(scheduler?.running && oldestDueScanAgeMs !== null
+      && oldestDueScanAgeMs > DUE_SCAN_BACKLOG_AFTER_MS
+      ? ['websiteScanScheduler' as const] : []),
+  ];
+  if (backloggedJobs.length > 0) degraded = true;
   const oldestStartedMs = knowledge?.oldestActiveJobStartedAtMs;
   const knowledgeJobs = {
     activeJobs: typeof knowledge?.activeJobs === 'number' ? knowledge.activeJobs : null,
@@ -175,12 +230,16 @@ export function backgroundLoopStatuses(
     stuckJobCount,
     lastJobCompletedAt: typeof knowledge?.lastJobCompletedAtMs === 'number'
       ? new Date(knowledge.lastJobCompletedAtMs).toISOString() : null,
+    queuedCount: typeof knowledge?.queuedCount === 'number' ? knowledge.queuedCount : null,
+    oldestQueuedAgeMs,
   };
   const scanJobs = {
     activeScanAgeMs,
     stuckScanCount,
     lastScanSettledAt: typeof scheduler?.lastScanSettledAtMs === 'number'
       ? new Date(scheduler.lastScanSettledAtMs).toISOString() : null,
+    dueScanCount: typeof scheduler?.dueScanCount === 'number' ? scheduler.dueScanCount : null,
+    oldestDueScanAgeMs,
   };
-  return { status: degraded ? 'degraded' : 'healthy', jobs, lastTickAt, staleJobs, stuckJobs, knowledgeJobs, scanJobs };
+  return { status: degraded ? 'degraded' : 'healthy', jobs, lastTickAt, staleJobs, stuckJobs, backloggedJobs, knowledgeJobs, scanJobs };
 }

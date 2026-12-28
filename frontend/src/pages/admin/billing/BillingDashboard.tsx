@@ -12,6 +12,7 @@ import { Check, CreditCard, FileText, MessageSquare, RefreshCw, Zap, AlertTriang
 import { openWhopCheckout } from '../../../lib/whop';
 import { planIntentFromSearchParams, planDisplayName } from '../../../lib/plan-intent';
 import { scheduledBillingChangeOrNull } from '../dashboard/dashboardMetrics';
+import { usageHistoryCoverageNote } from '../../../lib/visitor-insights-core';
 
 const NAV_ITEMS: NavItem[] = [
   { label: 'Dashboard', href: '/dashboard' },
@@ -74,6 +75,7 @@ export default function BillingDashboard() {
   const [currentSub, setCurrentSub] = useState<CurrentSubscription | null>(null);
   const [plans, setPlans] = useState<Plan[]>([]);
   const [usage, setUsage] = useState<UsageRecord[]>([]);
+  const [usageTotalMonths, setUsageTotalMonths] = useState<number | undefined>(undefined);
   const [loading, setLoading] = useState(true);
   // Per-section load errors: one failed request must not blank the page
   // or masquerade as empty data (no subscription / no tickets / …).
@@ -100,7 +102,7 @@ export default function BillingDashboard() {
     const [currentRes, plansRes, usageRes, pendingRes, ticketsRes, historyRes] = await Promise.allSettled([
       apiClient.get<CurrentSubscription>('/billing/current'),
       apiClient.get<{ plans: Plan[]; checkoutConfigured?: boolean }>('/billing/plans'),
-      apiClient.get<{ usage: UsageRecord[] }>('/billing/usage'),
+      apiClient.get<{ usage: UsageRecord[]; usageTotalMonths?: number }>('/billing/usage'),
       apiClient.get<{ request: PendingRequest | null }>('/billing/requests/pending'),
       apiClient.get<{ tickets: any[] }>('/support/tickets?status=all'),
       apiClient.get<PaymentHistory>('/billing/payment-history'),
@@ -117,7 +119,7 @@ export default function BillingDashboard() {
         setServerCheckoutConfigured(plansRes.value.checkoutConfigured);
       }
     } else fail('plans', plansRes, 'Failed to load plans');
-    if (usageRes.status === 'fulfilled') setUsage(usageRes.value.usage || []);
+    if (usageRes.status === 'fulfilled') { setUsage(usageRes.value.usage || []); setUsageTotalMonths(usageRes.value.usageTotalMonths); }
     else fail('usage', usageRes, 'Failed to load usage history');
     if (pendingRes.status === 'fulfilled') setPendingRequest(pendingRes.value.request);
     else fail('pending', pendingRes, 'Failed to check for a pending plan request');
@@ -585,6 +587,9 @@ export default function BillingDashboard() {
                       ))}
                     </tbody>
                   </table>
+                  {usageHistoryCoverageNote(Math.min(usage.length, 12), usageTotalMonths) && (
+                    <p className="px-4 py-3 text-xs text-muted-foreground">{usageHistoryCoverageNote(Math.min(usage.length, 12), usageTotalMonths)}</p>
+                  )}
                 </div>
                 )}
             </Panel>
@@ -673,7 +678,7 @@ export default function BillingDashboard() {
                     {supportTickets.map(t => (
                       <div key={t.id} className="flex items-center justify-between rounded-xl border border-hairline bg-surface-2 px-4 py-3">
                         <div className="min-w-0 flex-1">
-                          <p className="text-sm font-medium truncate">{t.subject}</p>
+                          <p dir="auto" className="text-sm font-medium truncate">{t.subject}</p>
                           <p className="text-xs text-muted-foreground">{new Date(t.created_at).toLocaleString()}</p>
                         </div>
                         <span className={cn('ml-3 shrink-0 rounded-full px-2 py-0.5 text-xs font-bold uppercase', t.status === 'open' ? 'bg-warning-300/20 text-warning-300' : t.status === 'replied' ? 'bg-info-300/20 text-info-300' : 'bg-surface text-muted-foreground')}>{t.status}</span>

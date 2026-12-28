@@ -51,8 +51,9 @@ export function createConversationRoutes(conversationRepo: ConversationRepositor
       );
       const exported = conversations.map((conversation) => ({
         ...conversation,
+        // security95: tenant-scoped export transcript.
         messages: messageRepo.listByConversation(
-          conversation.id, 1, MESSAGES_PER_CONVERSATION,
+          conversation.id, 1, MESSAGES_PER_CONVERSATION, req.user!.tenantId,
         ).messages,
       }));
       res.setHeader('X-Export-Total', String(total));
@@ -112,7 +113,8 @@ export function createConversationRoutes(conversationRepo: ConversationRepositor
       return res.status(404).json({ error: 'Conversation not found' });
     }
     const { page, limit } = parsePagination(req.query, { page: 1, limit: 50, maxLimit: 200 });
-    const result = messageRepo.listByConversation(conversation.id, page, limit);
+    // security95: tenant-scoped transcript + total.
+    const result = messageRepo.listByConversation(conversation.id, page, limit, req.user!.tenantId);
     res.json(result);
   });
 

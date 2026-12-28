@@ -10,15 +10,16 @@ import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { parsePagination, requireJsonObject, validationError, validateRequiredString, validateRequiredEnum, validateUUID } from '../middleware/validate';
 import { adminOrOwner } from '../middleware/roles';
 import { createTtlCache } from '../utils/ttl-cache';
+import { registerTenantDeletionCacheClearer } from '../utils/tenant-deletion-caches';
 import { billingPeriodFromBody, approvalPeriodEnd } from '../utils/billing-period';
-import { buildSessionSummary, aggregateAnalytics, computeConversationIntel, buildLeadSummary, buildFollowUpSummary, isFollowUpExcluded, sortFollowUpQueue } from '../services/conversation-intel';
+import { buildSessionSummary, aggregateAnalytics, computeConversationIntel, buildLeadSummary, buildFollowUpSummary, isFollowUpExcluded, isClosedPipelineLead, sortFollowUpQueue } from '../services/conversation-intel';
 import type { KbJobQueue } from '../workers/kb-job-queue';
-import { parseCrmFilter, hasCrmFilter, matchesCrmFilter, scanLeadsForCrmFilter, scanAllLeadsPaged } from '../services/lead-crm';
+import { parseCrmFilter, hasCrmFilter, matchesCrmFilter } from '../services/lead-crm';
 import type { AsyncSqlDatabase, SqlDatabase } from '@conversation-engine/saas-core';
 import { deleteKnowledgeEverywhere } from '../utils/knowledge-indexing';
-import { resolveTenantBusinessKind, intentWordForKind } from '../services/order-feed';
+import { resolveTenantBusinessKind, resolveTenantBusinessKindAsync, intentWordForKind } from '../services/order-feed';
 import { isConfiguredOwnerEmail } from '../utils/owner-email';
-import { scanTenantConversations, messagesByConversationChunked, CONVERSATION_SCAN_BOUND } from '../services/conversation-scan';
+import { scanTenantConversations, messagesByConversationChunkedWithCoverage, CONVERSATION_SCAN_BOUND } from '../services/conversation-scan';
 import { claimHeavyScan } from '../services/heavy-scan-budget';
 
 const logger = createLogger('saas-api:admin');
@@ -49,6 +50,11 @@ export function redactLogProperties(properties: unknown): unknown {
 const SESSIONS_CACHE_TTL_MS = 15_000;
 const sessionsCache = createTtlCache<unknown>(SESSIONS_CACHE_TTL_MS);
 const analyticsCache = createTtlCache<unknown>(SESSIONS_CACHE_TTL_MS);
+// security97: tenant deletion drops its cached session/analytics payloads.
+registerTenantDeletionCacheClearer((tenantId) => {
+  sessionsCache.deletePrefix(`${tenantId}|`);
+  analyticsCache.deletePrefix(`analytics:${tenantId}`);
+});
 
 /**
  * Bounded analytics scan (sup0432): paged newest-first to
@@ -132,6 +138,66 @@ export function createAdminRoutes(
   // even though the UI shows those pages to admins.
   const adminOnly = adminOrOwner(tenantRepo, knowledgeDeps?.asyncDb);
 
+  // Admin lead reads (sup1232, hunt1153 residual): GET /leads (CRM
+  // scan 50 pages x 1000, plain findByTenant page, qualifiedTotal
+  // x2) and GET /followups (scanAllLeadsPaged 50k) still paged sync
+  // on the bridge even though prod wires asyncDb here via
+  // knowledgeDeps and searchLeadsAsync exists since sup1032 — an
+  // owner opening Lead Inbox/follow-ups froze every visitor. Same
+  // seam shape as routes/leads.ts: pool only when asyncDb get+query
+  // twins AND the repo twin exist, exact sync fallback otherwise
+  // (plain list keeps findByTenant there; on the pool it rides
+  // searchLeadsAsync, whose no-filter SQL/order is findByTenant's,
+  // maxLimit raised to this route's 200 ceiling). A pool error
+  // lands in the handler catch (500), never a sync retry.
+  // enrichLeadsBatched + kind resolved on these two routes ride
+  // the pool since hunt1353 (below); kindOf's other callers
+  // (sessions list/detail) stay sync — residual, not claimed.
+  const asyncDb = knowledgeDeps?.asyncDb;
+  const leadSearchOnPool = () => !!(asyncDb
+    && typeof (asyncDb as any).get === 'function'
+    && typeof (asyncDb as any).query === 'function'
+    && typeof leadRepo.searchLeadsAsync === 'function');
+  const searchLeads = async (
+    tenantId: string,
+    params: Parameters<LeadRepository['searchLeads']>[1],
+  ) => (leadSearchOnPool()
+    ? leadRepo.searchLeadsAsync(asyncDb!, tenantId, params)
+    : leadRepo.searchLeads(tenantId, params));
+  // Async twin of scanAllLeadsPaged (lead-crm): identical page
+  // size, 50-page cap, break condition and truncated flag, driven
+  // by the seam above so the fallback pages sync exactly as before.
+  const scanAllLeads = async (tenantId: string) => {
+    const all: Awaited<ReturnType<typeof searchLeads>>['leads'] = [];
+    let total = 0;
+    for (let page = 1; page <= 50; page++) {
+      const result = await searchLeads(tenantId, { page, limit: 1000, maxLimit: 1000 });
+      total = result.total;
+      all.push(...result.leads);
+      if (!result.leads.length || all.length >= total) break;
+    }
+    return { leads: all, total, truncated: total > all.length };
+  };
+  // Lead enrichment + business kind (hunt1353, lat1232 residual):
+  // enrichLeadsBatched's three batch reads (up to 200 leads x 500
+  // messages a page) and kindOf still ran sync on the bridge, and
+  // /followups resolved the kind once PER lead. Same seam shape:
+  // pool only when asyncDb get+query AND all three batch twins
+  // exist, exact sync fallback otherwise (partial pool included);
+  // kind resolved once per request. An enrich pool error lands in
+  // the handler catch (500), never a sync retry; a kind pool
+  // failure keeps the twin's honest-'unknown' verdict, like the
+  // sync unreadable-table path (leads.ts precedent).
+  const enrichOnPool = () => !!(asyncDb
+    && typeof (asyncDb as any).get === 'function'
+    && typeof (asyncDb as any).query === 'function'
+    && typeof conversationRepo.findByIdsAsync === 'function'
+    && typeof conversationRepo.findBySessionsAsync === 'function'
+    && typeof messageRepo.listByConversationsAsync === 'function');
+  const resolveKind = async (tenantId: string) => (enrichOnPool()
+    ? resolveTenantBusinessKindAsync(asyncDb as any, tenantId)
+    : kindOf(tenantId));
+
   // Cross-tenant platform operations (listing every tenant, activating any
   // tenant's plan) are NOT workspace-admin actions: every fresh signup owns
   // their own tenant, so adminOnly above would let any customer enumerate
@@ -185,7 +251,8 @@ export function createAdminRoutes(
 
       const { conversations, total, sampled, truncated } =
         listRecentTenantConversations(conversationRepo, req.tenantId!);
-      const messagesByConv = messagesByConversationChunked(messageRepo, conversations.map(c => c.id), 500);
+      const { messages: messagesByConv, messageCappedConversations, perConversationMessageLimit } =
+        messagesByConversationChunkedWithCoverage(messageRepo, conversations.map(c => c.id), 500, req.tenantId!);
       const leadsBySession = leadRepo.findBySessions(
         req.tenantId!, conversations.map(c => c.sessionId));
       const entries = conversations.map(conv => ({
@@ -199,6 +266,9 @@ export function createAdminRoutes(
         totalConversations: total,
         sampled,
         truncated,
+        // dash1232: chats past the per-conversation message window.
+        messageCappedConversations,
+        perConversationMessageLimit,
       };
       analyticsCache.set(cacheKey, payload);
       res.json(payload);
@@ -427,8 +497,8 @@ export function createAdminRoutes(
           purgeCacheIfUnmatched: true,
         });
       } else {
-        docRepo.deleteChunks(documentId);
-        docRepo.updateStatus(documentId, 'deleted' as any);
+        docRepo.deleteChunks(documentId, req.tenantId!);
+        docRepo.updateStatus(documentId, 'deleted' as any, undefined, req.tenantId!);
       }
       import('../orchestrator/knowledge-base-db-provider')
         .then((m) => m.clearTenantKnowledgeCache(req.tenantId!))
@@ -470,7 +540,7 @@ export function createAdminRoutes(
         maxPages: 5,
         payload: { retryDocumentId: documentId, partial: true, sweepStale: false },
       });
-      docRepo.updateStatus(documentId, 'queued' as any);
+      docRepo.updateStatus(documentId, 'queued' as any, undefined, req.tenantId!);
       res.status(202).json({ status: 'queued', documentId, jobId: job.id });
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'Failed to retry document');
@@ -508,8 +578,11 @@ export function createAdminRoutes(
       // Enrich each conversation with intelligence derived from its stored
       // transcript + captured lead so the dashboard's hasIntel gate passes and
       // persona/funnel/buying-intent fields render real values.
+      // security94: tenant-scoped batch load — a planted
+      // cross-tenant row inside this tenant's conversation must
+      // not flip its session intel (security92 pattern).
       const messagesByConv = messageRepo.listByConversations(
-        result.conversations.map(c => c.id), 500);
+        result.conversations.map(c => c.id), 500, req.tenantId!);
       const leadsBySession = leadRepo.findBySessions(
         req.tenantId!, result.conversations.map(c => c.sessionId));
       const kind = kindOf(req.tenantId!);
@@ -533,7 +606,8 @@ export function createAdminRoutes(
       if (!conversation || conversation.tenantId !== req.tenantId) {
         return res.status(404).json({ error: 'Session not found' });
       }
-      const { messages } = messageRepo.listByConversation(conversation.id, 1, 500);
+      // security95: tenant-scoped transcript (detail + intel).
+      const { messages } = messageRepo.listByConversation(conversation.id, 1, 500, req.tenantId!);
 
       // Build the turn transcript from stored messages. Per-turn intelligence
       // (polarity, strategy) is computed at runtime by the brain and not
@@ -632,7 +706,7 @@ export function createAdminRoutes(
       if (!conversation) return;
       const statusError = validateRequiredEnum(req.body.status, 'status', VALID_SESSION_STATUSES);
       if (statusError) return validationError(res, [statusError]);
-      conversationRepo.updateStatus(conversation.id, req.body.status);
+      conversationRepo.updateStatus(conversation.id, req.body.status, req.tenantId!);
       res.json({ message: 'Status updated', sessionId: conversation.id, status: req.body.status });
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'Session status update failed');
@@ -650,7 +724,7 @@ export function createAdminRoutes(
       if (ownerId !== null && (typeof ownerId !== 'string' || ownerId.length === 0)) {
         return res.status(400).json({ error: 'ownerId must be a string or null' });
       }
-      conversationRepo.updateSessionMeta(conversation.id, { assignedAgentId: ownerId });
+      conversationRepo.updateSessionMeta(conversation.id, { assignedAgentId: ownerId }, req.tenantId!);
       res.json({ message: 'Owner updated', sessionId: conversation.id, ownerId: ownerId || null });
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'Session owner update failed');
@@ -666,7 +740,7 @@ export function createAdminRoutes(
       if (!conversation) return;
       const flagged = req.body.flagged;
       if (typeof flagged !== 'boolean') return res.status(400).json({ error: 'flagged must be a boolean' });
-      conversationRepo.updateSessionMeta(conversation.id, { flagged });
+      conversationRepo.updateSessionMeta(conversation.id, { flagged }, req.tenantId!);
       res.json({ message: 'Flag toggled', sessionId: conversation.id, flagged });
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'Session flag update failed');
@@ -682,7 +756,7 @@ export function createAdminRoutes(
       if (!conversation) return;
       const archived = req.body.archived;
       if (typeof archived !== 'boolean') return res.status(400).json({ error: 'archived must be a boolean' });
-      conversationRepo.updateSessionMeta(conversation.id, { archived });
+      conversationRepo.updateSessionMeta(conversation.id, { archived }, req.tenantId!);
       res.json({ message: 'Archive toggled', sessionId: conversation.id, archived });
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'Session archive update failed');
@@ -712,7 +786,7 @@ export function createAdminRoutes(
         createdAt: new Date().toISOString(),
       };
       const notes = [...(conversation.notes || []), note];
-      conversationRepo.updateSessionMeta(conversation.id, { notes });
+      conversationRepo.updateSessionMeta(conversation.id, { notes }, req.tenantId!);
       res.status(201).json({ message: 'Note added', sessionId: conversation.id, note });
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'Add session note failed');
@@ -745,7 +819,7 @@ export function createAdminRoutes(
       if (!Array.isArray(tags) || tags.length > 20 || tags.some(t => typeof t !== 'string' || t.length > 50)) {
         return res.status(400).json({ error: 'tags must be an array of at most 20 strings (max 50 chars each)' });
       }
-      conversationRepo.updateSessionMeta(conversation.id, { tags });
+      conversationRepo.updateSessionMeta(conversation.id, { tags }, req.tenantId!);
       res.json({ message: 'Tags updated', sessionId: conversation.id, tags });
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'Session tags update failed');
@@ -772,7 +846,8 @@ export function createAdminRoutes(
       if (err) return res.status(400).json({ error: err.message, field: err.field });
       const conversation = requireSession(req, res);
       if (!conversation) return;
-      const messages = (messageRepo.listByConversation(conversation.id, 1, 500).messages || []);
+      // security95: tenant-scoped transcript (timeline).
+      const messages = (messageRepo.listByConversation(conversation.id, 1, 500, req.tenantId!).messages || []);
       const handoff = handoffReqRepo.findBySession(conversation.tenantId, conversation.sessionId);
       res.json({ timeline: sessionTimeline(conversation, messages, conversation.notes || [], handoff), sessionId: conversation.id });
     } catch (err: any) {
@@ -789,15 +864,22 @@ export function createAdminRoutes(
   // up to 3 queries per lead. Only enrich from a conversation owned by
   // this tenant — a lead row pointing at another tenant's conversation
   // (legacy/bad data) must not leak that transcript, or even its id.
-  const enrichLeadsBatched = <T,>(
+  const enrichLeadsBatched = async <T,>(
     tenantId: string,
     leads: import('@conversation-engine/saas-core').Lead[],
     build: (conv: Conversation | null, messages: any[], lead: any) => T,
-  ): T[] => {
-    const linkedById = conversationRepo.findByIds(
-      leads.map(l => l.conversationId).filter(Boolean) as string[]);
-    const convBySession = conversationRepo.findBySessions(
-      tenantId, leads.map(l => l.sessionId));
+  ): Promise<T[]> => {
+    const onPool = enrichOnPool();
+    const linkedById = onPool
+      ? await conversationRepo.findByIdsAsync(asyncDb!,
+        leads.map(l => l.conversationId).filter(Boolean) as string[])
+      : conversationRepo.findByIds(
+        leads.map(l => l.conversationId).filter(Boolean) as string[]);
+    const convBySession = onPool
+      ? await conversationRepo.findBySessionsAsync(asyncDb!,
+        tenantId, leads.map(l => l.sessionId))
+      : conversationRepo.findBySessions(
+        tenantId, leads.map(l => l.sessionId));
     const convFor = (lead: import('@conversation-engine/saas-core').Lead) => {
       const linked = lead.conversationId ? linkedById.get(lead.conversationId) : undefined;
       const conversation = linked && linked.tenantId === tenantId ? linked : null;
@@ -806,8 +888,12 @@ export function createAdminRoutes(
         conv: conversation || convBySession.get(lead.sessionId) || null,
       };
     };
-    const messagesByConv = messageRepo.listByConversations(
-      leads.map(l => convFor(l).conv?.id).filter(Boolean) as string[], 500);
+    // security94: tenant-scoped batch load, as in GET /sessions.
+    const messagesByConv = onPool
+      ? await messageRepo.listByConversationsAsync(asyncDb!,
+        leads.map(l => convFor(l).conv?.id).filter(Boolean) as string[], 500, tenantId)
+      : messageRepo.listByConversations(
+        leads.map(l => convFor(l).conv?.id).filter(Boolean) as string[], 500, tenantId);
     return leads.map(lead => {
       const { conversation, conv } = convFor(lead);
       const safeLead = conversation || !lead.conversationId
@@ -817,7 +903,7 @@ export function createAdminRoutes(
     });
   };
 
-  router.get('/leads', adminOnly, (req: Request, res: Response) => {
+  router.get('/leads', adminOnly, async (req: Request, res: Response) => {
     try {
       const { page, limit } = parsePagination(req.query as any, { limit: 50, maxLimit: 200 });
       const { filter: crmFilter, error: crmError } = parseCrmFilter(req.query as Record<string, any>);
@@ -827,13 +913,13 @@ export function createAdminRoutes(
       // 50k leads; claimed after validation, plain list stays free.
       if (hasCrmFilter(crmFilter) && !claimHeavyScan(req, res)) return;
       const result = hasCrmFilter(crmFilter)
-        ? (() => {
+        ? await (async () => {
             // Page through every lead (dash0153): a newest-1000 scan
             // dropped older stage/overdue matches from list and total.
             // Past the 50k bound truncated/scannedLeads/totalLeads say
             // the filtered total covers the newest leads only instead
             // of posing as exact (hunt0553).
-            const scan = scanLeadsForCrmFilter(leadRepo, req.tenantId!);
+            const scan = await scanAllLeads(req.tenantId!);
             const matched = scan.leads
               .filter(l => matchesCrmFilter(l, crmFilter, (req.user as any)?.sub));
             return {
@@ -844,14 +930,19 @@ export function createAdminRoutes(
               totalLeads: scan.total,
             };
           })()
-        : { ...leadRepo.findByTenant(req.tenantId!, page, limit), truncated: false, scannedLeads: 0, totalLeads: 0 };
+        : {
+            ...(leadSearchOnPool()
+              ? await searchLeads(req.tenantId!, { page, limit, maxLimit: 200 })
+              : leadRepo.findByTenant(req.tenantId!, page, limit)),
+            truncated: false, scannedLeads: 0, totalLeads: 0,
+          };
       // The header must not call every lead "qualified": report the real
       // qualified count (sales + marketing qualified) alongside the total.
       const qualifiedTotal =
-        leadRepo.searchLeads(req.tenantId!, { status: 'sales_qualified', page: 1, limit: 1 }).total +
-        leadRepo.searchLeads(req.tenantId!, { status: 'marketing_qualified', page: 1, limit: 1 }).total;
-      const kind = kindOf(req.tenantId!);
-      res.json({ leads: enrichLeadsBatched(req.tenantId!, result.leads, (conv, msgs, lead) => buildLeadSummary(conv, msgs, lead, kind)), total: result.total, qualifiedTotal, limit, offset: (page - 1) * limit, truncated: result.truncated, scannedLeads: result.truncated ? result.scannedLeads : result.total, totalLeads: result.truncated ? result.totalLeads : result.total });
+        (await searchLeads(req.tenantId!, { status: 'sales_qualified', page: 1, limit: 1 })).total +
+        (await searchLeads(req.tenantId!, { status: 'marketing_qualified', page: 1, limit: 1 })).total;
+      const kind = await resolveKind(req.tenantId!);
+      res.json({ leads: await enrichLeadsBatched(req.tenantId!, result.leads, (conv, msgs, lead) => buildLeadSummary(conv, msgs, lead, kind)), total: result.total, qualifiedTotal, limit, offset: (page - 1) * limit, truncated: result.truncated, scannedLeads: result.truncated ? result.scannedLeads : result.total, totalLeads: result.truncated ? result.totalLeads : result.total });
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'Admin leads fetch failed');
       res.status(500).json({ error: 'Failed to fetch leads' });
@@ -860,12 +951,15 @@ export function createAdminRoutes(
 
 
 
-  router.get('/followups', adminOnly, (req: Request, res: Response) => {
+  router.get('/followups', adminOnly, async (req: Request, res: Response) => {
     try {
       const { page, limit } = parsePagination(req.query as any, { limit: 50, maxLimit: 200 });
       // Filter before paginating so total and pages describe the queue the
       // team actually sees: disqualified, completed and still-snoozed
-      // leads are out (an expired snooze resurfaces by itself).
+      // leads are out (an expired snooze resurfaces by itself), and so
+      // are CRM-closed (won/lost) leads — closing the deal closes the
+      // follow-up (dash0153, same rule as the bell sup0032), except a
+      // pending booking request that still awaits a team decision.
       // Urgency-sort before paginating too (dash0053): the page groups
       // only the rows it receives, so newest-first pagination buried
       // overdue follow-ups behind fresh no-date rows on later pages
@@ -875,12 +969,14 @@ export function createAdminRoutes(
       // and its total with no truncated flag once a tenant passed 1000
       // leads. Past the 50-page bound, truncated says so honestly.
       if (!claimHeavyScan(req, res)) return;
-      const scan = scanAllLeadsPaged(leadRepo, req.tenantId!);
+      const scan = await scanAllLeads(req.tenantId!);
       const queue = sortFollowUpQueue(scan.leads.filter(l =>
-        l.qualificationStatus !== 'disqualified' && !isFollowUpExcluded(l)));
+        l.qualificationStatus !== 'disqualified' && !isFollowUpExcluded(l)
+        && !isClosedPipelineLead(l)));
       const pageLeads = queue.slice((page - 1) * limit, page * limit);
+      const kind = await resolveKind(req.tenantId!);
       res.json({
-        followups: enrichLeadsBatched(req.tenantId!, pageLeads, (conv, msgs, lead) => buildFollowUpSummary(conv, msgs, lead, kindOf(req.tenantId!))),
+        followups: await enrichLeadsBatched(req.tenantId!, pageLeads, (conv, msgs, lead) => buildFollowUpSummary(conv, msgs, lead, kind)),
         total: queue.length,
         scanned: scan.leads.length,
         truncated: scan.truncated,
@@ -902,7 +998,7 @@ export function createAdminRoutes(
     try {
       const err = validateUUID(req.params.leadId, 'leadId');
       if (err) return res.status(400).json({ error: err.message, field: err.field });
-      const lead = leadRepo.findById(String(req.params.leadId));
+      const lead = leadRepo.findById(String(req.params.leadId), req.tenantId!); // security108: scoped read
       if (!lead || lead.tenantId !== req.tenantId) {
         return res.status(404).json({ error: 'Lead not found' });
       }

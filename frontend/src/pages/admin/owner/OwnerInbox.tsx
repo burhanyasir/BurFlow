@@ -478,6 +478,7 @@ export default function OwnerInbox() {
               <div className="flex items-end gap-2">
                 <textarea
                   id="owner-ticket-reply"
+                  dir="auto"
                   rows={2}
                   value={newMessage}
                   onChange={e => setNewMessage(e.target.value)}
@@ -518,6 +519,7 @@ export default function OwnerInbox() {
               <div className="flex items-end gap-2">
                 <textarea
                   id="owner-conv-reply"
+                  dir="auto"
                   rows={2}
                   value={convReply}
                   onChange={e => setConvReply(e.target.value)}

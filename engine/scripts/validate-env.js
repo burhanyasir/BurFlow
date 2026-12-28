@@ -886,6 +886,16 @@ function validateEnv(env = process.env) {
   mirrorFlag('BURFLOW_KNOWLEDGE_QUALITY',
     'BURFLOW_KNOWLEDGE_QUALITY: set but not a recognised value (1/true/yes/on or 0/false/no/off) — the knowledge-quality flag stays OFF and no recording/routes mount; set a recognised value or unset it',
     null);
+  // BURFLOW_LLM_FIRST (ops0232): default-ON brain route (Burhan
+  // 2026-12-27); llmFirstEnabled honours only 1/true/yes/on, so any
+  // other non-blank value silently rolls the brain back to the
+  // deterministic facet chain — the hijack class the route exists
+  // to fix — while preflight stayed green. Same default-ON junk
+  // class as BURFLOW_ASYNC_DB_POOL above. Mirror exactly; runtime
+  // semantics unchanged (junk stays OFF, the rollback side).
+  mirrorFlag('BURFLOW_LLM_FIRST',
+    'BURFLOW_LLM_FIRST: set but not a recognised value (1/true/yes/on or 0/false/no/off) — the LLM-first brain route stays OFF and answers fall back to the deterministic chain even though it defaults ON when unset; set a recognised value or unset it',
+    null);
   // LLM base-URL family + DB_BACKUP_RETENTION_DAYS (ops2232): the
   // base URLs went raw into `${base}/chat/completions` fetches
   // (trailing slash -> //chat/completions, no-scheme/padded throws,

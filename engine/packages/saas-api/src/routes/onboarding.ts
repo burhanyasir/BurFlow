@@ -235,7 +235,7 @@ export function createOnboardingRoutes(
       const now = new Date().toISOString();
       for (const conv of SAMPLE_CONVERSATIONS) {
         const c = conversationRepo.create(tenantId!, conv.sessionId);
-        conversationRepo.endConversation(c.id);
+        conversationRepo.endConversation(c.id, tenantId!);
         conv.messages.forEach((msg, i) => {
           messageRepo.create({
             conversationId: c.id, tenantId: tenantId!, role: msg.role as 'user' | 'assistant', content: msg.content, sequenceNumber: i + 1,
@@ -256,7 +256,7 @@ export function createOnboardingRoutes(
           || kbRepo.create(tenantId!, 'Demo Knowledge', 'Sample documents seeded for exploration');
         for (const doc of demoDocs) {
           const kb = kbDocRepo.create({ knowledgeBaseId: demoKb.id, tenantId: tenantId!, filename: doc.filename, sourceType: doc.sourceType });
-          kbDocRepo.updateStatus(kb.id, 'published' as any);
+          kbDocRepo.updateStatus(kb.id, 'published' as any, undefined, tenantId!);
           seededDocs++;
         }
       }

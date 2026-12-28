@@ -352,7 +352,7 @@ async function dependencyChecks(includeVault: boolean): Promise<Record<string, D
     knowledgeDb: sqliteHealth(knowledgeDb),
     primaryDb: primaryDbHealth(),
     knowledgeWorker: worker.running
-      ? { status: 'healthy', latencyMs: 0, detail: `activeJobs=${worker.activeJobs} queued=${worker.queuedCount} stuckJobs=${worker.stuckJobCount} lastTickAt=${worker.lastTickAtMs ? new Date(worker.lastTickAtMs).toISOString() : 'never'}` }
+      ? { status: 'healthy', latencyMs: 0, detail: `activeJobs=${worker.activeJobs} queued=${worker.queuedCount} oldestQueuedAgeMs=${worker.oldestQueuedAtMs ? Math.max(0, Date.now() - worker.oldestQueuedAtMs) : 'none'} stuckJobs=${worker.stuckJobCount} lastTickAt=${worker.lastTickAtMs ? new Date(worker.lastTickAtMs).toISOString() : 'never'}` }
       : { status: 'unavailable', latencyMs: 0, error: 'knowledge worker not running' },
   };
   if (includeVault) {
@@ -409,7 +409,10 @@ app.get('/api/health', async (_req, res) => {
       // behind a tick whose stale window is 4h. States + timestamps/counts
       // only, deliberately OUTSIDE allHealthy and /api/ready (see
       // background-loops.ts): a monitor keyword-checks
-      // '"backgroundJobs":{"status":"degraded"', staleJobs, stuckJobs.
+      // '"backgroundJobs":{"status":"degraded"', staleJobs, stuckJobs,
+      // backloggedJobs (ops 0832 dec28: oldest queued doc waiting >60m
+      // behind a fresh poll + settling jobs; ops 1032: oldest due scan
+      // waiting >4h behind a fresh tick + no active scan).
       backgroundJobs: backgroundLoopStatuses({
         knowledgeWorker: knowledgeWorker.getStatus(),
         websiteScanScheduler: scanSchedulerStatus ? scanSchedulerStatus() : null,

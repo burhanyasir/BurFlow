@@ -1,5 +1,6 @@
 import { Request, Response, NextFunction, RequestHandler } from 'express';
 import { getPlanConfig, isUnlimited, effectivePlanId, type EntitlementSubscription } from '@conversation-engine/saas-core';
+import { registerTenantDeletionCacheClearer } from '../utils/tenant-deletion-caches';
 
 export interface QuotaGuardOptions {
   /** May be async (async DB pool): freshness/fail-closed semantics
@@ -144,5 +145,7 @@ export function createQuotaGuard(opts: QuotaGuardOptions): QuotaGuardHandler {
     if (tenantId) countCache.delete(tenantId);
     else countCache.clear();
   };
+  // security97: tenant deletion drops its cached quota count.
+  registerTenantDeletionCacheClearer((tenantId) => countCache.delete(tenantId));
   return handler;
 }

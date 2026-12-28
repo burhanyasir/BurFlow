@@ -19,6 +19,7 @@ import {
 } from '../utils/knowledge-indexing';
 import { createHash } from 'crypto';
 import { dedupeSnapshotChunks, clearRegisteredKnowledgeCaches } from '../utils/knowledge-chunks';
+import { registerTenantDeletionCacheClearer } from '../utils/tenant-deletion-caches';
 
 /** Registry of live provider instances so invalidation actually clears. */
 const providerRegistry = new Set<DbKnowledgeBaseProvider>();
@@ -157,6 +158,9 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
   ) {
     this.fallback = fallback || new DefaultKnowledgeBaseProvider();
     providerRegistry.add(this);
+    // security97: tenant deletion must drop this tenant's cached
+    // corpus too, not only a knowledge rescan/deletion.
+    registerTenantDeletionCacheClearer((tenantId) => this.clearTenant(tenantId));
   }
 
   clearTenant(tenantId: string): void {

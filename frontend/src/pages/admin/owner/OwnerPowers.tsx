@@ -4,7 +4,7 @@ import { API_BASE } from '../../../lib/api-client';
 import { ownerFetchJson } from '../../../lib/owner-fetch-core';
 import { DayBars, HBar } from '../../../components/dash/charts';
 import { ownerVisitorFunnelRows } from '../../../lib/business-kind-core';
-import { ownerVisitorDetailSections, ownerBoughtNote, ownerVisitorSourceRows, ownerVisitorTopPathRows } from '../../../lib/owner-powers-core';
+import { ownerVisitorDetailSections, ownerBoughtNote, ownerVisitorSourceRows, ownerVisitorTopPathRows, ownerVisitorTopPathNote, ownerVisitorSourceNote } from '../../../lib/owner-powers-core';
 import { visitorTruncationNote } from '../../../lib/visitor-insights-core';
 
 /**
@@ -229,6 +229,9 @@ export default function OwnerPowers({ tenants, notify }: {
                 ))}
               </div>
             )}
+            {ownerVisitorTopPathNote(visitors) && (
+              <p className="-mt-3 text-xs text-muted-foreground">{ownerVisitorTopPathNote(visitors)}</p>
+            )}
             {ownerVisitorSourceRows(visitors).length > 0 && (
               <div className="space-y-3">
                 <h4 className="text-sm font-bold">Where they came from</h4>
@@ -238,6 +241,9 @@ export default function OwnerPowers({ tenants, notify }: {
                     display={row.display} />
                 ))}
               </div>
+            )}
+            {ownerVisitorSourceNote(visitors) && (
+              <p className="-mt-3 text-xs text-muted-foreground">{ownerVisitorSourceNote(visitors)}</p>
             )}
             {/* Same page-from/to, time-stayed and journey signals the
                 tenant owner sees — the route already returns them. */}
@@ -249,6 +255,9 @@ export default function OwnerPowers({ tenants, notify }: {
                     max={Math.max(...section.rows.map((r) => r.value), 1)} muted={i > 0}
                     display={row.display} pathLabel={section.path} />
                 ))}
+                {section.note && (
+                  <p className="text-xs text-muted-foreground">{section.note}</p>
+                )}
               </div>
             ))}
             {visitorTruncationNote(visitors) && (

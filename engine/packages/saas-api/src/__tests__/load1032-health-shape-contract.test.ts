@@ -59,7 +59,7 @@ describe('health payload shape contract (load harness)', () => {
       ['appliedCount', 'expectedCount', 'latestApplied', 'pendingCount', 'qualityTurns025Applied']);
     expect(Object.keys(detailed.body.checks.ops).sort()).toEqual(
       ['emailProviderConfigured', 'optionalEnvMissingCount', 'trustProxyTwoHops', 'validateEnvStrict']);
-    expect(Object.keys(detailed.body.checks.backgroundJobs).sort()).toEqual(['jobs', 'lastTickAt', 'staleJobs', 'status']);
+    expect(Object.keys(detailed.body.checks.backgroundJobs).sort()).toEqual(['backloggedJobs', 'backlogs', 'jobs', 'lastTickAt', 'staleJobs', 'status']);
     db.close();
   });
 

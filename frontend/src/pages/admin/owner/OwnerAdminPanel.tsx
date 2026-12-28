@@ -7,6 +7,7 @@ import OwnerPowers from './OwnerPowers';
 import { BigNumber, DayBars, Donut, HBar, UsageBar } from '../../../components/dash/charts';
 import { API_BASE } from '../../../lib/api-client';
 import { ownerFetchJson } from '../../../lib/owner-fetch-core';
+import { usageHistoryCoverageNote } from '../../../lib/visitor-insights-core';
 import {
   Crown,
   Building2,
@@ -181,6 +182,7 @@ interface TenantDetail {
   usage: {
     currentMonth: number;
     history: { period: string; messagesUsed: number; tokensUsed?: number; costUsd?: number }[];
+    historyTotal?: number;
   };
   stats: {
     totalConversations: number;
@@ -1734,6 +1736,9 @@ function TenantDetailPanel({ detail, loading, error, onRetry }: { detail: Tenant
                     height={120}
                     emptyText="No visitor chats in this period."
                   />
+                  {usageHistoryCoverageNote(Math.min(detail.usage.history.length, 12), detail.usage.historyTotal) && (
+                    <p className="mt-2 text-xs text-muted-foreground">{usageHistoryCoverageNote(Math.min(detail.usage.history.length, 12), detail.usage.historyTotal)}</p>
+                  )}
                 </div>
               )}
           </div>

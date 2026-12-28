@@ -284,11 +284,11 @@ export function createKbWriter(deps: KbWriterDeps): KbWriter {
         })),
       );
       // Canonical indexed status ('published') + chunk count, one update.
-      deps.docRepo.updateChunkCount(doc.id, pieces.length);
+      deps.docRepo.updateChunkCount(doc.id, pieces.length, tenantId);
     } catch (err) {
-      try { deps.docRepo.deleteChunks(doc.id); } catch { /* best effort */ }
+      try { deps.docRepo.deleteChunks(doc.id, tenantId); } catch { /* best effort */ }
       try {
-        deps.docRepo.updateStatus(doc.id, 'failed' as any, 'Knowledge-quality approval failed to index');
+        deps.docRepo.updateStatus(doc.id, 'failed' as any, 'Knowledge-quality approval failed to index', tenantId);
       } catch { /* best effort — original error is the one that matters */ }
       throw err;
     }

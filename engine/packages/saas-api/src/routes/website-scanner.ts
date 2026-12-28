@@ -2,7 +2,7 @@ import { Router, Request, Response } from 'express';
 import {
   WebsiteScannerService,
   WebsiteScanRepository, ScannedPageRepository, KbChunkRepository,
-  computeNextScanAt,
+  computeNextScanAt, validateRootUrl,
 } from '@conversation-engine/saas-core';
 import { adminOrOwner } from '../middleware/roles';
 import { createRateLimit } from '../middleware/rate-limit';
@@ -95,7 +95,7 @@ export function createWebsiteScannerRoutes(deps: WebsiteScannerRouteDeps): Route
       }
       // Metadata only: full page content made every status poll a
       // multi-MB payload (P2-5); the dashboard needs counts/status.
-      const pages = deps.pageRepo.listMetadataByScan(scan.id);
+      const pages = deps.pageRepo.listMetadataByScan(scan.id, tenantId);
       let chunkCount: number | undefined;
       try { chunkCount = deps.chunkRepo?.countByTenant(tenantId); } catch { chunkCount = undefined; }
       res.json({ scan, pages, chunk_count: chunkCount });
@@ -116,10 +116,33 @@ export function createWebsiteScannerRoutes(deps: WebsiteScannerRouteDeps): Route
       }
 
       let scan: any = null;
-      if (url && typeof url === 'string' && url.trim()) {
-        scan = deps.scanRepo.findLatestByTenantAndUrl(tenantId, url.trim());
-      }
-      if (!scan) {
+      if (url !== undefined && url !== null && !(typeof url === 'string' && !url.trim())) {
+        // An explicit url names the site to schedule — never fall
+        // back to the tenant's latest scan on a miss: that silently
+        // scheduled a DIFFERENT site's auto-rescan and reported
+        // success (ops 2232). startScan stores rootUrl normalized
+        // (trailing slash, hash stripped), so normalize the same
+        // way before the exact-match lookup; a malformed or
+        // never-scanned url fails honestly instead.
+        if (typeof url !== 'string') {
+          return res.status(400).json({ error: 'url must be a string' });
+        }
+        let normalized: string;
+        try {
+          const parsed = validateRootUrl(url.trim());
+          parsed.hash = '';
+          if (parsed.pathname !== '/' && parsed.pathname.endsWith('/')) {
+            parsed.pathname = parsed.pathname.replace(/\/+$/, '');
+          }
+          normalized = parsed.toString();
+        } catch (err: any) {
+          return res.status(400).json({ error: err instanceof Error ? err.message : 'Invalid website URL' });
+        }
+        scan = deps.scanRepo.findLatestByTenantAndUrl(tenantId, normalized);
+        if (!scan) {
+          return res.status(404).json({ error: 'No scan exists for this url. Start a scan for it first.' });
+        }
+      } else {
         scan = deps.scanRepo.findLatestByTenant(tenantId);
       }
       if (!scan) {
@@ -127,7 +150,7 @@ export function createWebsiteScannerRoutes(deps: WebsiteScannerRouteDeps): Route
       }
 
       const nextScanAt = computeNextScanAt(schedule);
-      deps.scanRepo.updateSchedule(scan.id, schedule, nextScanAt);
+      deps.scanRepo.updateSchedule(scan.id, schedule, nextScanAt, tenantId);
       res.json({ scan: deps.scanRepo.findById(scan.id) });
     } catch (err: any) {
       res.status(500).json({ error: 'Failed to update scan schedule' });

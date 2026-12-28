@@ -57,16 +57,54 @@ export function scanTenantConversations(
  * slices its id list to 500, so chunk — otherwise conversations
  * past the first 500 would silently lose their messages.
  */
-export function messagesByConversationChunked(
+export interface MessageLoadCoverage {
+  messages: Map<string, Message[]>;
+  /** Scanned chats longer than the per-conversation window —
+   *  their later messages count for nothing in the aggregates. */
+  messageCappedConversations: number;
+  perConversationMessageLimit: number;
+}
+
+/**
+ * dash1232: same load, with cap honesty. Probes limit+1 per chat
+ * and trims back, so aggregates see exactly the window they saw
+ * before while `messageCappedConversations` proves how many
+ * scanned chats were cut (exactly-at-limit is complete, not
+ * capped). Payloads ship both fields so the dashboard note can
+ * name the cut instead of posing as a full total.
+ */
+export function messagesByConversationChunkedWithCoverage(
   messageRepo: MessageRepository, conversationIds: string[],
-  perConversationLimit = 500,
-): Map<string, Message[]> {
+  perConversationLimit = 500, tenantId?: string,
+): MessageLoadCoverage {
   const out = new Map<string, Message[]>();
+  let messageCappedConversations = 0;
   for (let i = 0; i < conversationIds.length; i += 500) {
     const chunk = conversationIds.slice(i, i + 500);
-    for (const [id, messages] of messageRepo.listByConversations(chunk, perConversationLimit)) {
-      out.set(id, messages);
+    // security95: tenant-scoped batch load — a planted
+    // cross-tenant row inside this tenant's conversation must
+    // not feed its analytics/insights (security92 pattern).
+    for (const [id, messages] of messageRepo.listByConversations(chunk, perConversationLimit + 1, tenantId)) {
+      if (messages.length > perConversationLimit) {
+        messageCappedConversations += 1;
+        out.set(id, messages.slice(0, perConversationLimit));
+      } else {
+        out.set(id, messages);
+      }
     }
   }
-  return out;
+  return {
+    messages: out,
+    messageCappedConversations,
+    perConversationMessageLimit: perConversationLimit,
+  };
+}
+
+export function messagesByConversationChunked(
+  messageRepo: MessageRepository, conversationIds: string[],
+  perConversationLimit = 500, tenantId?: string,
+): Map<string, Message[]> {
+  return messagesByConversationChunkedWithCoverage(
+    messageRepo, conversationIds, perConversationLimit, tenantId,
+  ).messages;
 }

@@ -76,7 +76,7 @@ function parseIntel(state: string): IntelligenceMemory | null {
   return null;
 }
 
-export function buildAdminAnalyticsReport(sessions: SessionRecord[]) {
+export function buildAdminAnalyticsReport(sessions: SessionRecord[], sessionsTotal?: number) {
   const withIntel = sessions
     .map(s => ({ s, intel: parseIntel(s.state) }))
     .filter((x): x is { s: SessionRecord; intel: IntelligenceMemory } => x.intel !== null);
@@ -92,7 +92,9 @@ export function buildAdminAnalyticsReport(sessions: SessionRecord[]) {
   let trialStarts = 0;
   let purchases = 0;
   let leadScoreTotal = 0;
+  let leadScoreCount = 0;
   let conversationScoreTotal = 0;
+  let conversationScoreCount = 0;
   let knowledgeConfidenceTotal = 0;
   let knowledgeConfidenceCount = 0;
 
@@ -111,23 +113,24 @@ export function buildAdminAnalyticsReport(sessions: SessionRecord[]) {
     if (goals.includes('schedule_demo')) demoBookings += 1;
     if (goals.includes('close_trial')) trialStarts += 1;
     if (goals.includes('finish_conversation')) purchases += 1;
-    if (typeof intel.leadScore === 'number') leadScoreTotal += intel.leadScore;
-    if (typeof intel.conversationScore === 'number') conversationScoreTotal += intel.conversationScore;
+    if (typeof intel.leadScore === 'number') { leadScoreTotal += intel.leadScore; leadScoreCount += 1; }
+    if (typeof intel.conversationScore === 'number') { conversationScoreTotal += intel.conversationScore; conversationScoreCount += 1; }
     if (typeof (intel as any).knowledgeEvidenceConfidence === 'number') {
       knowledgeConfidenceTotal += (intel as any).knowledgeEvidenceConfidence;
       knowledgeConfidenceCount += 1;
     }
   }
 
-  const topObjections = Object.entries(objections.reduce<Record<string, number>>((acc, obj) => {
+  const allObjections = Object.entries(objections.reduce<Record<string, number>>((acc, obj) => {
     acc[obj] = (acc[obj] || 0) + 1;
     return acc;
-  }, {})).sort((a, b) => b[1] - a[1]).slice(0, 5).map(([name, count]) => ({ name, count, percentage: total > 0 ? Math.round((count / total) * 100) : 0 }));
+  }, {})).sort((a, b) => b[1] - a[1]);
+  const topObjections = allObjections.slice(0, 5).map(([name, count]) => ({ name, count, percentage: total > 0 ? Math.round((count / total) * 100) : 0 }));
 
-  const topButtons = Object.entries(buttonTelemetry.snapshot().byButton)
+  const allButtons = Object.entries(buttonTelemetry.snapshot().byButton)
     .map(([buttonId, metrics]) => ({ buttonId, ...metrics }))
-    .sort((a, b) => b.ctr - a.ctr)
-    .slice(0, 10);
+    .sort((a, b) => b.ctr - a.ctr);
+  const topButtons = allButtons.slice(0, 10);
 
   const stageDistribution = Object.entries(stageCounts)
     .sort((a, b) => b[1] - a[1])
@@ -143,12 +146,33 @@ export function buildAdminAnalyticsReport(sessions: SessionRecord[]) {
 
   return {
     totalSessions: total,
-    avgConversationScore: total > 0 ? Math.round(conversationScoreTotal / total) : 0,
-    avgLeadScore: total > 0 ? Math.round(leadScoreTotal / total) : 0,
+    // Coverage honesty (dash1432): the route scans only the first 500
+    // sessions and totalSessions counts only those carrying intel, so
+    // neither number is the tenant's exact session count. sessionsTotal
+    // is the store's own total when the caller supplies a sane one,
+    // else null — unknown, never invented.
+    scannedSessions: sessions.length,
+    sessionsTotal: typeof sessionsTotal === 'number' && Number.isInteger(sessionsTotal) && sessionsTotal >= sessions.length
+      ? sessionsTotal
+      : null,
+    sessionsWithIntel: total,
+    // Score averages divide by the sessions that actually carry a
+    // score (like avgKnowledgeConfidence), not every intel session.
+    avgConversationScore: conversationScoreCount > 0 ? Math.round(conversationScoreTotal / conversationScoreCount) : 0,
+    avgLeadScore: leadScoreCount > 0 ? Math.round(leadScoreTotal / leadScoreCount) : 0,
     avgSentiment: 0,
     avgBuyingIntentRate: total > 0 ? Math.round((buyingIntentCount / total) * 100) : 0,
     topObjections,
+    // Distinct concern kinds behind the 5-cap (dash1153 parity with
+    // the saas-api conversation-intel report).
+    topObjectionsTotal: allObjections.length,
     topCtaClicks: topButtons,
+    // Distinct buttons behind the 10-cap. buttonTelemetry is a
+    // process-global singleton with no tenant dimension, so these
+    // clicks span every tenant — labelled, never passed off as this
+    // tenant's own buttons.
+    topCtaClicksTotal: allButtons.length,
+    topCtaClicksTenantScoped: false,
     mostCommonFunnelEntry: stageDistribution.length > 0 ? stageDistribution[0].stage : '',
     mostCommonFunnelExit: stageDistribution.length > 0 ? stageDistribution[stageDistribution.length - 1].stage : '',
     qualificationCompletionRate: total > 0 ? Math.round((qualifiedCount / total) * 100) : 0,
@@ -304,8 +328,8 @@ export function createAdminRouter(sessionStore: SessionStore, adminStore: AdminS
   router.get('/admin/analytics', async (req: Request, res: Response) => {
     try {
       const tenantId = getTenantId(req);
-      const { sessions } = await sessionStore.listSessions(tenantId, 500, 0);
-      const report = buildAdminAnalyticsReport(sessions);
+      const { sessions, total } = await sessionStore.listSessions(tenantId, 500, 0);
+      const report = buildAdminAnalyticsReport(sessions, total);
       res.json(report);
     } catch (err: any) {
       logger.error({ err }, 'Failed to compute analytics');

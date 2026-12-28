@@ -38,6 +38,7 @@ import { seedBookingCrm } from '../services/lead-crm';
 import { isValidTimezone } from '../services/booking-calendar';
 import { randomUUID } from 'crypto';
 import { recordTurnQualityFireAndForget } from '../services/knowledge-quality/wiring';
+import { registerTenantDeletionCacheClearer } from '../utils/tenant-deletion-caches';
 import { detectDbQuestion, answerFromSyncedRecords } from '../services/db-connector';
 import type { DataSourceStore } from '../services/db-connector';
 
@@ -288,6 +289,18 @@ export interface LeadCaptureOptions {
 // visitor gives a name/contact, so a restart can restore it from the
 // lead; the map covers the turns before any contact detail exists.
 const bookingDrafts = new Map<string, { draft: BookingDraft; ts: number }>();
+// security97: tenant deletion drops the chat-side per-tenant caches
+// and in-progress booking drafts (visitor name/contact, 2h TTL) — a
+// same-id re-bootstrap must not inherit the deleted tenant's drafts.
+registerTenantDeletionCacheClearer((tenantId) => {
+  widgetConfigCache.delete(tenantId);
+  planCostCache.delete(tenantId);
+  starterOptionsCache.delete(tenantId);
+  const prefix = `${tenantId}:`;
+  for (const key of bookingDrafts.keys()) {
+    if (key.startsWith(prefix)) bookingDrafts.delete(key);
+  }
+});
 const BOOKING_DRAFT_TTL_MS = 2 * 60 * 60 * 1000;
 
 function getBookingDraft(tenantId: string, sessionId: string): BookingDraft | null {
@@ -357,7 +370,7 @@ export function createChatRoutes(
   // (booking-draft restore ran sync on nearly every turn) go through
   // the async repo variants instead of blocking the event loop on
   // the sync bridge. Absent/null keeps every path on the sync repos
-  // exactly as before. Lead writes (upsert/update) stay sync.
+  // exactly as before. Lead writes ride the pool too (lat0153).
   asyncDb?: AsyncSqlDatabase | null,
 ): Router {
   // Async-or-sync repo helpers: one seam so call sites stay identical
@@ -368,9 +381,9 @@ export function createChatRoutes(
   const createConversation = async (tenantId: string, sessionId: string) =>
     asyncDb ? conversationRepo.createAsync(asyncDb, tenantId, sessionId)
             : conversationRepo.create(tenantId, sessionId);
-  const incrementMessageCount = async (id: string, amount = 1) => {
-    if (asyncDb) await conversationRepo.incrementMessageCountAsync(asyncDb, id, amount);
-    else conversationRepo.incrementMessageCount(id, amount);
+  const incrementMessageCount = async (id: string, amount = 1, tenantId?: string) => {
+    if (asyncDb) await conversationRepo.incrementMessageCountAsync(asyncDb, id, amount, tenantId);
+    else conversationRepo.incrementMessageCount(id, amount, tenantId);
   };
   const createMessage = async (data: Parameters<MessageRepository['create']>[0]) =>
     asyncDb ? messageRepo.createAsync(asyncDb, data) : messageRepo.create(data);
@@ -393,6 +406,37 @@ export function createChatRoutes(
     return asyncDb
       ? leadOptions.leadRepo.findBySessionAsync(asyncDb, tenantId, sessionId)
       : leadOptions.leadRepo.findBySession(tenantId, sessionId);
+  };
+  // Lead writes (lat0153): booking persist runs BEFORE the reply (a
+  // completed request must be stored before we say it was sent),
+  // STOP opt-out and booking escape/cancel tombstones run inside
+  // the turn, and post-turn capture ran in setImmediate — all on
+  // the sync bridge (findBySession + findByEmail + INSERT/UPDATE +
+  // requery, each Atomics.wait freezing every other visitor). With
+  // the pool (and the async twin present) they ride it; absent
+  // either, the exact sync call runs unchanged. Failures land in
+  // the same handler catches as the sync throws did.
+  const upsertLeadBySession = async (
+    data: Parameters<LeadRepository['upsertBySession']>[0],
+  ) => {
+    const repo = leadOptions!.leadRepo!;
+    return asyncDb && typeof repo.upsertBySessionAsync === 'function'
+      ? repo.upsertBySessionAsync(asyncDb, data)
+      : repo.upsertBySession(data);
+  };
+  const updateLeadById = async (id: string, tenantId: string, updates: Partial<Lead>) => {
+    const repo = leadOptions!.leadRepo!;
+    return asyncDb && typeof repo.updateLeadAsync === 'function'
+      ? repo.updateLeadAsync(asyncDb, id, tenantId, updates)
+      : repo.updateLead(id, tenantId, updates);
+  };
+  const upsertLeadViaService = async (
+    input: Parameters<LeadService['upsertLead']>[0],
+  ) => {
+    const service = leadOptions!.leadService!;
+    return asyncDb && typeof service.upsertLeadAsync === 'function'
+      ? service.upsertLeadAsync(asyncDb, input)
+      : service.upsertLead(input);
   };
   // Lead/booking webhook enqueue (latency-1032): with the async pool
   // the list + delivery inserts run fire-and-forget on the pool —
@@ -423,7 +467,7 @@ export function createChatRoutes(
   const kb = kbProvider || new DefaultKnowledgeBaseProvider();
   const router = Router();
 
-  const captureLeadFromTurn = (input: {
+  const captureLeadFromTurn = async (input: {
     tenantId: string;
     sessionId: string;
     conversationId: string;
@@ -469,7 +513,7 @@ export function createChatRoutes(
         ? Math.max(input.buyingIntentScore, 60) : input.buyingIntentScore;
       if (!hasContactInfo(extracted) && effectiveScore < 60) return;
 
-      const result = leadOptions.leadService.upsertLead({
+      const result = await upsertLeadViaService({
         tenantId: input.tenantId,
         sessionId: input.sessionId,
         conversationId: input.conversationId,
@@ -736,7 +780,7 @@ export function createChatRoutes(
               conversationId: conversation.id, tenantId: tenantId!, role: 'assistant',
               content: crisis.reply, sequenceNumber: conversation.messageCount + 2,
             });
-            await incrementMessageCount(conversation.id, 2);
+            await incrementMessageCount(conversation.id, 2, tenantId);
           } catch { /* answer still returned */ }
         }
         if (stream && !String(req.headers.accept || '').includes('application/json')) {
@@ -764,12 +808,12 @@ export function createChatRoutes(
           if (prior) {
             // updateLead, not a partial upsertBySession: the partial
             // upsert wrote leadScore=NaN over the existing lead.
-            leadOptions!.leadRepo!.updateLead(prior.id, tenantId!, { metadata: optOutMeta } as any);
+            await updateLeadById(prior.id, tenantId!, { metadata: optOutMeta } as any);
           } else if (leadOptions?.leadRepo) {
             // No lead yet: still record the opt-out so a later lead
             // captured on this session inherits it instead of being
             // reminded/followed up after a STOP.
-            leadOptions.leadRepo.upsertBySession({
+            await upsertLeadBySession({
               tenantId: tenantId!, sessionId: convSessionId, conversationId: conversation.id,
               qualificationStatus: 'unqualified', leadScore: 0, buyingIntent: 'low',
               source: 'chat', metadata: optOutMeta,
@@ -787,7 +831,7 @@ export function createChatRoutes(
           try {
             if (!userMessageAlreadyStored) await createMessage({ conversationId: conversation.id, tenantId: tenantId!, role: 'user', content: normalizedText, sequenceNumber: conversation.messageCount + 1, idempotencyKey: idempotencyKey || undefined });
             await createMessage({ conversationId: conversation.id, tenantId: tenantId!, role: 'assistant', content: STOP_REPLY, sequenceNumber: conversation.messageCount + 2 });
-            await incrementMessageCount(conversation.id, 2);
+            await incrementMessageCount(conversation.id, 2, tenantId);
           } catch { /* answer still returned */ }
         }
         if (stream && !String(req.headers.accept || '').includes('application/json')) {
@@ -1010,7 +1054,7 @@ export function createChatRoutes(
               conversationId: conversation.id, tenantId: tenantId!, role: 'assistant',
               content: EMERGENCY_REPLY, sequenceNumber: conversation.messageCount + 2,
             });
-            await incrementMessageCount(conversation.id, 2);
+            await incrementMessageCount(conversation.id, 2, tenantId);
           } catch { /* answer still returned */ }
         }
         if (stream && !String(req.headers.accept || '').includes('application/json')) {
@@ -1064,7 +1108,7 @@ export function createChatRoutes(
               conversationId: conversation.id, tenantId: tenantId!, role: 'assistant',
               content: diagnosisReply, sequenceNumber: conversation.messageCount + 2,
             });
-            await incrementMessageCount(conversation.id, 2);
+            await incrementMessageCount(conversation.id, 2, tenantId);
           } catch { /* answer still returned */ }
         }
         if (stream && !String(req.headers.accept || '').includes('application/json')) {
@@ -1118,7 +1162,7 @@ export function createChatRoutes(
               conversationId: conversation.id, tenantId: tenantId!, role: 'assistant',
               content: storeBlockedReply, sequenceNumber: conversation.messageCount + 2,
             });
-            await incrementMessageCount(conversation.id, 2);
+            await incrementMessageCount(conversation.id, 2, tenantId);
           } catch { /* answer still returned */ }
         }
         try { await incrementUsageMessages(tenantId!, period); } catch { /* non-critical */ }
@@ -1164,7 +1208,7 @@ export function createChatRoutes(
           try {
             const prior = await findLeadBySession(tenantId!, convSessionId);
             if (prior) {
-              leadOptions!.leadRepo!.upsertBySession({
+              await upsertLeadBySession({
                 tenantId: tenantId!, sessionId: convSessionId, conversationId: conversation.id,
                 metadata: { ...((prior.metadata as any) || {}), booking: { ...turn.draft, status: 'cancelled' } },
               } as any);
@@ -1210,7 +1254,7 @@ export function createChatRoutes(
                 metadata.crm = seedBookingCrm((prior?.metadata as any) || null, draft);
               }
               if (leadOptions?.leadService) {
-                const result = leadOptions.leadService.upsertLead({
+                const result = await upsertLeadViaService({
                   tenantId: tenantId!, sessionId: convSessionId, conversationId: conversation.id,
                   email: draft.email, phone: draft.phone, name: draft.name,
                   leadScore: turn.complete ? 90 : 75, buyingIntent: 'high',
@@ -1218,12 +1262,12 @@ export function createChatRoutes(
                 });
                 savedLead = result?.lead || null;
               } else if (leadOptions?.leadRepo) {
-                savedLead = leadOptions.leadRepo.upsertBySession({
+                savedLead = (await upsertLeadBySession({
                   tenantId: tenantId!, sessionId: convSessionId, conversationId: conversation.id,
                   email: draft.email, phone: draft.phone, name: draft.name,
                   qualificationStatus: 'sales_qualified', leadScore: turn.complete ? 90 : 75,
                   buyingIntent: 'high', source: 'chat', metadata,
-                }).lead;
+                })).lead;
               }
             } catch (err: any) {
               createContextLogger(logger).error({ err, traceId }, 'Booking lead persistence failed');
@@ -1242,7 +1286,7 @@ export function createChatRoutes(
             try {
               const prior = await findLeadBySession(tenantId!, convSessionId);
               if (prior) {
-                leadOptions.leadRepo.upsertBySession({
+                await upsertLeadBySession({
                   tenantId: tenantId!, sessionId: convSessionId, conversationId: conversation.id,
                   metadata: { ...((prior.metadata as any) || {}), booking: { ...draft, status: 'cancelled' } },
                 } as any);
@@ -1277,7 +1321,7 @@ export function createChatRoutes(
                 conversationId: conversation.id, tenantId: tenantId!, role: 'assistant',
                 content: reply, sequenceNumber: conversation.messageCount + 2,
               });
-              await incrementMessageCount(conversation.id, 2);
+              await incrementMessageCount(conversation.id, 2, tenantId);
             } catch { /* answer still returned */ }
           }
           try { await incrementUsageMessages(tenantId!, period); } catch { /* non-critical */ }
@@ -1376,7 +1420,7 @@ export function createChatRoutes(
                       conversationId: conversation.id, tenantId: tenantId!, role: 'assistant',
                       content: reply, sequenceNumber: conversation.messageCount + 2,
                     });
-                    await incrementMessageCount(conversation.id, 2);
+                    await incrementMessageCount(conversation.id, 2, tenantId);
                   } catch { /* answer still returned */ }
                 }
                 try { await incrementUsageMessages(tenantId!, period); } catch { /* non-critical */ }
@@ -1587,7 +1631,7 @@ export function createChatRoutes(
        // uncaught throw here hits the uncaughtException shutdown in
        // index.ts and the next visitor gets a Render 502 page.
        try {
-        captureLeadFromTurn({
+        await captureLeadFromTurn({
           tenantId: tenantId!,
           sessionId: convSessionId,
           conversationId: conversation.id,
@@ -1662,7 +1706,7 @@ export function createChatRoutes(
               content: finalResponse,
               sequenceNumber: conversation.messageCount + 2,
             });
-            await incrementMessageCount(conversation.id, 2);
+            await incrementMessageCount(conversation.id, 2, tenantId);
           } catch (err: any) {
             createContextLogger(logger).error({ err }, 'Assistant message persistence failed — answer still returned');
           }

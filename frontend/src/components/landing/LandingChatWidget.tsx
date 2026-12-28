@@ -294,6 +294,8 @@ export function LandingChatWidget() {
               className="flex items-center gap-2 rounded-full border border-hairline bg-white/[0.03] px-3 py-2 focus-within:ring-1 focus-within:ring-ring"
             >
               <input
+                dir="auto"
+                aria-label="Ask anything"
                 ref={inputRef}
                 type="text"
                 value={inputValue}

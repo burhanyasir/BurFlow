@@ -110,10 +110,24 @@ export function createWebsiteScanScheduler(
       lastTickAtMs: number | null;
       activeScanStartedAtMs: number | null;
       lastScanSettledAtMs: number | null;
+      dueScanCount: number;
+      oldestDueScanAtMs: number | null;
     } {
+      // Ops 1032 due-scan backlog: scans already due but not yet
+      // run. -1 = probe unavailable (table/DB broken or older
+      // repo): getStatus feeds /api/health and must report state,
+      // never throw the endpoint into a 500 (knowledge-worker twin).
+      let dueScanCount = -1;
+      let oldestDueScanAtMs: number | null = null;
+      try {
+        const backlog = deps.scanRepo.dueScanBacklog(new Date().toISOString());
+        dueScanCount = backlog.dueCount;
+        oldestDueScanAtMs = backlog.oldestDueAtMs;
+      } catch { dueScanCount = -1; oldestDueScanAtMs = null; }
       return {
         running: timer !== null, tickInFlight, lastTickAtMs,
         activeScanStartedAtMs, lastScanSettledAtMs,
+        dueScanCount, oldestDueScanAtMs,
       };
     },
   };

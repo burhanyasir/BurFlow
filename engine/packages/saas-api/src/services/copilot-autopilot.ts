@@ -1,5 +1,5 @@
 import type { Conversation, ConversationMessageSummary, Lead, Message, WidgetConfig } from '@conversation-engine/saas-core';
-import { computeConversationIntel, deriveFollowUpReason, isFollowUpExcluded } from './conversation-intel';
+import { computeConversationIntel, deriveFollowUpReason, isFollowUpExcluded, isClosedPipelineLead } from './conversation-intel';
 
 /**
  * Batch 5: agent copilot drafts, SLA + presence, follow-up autopilot,
@@ -592,6 +592,10 @@ export function planFollowups(
     if (lead.qualificationStatus === 'disqualified') { skip('disqualified'); continue; }
     if (consentOf(lead) === 'opted_out') { skip('opted_out'); continue; }
     if (isFollowUpExcluded(lead, now)) { skip('followup_completed_or_snoozed'); continue; }
+    // CRM-closed (won/lost) deals are not chased (dash0153, same
+    // rule as the bell/queue); a pending booking request on such a
+    // lead still plans, as a booking follow-up.
+    if (isClosedPipelineLead(lead)) { skip('crm_closed'); continue; }
     if (lead.leadScore < rules.minLeadScore) { skip('below_min_lead_score'); continue; }
 
     const state = autopilotStateOf(lead);

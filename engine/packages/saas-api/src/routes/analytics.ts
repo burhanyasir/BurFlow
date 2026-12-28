@@ -2,6 +2,7 @@ import { Router, Request, Response } from 'express';
 import { AnalyticsService } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { createTtlCache } from '../utils/ttl-cache';
+import { registerTenantDeletionCacheClearer } from '../utils/tenant-deletion-caches';
 import { visitorFunnelHandler } from './visitor-behavior';
 import { resolveTenantBusinessKind } from '../services/order-feed';
 import { validateDateRange } from '../services/date-range';
@@ -12,6 +13,10 @@ const logger = createLogger('saas-api:analytics');
 /** 15s TTL cache — the dashboard polls at 15s, so reads are served from memory. */
 const ANALYTICS_CACHE_TTL_MS = 15_000;
 const summaryCache = createTtlCache<unknown>(ANALYTICS_CACHE_TTL_MS);
+// security97: tenant deletion drops its cached analytics summary.
+registerTenantDeletionCacheClearer((tenantId) => {
+  summaryCache.deletePrefix(`${tenantId}|`);
+});
 
 function timeframeFromQuery(req: Request): { startDate?: string; endDate?: string } {
   const startDate = typeof req.query.startDate === 'string' ? req.query.startDate

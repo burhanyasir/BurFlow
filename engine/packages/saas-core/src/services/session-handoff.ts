@@ -28,7 +28,7 @@ export class SessionHandoffService {
     const conversation = this.conversationRepo.findBySession(tenantId, sessionId);
     if (!conversation || conversation.status === 'ended') return null;
 
-    const updated = this.conversationRepo.setSessionState(conversation.id, 'human_takeover', agentId);
+    const updated = this.conversationRepo.setSessionState(conversation.id, 'human_takeover', agentId, tenantId);
     if (!updated) return null;
 
     // Start dead-man timer — auto-release if no operator message within timeout
@@ -48,7 +48,7 @@ export class SessionHandoffService {
 
     this.clearTakeoverTimer(conversation.id);
 
-    return this.conversationRepo.setSessionState(conversation.id, 'ai_managed');
+    return this.conversationRepo.setSessionState(conversation.id, 'ai_managed', undefined, tenantId);
   }
 
   /**
@@ -60,7 +60,7 @@ export class SessionHandoffService {
 
     this.clearTakeoverTimer(conversation.id);
 
-    return this.conversationRepo.setSessionState(conversation.id, 'closed');
+    return this.conversationRepo.setSessionState(conversation.id, 'closed', undefined, tenantId);
   }
 
   /**

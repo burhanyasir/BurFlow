@@ -32,6 +32,7 @@ import {
   type BusinessKind,
   type OrderFeedSummary,
 } from './order-feed';
+import { recordedRevenue } from './revenue-attribution';
 
 export const VISITOR_EVENT_TYPES = [
   'page_view',
@@ -326,9 +327,17 @@ export function validateVisitorBatch(
       return { ok: false, error: `Unsupported event type: ${String(e.type).slice(0, 40)}` };
     }
     const path = sanitizePath(e.path);
-    const pageType = (VISITOR_PAGE_TYPES as readonly string[]).includes(e.pageType as string)
-      ? (e.pageType as VisitorPageType)
-      : classifyPageType(path);
+    // Page type is derived server-side from the sanitized path,
+    // never trusted from the client (sup2232). The widget derives
+    // it from the path alone (classifyBehaviorPath twin), so a
+    // client value carries no extra information — but a valid-but-
+    // wrong one (pre-dash1553 cached widget sending 'other' for
+    // /السلة, or a tampered 'home' for /cart) was stored verbatim
+    // and every read-side per-kind gate keys off the stored type:
+    // commerce pages leaked into a booking/SaaS owner's totals,
+    // top/entry/exit paths and dwell as own-page visits, while an
+    // own page labelled 'cart' was gated out and the visitor lost.
+    const pageType = classifyPageType(path);
     const event: SanitizedVisitorEvent = {
       type: e.type as VisitorEventType,
       path,
@@ -379,38 +388,85 @@ interface BehaviorDb {
   };
 }
 
+/** Structural slice of AsyncSqlDatabase (saas-core) this service
+ *  needs, so the service stays free of a package import. */
+export interface AsyncBehaviorDb {
+  dialect?: string;
+  query<T = any>(sql: string, params?: unknown[]): Promise<T[]>;
+  run(sql: string, params?: unknown[]): Promise<unknown>;
+}
+
+// Replay dedupe: the widget's seq is unique per event within a tab
+// session (persisted in sessionStorage beside the session key), so
+// the same session+type+seq arriving again is the same event — a
+// double widget embed or a retried POST — never a second page view /
+// add-to-cart / dwell exit. Events without seq (legacy clients)
+// cannot be told apart from a genuine repeat and always record.
+// The check-then-insert is not atomic, so two truly simultaneous
+// copies can still both land; sequential replays cannot.
+function dedupeSql(dialect: string | undefined): string {
+  const jsonExpr = (field: string) =>
+    dialect === 'postgres'
+      ? `CAST(properties AS jsonb)->>'${field}'`
+      : `json_extract(properties, '$.${field}')`;
+  return `SELECT event, ${jsonExpr('seq')} AS seq FROM analytics_events
+           WHERE tenant_id = ? AND event LIKE 'visitor_%'
+             AND ${jsonExpr('sessionHash')} = ? AND ${jsonExpr('seq')} IS NOT NULL
+           ORDER BY occurred_at DESC LIMIT 1000`;
+}
+
+function seenFromRows(rows: any[]): Set<string> {
+  const seen = new Set<string>();
+  for (const row of rows) {
+    seen.add(`${String(row.event).replace(/^visitor_/, '')}:${Number(row.seq)}`);
+  }
+  return seen;
+}
+
+function freshEvents(
+  batch: VisitorBehaviorBatch,
+  seen: Set<string>,
+): SanitizedVisitorEvent[] {
+  const fresh: SanitizedVisitorEvent[] = [];
+  for (const event of batch.events) {
+    if (event.seq !== undefined) {
+      const key = `${event.type}:${event.seq}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+    }
+    fresh.push(event);
+  }
+  return fresh;
+}
+
+function eventRowParams(
+  tenantId: string,
+  batch: VisitorBehaviorBatch,
+  event: SanitizedVisitorEvent,
+  occurredAt: string,
+): unknown[] {
+  return [
+    randomUUID(),
+    tenantId,
+    `visitor_${event.type}`,
+    JSON.stringify({ ...event, type: undefined, sessionHash: batch.sessionHash }),
+    occurredAt,
+  ];
+}
+
 export function recordVisitorEvents(
   db: BehaviorDb,
   tenantId: string,
   batch: VisitorBehaviorBatch,
   now: Date = new Date(),
 ): number {
-  // Replay dedupe: the widget's seq is unique per event within a tab
-  // session (persisted in sessionStorage beside the session key), so
-  // the same session+type+seq arriving again is the same event — a
-  // double widget embed or a retried POST — never a second page view /
-  // add-to-cart / dwell exit. Events without seq (legacy clients)
-  // cannot be told apart from a genuine repeat and always record.
-  // The check-then-insert is not atomic, so two truly simultaneous
-  // copies can still both land; sequential replays cannot.
-  const seen = new Set<string>();
+  let seen = new Set<string>();
   if (batch.events.some((event) => event.seq !== undefined)) {
-    const jsonExpr = (field: string) =>
-      db.dialect === 'postgres'
-        ? `CAST(properties AS jsonb)->>'${field}'`
-        : `json_extract(properties, '$.${field}')`;
     try {
       const rows = db
-        .prepare(
-          `SELECT event, ${jsonExpr('seq')} AS seq FROM analytics_events
-           WHERE tenant_id = ? AND event LIKE 'visitor_%'
-             AND ${jsonExpr('sessionHash')} = ? AND ${jsonExpr('seq')} IS NOT NULL
-           ORDER BY occurred_at DESC LIMIT 1000`,
-        )
+        .prepare(dedupeSql(db.dialect))
         .all(tenantId, batch.sessionHash) as any[];
-      for (const row of rows) {
-        seen.add(`${String(row.event).replace(/^visitor_/, '')}:${Number(row.seq)}`);
-      }
+      seen = seenFromRows(rows);
     } catch {
       // Unreadable history (test doubles): record as before rather
       // than dropping real visitor events.
@@ -421,22 +477,53 @@ export function recordVisitorEvents(
   );
   const occurredAt = now.toISOString();
   let recorded = 0;
-  for (const event of batch.events) {
-    if (event.seq !== undefined) {
-      const key = `${event.type}:${event.seq}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-    }
-    stmt.run(
-      randomUUID(),
-      tenantId,
-      `visitor_${event.type}`,
-      JSON.stringify({ ...event, type: undefined, sessionHash: batch.sessionHash }),
-      occurredAt,
-    );
+  for (const event of freshEvents(batch, seen)) {
+    stmt.run(...eventRowParams(tenantId, batch, event, occurredAt));
     recorded += 1;
   }
   return recorded;
+}
+
+/**
+ * Async-pool twin of recordVisitorEvents (lat0032): the ingest route
+ * is the hottest visitor path in the product, and on the sync bridge
+ * every batch froze the event loop for a dedupe scan plus up to 20
+ * inserts. Same dedupe, same rows, same recorded count — but the
+ * fresh events land in ONE multi-row INSERT (all-or-nothing, where
+ * the sync loop could leave a partial batch behind on a mid-loop
+ * failure). Dedupe-read failure still records, exactly like sync;
+ * insert failure propagates to the handler's 500.
+ */
+export async function recordVisitorEventsAsync(
+  asyncDb: AsyncBehaviorDb,
+  tenantId: string,
+  batch: VisitorBehaviorBatch,
+  now: Date = new Date(),
+): Promise<number> {
+  let seen = new Set<string>();
+  if (batch.events.some((event) => event.seq !== undefined)) {
+    try {
+      const rows = await asyncDb.query(
+        dedupeSql(asyncDb.dialect),
+        [tenantId, batch.sessionHash],
+      );
+      seen = seenFromRows(rows as any[]);
+    } catch {
+      // Unreadable history: record as before rather than dropping
+      // real visitor events (sync twin behaviour).
+    }
+  }
+  const fresh = freshEvents(batch, seen);
+  if (fresh.length === 0) return 0;
+  const occurredAt = now.toISOString();
+  const values = fresh.map(() => '(?, ?, ?, ?, ?)').join(', ');
+  const params = fresh.flatMap((event) =>
+    eventRowParams(tenantId, batch, event, occurredAt));
+  await asyncDb.run(
+    `INSERT INTO analytics_events (id, tenant_id, event, properties, occurred_at) VALUES ${values}`,
+    params,
+  );
+  return fresh.length;
 }
 
 export interface VisitorFunnelStage {
@@ -457,7 +544,11 @@ export interface VisitorSourceStat {
   source: string;
   sessions: number;
   pageViews: number;
-  /** Share of page-view sessions from this source, 0-100, or null. */
+  /**
+   * Share of page-view sessions from this source, 0-100, or null.
+   * Null also when source buckets overlap (one session recorded
+   * under two buckets), rather than shares summing past 100%.
+   */
   sharePct: number | null;
 }
 
@@ -621,7 +712,10 @@ export interface VisitorFunnelSummary {
    * True when the bounded journey scan (newest 20,000
    * page_view/page_exit events) actually cut events off
    * (total > scanned, hunt0953); entry/exit/journey counts may
-   * undercount. Exactly at the cap nothing was cut, so no flag.
+   * undercount. A session spanning the cut is left out of those
+   * counts entirely rather than shown from its first scanned
+   * view (hunt0753), so no mid-journey page reads as a landing
+   * page. Exactly at the cap nothing was cut, so no flag.
    */
   journeysTruncated: boolean;
   /** Page view/exit events actually scanned for entry/exit/journeys. */
@@ -649,8 +743,8 @@ export interface VisitorFunnelSummary {
    * cut groups off (total > scanned, sup1032); a page split
    * across many address variants may show fewer views than it
    * really got or miss the ranking. Exactly at the cap nothing
-   * was cut, so no flag. The top-10 cut itself is presentation
-   * under a "Most viewed pages" heading, not truncation.
+   * was cut, so no flag. The top-10 cut itself is presentation,
+   * disclosed via topPathsTotal (dash0953), not scan truncation.
    */
   topPathsTruncated: boolean;
   /** Raw path/page-type groups actually scanned for topPaths. */
@@ -660,11 +754,37 @@ export interface VisitorFunnelSummary {
   topPathsTotalGroups: number;
   /** Where sessions came from (source bucket on page_view). */
   sources: VisitorSourceStat[];
-  /** First page viewed per session. */
+  /**
+   * True when the bounded source aggregate (20 most-visited raw
+   * source groups) actually cut groups off (total > scanned,
+   * sup0832-dash); shown shares are of all page-view sessions, so
+   * past the cap they silently summed below 100% under a "where
+   * visitors came from" heading. Exactly at the cap nothing was
+   * cut, so no flag.
+   */
+  sourcesTruncated: boolean;
+  /** Raw source groups actually scanned for sources. */
+  sourcesScannedGroups: number;
+  /** Raw source groups matching the exact aggregate predicate,
+   *  own-signal gate included. */
+  sourcesTotalGroups: number;
+  /** Distinct most-viewed pages after redaction merging and the
+   *  per-kind commerce gate, before the top-10 presentation cut
+   *  (dash0953) — so the panel can say "top 5 of M" instead of a
+   *  heading that reads as every page. When topPathsTruncated the
+   *  scan itself was bounded and the truncation note names that. */
+  topPathsTotal: number;
+  /** First page viewed per session (top 10 shipped). */
   entryPages: VisitorPathStat[];
+  /** Distinct entry pages after the commerce gate, before the
+   *  top-10 cut (dash0953); gated pages count in neither. */
+  entryPagesTotal: number;
   /** Last page before leaving per session: the final page_exit
    *  with no later page view after it in the same session. */
   exitPages: VisitorPathStat[];
+  /** Distinct exit pages after the commerce gate, before the
+   *  top-10 cut (dash0953); gated pages count in neither. */
+  exitPagesTotal: number;
   /** Dwell distribution across measured page exits; commerce page
    *  exits are excluded for known booking/SaaS kinds. */
   dwellBuckets: VisitorDwellStat[];
@@ -675,6 +795,9 @@ export interface VisitorFunnelSummary {
    *  no direct transition is fabricated and no commerce path is
    *  named. */
   topJourneys: { journey: string; sessions: number }[];
+  /** Distinct journeys after the commerce gate, before the top-8
+   *  cut (dash0953); a gated step never adds to the count. */
+  topJourneysTotal: number;
   proactive: {
     shown: number;
     clicked: number;
@@ -702,6 +825,64 @@ const VISITOR_EVENT_SCAN_LIMIT = 20_000;
 
 export const FUNNEL_PRIVACY_NOTE =
   'Aggregate only: coarse page types, sanitized paths and source buckets with hashed ephemeral sessions. No names, contacts, referrer URLs, fingerprints, replay, or per-visitor records.';
+
+/**
+ * Commerce page slugs, mirroring the checkout/cart/product segment
+ * lists in classifyPageType above (keep in step). Read-side gates
+ * derive commerce-ness from the stored PATH, never the stored
+ * pageType (dash0353): sup2232 fixed ingest classification, but
+ * rows stored before it — a pre-dash1553 cached widget labelling
+ * /السلة 'other', a tampered client labelling /cart 'home' or
+ * /services 'cart' — stay in analytics_events for the whole
+ * dashboard window, and gates keyed off the stored pageType kept
+ * leaking commerce visits into a clinic/SaaS owner's totals,
+ * top/entry/exit pages, journeys, dwell, sources and daily chart
+ * (and gating out a real own page labelled 'cart') until they aged
+ * out. The path is the only source of page type the widget ever
+ * had, so deriving from it loses nothing. Segment-bounded LIKE on
+ * a separator-normalized path (parameter tails ; ? # & = and their
+ * percent-encoded forms become segment breaks, exactly as
+ * sanitizePath cuts them; %2F does not, matching its segment-wise
+ * decode), portable across SQLite/Postgres. Non-ASCII slugs also
+ * match percent-encoded, decomposed and SQLite-LOWER-resistant
+ * uppercase forms, as classifyPageType decodes + NFC + lowercases.
+ * A row with no stored path cannot be proven commerce and stays.
+ */
+const COMMERCE_PATH_SLUGS = [
+  'checkout', 'check-out', 'kasse', 'commande', 'afrekenen',
+  'finalizar-compra', 'cassa', 'zamowienie', 'zamówienie', 'إتمام-الشراء',
+  'cart', 'basket', 'bag', 'warenkorb', 'panier', 'winkelwagen',
+  'winkelmand', 'carrito', 'carrello', 'carrinho', 'koszyk', 'السلة',
+  'product', 'products', 'item', 'shop', 'store', 'collection',
+  'collections', 'produkt', 'produkte', 'produit', 'produits',
+  'producto', 'productos', 'prodotto', 'prodotti', 'produto',
+  'produtos', 'منتج',
+] as const;
+
+function commercePathSql(pathExpr: string): string {
+  let normalized = `LOWER(COALESCE(${pathExpr}, ''))`;
+  for (const sep of ['%3f', '%23', '%3b', '%26', '%3d', ';', '?', '#', '&', '=']) {
+    normalized = `replace(${normalized}, '${sep}', '/')`;
+  }
+  normalized = `('/' || ${normalized} || '/')`;
+  const variants = new Set<string>();
+  for (const slug of COMMERCE_PATH_SLUGS) {
+    variants.add(slug);
+    if (/[^\x00-\x7F]/.test(slug)) {
+      variants.add(encodeURIComponent(slug).toLowerCase());
+      variants.add(slug.normalize('NFD'));
+      // SQLite LOWER() folds ASCII only, so an uppercase stored
+      // slug reaches the LIKE as zamÓwienie, not zamówienie.
+      variants.add([...slug].map(
+        (c) => (/[A-Za-z]/.test(c) ? c.toLowerCase() : c.toUpperCase()),
+      ).join(''));
+    }
+  }
+  const likes = [...variants].map(
+    (slug) => `${normalized} LIKE '%/${slug.replace(/%/g, '\\%')}/%' ESCAPE '\\'`,
+  );
+  return `(${likes.join(' OR ')})`;
+}
 
 export function getVisitorFunnelSummary(
   db: BehaviorDb,
@@ -748,12 +929,15 @@ export function getVisitorFunnelSummary(
   // session that hesitated on a stray /shop page still inflated
   // totalSessions/daily/comparison while every page surface read
   // zero. On the tenant's own pages (pricing, services) both stay.
-  // Legacy rows without a page type cannot be proven commerce and stay.
+  // Commerce-ness derives from the stored path (dash0353), so a
+  // legacy row's wrong stored pageType neither leaks a commerce
+  // page nor gates out an own page; a row with no path stays.
+  const commercePath = commercePathSql(pathExpr);
   const ownSignalFilter = mayRecordOrders
     ? ''
     : `AND event NOT IN ('visitor_product_view', 'visitor_cart_view', 'visitor_add_to_cart', 'visitor_checkout_view')
        AND NOT (event IN ('visitor_page_view', 'visitor_page_exit', 'visitor_hesitation', 'visitor_exit_intent')
-         AND COALESCE(${pageTypeExpr}, 'other') IN ('product', 'cart', 'checkout'))`;
+         AND ${commercePath})`;
 
   const stageCounts = (from: string, to?: string) => {
     const rows = db
@@ -812,9 +996,9 @@ export function getVisitorFunnelSummary(
   // stray commerce paths crowd a clinic/SaaS tenant's own pages out
   // of the list entirely, so the owner saw visits (dash1632 totals)
   // with a short/empty top-pages list and no truncation flag. The
-  // LIMIT now applies to the tenant's own pages. Legacy rows
-  // without a page type cannot be proven commerce and stay, as on
-  // the dwell surface.
+  // LIMIT now applies to the tenant's own pages. The gate derives
+  // commerce-ness from the stored path (dash0353), so a legacy
+  // row's wrong stored pageType cannot leak or crowd out either.
   // Read-side redaction (fe0353): rows stored before the widget/
   // ingest path fixes (fe2232/fe0032/fe0232) still hold raw
   // credential/parameter-token/email paths, and returning them
@@ -835,7 +1019,7 @@ export function getVisitorFunnelSummary(
   // total — and flag truncated only when total > scanned.
   const topPathsGate = mayRecordOrders
     ? ''
-    : `AND COALESCE(${pageTypeExpr}, 'other') NOT IN ('product', 'cart', 'checkout')`;
+    : `AND NOT ${commercePath}`;
   const topPathsTotalGroups = Number((db
     .prepare(
       `SELECT COUNT(*) AS c FROM (
@@ -863,41 +1047,88 @@ export function getVisitorFunnelSummary(
   const topPathsByPage = new Map<string, { path: string; pageType: string; views: number; sessions: number }>();
   for (const row of topPathsRows) {
     const path = sanitizePath(row.path);
-    const pageType = String(row.page_type || 'other');
+    // dash0353: type derives from the sanitized path, so legacy
+    // rows stored with a wrong pageType merge into their real page
+    // instead of splitting /services into a phantom 'cart' row.
+    const pageType = classifyPageType(path);
     const key = `${path}\n${pageType}`;
     const entry = topPathsByPage.get(key) || { path, pageType, views: 0, sessions: 0 };
     entry.views += Number(row.views) || 0;
     entry.sessions += Number(row.sessions) || 0;
     topPathsByPage.set(key, entry);
   }
+  const topPathsTotal = topPathsByPage.size;
   const topPaths = [...topPathsByPage.values()]
     .sort((a, b) => b.views - a.views || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
     .slice(0, 10);
 
   const totalSessions = currentWindow.totalSessions;
 
-  // Source mix from page_view buckets; pre-source events read as 'unknown'
-  // so shares still reconcile with page-view sessions.
-  const sources = (
-    db
-      .prepare(
-        `SELECT COALESCE(${sourceExpr}, 'unknown') AS source, COUNT(*) AS page_views,
-                COUNT(DISTINCT ${sessionExpr}) AS sessions
+  // Source mix from page_view buckets; pre-source events read as
+  // 'unknown'. A session can still land in two buckets — a legacy
+  // pre-source view beside a later sourced view in the same hashed
+  // session, or a stored source key lost mid-session re-deriving a
+  // second bucket — and per-bucket distinct sessions then sum past
+  // the distinct page-view sessions, so shares divided by that
+  // denominator summed past 100% under a "where they came from"
+  // heading that reads as a partition (dash0432: two visitors
+  // showed google/instagram/unknown at 50% each). Counts stay
+  // exact; when buckets overlap the share is null, the same
+  // honesty rule the funnel stages use instead of a >100%
+  // conversion. Overlap is measured over every bucket, not just
+  // the LIMIT 20 shown, so a legacy crowd of stored source strings
+  // cannot hide it. The LIMIT 20 itself bounds raw source groups,
+  // so past 20 stored strings the shown shares (each divided by
+  // ALL page-view sessions) silently summed below 100% with no
+  // sign anything was cut (sup0832-dash, the sup1032 class).
+  // Count the exact grouped predicate — own-signal gate included,
+  // so a booking/SaaS tenant's gated commerce page views are in
+  // neither scanned nor total — and flag truncated only when
+  // total > scanned.
+  const sourcesTotalGroups = Number((db
+    .prepare(
+      `SELECT COUNT(*) AS c FROM (
+         SELECT 1 FROM analytics_events
+         WHERE tenant_id = ? AND event = 'visitor_page_view' AND occurred_at >= ?
+           ${ownSignalFilter}
+         GROUP BY COALESCE(${sourceExpr}, 'unknown')
+       ) AS source_groups`,
+    )
+    .get(tenantId, since) as any)?.c) || 0;
+  const sourceRows = db
+    .prepare(
+      `SELECT COALESCE(${sourceExpr}, 'unknown') AS source, COUNT(*) AS page_views,
+              COUNT(DISTINCT ${sessionExpr}) AS sessions
+       FROM analytics_events
+       WHERE tenant_id = ? AND event = 'visitor_page_view' AND occurred_at >= ? ${ownSignalFilter}
+       GROUP BY source
+       ORDER BY sessions DESC, page_views DESC, source ASC
+       LIMIT 20`,
+    )
+    .all(tenantId, since) as any[];
+  const sourcesScannedGroups = sourceRows.length;
+  const sourcesTruncated = sourcesTotalGroups > sourcesScannedGroups;
+  const attributedSourceSessions = Number((db
+    .prepare(
+      `SELECT COALESCE(SUM(sessions), 0) AS attributed FROM (
+         SELECT COUNT(DISTINCT ${sessionExpr}) AS sessions
          FROM analytics_events
          WHERE tenant_id = ? AND event = 'visitor_page_view' AND occurred_at >= ? ${ownSignalFilter}
-         GROUP BY source
-         ORDER BY sessions DESC, page_views DESC, source ASC
-         LIMIT 20`,
-      )
-      .all(tenantId, since) as any[]
-  ).map((row) => {
+         GROUP BY COALESCE(${sourceExpr}, 'unknown')
+       ) AS source_groups`,
+    )
+    .get(tenantId, since) as any)?.attributed) || 0;
+  const sourcesOverlap = attributedSourceSessions > pageViewSessions;
+  const sources = sourceRows.map((row) => {
     const sessions = Number(row.sessions) || 0;
     return {
       source: String(row.source || 'unknown'),
       sessions,
       pageViews: Number(row.page_views) || 0,
       sharePct:
-        pageViewSessions > 0 ? Math.round((sessions / pageViewSessions) * 1000) / 10 : null,
+        pageViewSessions > 0 && !sourcesOverlap
+          ? Math.round((sessions / pageViewSessions) * 1000) / 10
+          : null,
     };
   });
 
@@ -906,8 +1137,8 @@ export function getVisitorFunnelSummary(
   // Commerce page exits are a store signal: for a known booking/SaaS
   // kind, time stayed on a stray product/cart/checkout page must not
   // enter the tenant's time-stayed mix (same gate as topPaths/entry/
-  // exit). Legacy exits without a page type cannot be proven commerce
-  // and stay, as they do on the path surfaces.
+  // exit). Commerce-ness derives from the stored path (dash0353);
+  // an exit with no stored path cannot be proven commerce and stays.
   const dwellRows = db
     .prepare(
       `SELECT ${dwellExpr} AS bucket, COUNT(*) AS exits,
@@ -915,7 +1146,7 @@ export function getVisitorFunnelSummary(
        FROM analytics_events
        WHERE tenant_id = ? AND event = 'visitor_page_exit' AND occurred_at >= ?
          AND ${dwellExpr} IS NOT NULL
-         ${mayRecordOrders ? '' : `AND COALESCE(${pageTypeExpr}, 'other') NOT IN ('product', 'cart', 'checkout')`}
+         ${mayRecordOrders ? '' : `AND NOT ${commercePath}`}
        GROUP BY bucket`,
     )
     .all(tenantId, since) as any[];
@@ -954,21 +1185,67 @@ export function getVisitorFunnelSummary(
     .get(tenantId, since) as any)?.c) || 0;
   const journeyRows = db
     .prepare(
-      `SELECT event, occurred_at, ${sessionExpr} AS session, ${pathExpr} AS path,
+      `SELECT id, event, occurred_at, ${sessionExpr} AS session, ${pathExpr} AS path,
               ${pageTypeExpr} AS page_type, ${seqExpr} AS seq
        FROM analytics_events
        WHERE tenant_id = ? AND event IN ('visitor_page_view', 'visitor_page_exit')
          AND occurred_at >= ?
-       ORDER BY occurred_at DESC
+       ORDER BY occurred_at DESC, id DESC
        LIMIT ${VISITOR_EVENT_SCAN_LIMIT}`,
     )
     .all(tenantId, since) as any[];
+  const journeysScannedEvents = journeyRows.length;
+  const journeysTruncated = journeysTotalEvents > journeysScannedEvents;
+  // Partial sessions (hunt0753): the scan keeps the newest events,
+  // so a session that started before the cut and continued after
+  // it would enter entry/journeys from its first SCANNED view — a
+  // mid-journey page presented as the landing page and a truncated
+  // journey presented as the whole journey, which the hunt0953
+  // "counts may be lower" note does not cover. Identify scanned
+  // sessions that also have an unscanned in-window view/exit and
+  // leave them out of entry/exit/journeys entirely: counts read
+  // lower, as the note says, but nothing is fabricated. The id
+  // tie-break above makes the cut a deterministic (occurred_at,
+  // id) boundary, so an unscanned event sharing the boundary
+  // timestamp still marks its session partial. The EXISTS keeps
+  // the result to scanned sessions only, however large the
+  // unscanned tail is.
+  const partialJourneySessions = new Set<string>();
+  if (journeysTruncated && journeyRows.length > 0) {
+    const boundary = journeyRows[journeyRows.length - 1];
+    const boundaryAt = String(boundary.occurred_at || '');
+    const boundaryId = String(boundary.id || '');
+    const sessionExprE = sessionExpr.replace('properties', 'e.properties');
+    const partialRows = db
+      .prepare(
+        `SELECT DISTINCT ${sessionExprE} AS session
+         FROM analytics_events e
+         WHERE e.tenant_id = ? AND e.event IN ('visitor_page_view', 'visitor_page_exit')
+           AND e.occurred_at >= ?
+           AND (e.occurred_at < ? OR (e.occurred_at = ? AND e.id < ?))
+           AND EXISTS (
+             SELECT 1 FROM (
+               SELECT ${sessionExpr} AS session FROM analytics_events
+               WHERE tenant_id = ? AND event IN ('visitor_page_view', 'visitor_page_exit')
+                 AND occurred_at >= ?
+               ORDER BY occurred_at DESC, id DESC
+               LIMIT ${VISITOR_EVENT_SCAN_LIMIT}
+             ) AS scanned
+             WHERE scanned.session = ${sessionExprE}
+           )`,
+      )
+      .all(tenantId, since, boundaryAt, boundaryAt, boundaryId, tenantId, since) as any[];
+    for (const row of partialRows) {
+      const session = String(row.session || '');
+      if (session) partialJourneySessions.add(session);
+    }
+  }
   interface JourneyStep { path: string; pageType: string; seq: number; at: string }
   const viewsBySession = new Map<string, JourneyStep[]>();
   const exitsBySession = new Map<string, JourneyStep[]>();
   for (const row of journeyRows) {
     const session = String(row.session || '');
-    if (!session) continue;
+    if (!session || partialJourneySessions.has(session)) continue;
     const seqNum = Number(row.seq);
     const step: JourneyStep = {
       // fe0353: entry/exit/journey legs get the same read-side
@@ -976,7 +1253,9 @@ export function getVisitorFunnelSummary(
       // not surface here either. Sanitizing both views and exits
       // keeps return-leg matching on the redacted page identity.
       path: sanitizePath(row.path),
-      pageType: String(row.page_type || 'other'),
+      // dash0353: gate/mask from the path-derived type, not the
+      // stored pageType a legacy row may carry wrong.
+      pageType: classifyPageType(sanitizePath(row.path)),
       seq: Number.isFinite(seqNum) && seqNum > 0 ? seqNum : Number.MAX_SAFE_INTEGER,
       at: String(row.occurred_at || ''),
     };
@@ -987,7 +1266,10 @@ export function getVisitorFunnelSummary(
   }
   const byOrder = (a: JourneyStep, b: JourneyStep) =>
     a.seq - b.seq || (a.at < b.at ? -1 : a.at > b.at ? 1 : 0);
-  const countPaths = (picks: JourneyStep[]): VisitorPathStat[] => {
+  // dash0953: total is the distinct count after the caller's
+  // commerce gate, before the top-10 presentation cut, so the
+  // panel's "top N of M" never counts a gated page.
+  const countPaths = (picks: JourneyStep[]): { rows: VisitorPathStat[]; total: number } => {
     const counts = new Map<string, VisitorPathStat>();
     for (const step of picks) {
       const key = `${step.path}\n${step.pageType}`;
@@ -995,9 +1277,12 @@ export function getVisitorFunnelSummary(
       entry.sessions += 1;
       counts.set(key, entry);
     }
-    return [...counts.values()]
-      .sort((a, b) => b.sessions - a.sessions || (a.path < b.path ? -1 : 1))
-      .slice(0, 10);
+    return {
+      rows: [...counts.values()]
+        .sort((a, b) => b.sessions - a.sessions || (a.path < b.path ? -1 : 1))
+        .slice(0, 10),
+      total: counts.size,
+    };
   };
   const ownSteps = (steps: JourneyStep[]) =>
     steps.filter((step) => !isCommercePath(step.pageType));
@@ -1007,7 +1292,7 @@ export function getVisitorFunnelSummary(
   // on a stray /shop page was reported as landing on /services).
   // A gated landing page contributes no entry — it neither leaks
   // nor promotes its successor. Symmetric with exitPages below.
-  const entryPages = countPaths(
+  const { rows: entryPages, total: entryPagesTotal } = countPaths(
     [...viewsBySession.values()]
       .map((steps) => [...steps].sort(byOrder)[0])
       .filter((step) => step && !isCommercePath(step.pageType)),
@@ -1035,7 +1320,7 @@ export function getVisitorFunnelSummary(
   // A gated exit strictly later than the own candidate suppresses
   // it, exactly like a gated view; an equal order key (legacy
   // no-seq tie) keeps the previous behaviour.
-  const exitPages = countPaths(
+  const { rows: exitPages, total: exitPagesTotal } = countPaths(
     [...exitsBySession.entries()]
       .map(([session, steps]) => {
         const views = [...(viewsBySession.get(session) || [])].sort(byOrder);
@@ -1082,13 +1367,22 @@ export function getVisitorFunnelSummary(
       const leg = isCommercePath(step.pageType) ? '…' : step.path;
       if (legs[legs.length - 1] !== leg) legs.push(leg);
     }
-    const collapsed = legs.slice(0, 8);
+    // Cap at 8 legs without inventing an ending (dash0232): a
+    // plain slice(0, 8) showed a longer journey ending on its 8th
+    // page while exitPages reported the real final page, and
+    // sessions sharing the first 8 pages but leaving from
+    // different pages merged into one journey neither took. Keep
+    // the landing and leaving legs and mark the omitted middle
+    // with the same '…' as a gated step.
+    const collapsed = (legs.length > 8
+      ? [...legs.slice(0, 6), '…', legs[legs.length - 1]]
+      : legs
+    ).filter((leg, i, all) => leg !== '…' || all[i - 1] !== '…');
     if (!collapsed.some((leg) => leg !== '…')) continue;
     const journey = collapsed.join(' → ');
     journeyCounts.set(journey, (journeyCounts.get(journey) || 0) + 1);
   }
-  const journeysScannedEvents = journeyRows.length;
-  const journeysTruncated = journeysTotalEvents > journeysScannedEvents;
+  const topJourneysTotal = journeyCounts.size;
   const topJourneys = [...journeyCounts.entries()]
     .map(([journey, sessions]) => ({ journey, sessions }))
     .sort((a, b) => b.sessions - a.sessions || (a.journey < b.journey ? -1 : 1))
@@ -1211,14 +1505,43 @@ export function getVisitorFunnelSummary(
       )
       .get(tenantId, since, since) as any;
     recordedTotalLeads = Number(scanTotal?.c) || 0;
+    // Order by activity, not creation (dash0632): the owner note
+    // says the counts cover the newest scanned-of-total leads
+    // ACTIVE in the period, but created_at DESC kept the
+    // newest-created — a sale/booking recorded today on an old
+    // lead (updateLead bumps updated_at; that is the normal
+    // record-an-outcome flow) was the first row cut past the cap,
+    // so Bought read 0 on the day the owner recorded it while
+    // untouched early-window leads kept their scan slots.
+    // updated_at DESC makes scanned really the newest-active set
+    // the note names; created_at breaks ties.
     const leadRows = db
       .prepare(
         `SELECT id, metadata, created_at FROM leads
          WHERE tenant_id = ? AND (created_at >= ? OR updated_at >= ?)
-         ORDER BY created_at DESC LIMIT ${RECORDED_SCAN_LIMIT}`,
+         ORDER BY updated_at DESC, created_at DESC LIMIT ${RECORDED_SCAN_LIMIT}`,
       )
       .all(tenantId, since, since) as any[];
     recordedScannedLeads = leadRows.length;
+    // A recorded stage belongs to this window only when its own
+    // timestamp parses and lands inside [since, now] (sup0032-dash).
+    // The old lexicographic `>= since` counted a garbage timestamp
+    // ('not-a-date' sorts after every ISO `since`) and a future one
+    // in every window, while the copilot ROI report (Date.parse)
+    // never counts the booking — surfaces disagreed on the same
+    // lead. Legacy rows without the timestamp fall back to lead
+    // creation, as before.
+    const sinceMs = Date.parse(since);
+    // Same 5-minute future skew the ingest paths allow (clientTs /
+    // order occurredAt): a just-recorded sale must not fall out of
+    // its own window over clock jitter, a future-dated one must.
+    const nowMs = now.getTime() + 5 * 60_000;
+    const recordedInWindow = (raw: unknown, fallback: unknown): boolean => {
+      const candidate = raw || fallback;
+      if (typeof candidate !== 'string' || !candidate) return false;
+      const ms = Date.parse(candidate);
+      return Number.isFinite(ms) && ms >= sinceMs && ms <= nowMs;
+    };
     for (const row of leadRows) {
       let metadata: any = {};
       try { metadata = typeof row.metadata === 'string' ? JSON.parse(row.metadata) : (row.metadata || {}); } catch { metadata = {}; }
@@ -1234,13 +1557,21 @@ export function getVisitorFunnelSummary(
       // booking list, which shows valid lifecycle statuses only.
       if (bookings.some((b: any) => b
         && ['requested', 'confirmed', 'completed', 'no_show'].includes(String(b.status || ''))
-        && String(b.requestedAt || row.created_at || '') >= since)) {
+        && recordedInWindow(b.requestedAt, row.created_at))) {
         recordedBookingCount += 1;
       }
-      const revenue = metadata?.revenue;
-      if (revenue && typeof revenue === 'object'
-        && Number(revenue.amount) > 0
-        && String(revenue.recordedAt || row.created_at || '') >= since
+      // Same validity as the ROI centre (sup0032-dash): a stored
+      // revenue the ROI centre rejects as malformed (string amount,
+      // missing/invalid currency, past the recorded cap) is not a
+      // bought sale here either — the old Number(amount) > 0 check
+      // showed Bought for a sale no other surface could explain.
+      const revenue = recordedRevenue({
+        id: String(row.id || ''),
+        createdAt: String(row.created_at || ''),
+        metadata,
+      });
+      if (revenue
+        && recordedInWindow(revenue.recordedAt, row.created_at)
         // A feed order that references this lead is the same sale;
         // count it once, as the order.
         && !feedLeadIds.has(String(row.id || ''))) {
@@ -1444,14 +1775,21 @@ export function getVisitorFunnelSummary(
     orderFeed,
     ...(comparison ? { comparison } : {}),
     topPaths,
+    topPathsTotal,
     topPathsTruncated,
     topPathsScannedGroups,
     topPathsTotalGroups,
     sources,
+    sourcesTruncated,
+    sourcesScannedGroups,
+    sourcesTotalGroups,
     entryPages,
+    entryPagesTotal,
     exitPages,
+    exitPagesTotal,
     dwellBuckets,
     topJourneys,
+    topJourneysTotal,
     proactive: {
       shown,
       clicked,

@@ -112,6 +112,7 @@ export function KnowledgeTesterPanel() {
       </div>
 
       <textarea
+        dir="auto"
         value={input}
         onChange={(e) => setInput(e.target.value)}
         placeholder={EXAMPLE}
@@ -139,7 +140,7 @@ export function KnowledgeTesterPanel() {
                 <span className={cn('rounded-full px-3 py-1 text-xs font-semibold uppercase', VERDICT_STYLE[result.verdict])}>
                   {result.verdict}
                 </span>
-                <p className="min-w-0 flex-1 text-sm font-medium">{result.query}</p>
+                <p dir="auto" className="min-w-0 flex-1 text-sm font-medium">{result.query}</p>
                 {result.termCoverage != null && (
                   <span className="text-xs tabular-nums text-muted-foreground">
                     {Math.round(result.termCoverage * 100)}% term coverage
@@ -160,7 +161,7 @@ export function KnowledgeTesterPanel() {
                   {result.chunks.slice(0, 3).map((chunk) => (
                     <div key={chunk.rank} className="rounded-lg border border-hairline bg-surface px-3 py-2">
                       <p className="truncate text-xs font-semibold">
-                        #{chunk.rank} {chunk.title || chunk.sourceUrl || 'Untitled source'}
+                        #{chunk.rank} <bdi>{chunk.title || chunk.sourceUrl || 'Untitled source'}</bdi>
                         {chunk.score != null && (
                           <span className="ml-2 font-normal tabular-nums text-muted-foreground">
                             score {chunk.score}
@@ -170,7 +171,7 @@ export function KnowledgeTesterPanel() {
                       {chunk.sourceUrl && chunk.title && (
                         <p className="truncate text-[11px] text-muted-foreground">{chunk.sourceUrl}</p>
                       )}
-                      <p className="mt-1 line-clamp-3 text-xs text-muted-foreground">{chunk.excerpt}</p>
+                      <p dir="auto" className="mt-1 line-clamp-3 text-xs text-muted-foreground">{chunk.excerpt}</p>
                     </div>
                   ))}
                 </div>

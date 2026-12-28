@@ -161,7 +161,11 @@ export function createBillingRoutes(
         const month = (d.createdAt || '').slice(0, 7);
         if (month) docsByMonth.set(month, (docsByMonth.get(month) || 0) + 1);
       }
-      const usageRecords = usageRepo.listByTenant(tenantId).records;
+      // dash1353: listByTenant pages the newest 12 months and returns
+      // the full month total beside them — ship it so the billing
+      // page can disclose the cut instead of reading as complete.
+      const usagePage = usageRepo.listByTenant(tenantId);
+      const usageRecords = usagePage.records;
 
       const usage = usageRecords.map(record => {
         const month = record.period;
@@ -177,7 +181,7 @@ export function createBillingRoutes(
       }
 
       res.json({
-        usage, plan, limits,
+        usage, usageTotalMonths: usagePage.total, plan, limits,
         subscription: sub ? { plan: normalizePlanId(sub.plan), status: sub.status, currentPeriodEnd: sub.currentPeriodEnd || null, trialEnd: sub.trialEnd || null } : null,
       });
     } catch (err: any) {

@@ -202,8 +202,8 @@ export function createSupportRoutes(
       const rows = db.prepare(`
         SELECT c.id, c.session_id, c.tenant_id, c.started_at, c.message_count, c.status,
                t.name as tenant_name,
-               (SELECT content FROM messages WHERE conversation_id = c.id ORDER BY created_at DESC LIMIT 1) as last_message,
-               (SELECT created_at FROM messages WHERE conversation_id = c.id ORDER BY created_at DESC LIMIT 1) as last_message_at
+               (SELECT content FROM messages WHERE conversation_id = c.id AND tenant_id = c.tenant_id ORDER BY created_at DESC LIMIT 1) as last_message,
+               (SELECT created_at FROM messages WHERE conversation_id = c.id AND tenant_id = c.tenant_id ORDER BY created_at DESC LIMIT 1) as last_message_at
         FROM conversations c
         LEFT JOIN tenants t ON t.id = c.tenant_id
         ORDER BY last_message_at DESC
@@ -220,8 +220,11 @@ export function createSupportRoutes(
     const err = validateEntityId(req.params.convId, 'convId');
     if (err) return res.status(400).json({ error: err.message, field: err.field });
     try {
-      if (!conversationRepo.findById(req.params.convId)) return res.status(404).json({ error: 'Conversation not found' });
-      const { messages } = messageRepo.listByConversation(req.params.convId, 1, 100);
+      const conversation = conversationRepo.findById(req.params.convId);
+      if (!conversation) return res.status(404).json({ error: 'Conversation not found' });
+      // security95: owner sees every tenant, but only the
+      // conversation's own tenant rows belong to its transcript.
+      const { messages } = messageRepo.listByConversation(req.params.convId, 1, 100, conversation.tenantId);
       res.json({ messages });
     } catch (err: any) {
       res.status(500).json({ error: 'Failed' });
@@ -603,7 +606,7 @@ export function createSupportRoutes(
           db.prepare(
             'INSERT INTO messages (id, conversation_id, tenant_id, role, content, sequence_number, sender, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
           ).run(msgId, conversation.id, tenantId, 'user', note, (conversation.messageCount || 0) + 1, 'visitor', now);
-          db.prepare('UPDATE conversations SET message_count = message_count + 1 WHERE id = ?').run(conversation.id);
+          db.prepare('UPDATE conversations SET message_count = message_count + 1 WHERE id = ? AND tenant_id = ?').run(conversation.id, tenantId);
         } catch { /* non-critical */ }
       }
 
@@ -638,7 +641,7 @@ export function createSupportRoutes(
         sequenceNumber: conv.messageCount + 1,
         sender: 'agent',
       });
-      conversationRepo.incrementMessageCount(conv.id);
+      conversationRepo.incrementMessageCount(conv.id, 1, conv.tenantId);
 
       createContextLogger(logger).info({ convId, contentLength: content.length }, 'Owner replied to conversation');
       res.json({ ok: true, messageId: msg.id });

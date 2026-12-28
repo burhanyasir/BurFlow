@@ -71,5 +71,5 @@ export * from './journey-telemetry';
 export { processConversationDirector } from './conversation-director';
 export type { ConversationStrategy, AgendaState, TopicLifecycle, TopicStatus, PendingQuestion, ProfileConfidence, CTATiming, ProfileConfidenceField } from './conversation-director';
 
-export { chipLanguageFor, localizeChipLabel, localizeChips } from './advanced-sales';
+export { chipLanguageFor, localizeChipLabel, localizeChips, extractProductCards } from './advanced-sales';
 export type { ChipLanguage } from './advanced-sales';

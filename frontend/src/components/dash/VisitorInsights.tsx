@@ -10,7 +10,7 @@ import { useAuth } from '../../lib/auth-context';
 import { isAdmin } from '../../lib/rbac';
 import { canViewVisitorFunnel } from '../../lib/owner-powers-core';
 import { visitorSourceLabel, visitorPageLabel, visitorDwellLabel } from '../../lib/visitor-labels-core';
-import { visitorExitJourneyRows, orderFeedRevenueLabel, proactiveHelpSummary, recordedOutcomeRows, visitorTrendSummary, visitorFunnelRows, visitorStoreEventTotal, visitorTruncationNote } from '../../lib/visitor-insights-core';
+import { visitorExitJourneyRows, orderFeedRevenueLabel, proactiveHelpSummary, recordedOutcomeRows, visitorTrendSummary, visitorFunnelRows, visitorStoreEventTotal, visitorTruncationNote, visitorListCoverageNote } from '../../lib/visitor-insights-core';
 
 /**
  * Visitor behaviour — the core product, first-class on Home + Results.
@@ -166,6 +166,10 @@ export default function VisitorInsights({ kind, compact = false }: {
       value: s.sessions,
       display: s.sharePct != null ? `${s.sessions} · ${s.sharePct}%` : String(s.sessions),
     }));
+  // The panel shows the top 6 of the shipped source groups; past
+  // that (or past the backend cap, sup0832-dash) the heading must
+  // not read as the whole mix — name the cut under the list.
+  const sourcesTotal = v.sourcesTotalGroups ?? (v.sources || []).length;
   const entry = (v.entryPages || []).slice(0, 5)
     .map((p) => ({ label: visitorPageLabel(p.path), value: p.sessions }));
   const top = (v.topPaths || []).slice(0, 5)
@@ -174,6 +178,13 @@ export default function VisitorInsights({ kind, compact = false }: {
   // page from/to is a core signal, not a full-report extra. The
   // summary already gates commerce paths per business kind.
   const { exit, journeys } = visitorExitJourneyRows(v, compact);
+  // Presentation cuts disclose their coverage (dash0953), the
+  // same "top N of M" sources already show — a heading alone
+  // reads as the complete list. Totals are post-gate server-side.
+  const entryNote = visitorListCoverageNote(entry.length, (v.entryPages || []).length, v.entryPagesTotal, 'entry pages');
+  const topNote = visitorListCoverageNote(top.length, (v.topPaths || []).length, v.topPathsTotal, 'most-viewed pages');
+  const exitNote = visitorListCoverageNote(exit.length, (v.exitPages || []).length, v.exitPagesTotal, 'exit pages');
+  const journeysNote = visitorListCoverageNote(journeys.length, (v.topJourneys || []).length, v.topJourneysTotal, 'journeys');
   const revenueLabel = orderFeedRevenueLabel(v.orderFeed, kind, recorded('purchase'));
   const recordedOutcomes = recordedOutcomeRows(v, kind);
   const proactive = proactiveHelpSummary(v.proactive, compact);
@@ -291,6 +302,11 @@ export default function VisitorInsights({ kind, compact = false }: {
             <div>
               <h3 className="mb-3 text-sm font-bold">Where visitors came from</h3>
               <Bars rows={sources} empty="Source not recorded yet." />
+              {sources.length > 0 && sourcesTotal > sources.length && (
+                <p className="mt-2 text-xs text-muted-foreground">
+                  Showing the top {sources.length} of {sourcesTotal.toLocaleString()} visitor sources.
+                </p>
+              )}
             </div>
             <div>
               <h3 className="mb-3 text-sm font-bold">How long they stayed on a page</h3>
@@ -299,18 +315,22 @@ export default function VisitorInsights({ kind, compact = false }: {
             <div>
               <h3 className="mb-3 text-sm font-bold">First page they landed on</h3>
               <Bars rows={entry} empty="No entry pages recorded yet." pathLabels />
+              {entryNote && <p className="mt-2 text-xs text-muted-foreground">{entryNote}</p>}
             </div>
             <div>
               <h3 className="mb-3 text-sm font-bold">Most viewed pages</h3>
               <Bars rows={top} empty="No page views recorded yet." pathLabels />
+              {topNote && <p className="mt-2 text-xs text-muted-foreground">{topNote}</p>}
             </div>
             <div>
               <h3 className="mb-3 text-sm font-bold">Last page before leaving</h3>
               <Bars rows={exit} empty="No exits recorded yet." pathLabels />
+              {exitNote && <p className="mt-2 text-xs text-muted-foreground">{exitNote}</p>}
             </div>
             <div>
               <h3 className="mb-3 text-sm font-bold">Common journeys</h3>
               <Bars rows={journeys} empty="No journeys recorded yet." pathLabels />
+              {journeysNote && <p className="mt-2 text-xs text-muted-foreground">{journeysNote}</p>}
             </div>
           </div>
         </div>

@@ -442,10 +442,20 @@ export interface VisitorFunnel {
   topPathsScannedGroups?: number;
   topPathsTotalGroups?: number;
   sources?: { source: string; sessions: number; pageViews: number; sharePct: number | null }[];
+  /** Bounded visitor-source aggregate coverage (sup0832-dash); absent on old payloads. */
+  sourcesTruncated?: boolean;
+  sourcesScannedGroups?: number;
+  sourcesTotalGroups?: number;
+  /** Distinct page/journey totals before the presentation cuts
+   *  (dash0953); absent on old payloads. */
+  topPathsTotal?: number;
   entryPages?: { path: string; pageType: string; sessions: number }[];
+  entryPagesTotal?: number;
   exitPages?: { path: string; pageType: string; sessions: number }[];
+  exitPagesTotal?: number;
   dwellBuckets?: { bucket: string; exits: number; sessions: number; sharePct: number | null }[];
   topJourneys?: { journey: string; sessions: number }[];
+  topJourneysTotal?: number;
   proactive: {
     shown: number;
     clicked: number;

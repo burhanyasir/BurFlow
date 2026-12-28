@@ -19,6 +19,7 @@
 import {
   visitorSourceLabel, visitorPageLabel, visitorJourneyLabel, visitorDwellLabel,
 } from './visitor-labels-core.ts';
+import { visitorListCoverageNote } from './visitor-insights-core.ts';
 
 
 export function canExportDashboardData(role: string | null | undefined): boolean {
@@ -91,6 +92,9 @@ export interface ExportHeaders {
 export interface OwnerVisitorSection {
   title: string;
   rows: { label: string; value: number; display: string }[];
+  /** "Showing the top N of M …" when the presentation cut hid
+   *  rows (dash0953); null/absent when the list is complete. */
+  note?: string | null;
   /** Row labels are page paths/journeys, not prose — the renderer
    *  bidi-isolates them per segment (fe0453). Dwell prose omits it. */
   path?: boolean;
@@ -130,6 +134,27 @@ export function ownerVisitorTopPathRows(visitors: any): { label: string; value: 
     }));
 }
 
+/** Coverage note for the owner top-paths cut (dash0953). */
+export function ownerVisitorTopPathNote(visitors: any): string | null {
+  if (!visitors || typeof visitors !== 'object') return null;
+  const shipped = (Array.isArray(visitors.topPaths) ? visitors.topPaths : [])
+    .filter((t: any) => t && t.views > 0).length;
+  return visitorListCoverageNote(
+    Math.min(shipped, 5), shipped, visitors.topPathsTotal, 'most-viewed pages',
+  );
+}
+
+/** Coverage note for the owner sources cut (dash0953); the total
+ *  is the shipped source-group count, as on the tenant panel. */
+export function ownerVisitorSourceNote(visitors: any): string | null {
+  if (!visitors || typeof visitors !== 'object') return null;
+  const shipped = (Array.isArray(visitors.sources) ? visitors.sources : [])
+    .filter((x: any) => x && x.sessions > 0).length;
+  return visitorListCoverageNote(
+    Math.min(shipped, 5), shipped, visitors.sourcesTotalGroups, 'visitor sources',
+  );
+}
+
 /**
  * Page-from/to, time-stayed and journey sections for the platform
  * owner visitor view. The owner visitors route returns the same full
@@ -148,8 +173,17 @@ export function ownerVisitorDetailSections(visitors: any): OwnerVisitorSection[]
       value: p.sessions,
       display: String(p.sessions),
     }));
+  const shippedCount = (pages: any) => (Array.isArray(pages) ? pages : [])
+    .filter((x: any) => x && x.sessions > 0).length;
+  const noteProp = (note: string | null) => (note ? { note } : {});
   const sections: OwnerVisitorSection[] = [
-    { title: 'First page they landed on', rows: pageRows(visitors.entryPages), path: true },
+    {
+      title: 'First page they landed on', rows: pageRows(visitors.entryPages), path: true,
+      ...noteProp(visitorListCoverageNote(
+        Math.min(shippedCount(visitors.entryPages), 5), shippedCount(visitors.entryPages),
+        visitors.entryPagesTotal, 'entry pages',
+      )),
+    },
     {
       title: 'How long they stayed on a page',
       rows: (Array.isArray(visitors.dwellBuckets) ? visitors.dwellBuckets : [])
@@ -160,7 +194,13 @@ export function ownerVisitorDetailSections(visitors: any): OwnerVisitorSection[]
           display: d.sharePct != null ? `${d.exits} · ${d.sharePct}%` : String(d.exits),
         })),
     },
-    { title: 'Last page before leaving', rows: pageRows(visitors.exitPages), path: true },
+    {
+      title: 'Last page before leaving', rows: pageRows(visitors.exitPages), path: true,
+      ...noteProp(visitorListCoverageNote(
+        Math.min(shippedCount(visitors.exitPages), 5), shippedCount(visitors.exitPages),
+        visitors.exitPagesTotal, 'exit pages',
+      )),
+    },
     {
       title: 'Common journeys',
       rows: (Array.isArray(visitors.topJourneys) ? visitors.topJourneys : [])
@@ -168,6 +208,10 @@ export function ownerVisitorDetailSections(visitors: any): OwnerVisitorSection[]
         .slice(0, 4)
         .map((j: any) => ({ label: visitorJourneyLabel(j.journey), value: j.sessions, display: String(j.sessions) })),
       path: true,
+      ...noteProp(visitorListCoverageNote(
+        Math.min(shippedCount(visitors.topJourneys), 4), shippedCount(visitors.topJourneys),
+        visitors.topJourneysTotal, 'journeys',
+      )),
     },
   ];
   return sections.filter((s) => s.rows.length > 0);

@@ -90,7 +90,7 @@ import {
   buildComparisonAnswer, buildTotalsAnswer, buildSizeAnswer, buildObjectionAnswer, bindNamedCards,
   qualificationPrompt, detectSalesIntent, ProductCard, Citation,
   isComboBundle, isWrongSizeAsk, isReturnPolicyAsk, parseRequestedQuantity, buildQuantityAnswer,
-  ensureQuantityTotal, correctNamedPriceHeadline, buildWrongSizeExchangeAnswer, buildReturnPolicyAnswer, returnPolicyNotListedReply, vagueBestProductReply, barePriceAskReply, featuresReply, catalogueListReply, isCatalogueListAsk, absentOfferingExistenceReply, assemblyServiceReply, installSetupReply, bookingHowToReply, planDetailReply, planLimitReply, planComparisonReply, productPriceSizeReply, deliveryEstimateReply, sizedProductPriceReply, shippingHalfReply, verticalCapabilityReply, followUpFeatureReply, namedSinglePriceReply, warrantyReply, paymentMethodReply, saasRefundReply, planChangeReply, leadCaptureReply, clientCountReply, singlePlanPriceReply, postOrderAddressChangeReply, mechanismSuitabilityReply, sizeChartReply, orderTrackingReply, productCareReply, ageSuitabilityReply, allergenReply, assemblyNeedReply, assemblyChargeReply, includedContentsReply, giftShippingReply, storeScopeReply, saasStoreScopeReply, dealsReply, brain0553TypedReply, composePlanPricingReply, planRatesRecommendReply, saasCapabilityReply, burflowProductKnowledge, aiIdentityReply, competitorComparisonReply, freePlanDurationReply, subscriptionCancelReply, languageSupportReply, staffLanguageReply, unlistedSizeReply, normalizeUrduScript, isMultiItemTotalAsk,
+  ensureQuantityTotal, correctNamedPriceHeadline, buildWrongSizeExchangeAnswer, buildReturnPolicyAnswer, returnPolicyNotListedReply, vagueBestProductReply, barePriceAskReply, featuresReply, catalogueListReply, isCatalogueListAsk, isGenericOverviewAsk, absentOfferingExistenceReply, unlistedPolicyItemReply, assemblyServiceReply, installSetupReply, bookingHowToReply, planDetailReply, planLimitReply, planComparisonReply, productPriceSizeReply, deliveryEstimateReply, sizedProductPriceReply, shippingHalfReply, verticalCapabilityReply, followUpFeatureReply, namedSinglePriceReply, warrantyReply, paymentMethodReply, saasRefundReply, planChangeReply, leadCaptureReply, clientCountReply, singlePlanPriceReply, postOrderAddressChangeReply, mechanismSuitabilityReply, sizeChartReply, orderTrackingReply, productCareReply, ageSuitabilityReply, allergenReply, assemblyNeedReply, assemblyChargeReply, includedContentsReply, giftShippingReply, storeScopeReply, saasStoreScopeReply, dealsReply, brain0553TypedReply, composePlanPricingReply, planRatesRecommendReply, saasCapabilityReply, burflowProductKnowledge, aiIdentityReply, competitorComparisonReply, freePlanDurationReply, subscriptionCancelReply, languageSupportReply, staffLanguageReply, unlistedSizeReply, normalizeUrduScript, isMultiItemTotalAsk,
   termInText, kbLines, cleanDisplayTitle, decodeHtmlEntities, buildProductOrderFlow, isProductOrderIntent, ProductOrderFlow, OrderContext,
   buildPackDisambiguationAnswer, buildStatedFactsRecall, extractStatedFacts,
   singleVariantPrice, mergeProductCard, packSizeOfCard, parseNegatedIntent, buildPetHeatReply, parseShippingScope, negatedProductSwitchReply, petAgeSpeciesSafetyReply, medicalClaimReply, haggleReply, originReply, bundlePriceReply, privacyDataReply, sellForMeReply,
@@ -4075,7 +4075,17 @@ buyingIntentDetected: memory.buyingIntentDetected,
     const contentsReply0032 = includedContentsReply(routingMessage, capability,
         `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
         visitorLanguage);
-    const scopeOrDeals = assemblyReply2232
+    // Sup0232 policy-facet hijack claims first: a policy ask
+    // naming an unlisted item (laptop warranty at a furniture
+    // store, cat-food exchange at a pet store) was answered
+    // with the listed product's policy by the warranty/
+    // shipping/exchange composers below. Listed-item and bare
+    // policy asks return null inside and keep those flows.
+    const policyReply0232 = unlistedPolicyItemReply(routingMessage, capability,
+        `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        visitorLanguage);
+    const scopeOrDeals = policyReply0232
+      || assemblyReply2232
       || contentsReply0032
       // Hunt0653: bare support-hours/24-7 facet claims before
       // the stock/vertical shapes that canned it; compounds
@@ -4399,11 +4409,26 @@ buyingIntentDetected: memory.buyingIntentDetected,
     // canned decline that itself says "ask me about the menu"
     // (live restaurant chip). Filler/capability/safety keep
     // precedence, exactly like the bare-price answer above.
-    const catalogueList = catalogueListReply(routingMessage, capability, kbAll, visitorLanguage);
+    // Hunt 0153: a generic overview ask ("show me what you
+    // have", "tell me about your company") on a SaaS tenant has
+    // no catalogue cards to list — its evidenced features are
+    // the overview, and they win over the canned decline the
+    // same way the catalogue list does on other verticals.
+    const overviewSupplement = capability.trialDemo
+      ? burflowProductKnowledge(kbAll,
+        `${(businessProfile as any)?.companyName || ''} ${(businessProfile as any)?.domain || ''} ${(businessProfile as any)?.websiteUrl || ''}`)
+      : '';
+    const catalogueList = catalogueListReply(routingMessage, capability, kbAll, visitorLanguage)
+      || (isGenericOverviewAsk(routingMessage)
+        ? featuresReply(routingMessage, capability,
+          overviewSupplement ? `${kbAll}\n${overviewSupplement}` : kbAll,
+          visitorLanguage)
+        : null);
     if (catalogueList && !fillerReply && !capabilityReply
       && !clinicSafetyReply(message, visitorLanguage)) {
       declineReply = catalogueList;
-      groundingKnowledge = kbAll;
+      groundingKnowledge = overviewSupplement
+        ? `${kbAll}\n${overviewSupplement}` : kbAll;
     }
   }
 
@@ -6893,7 +6918,10 @@ funnelStage: ciResult.funnelStage,
     // A substantive shipping statement, not a bare echo of the
     // visitor's words ("shipping free kya sydney tak" in the
     // garbled live reply suppressed this append, brain19).
-    && !/(free shipping (is|listed|hai)|shipping (is )?(free|listed)|shipping free hai|delivery (is )?listed|dispatch|shipping lagegi|(shipping|delivery) charge is|free on orders over)/i.test(enrichedResponse)) {
+    // Sup0232: a reply already declining the named unlisted
+    // item's shipping policy must not get the listed
+    // product's shipping charge appended beside the decline.
+    && !/(free shipping (is|listed|hai)|shipping (is )?(free|listed)|shipping free hai|delivery (is )?listed|dispatch|shipping lagegi|(shipping|delivery) charge is|free on orders over|policy is not listed here either|policy bhi yahan listed nahi hai)/i.test(enrichedResponse)) {
     const shipHalf = shippingHalfReply(routingMessage,
       `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
       visitorLanguage);

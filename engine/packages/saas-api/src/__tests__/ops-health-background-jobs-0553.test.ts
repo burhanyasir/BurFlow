@@ -72,6 +72,8 @@ describe('health/detailed background-job + migration + env-warning visibility (o
         kbIndex: null,
       },
       staleJobs: [],
+      backlogs: {},
+      backloggedJobs: [],
     });
     const ready = await request(app, '/ready');
     expect(ready.status).toBe(200);
@@ -103,6 +105,8 @@ describe('health/detailed background-job + migration + env-warning visibility (o
         kbIndex: null,
       },
       staleJobs: [],
+      backlogs: {},
+      backloggedJobs: [],
     });
     db.close();
   });
@@ -133,6 +137,8 @@ describe('health/detailed background-job + migration + env-warning visibility (o
         kbIndex: null,
       },
       staleJobs: [],
+      backlogs: {},
+      backloggedJobs: [],
     });
     db.close();
   });

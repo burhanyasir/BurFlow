@@ -624,9 +624,9 @@ export function publicChatAuth(secret: string, apiKeyRepo?: ApiKeyRepository, te
             });
           }
           if (asyncDb && typeof apiKeyRepo.updateLastUsedAsync === 'function') {
-            await apiKeyRepo.updateLastUsedAsync(asyncDb, record.id);
+            await apiKeyRepo.updateLastUsedAsync(asyncDb, record.id, record.tenantId);
           } else {
-            apiKeyRepo.updateLastUsed(record.id);
+            apiKeyRepo.updateLastUsed(record.id, record.tenantId);
           }
           req.tenantId = record.tenantId;
           return next();
@@ -702,9 +702,9 @@ export function serverToServerAuth(secret: string, apiKeyRepo?: ApiKeyRepository
             });
           }
           if (asyncDb && typeof apiKeyRepo.updateLastUsedAsync === 'function') {
-            await apiKeyRepo.updateLastUsedAsync(asyncDb, record.id);
+            await apiKeyRepo.updateLastUsedAsync(asyncDb, record.id, record.tenantId);
           } else {
-            apiKeyRepo.updateLastUsed(record.id);
+            apiKeyRepo.updateLastUsed(record.id, record.tenantId);
           }
           req.tenantId = record.tenantId;
           (req as any).apiKeyAuth = true;

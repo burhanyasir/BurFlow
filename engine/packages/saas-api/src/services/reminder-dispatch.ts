@@ -79,6 +79,15 @@ export interface ReminderDispatchDeps {
   leadRepo: LeadMetadataRepo & {
     searchLeads: (tenantId: string, params: Record<string, unknown>) => { leads: Lead[]; total: number };
   };
+  /** Awaited pool seam for the lead scan (sup1432): callers pass it
+   *  only when the async pool is complete (asyncDb get+query twins +
+   *  searchLeadsAsync). When present the 50-page scan rides the pool
+   *  instead of freezing visitors on the sync bridge every 5-min
+   *  tick; absent = exact sync scan. A seam error propagates — never
+   *  a sync retry, never a partial scan posing as complete. */
+  searchLeadsAsync?: (
+    tenantId: string, params: Record<string, unknown>,
+  ) => Promise<{ leads: Lead[]; total: number }>;
   send: (payload: EmailPayload) => Promise<boolean>;
   /** False when no real email provider is configured (console only). */
   emailConfigured: boolean | (() => boolean);
@@ -143,6 +152,25 @@ export function searchAllLeads(
   leadRepo: ReminderDispatchDeps['leadRepo'], tenantId: string,
 ): Lead[] {
   return scanLeadsForReminders(leadRepo, tenantId).leads;
+}
+
+/** Async-pool mirror of `scanLeadsForReminders` (sup1432): identical
+ *  page size, 50-page cap, break condition and truncated flag, but
+ *  each page rides the caller's awaited search seam. A page error
+ *  propagates — never a partial scan posing as complete. */
+export async function scanLeadsForRemindersAsync(
+  searchLeadsAsync: NonNullable<ReminderDispatchDeps['searchLeadsAsync']>,
+  tenantId: string,
+): Promise<{ leads: Lead[]; total: number; truncated: boolean }> {
+  const all: Lead[] = [];
+  let total = 0;
+  for (let page = 1; page <= 50; page++) {
+    const result = await searchLeadsAsync(tenantId, { page, limit: 1000, maxLimit: 1000 });
+    total = result.total;
+    all.push(...result.leads);
+    if (!result.leads.length || all.length >= total) break;
+  }
+  return { leads: all, total, truncated: total > all.length };
 }
 
 function bookingCopies(lead: Lead): any[] {
@@ -213,7 +241,9 @@ async function dispatchForTenant(
   const now = deps.now ? deps.now() : new Date();
   const emailConfigured = typeof deps.emailConfigured === 'function'
     ? deps.emailConfigured() : deps.emailConfigured;
-  const scan = scanLeadsForReminders(deps.leadRepo, tenantId);
+  const scan = deps.searchLeadsAsync
+    ? await scanLeadsForRemindersAsync(deps.searchLeadsAsync, tenantId)
+    : scanLeadsForReminders(deps.leadRepo, tenantId);
   const leads = scan.leads;
   result.scannedLeads = leads.length;
   result.totalLeads = scan.total;

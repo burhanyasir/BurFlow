@@ -160,7 +160,7 @@ describe('ops 0653 website scan scheduler heartbeat', () => {
       intervalMs: 60_000,
       processDueScans: async () => { ticks++; return []; },
     });
-    expect(scheduler.getStatus()).toEqual({ running: false, tickInFlight: false, lastTickAtMs: null, activeScanStartedAtMs: null, lastScanSettledAtMs: null });
+    expect(scheduler.getStatus()).toEqual({ running: false, tickInFlight: false, lastTickAtMs: null, activeScanStartedAtMs: null, lastScanSettledAtMs: null, dueScanCount: -1, oldestDueScanAtMs: null });
     scheduler.start();
     // Immediate first tick runs; let it settle.
     await new Promise((r) => setTimeout(r, 20));

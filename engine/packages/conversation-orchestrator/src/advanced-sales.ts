@@ -1463,6 +1463,72 @@ export function venueParkingReply(
     : 'Parking is not listed here, so I cannot promise it — please confirm with the team; I can have them check.';
 }
 
+/** Sup1232: venue location/address ask (chip + typed, EN +
+ *  Roman Urdu). Singles bound ("clinic ka address kya hai"
+ *  quotes the listed street) but compound completion had no
+ *  location topic, so hours+location / price+location /
+ *  parking+location shipped one half and hours+address with
+ *  an unlisted address shipped generic canned losing both.
+ *  Delivery/shipping-address, email-address, origin,
+ *  where-to-buy and tracking halves keep their own facets. */
+export function venueLocationAskOf(message: string): boolean {
+  const m = (message || '').toLowerCase().trim();
+  if (!m) return false;
+  if (/\b(email|e-mail|website|web|ip)\s+address\b/.test(m)
+    || /\b(delivery|shipping|postal|billing)\s+address\b/.test(m)
+    || /\baddress\b[^?]{0,25}\b(change|badal|update|correct|galat|ghalat|wrong)\b/.test(m)
+    || /\b(change|badal|update|correct)\b[^?]{0,25}\baddress\b/.test(m)
+    || /\b(mera|meri|my|apna|apni)\s+(delivery\s+)?address\b/.test(m)
+    || /\border\b[^?]{0,25}\bkahan\b/.test(m)
+    || /\bkahan\s+(milega|milegi|milta|milti|milte)\b/.test(m)
+    || /\bkahan\s+se\b[^?]{0,30}\b(aata|ata|aati|bhejte|bhejta|ship|dispatch|banaya|banta)\b/.test(m)) return false;
+  if (/^(location|address|pata)[?.!]?$/.test(m)) return true;
+  if (/\b(location|address|pata)\b/.test(m)) return true;
+  if (/\bwhere\s+(are\s+you|is\s+(the|your|it))\b/.test(m)
+    || /\bwhere\b[^?]{0,30}\b(located|situated)\b/.test(m)) return true;
+  // Roman Urdu "kahan hai": only a venue-named clause or a
+  // bare kahan-hai clause ("restaurant kab khulta hai aur
+  // kahan hai") — a thing/parking clause keeps its facet.
+  return m.split(/\b(?:aur|and|also)\b|[,;+?]/i).some((clause) => {
+    if (!/\bkahan\s+(hai|hain|par\s+hai)\b/.test(clause)) return false;
+    if (/\b(parking|gaari|gari|order|parcel|package)\b/.test(clause)) return false;
+    if (/\b(clinic|salon|restaurant|cafe|shop|store|dukaan|office|gym|hotel|jagah|aap|location|address)\b/.test(clause)) return true;
+    const words = clause.replace(/[^a-z ]/g, ' ').split(/\s+/)
+      .filter((w) => w && !/^(kahan|hai|hain|par|bata|batao|dein|please|yeh|ye|woh|wo)$/.test(w));
+    return words.length === 0;
+  });
+}
+
+const STREET_1232 = /\b\d{1,5}\s+[A-Za-z][a-z]+(?:\s+[A-Za-z][a-z]+)?\s+(?:street|road|avenue|drive|lane|court|place|boulevard|highway|parade|terrace|crescent|st|rd|ave)\b/i;
+
+/** The tenant's own listed venue-location line: a located-at /
+ *  address record or a street-address line (number + street
+ *  name + street type), or a listed online-only negative.
+ *  Delivery-address instructions and email lines never bind. */
+export function listedVenueLocationLine(kb: string): string | null {
+  const strong: string[] = [];
+  const street: string[] = [];
+  for (const part of kbSentencesNoQ(kb || '')) {
+    const line = part.replace(/^[\s\-*#>]+/, '').replace(/^\[[^\]]{1,80}\]\s*/, '')
+      .replace(/\s+/g, ' ').trim().replace(/[.:]+$/, '');
+    if (line.length < 8 || line.length > 260 || /\?/.test(line)
+      || /^(product|service|dish|price|variant):/i.test(line)) continue;
+    if (/@/.test(line)
+      || /\b(enter|confirm|change|update)\b[^.]{0,30}\baddress\b/i.test(line)
+      || /\b(delivery|shipping|billing|postal)\s+address\b/i.test(line)
+      || /\byour address\b/i.test(line)) continue;
+    if (/\bonline[- ]only\b|\bno physical (store|location|shop)\b/i.test(line)) {
+      if (!strong.includes(line)) strong.push(line);
+      continue;
+    }
+    if (!STREET_1232.test(line)) continue;
+    if (/\b(located\s+(at|in)|address\s*:|visit us|find us)\b/i.test(line)) {
+      if (!strong.includes(line)) strong.push(line);
+    } else if (!street.includes(line)) street.push(line);
+  }
+  return strong[0] || street[0] || null;
+}
+
 /**
  * Current sale end with stale-record precedence (live PR232
  * 2026-12-26: rescan updated 20 pages, KB held BOTH stale
@@ -2567,6 +2633,49 @@ function parseProductCards(knowledge: string, limit = 4): ProductCard[] {
         byTitle.set(title.toLowerCase(), card); cards.push(card);
       }
       addInlineMentions(line);
+      continue;
+    }
+    // Hunt2153 (live PR #240/#241): a labelled record priced
+    // only in its Description sale line (Whop scrape shape:
+    // "Product: Dog Cooling Vest 2-Pack / Description:
+    // Christmas Sale: A$99.95 (A$119.90 bought separately)",
+    // no Price: line) was dropped price-less, so beside a
+    // typed single card the quantity path totalled 3 singles
+    // A$179.85 and the bundle record dumped. The record's own
+    // sale amount is its card price: bought-separately and
+    // what's-included arithmetic is stripped first, a
+    // compare-at/was/regular amount never binds, a typed
+    // Price: line already bound always wins, and the
+    // description line never cards junk inline mentions
+    // ("Christmas Sale" / "compare-at" as products).
+    const description = line.match(/^Description:\s*(.+)$/i);
+    if (description) {
+      if (!current.price) {
+        const ownText = description[1]
+          .replace(/\([^)]*\bbought separately\b[^)]*\)/gi, '')
+          .replace(/\bwhat'?s included:[^.]*\.?/gi, '');
+        const amountRe = /(A\$|US\$|NZ\$|CA\$|HK\$|€|£|\$|AUD|USD|EUR|GBP|NZD|CAD)\s?(\d[\d,]*(?:\.\d{2})?)/g;
+        const amounts = [...ownText.matchAll(amountRe)]
+          .filter((mm) => !isZeroArtifactPrice(mm[2], undefined, ''))
+          .map((mm) => ({
+            text: formatMoney(boundSymbol(mm[1], knowledge), mm[2]),
+            at: mm.index ?? 0,
+          }))
+          .filter((a) => !/\b(regular price|compare[- ]?at|was|rrp|retail price|list price|original price|valued at|bought separately|save|discount|free shipping|shipping|delivery|threshold|spend|orders? over|minimum)\b[^A$€£]{0,24}$/i
+            .test(ownText.slice(Math.max(0, a.at - 64), a.at)));
+        const saleAmt = amounts.find((a) =>
+          /\b(sale|now|only|special price|our price)\b[^A$€£]{0,24}$/i
+            .test(ownText.slice(Math.max(0, a.at - 64), a.at)));
+        // A sale-marked amount binds any titled record; an
+        // unmarked first amount binds only a pack/bundle form,
+        // whose description price is the form's own price —
+        // a plain record's first description amount may be a
+        // cross-sell neighbour.
+        const bound = saleAmt
+          || (packSizeOf(current.title) || isBundleForm(current.title)
+            ? amounts[0] : undefined);
+        if (bound) current.price = bound.text;
+      }
       continue;
     }
     // Prose priced mention for a different offering after a labelled
@@ -3804,8 +3913,25 @@ export function parsePlanPricing(knowledge: string): PlanPrice[] {
   // poison every plan answer (brain16).
   const yearlyAt = (end: number) =>
     /^\s*(?:\/\s*(?:year|yr)|per\s+(?:year|annum)|yearly|annually|billed\s+(?:annually|yearly))\b/i.test(kb.slice(end, end + 16));
+  // Hunt2353: list-form yearly amounts ("Annual billing:
+  // Starter $278, Pro $470, Advanced $950 per year") — only
+  // the last amount carries the per-year tail, so the earlier
+  // amounts voted as monthly prices and annual saving printed
+  // against "$278/month". An amount inside an annual/yearly
+  // sentence is a yearly amount unless it carries its own
+  // /month tail.
+  const annualSentenceAt = (start: number, end: number) => {
+    const from = Math.max(kb.lastIndexOf('.', start), kb.lastIndexOf(';', start),
+      kb.lastIndexOf('\n', start)) + 1;
+    const stops = [kb.indexOf('.', end), kb.indexOf(';', end), kb.indexOf('\n', end)]
+      .filter((i) => i !== -1);
+    const to = stops.length ? Math.min(...stops) : kb.length;
+    return /\b(annual|annually|yearly|per year|\/\s*year)\b/i.test(kb.slice(from, to))
+      && !/^\s*(?:\/\s*(?:month|mo)|per\s+month|monthly)\b/i.test(kb.slice(end, end + 16));
+  };
   for (const m of kb.matchAll(new RegExp(`\\b(${names})\\b(?:\\s+plan)?[^$\\n]{0,24}\\$\\s?(\\d+(?:\\.\\d{1,2})?)`, 'gi'))) {
-    if (!yearlyAt((m.index ?? 0) + m[0].length)) add(m[1], m[2], m.index ?? 0);
+    const end = (m.index ?? 0) + m[0].length;
+    if (!yearlyAt(end) && !annualSentenceAt(m.index ?? 0, end)) add(m[1], m[2], m.index ?? 0);
   }
   // Amount-first pairs ("$99 Advanced") only fill plan names the
   // name-first pass never listed: in a ladder line the amount-first
@@ -4426,6 +4552,48 @@ function extractedOfferingLines(knowledge: string, vertical: string): string[] {
   return out;
 }
 
+/**
+ * Generic overview ask (hunt 0153): the first thing a visitor
+ * types — "What do you do?", "Show me what you have", "Tell me
+ * about your store", "What can I buy here?", RU "Aap kya bechte
+ * hain?" — canned-declined on every non-SaaS vertical (and SaaS
+ * for the show/tell shapes) although the tenant's own
+ * catalogue/services/features are listed, while the noun shapes
+ * ("What products do you sell?") answered from the same KB. One
+ * typed intent class, anchored whole-message shapes only: a
+ * named topic ("tell me about your return policy"), a named
+ * product ("tell me about the summer dress") and compounds
+ * ("what do you do and how much is Pro?") never match and keep
+ * their own flows. Answered per vertical from this tenant's
+ * listed records (catalogueListReply) or evidenced features
+ * (featuresReply) — never invented, never another tenant's.
+ */
+const OVERVIEW_BUSINESS_NOUN =
+  '(?:business|company|store|shop|clinic|restaurant|practice|salon|gym|cafe|bakery|agency|firm|brand|place|service)';
+export function isGenericOverviewAsk(message: string): boolean {
+  const m = (message || '').trim().toLowerCase().replace(/\s+/g, ' ')
+    .replace(/^(hi|hello|hey|salam|salaam|assalam[- ]?o?[- ]?alaikum|aoa)[,!.\s]+/, '');
+  if (!m) return false;
+  const tail = '(?: please)?[?.!]*$';
+  return new RegExp(`^what do (?:you|you guys) do${tail}`).test(m)
+    || new RegExp(`^what does (?:this|the|your) ${OVERVIEW_BUSINESS_NOUN} do${tail}`).test(m)
+    || new RegExp(`^(?:please )?(?:show|let) (?:me )?(?:see )?what you (?:have|got|offer|sell)${tail}`).test(m)
+    || new RegExp(`^what (?:else )?(?:have you got|do you have|have you|ve you got)${tail}`).test(m)
+    || new RegExp(`^what'?ve you got${tail}`).test(m)
+    || new RegExp(`^(?:tell me about|describe) (?:your|this|the) ${OVERVIEW_BUSINESS_NOUN}${tail}`).test(m)
+    || new RegExp(`^what is this(?: ${OVERVIEW_BUSINESS_NOUN})?${tail}`).test(m)
+    || new RegExp(`^what kind of ${OVERVIEW_BUSINESS_NOUN} is this${tail}`).test(m)
+    || new RegExp(`^what can i (?:buy|get|order|book) here${tail}`).test(m)
+    // Roman Urdu: "aap kya bechte hain", "apni shop ke baray
+    // mein batao" — anchored, so a privacy compound naming
+    // data ("mera data kya collect karte ho aur kya bechte
+    // ho") never matches.
+    || /^(?:aap|ap|tum) (?:kya|kia) (?:bechte|bechty|bechtay|dete|detay) (?:hain|ho|hai)[?.!]*$/.test(m)
+    || new RegExp(
+      `^(?:apni|aap ki|apki|is) (?:shop|store|clinic|restaurant|company|business) ke (?:baray|baare|bare) (?:mein|me) (?:batao|bata dein|batayein|batain)[?.!]*$`)
+      .test(m);
+}
+
 export function featuresReply(
   message: string,
   capability: { vertical?: string; trialDemo?: boolean; ordering?: boolean },
@@ -4445,7 +4613,11 @@ export function featuresReply(
       || /\b(i'?m confused|i don'?t understand|confused hoon)\b/.test(m))
     && !/\b(order|price|qeemat|keemat|shipping|delivery|return|refund|exchange|appointment|booking|book|size|track|payment|pay|discount|code|menu|table|demo|install|setup|login|sign ?up|account|password)\b/.test(m);
   const asksFeatures =
-    /^(see|view|show( me)?|explore|list)?\s*(the |your |key )?features?[?.!]*$/.test(m)
+    // Hunt 0153: generic overview shapes are the same
+    // capability class; the answer below is still only this
+    // tenant's evidenced offering lines.
+    isGenericOverviewAsk(m)
+    || /^(see|view|show( me)?|explore|list)?\s*(the |your |key )?features?[?.!]*$/.test(m)
     || /\b(what|which|show me|see|list|tell me about)\b[^?]*\bfeatures?\b/.test(m)
     || /\bwhat (does it do|do you offer|services do you offer|is included)\b/.test(m)
     // "What does BurFlow do exactly?" / "salam, BurFlow short mein
@@ -4636,6 +4808,10 @@ export function isCatalogueListAsk(message: string): boolean {
   if (/\b(best|top|popular|recommended|best[- ]selling|cheapest|sab se)\b/.test(m)) return false;
   if (/\b(how much|price of|kitne ka|kitne ki)\b/.test(m)
     && !new RegExp(`\\b${CATALOGUE_NOUN}\\b`).test(m)) return false;
+  // Hunt 0153: a pure generic overview ask ("what can I order
+  // here?") is a list ask even though it names order/book; the
+  // anchored shapes cannot be a booking/order turn.
+  if (isGenericOverviewAsk(m)) return true;
   if (/\b(book|reserve|order|appointment)\b/.test(m)
     && !/\b(show|see|list|dikhao|dikha)\b/.test(m)) return false;
   return new RegExp(
@@ -4645,7 +4821,7 @@ export function isCatalogueListAsk(message: string): boolean {
     || new RegExp(
       `^(?:please )?(?:show|list|see|view)(?: me)? (?:the |your )?${CATALOGUE_NOUN}\\b`).test(m)
     || new RegExp(
-      `\\bwhat ${CATALOGUE_NOUN} do you (?:sell|offer|have|provide)\\b`).test(m)
+      `\\bwhat ${CATALOGUE_NOUN} do you (?:sell|offer|have|provide|do)\\b`).test(m)
     || /\bwhat do you (?:sell|offer|have)\b/.test(m)
     || new RegExp(`^(?:the |your )?${CATALOGUE_NOUN}(?: please)?[?.!]*$`).test(m)
     || new RegExp(`\\bdo you have (?:a |the |your )?${CATALOGUE_NOUN}\\b`).test(m)
@@ -5642,6 +5818,109 @@ export function absentOfferingExistenceReply(
   return capability.ordering
     ? `We don't have ${named} listed here — it's not in our catalogue, so I won't guess. Tell me what you need it for and I'll point you to the closest listed option.`
     : `I don't have ${named} listed in the information here, so I won't guess. Tell me what you're looking for and I'll point you to the closest listed option.`;
+}
+
+/**
+ * Sup0232 policy-facet hijack (hunt0153 named next candidate,
+ * sibling of sup2232 size-facet): a policy ask naming an item
+ * this tenant does not list was answered with the listed
+ * product's policy facet — furniture "warranty for the
+ * laptop" -> the table's 5-year warranty, electronics
+ * "shipping for the sofa" -> free shipping, pet "exchange
+ * the cat food" -> the vest's 30-day wrong-size exchange,
+ * fashion "shipping for car tyres" -> the dress's EUR 6.95.
+ * Generic typed guard for every vertical: explicit named
+ * item + policy facet (warranty/guarantee/return/refund/
+ * exchange/shipping/delivery) + no listed-card term touched
+ * + item nowhere evidenced in the KB -> honest decline +
+ * what IS listed. Named listed item, bare policy ask (chip
+ * "What is your return policy?"), generic item ("return
+ * it", "exchange a size") and compound price/order asks
+ * return null and keep their existing composers.
+ */
+export function unlistedPolicyItemReply(
+  message: string,
+  capability: { vertical?: string; trialDemo?: boolean; ordering?: boolean },
+  knowledge: string,
+  language?: string,
+): string | null {
+  const m = (message || '').trim().toLowerCase().replace(/[?.!]+$/, '');
+  if (!m) return null;
+  // Compound price/order/buy asks keep the compound
+  // completion (it already honest-tails the unlisted half).
+  if (/\b(price|cost|kitna|kitne|qeemat|total|order|buy|purchase|checkout|discount|offer)\b/.test(m)) return null;
+  // Negated policy ("no warranty needed") is not a policy ask.
+  if (/\b(no|not|don't|do not|nahi|nahin)\b[^?.]{0,20}\b(warranty|guarantee|return|refund|exchange|shipping|delivery)\b/.test(m)) return null;
+  const FACET = '(warranty|guarantee|garanti|returns?|refund|exchange|shipping|delivery|dispatch)';
+  const ITEM = '([a-z][a-z-]*(?:\\s+[a-z][a-z-]*){0,2})';
+  let facet: string | null = null;
+  let rawItem: string | null = null;
+  const grab = (re: RegExp, facetGroup: number, itemGroup: number) => {
+    if (rawItem) return;
+    const hit = m.match(re);
+    if (hit) { facet = hit[facetGroup]; rawItem = hit[itemGroup]; }
+  };
+  // "warranty/return policy/shipping (charge) for|on|of the X"
+  grab(new RegExp(`\\b${FACET}(?:\\s+(?:policy|charge|charges|cost|fee|fees))?\\s+(?:for|on|of)\\s+(?:your\\s+|the\\s+|a\\s+|an\\s+|my\\s+)?${ITEM}`), 1, 2);
+  // "what warranty does the X come with / does the X have a warranty"
+  grab(new RegExp(`\\b${FACET}\\s+(?:does|do|is)\\s+(?:your\\s+|the\\s+|a\\s+|an\\s+)?${ITEM}\\s+(?:come with|have|carry|include)\\b`), 1, 2);
+  grab(new RegExp(`\\b(?:does|do)\\s+(?:your\\s+|the\\s+|a\\s+|an\\s+)?${ITEM}\\s+(?:come with|have|carry|include)\\s+(?:a\\s+|an\\s+|any\\s+)?${FACET}\\b`), 2, 1);
+  // "can I return/exchange the X", "do you deliver/ship the
+  // X" — article required: bare "return ya replacement kaise
+  // hoga" / "return or replacement work" is the faulty-route
+  // facet, never a named item (returns2053).
+  grab(new RegExp(`\\b(return|exchange|refund|deliver|ship)\\s+(?:your|the|a|an|my)\\s+${ITEM}`), 1, 2);
+  // Roman Urdu: "X ki warranty/delivery kitni hai", "X wapas
+  // kar sakta hoon" (wapas = return facet).
+  grab(new RegExp(`^${ITEM}\\s+(?:ki|ka|ke)\\s+${FACET}\\b`), 2, 1);
+  grab(new RegExp(`\\b${ITEM}\\s+(wapas)\\s+(?:kar|ho|milega|milegi)\\b`), 2, 1);
+  if (!rawItem || !facet) return null;
+  const STOP = new Set(['come', 'with', 'if', 'within', 'to', 'in', 'on', 'for',
+    'please', 'kitni', 'kitna', 'kitne', 'hai', 'hain', 'kya', 'kia',
+    'available', 'here', 'my', 'me', 'home', 'door', 'today', 'tomorrow',
+    'change', 'mind', 'wrong', 'size', 'sizes', 'policy', 'charge',
+    'ya', 'or', 'and', 'replacement', 'work', 'kaise', 'hoga', 'milega']);
+  const GENERIC = new Set(['it', 'this', 'that', 'one', 'product', 'products',
+    'item', 'items', 'thing', 'stuff', 'order', 'orders', 'size', 'sizes',
+    'parcel', 'package', 'anything', 'something']);
+  const ADJ = new Set(['red', 'blue', 'green', 'black', 'white', 'pink',
+    'yellow', 'orange', 'purple', 'brown', 'grey', 'gray', 'small',
+    'medium', 'large', 'big', 'new', 'best', 'good', 'wrong']);
+  let words: string[] = (rawItem as string).split(/\s+/).filter(Boolean);
+  const stopAt = words.findIndex((w) => STOP.has(w));
+  if (stopAt >= 0) words = words.slice(0, stopAt);
+  while (words.length && ADJ.has(words[0])) words = words.slice(1);
+  if (!words.length || GENERIC.has(words[0])) return null;
+  const kb = knowledge || '';
+  const cards = extractProductCards(kb, 96).filter((c) => c.title && c.price);
+  if (!cards.length) return null;
+  // Named listed item (any word touches a listed card title)
+  // keeps its own policy flow.
+  const cardTerms = cards.flatMap((c) => titleTerms(c.title).map(stemTerm));
+  if (words.some((w) => cardTerms.some((t) => fuzzyTermMatch(stemTerm(w), t)))) return null;
+  // Item evidenced anywhere in the KB (sibling/service/plan
+  // prose) keeps existing binding — only a truly unlisted
+  // named item declines here.
+  const kbLower = kb.toLowerCase();
+  const evidenced = (w: string) => {
+    const base = w.replace(/(?:es|s)$/, '');
+    return new RegExp(`\\b${base}(?:e?s)?\\b`).test(kbLower);
+  };
+  if (words.every(evidenced)) return null;
+  const item = words.join(' ');
+  const facetWord = facet as string;
+  const facetLabel = facetWord === 'garanti' ? 'warranty'
+    : facetWord === 'wapas' ? 'return'
+    : facetWord === 'deliver' ? 'delivery'
+    : facetWord === 'ship' ? 'shipping'
+    : facetWord.replace(/s$/, '');
+  const listed = cards.slice(0, 3)
+    .map((c) => `${cleanDisplayTitle(c.title)} — ${c.price}`).join('; ');
+  const ru = language === 'roman-urdu' || language === 'urdu'
+    || /\b(kitni|kitna|kitne|hai|hain|kya|kia|wapas|garanti)\b/.test(m);
+  return ru
+    ? `"${item}" yahan listed nahi hai, is liye us ki ${facetLabel} policy bhi yahan listed nahi hai — main andaza nahi lagaunga. Yahan listed cheezein ye hain: ${listed}. In mein se kisi ki ${facetLabel} policy bata dun?`
+    : `A ${item} is not listed here, so its ${facetLabel} policy is not listed here either — I won't guess. The items listed here are: ${listed}. Want the ${facetLabel} policy for one of those?`;
 }
 
 /**
@@ -7604,8 +7883,16 @@ export function paymentMethodReply(
   const PROVIDERS = ['whop', 'stripe', 'paypal', 'paddle', 'razorpay', 'afterpay', 'klarna', 'humm', 'zip pay',
     'lemon squeezy', 'lemonsqueezy', 'adyen', 'square', 'payfast',
     'easypaisa', 'jazzcash', 'checkout.com', 'gumroad'];
-  let namedProvider = PROVIDERS.find((pr) =>
-    new RegExp(`\\b${pr.replace('.', '\\.')}\\b`).test(m));
+  // Hunt1053: bind EVERY named provider in message order —
+  // a compound ask ("PayPal ya Stripe chalega?", "Easypaisa
+  // ya JazzCash se payment ho jayegi?") answered only the
+  // first provider in list order and silently dropped the
+  // second facet, decline and affirm alike.
+  let namedProviders = PROVIDERS
+    .map((pr) => ({ pr, at: m.search(new RegExp(`\\b${pr.replace('.', '\\.')}\\b`)) }))
+    .filter((x) => x.at >= 0)
+    .sort((a, b) => a.at - b.at)
+    .map((x) => x.pr);
   // Brain146: "pickleball court booking milti hai kya,
   // paddle hire milta hai kya?" — sport paddle is
   // equipment, not the Paddle payment provider; the
@@ -7615,15 +7902,35 @@ export function paymentMethodReply(
   // ("do you accept Paddle?", "Paddle se payment hoti
   // hai?"); court/hire/racket context without one is
   // equipment and must not hijack the turn.
-  if (namedProvider === 'paddle'
+  if (namedProviders.includes('paddle')
     && /\b(pickleball|padel|court|hire|rent|rental|racket|ball|booking|lesson|session)\b/.test(m)
     && !/\b(pay|payment|billing|billed|accept|through|via|charge|checkout|card)\b/.test(m)) {
-    namedProvider = undefined;
+    namedProviders = namedProviders.filter((pr) => pr !== 'paddle');
   }
+  // Wallet pays and bare cash are named facets too
+  // (hunt1053: "Apple Pay ya Google Pay chalega?" and
+  // "Cash ya card chalega?" dropped the wallet/cash half).
+  const walletAsks = ['apple pay', 'google pay'].filter((w) =>
+    new RegExp(`\\b${w}\\b`).test(m));
+  const cashAsk = /\bcash\b/.test(m) && !codAsk;
+  // Crypto/cheque named facets (brain80 compound "PayPal ya
+  // crypto se Pro plan ki payment ho jayegi?" — the crypto
+  // half must decline by name beside PayPal, not ride a
+  // completion replace that wipes the PayPal half).
+  const extraAsks = [
+    { label: 'Crypto', ask: /\b(crypto|bitcoin)\b/.test(m), kbRe: /\b(crypto|bitcoin)\b/i },
+    { label: 'Cheque', ask: /\bcheque\b|\bcheck payment\b/.test(m), kbRe: /\bcheque\b/i },
+  ].filter((x) => x.ask);
   const invoiceAsk = /\b(invoice|tax invoice|receipt|raseed)\b/.test(m)
     && /\b(payment|pay|paid|tax|milta|milti|milega|milegi|after|baad|get|receive|bhej|send)\b/.test(m);
   const methodAsk = codAsk || invoiceAsk
-    || (!!namedProvider && /\b(payment|pay|paid|billing|billed|through|via|se hoti|se hota|charge|hai|available|milta|milti|accept|chalega|chalegi|option)\b/.test(m))
+    || (namedProviders.length > 0 && /\b(payment|pay|paid|billing|billed|through|via|se hoti|se hota|charge|hai|available|milta|milti|accept|chalega|chalegi|option)\b/.test(m))
+    || (walletAsks.length > 0 && /\b(payment|pay|paid|accept|chalega|chalegi|option|se)\b/.test(m))
+    || (cashAsk && /\b(chalega|chalegi|accept|payment|pay|option)\b/.test(m))
+    // extraAsks (crypto/cheque) never trigger alone — a lone
+    // cheque/crypto ask keeps its completion path with the
+    // team steer (brain80 pin); the bit only rides beside
+    // another named facet that already fired methodAsk.
     || /\bpayment\s+(methods?|options?|kaise|kese|kaisay|karni|karna|kya|kia)\b/.test(m)
     || /\b(card|bank transfer)\s+se\b[^?.]{0,30}\b(pay|payment|hota|hoti|ho jayega|ho jayegi|chalega|chalegi)\b/.test(m)
     || /\bbank transfer\b/.test(m) && /\b(pay|payment|hota|hoti|accept|option)\b/.test(m)
@@ -7662,9 +7969,13 @@ export function paymentMethodReply(
     // color at checkout", "enter your vest size and colour at
     // checkout") were quoted as the listed payment method live
     // (brain16): a bare "checkout" mention with no payment word
-    // and no named method is not a payment fact.
-    if (!/\b(visa|mastercard|paypal|apple pay|google pay|bank transfer|debit card|credit card|cash on delivery|amex|american express)\b/i.test(line)
-      && !/\b(payment|pay|accept|billing|billed)\b/i.test(line)) continue;
+    // and no named method is not a payment fact. Named
+    // providers count as methods here too (hunt1053:
+    // "Payments are processed through Stripe at checkout" was
+    // dropped by this guard, so a listed Stripe facet was
+    // falsely declined beside PayPal).
+    if (!/\b(visa|mastercard|paypal|apple pay|google pay|bank transfer|debit card|credit card|cash on delivery|amex|american express|whop|stripe|paddle|razorpay|adyen|square|payfast|easypaisa|jazzcash|gumroad|afterpay|klarna|humm|zip pay)\b/i.test(line)
+      && !/\b(payments?|pay|accept|billing|billed)\b/i.test(line)) continue;
     const key = line.toLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);
@@ -7717,28 +8028,55 @@ export function paymentMethodReply(
   }
   const bankAsk = /\bbank transfer\b/.test(m);
   const bankListed = lines.some((l) => /\bbank transfer\b/i.test(l));
-  const bankBit = bankAsk && !bankListed
-    ? (ru ? 'Bank transfer bhi yahan listed nahi hai. '
-      : 'Bank transfer is not listed here either. ')
+  // "bhi/either" only when another decline already precedes it;
+  // a lone bank-transfer decline must not dangle an "also".
+  const bankBitAfter = (preceding: string) => bankAsk && !bankListed
+    ? (ru ? `Bank transfer ${preceding ? 'bhi ' : ''}yahan listed nahi hai. `
+      : `Bank transfer is not listed here${preceding ? ' either' : ''}. `)
     : '';
   // Named provider (brain24 live: "payment Whop se hoti hai, ye
   // sach hai kya?" answered not-listed + store template though
   // the KB lists Whop billing): answer the named provider by
   // name from the tenant's own lines, honest named not-listed
   // otherwise — never a generic payment decline.
-  const providerLabel = namedProvider
-    ? ({ whop: 'Whop', stripe: 'Stripe', paypal: 'PayPal',
-        paddle: 'Paddle', razorpay: 'Razorpay', adyen: 'Adyen',
-        square: 'Square', payfast: 'PayFast', easypaisa: 'Easypaisa',
-        jazzcash: 'JazzCash', gumroad: 'Gumroad', afterpay: 'Afterpay', klarna: 'Klarna', humm: 'Humm', 'zip pay': 'Zip Pay' } as Record<string, string>)[namedProvider]
-      || namedProvider
+  const providerLabels: Record<string, string> = { whop: 'Whop', stripe: 'Stripe', paypal: 'PayPal',
+    paddle: 'Paddle', razorpay: 'Razorpay', adyen: 'Adyen',
+    square: 'Square', payfast: 'PayFast', easypaisa: 'Easypaisa',
+    jazzcash: 'JazzCash', gumroad: 'Gumroad', afterpay: 'Afterpay', klarna: 'Klarna', humm: 'Humm', 'zip pay': 'Zip Pay' };
+  const providerIsListed = (pr: string) => lines.some((l) =>
+    new RegExp(`\\b${pr.replace('.', '\\.')}\\b`, 'i').test(l));
+  const providerListed = namedProviders.some(providerIsListed);
+  // Each unlisted named provider keeps its own decline
+  // (hunt1053 compound facet drop).
+  const providerBit = namedProviders
+    .filter((pr) => !providerIsListed(pr))
+    .map((pr) => {
+      const label = providerLabels[pr] || pr;
+      return ru ? `${label} se payment yahan listed nahi hai, is liye main ${label} ka wada nahi kar sakta. `
+        : `Payment through ${label} is not listed here, so I cannot promise ${label}. `;
+    }).join('');
+  const walletLabel = (w: string) => (w === 'apple pay' ? 'Apple Pay' : 'Google Pay');
+  const walletIsListed = (w: string) => lines.some((l) =>
+    new RegExp(`\\b${w}\\b`, 'i').test(l));
+  const walletListed = walletAsks.some(walletIsListed);
+  const walletBit = walletAsks
+    .filter((w) => !walletIsListed(w))
+    .map((w) => (ru
+      ? `${walletLabel(w)} se payment yahan listed nahi hai, is liye main ${walletLabel(w)} ka wada nahi kar sakta. `
+      : `Payment by ${walletLabel(w)} is not listed here, so I cannot promise ${walletLabel(w)}. `))
+    .join('');
+  const cashListed = lines.some((l) => /\bcash\b/i.test(l));
+  const cashBit = cashAsk && !cashListed
+    ? (ru ? 'Cash payment yahan listed nahi hai, is liye main cash ka wada nahi kar sakta. '
+      : 'Cash payment is not listed here, so I cannot promise cash. ')
     : '';
-  const providerListed = !!namedProvider && lines.some((l) =>
-    new RegExp(`\\b${namedProvider.replace('.', '\\.')}\\b`, 'i').test(l));
-  const providerBit = namedProvider && !providerListed
-    ? (ru ? `${providerLabel} se payment yahan listed nahi hai, is liye main ${providerLabel} ka wada nahi kar sakta. `
-      : `Payment through ${providerLabel} is not listed here, so I cannot promise ${providerLabel}. `)
-    : '';
+  const extraListed = extraAsks.some((x) => lines.some((l) => x.kbRe.test(l)));
+  const extraBit = extraAsks
+    .filter((x) => !lines.some((l) => x.kbRe.test(l)))
+    .map((x) => (ru
+      ? `${x.label} se payment yahan listed nahi hai, is liye main ${x.label} ka wada nahi kar sakta. `
+      : `Payment by ${x.label.toLowerCase()} is not listed here, so I cannot promise ${x.label.toLowerCase()}. `))
+    .join('');
   // Invoice ask (brain24 live got the store checkout template):
   // quote a listed invoice line, else specific honest not-listed
   // beside the listed billing line — never the store template.
@@ -7750,32 +8088,99 @@ export function paymentMethodReply(
       .find((l) => l.length >= 12 && l.length <= 240 && !/\?/.test(l)
         && /\b(invoice|receipt)\b/i.test(l)
         && !/\b(no|not|nahi)\b[^.]{0,25}\b(invoice|receipt)\b/i.test(l));
+    // Hunt1153: the invoice early-return dropped the method
+    // half of an invoice+method compound (COD/card/provider/
+    // bank/phone beside the invoice ask). Compose both
+    // halves: each named facet gets its listed line or its
+    // own honest decline beside the invoice answer; the
+    // billing quote below already covers listed facets when
+    // no invoice line exists, so only declines ride there.
+    const listedQuote1153 = lines.length
+      ? (ru ? `Listed payment tareeqa ye hai: ${lines.join('; ')}.`
+        : `The listed payment options are: ${lines.join('; ')}.`)
+      : '';
+    const facetBits1153 = (quoteListed: boolean): string[] => {
+      const bits: string[] = [];
+      let quotedListed = false;
+      const pushListed = () => {
+        if (quoteListed && listedQuote1153 && !quotedListed) {
+          bits.push(listedQuote1153);
+          quotedListed = true;
+        }
+      };
+      if (codAsk) {
+        if (codListed) pushListed();
+        else bits.push(ru ? 'Cash on delivery yahan listed nahi hai.'
+          : 'Cash on delivery is not listed here.');
+      }
+      if (providerBit) bits.push(providerBit.trim());
+      else if (providerListed) pushListed();
+      if (cardBit) bits.push(cardBit.trim());
+      else if (cardAsk && cardListed) pushListed();
+      if (bankAsk && !bankListed) bits.push(bankBitAfter('x').trim());
+      else if (bankAsk && bankListed) pushListed();
+      if (!codAsk && namedProviders.length === 0 && !cardAsk && !bankAsk
+        && /\bpayment\s+(methods?|options?)\b|\bhow\s+(can|do)\s+i\s+pay\b|\bpayment\s+kaise\b|\bkaise\s+pay\b/.test(m)) {
+        if (listedQuote1153) pushListed();
+        else bits.push(ru ? 'Payment methods yahan listed nahi hain.'
+          : 'Payment methods are not listed here.');
+      }
+      return bits;
+    };
     if (invoiceLine) {
-      return ru
-        ? `Invoice ke baray mein yahan ye listed hai: ${invoiceLine}. Aur kuch janna hai to bata dein.`
-        : `On invoices, here is what is listed: ${invoiceLine}. Anything else you'd like to know?`;
+      const bits = facetBits1153(true);
+      return (ru
+        ? `Invoice ke baray mein yahan ye listed hai: ${invoiceLine}.${bits.length ? ` ${bits.join(' ')}` : ''} Aur kuch janna hai to bata dein.`
+        : `On invoices, here is what is listed: ${invoiceLine}.${bits.length ? ` ${bits.join(' ')}` : ''} Anything else you'd like to know?`) + phoneBit;
     }
     const billingBit = lines.length
       ? (ru ? ` Billing ke baray mein sirf ye listed hai: ${lines.join('; ')}.`
         : ` On billing, only this is listed: ${lines.join('; ')}.`)
       : '';
-    return ru
-      ? `Invoice (tax ke liye) milta hai ya nahi, ye yahan listed nahi hai, is liye main andaza nahi lagaunga.${billingBit} Chahein to main team se connect kar dun taake invoice confirm ho jaye?`
-      : `Whether an invoice is provided is not listed here, so I won't guess.${billingBit} Shall I connect you with the team to confirm the invoice?`;
+    const bits = facetBits1153(false);
+    return (ru
+      ? `Invoice (tax ke liye) milta hai ya nahi, ye yahan listed nahi hai, is liye main andaza nahi lagaunga.${billingBit}${bits.length ? ` ${bits.join(' ')}` : ''} Chahein to main team se connect kar dun taake invoice confirm ho jaye?`
+      : `Whether an invoice is provided is not listed here, so I won't guess.${billingBit}${bits.length ? ` ${bits.join(' ')}` : ''} Shall I connect you with the team to confirm the invoice?`) + phoneBit;
   }
-  if (codAsk && codListed) {
+  // COD listed beside another named facet (hunt1053:
+  // "Cash on delivery ya PayPal chalega?" with COD listed)
+  // must not early-return and drop the other facet — the
+  // lines branch below affirms COD and declines the rest.
+  const otherFacetAsk = namedProviders.length > 0 || walletAsks.length > 0
+    || cashAsk || cardAsk || bankAsk || extraAsks.length > 0;
+  if (codAsk && codListed && !otherFacetAsk) {
     return (ru
       ? `Ji, cash on delivery yahan listed hai: ${lines.join('; ')}. Order karna hai to bata dein, main madad kar dunga.`
       : `Yes — cash on delivery is listed here: ${lines.join('; ')}. Tell me what you'd like to order and I'll help.`) + phoneBit;
   }
   if (lines.length > 0) {
+    const codBit = codAsk
+      ? (codListed
+        ? (ru ? 'Cash on delivery yahan listed hai. ' : 'Cash on delivery is listed here. ')
+        : (ru ? 'Cash on delivery yahan listed nahi hai. ' : 'Cash on delivery is not listed here. '))
+      : '';
+    const affirm = providerListed || walletListed || extraListed;
+    const beforeBank = `${codBit}${affirm ? 'yes ' : ''}${providerBit}${walletBit}${cashBit}${extraBit}${cardBit}`;
     return (ru
-      ? `${codAsk ? 'Cash on delivery yahan listed nahi hai. ' : ''}${providerListed ? 'Ji haan — ' : ''}${providerBit}${cardBit}${bankBit}Listed payment tareeqa ye hai: ${lines.join('; ')}. Aur kuch janna hai to bata dein.`
-      : `${codAsk ? 'Cash on delivery is not listed here. ' : ''}${providerListed ? 'Yes — ' : ''}${providerBit}${cardBit}${bankBit}The listed payment options are: ${lines.join('; ')}. Anything else you'd like to know?`) + phoneBit;
+      ? `${codBit}${affirm ? 'Ji haan — ' : ''}${providerBit}${walletBit}${cashBit}${extraBit}${cardBit}${bankBitAfter(beforeBank)}Listed payment tareeqa ye hai: ${lines.join('; ')}. Aur kuch janna hai to bata dein.`
+      : `${codBit}${affirm ? 'Yes — ' : ''}${providerBit}${walletBit}${cashBit}${extraBit}${cardBit}${bankBitAfter(beforeBank)}The listed payment options are: ${lines.join('; ')}. Anything else you'd like to know?`) + phoneBit;
+  }
+  // Nothing listed: a named method (card/provider/bank) already
+  // carries its own honest decline — prepending the generic
+  // "Payment methods yahan listed nahi hain…" said the same
+  // decline twice (hunt-0953: pet RU card ask). The generic
+  // lead is only for a generic payment-methods ask; COD keeps
+  // its lead because it names a distinct method beside any
+  // card/provider/bank bit.
+  const namedBits = `${providerBit}${walletBit}${cashBit}${extraBit}${cardBit}${bankBitAfter(`${codAsk ? 'cod ' : ''}${providerBit}${walletBit}${cashBit}${extraBit}${cardBit}`)}`;
+  if (!codAsk && namedBits) {
+    return (ru
+      ? `${namedBits}Checkout par jo options listed hon wahi available honge — chahein to main team se connect kar dun taake confirm ho jaye?`
+      : `${namedBits}The options shown at checkout are the ones available — shall I connect you with the team to confirm?`) + phoneBit;
   }
   return (ru
-    ? `${codAsk ? 'Cash on delivery ' : 'Payment methods '}yahan listed nahi ${codAsk ? 'hai' : 'hain'}, is liye main andaza nahi lagaunga. ${providerBit}${cardBit}${bankBit}Checkout par jo options listed hon wahi available honge — chahein to main team se connect kar dun taake confirm ho jaye?`
-    : `${codAsk ? 'Cash on delivery is' : 'Payment methods are'} not listed in the information here, so I won't guess. ${providerBit}${cardBit}${bankBit}The options shown at checkout are the ones available — shall I connect you with the team to confirm?`) + phoneBit;
+    ? `${codAsk ? 'Cash on delivery ' : 'Payment methods '}yahan listed nahi ${codAsk ? 'hai' : 'hain'}, is liye main andaza nahi lagaunga. ${namedBits}Checkout par jo options listed hon wahi available honge — chahein to main team se connect kar dun taake confirm ho jaye?`
+    : `${codAsk ? 'Cash on delivery is' : 'Payment methods are'} not listed in the information here, so I won't guess. ${namedBits}The options shown at checkout are the ones available — shall I connect you with the team to confirm?`) + phoneBit;
 }
 
 
@@ -8649,6 +9054,63 @@ export function allergenReply(
 }
 
 /**
+ * Hunt0753 shared care-line vocabulary + own-record binding.
+ * Scanner KBs store care inside the product's own record
+ * ("[Products] Product: Dog Cooling Vest … Hand wash cold and
+ * air dry.") or under its own heading — the sentence rarely
+ * repeats the product name. The everyday-paraphrase wash
+ * branches bound only name-repeating sentences / generic care
+ * headings, so a named care ask declined "not listed" over a
+ * listed care line (bare pronoun asks answered via
+ * productCareReply's own-record binding). One binding rule
+ * for every store vertical: a care line binds when it sits in
+ * the asked product's own record, under its own heading,
+ * names the asked product, or sits under a generic care
+ * heading; a sibling record's care never binds.
+ */
+export const CARE_LINE_RE = /\b(machine[- ]?wash\w*|hand[- ]?wash\w*|gentle wash|washable|wash (gently|cold|separately|after)|do not (bleach|tumble|iron|machine wash|dry clean)|air dry|hang (to )?dry|tumble|dryer|iron\w*|bleach\w*|dry[- ]?clean\w*|dishwasher|microwave|oven[- ]?safe|care:|rinse|wipe|clean (with|using)|polish|condition the|leather conditioner)\b/i;
+export function namedProductCareLine(
+  knowledge: string,
+  askedTitle: string,
+): string | null {
+  const askedBase = baseProductTitle(askedTitle);
+  const head = headTermOf(askedTitle);
+  let heading = '';
+  let currentProduct = '';
+  for (const rawLine of kbLines(knowledge || '')) {
+    const label = rawLine.match(/^\s*\[([^\]]{1,120})\]\s*/);
+    if (label) { heading = label[1]; currentProduct = ''; }
+    const productTitle = rawLine
+      .replace(/^\s*\[[^\]]{1,120}\]\s*/, '')
+      .match(/^(?:product|service|dish)\s*:\s*(.+)$/i)?.[1]?.trim();
+    if (productTitle) currentProduct = productTitle;
+    const ownRecord = !!currentProduct
+      && baseProductTitle(currentProduct) === askedBase;
+    const foreignRecord = !!currentProduct && !ownRecord;
+    const headingIsAsked = !!heading
+      && baseProductTitle(heading) === askedBase;
+    const genericCare = /\b(care|washing|laundry)\b/i.test(heading)
+      && !/\b(product|price)\b/i.test(rawLine);
+    for (const sentence of rawLine
+      .replace(/^\s*\[[^\]]{1,120}\]\s*/, '')
+      .split(/(?<=[.!])\s+/)) {
+      const line = sentence.replace(/^[\s\-*#>]+/, '')
+        .replace(/\s+/g, ' ').trim();
+      if (line.length < 12 || line.length > 260) continue;
+      if (/^(product|service|dish|price|variant|url)\s*:/i.test(line)) continue;
+      if (!CARE_LINE_RE.test(line)) continue;
+      if (/\b(price|order now|add to cart|sale ends)\b/i.test(line)) continue;
+      const namesAsked = head !== null
+        && new RegExp(`\\b${head}\\b`, 'i').test(line);
+      if (foreignRecord && !namesAsked) continue;
+      if (!ownRecord && !headingIsAsked && !namesAsked && !genericCare) continue;
+      return line;
+    }
+  }
+  return null;
+}
+
+/**
  * Washing/care ask (brain17 probe 72): generic canned decline
  * although care is in-scope for every store. Quote the tenant's
  * listed care lines; a machine-wash ask with no machine line
@@ -8837,7 +9299,7 @@ export function productCareReply(
         // Sup1832: care-method evidence lines (washable, tumble,
         // iron, dry clean, dishwasher…) are care lines too — the
         // old line vocabulary could not quote them even listed.
-        if (!/\b(machine[- ]?wash\w*|hand[- ]?wash\w*|gentle wash|washable|wash (gently|cold|separately|after)|do not (bleach|tumble|iron|machine wash|dry clean)|air dry|hang (to )?dry|tumble|dryer|iron\w*|bleach\w*|dry[- ]?clean\w*|dishwasher|microwave|oven[- ]?safe|care:|rinse)\b/i.test(line)) continue;
+        if (!CARE_LINE_RE.test(line)) continue;
         if (/\b(price|order now|add to cart|sale ends)\b/i.test(line)) continue;
         const lineTerms = new Set(line.toLowerCase()
           .replace(/[^a-z0-9 ]/g, ' ').split(/\s+/)
@@ -9695,6 +10157,10 @@ export function shippingHalfReply(
   // Brain0432: "delivery par damage ho jaye" — delivery is the
   // damage-event context, not a shipping half to append.
   if (isDamageEventAsk(m) && !isShippingFacetAsk(m)) return null;
+  // Sup0232: shipping ask naming an unlisted item ("shipping
+  // for the car tyres") — the listed product's shipping
+  // charge must never append beside the honest decline.
+  if (unlistedPolicyItemReply(message, { ordering: true }, knowledge, language)) return null;
   const kb = knowledge || '';
   // Brain58: a distance delivery-fee ask ("10km fee kitni") is
   // owned by the vertical composer; appending a shipping half
@@ -11374,9 +11840,18 @@ export function saasCapabilityReply(
     && /\b(savings?|save|discounts?|kitni|kitna|price|cost|plans?|muqable|compared|compare|bachega|bachat|pare ga|parega)\b/.test(m);
   if (annualShape) {
     const planNames = 'Free|Starter|Basic|Essential|Pro|Professional|Advanced|Growth|Team|Business|Plus|Premium|Scale|Enterprise';
-    const namedPlan = m.match(new RegExp(`\\b(${planNames})\\s+(?:plan|package|tier)\\b`, 'i'))?.[1]
+    // Hunt2353: "annual billing and how many team members"
+    // bound Team as the named plan by proximity and caveated
+    // "Team plan's annual price is not listed" beside the
+    // exact table. Team/Business/Plus bind only as
+    // "<name> plan/package/tier".
+    const namedPlanRaw = m.match(new RegExp(`\\b(${planNames})\\s+(?:plan|package|tier)\\b`, 'i'))?.[1]
       || m.match(new RegExp(`\\b(${planNames})\\b[^?]{0,20}\\b(annual|yearly|saalana)\\b`, 'i'))?.[1]
       || m.match(new RegExp(`\\b(annual|yearly|saalana)\\b[^?]{0,30}\\b(${planNames})\\b`, 'i'))?.[2];
+    const namedPlan = namedPlanRaw
+      && !(/^(team|business|plus)$/i.test(namedPlanRaw)
+        && !new RegExp(`\\b${namedPlanRaw}\\s+(?:plan|package|tier)\\b`, 'i').test(m))
+      ? namedPlanRaw : undefined;
     const monthly = parsePlanPricing(kb);
     const yearlyOf = (name: string): number | null => {
       const esc = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -11703,6 +12178,9 @@ function computeBaseProductTitle(title: string): string {
     // part of the base product, or its own 2-pack never pairs with it.
     .replace(/\s*[—–]\s+.*$/, ' ')
     .replace(/\b(2|two|3|three|4|four|5|five|6|six|twin|double)[- ]?pack\b/g, ' ')
+    // Sup0032: "Pack of 2" is the same form — unstripped, the pack
+    // card left the family and 3 totalled pack-only A$199.90.
+    .replace(/\bpack of (2|3|4|5|6|7|8|two|three|four|five|six|seven|eight)\b/g, ' ')
     .replace(/\bbundle\b/g, ' ')
     .replace(/\s*[—–-]\s*(xs|s|m|l|xl|xxl|small|medium|large)\s*$/i, ' ')
     .replace(/\((xs|s|m|l|xl|xxl|small|medium|large)\)/gi, ' ')
@@ -11738,7 +12216,10 @@ function isBundleForm(title: string): boolean {
   const key = title || '';
   const hit = bundleFormCache.get(key);
   if (hit !== undefined) return hit;
-  const result = /\b(2|two|3|three|4|four|5|five|6|six)[- ]?pack\b|\bbundle\b/i.test(key);
+  // Sup0032: every pack-form name packSizeOf knows is a bundle
+  // form here too — twin/double/pack-of missing merged the pack
+  // card into the single dedupe slot, so 3 totalled singles.
+  const result = /\b(2|two|3|three|4|four|5|five|6|six|twin|double)[- ]?pack\b|\bpack of (2|3|4|5|6|7|8|two|three|four|five|six|seven|eight)\b|\bbundle\b/i.test(key);
   titleMemoSet(bundleFormCache, key, result);
   return result;
 }
@@ -12772,6 +13253,12 @@ export function ambiguousBindingReply(
   // distinguishing term ("fountain with filter") covers the
   // longer title and binds it single below.
   const subsetFamily = deduped.some((a) => deduped.some((b) => a !== b
+    // Hunt2153: a same-price subset pair is one offer recorded
+    // twice (typed "Dog Cooling Vest" beside collection record
+    // "Shop the Cooling Vest", both A$59.95), not a family
+    // ambiguity — the fountain/with-filter class binds only
+    // when the extension carries a different price.
+    && a.value !== b.value
     && a.titleSet.size < b.titleSet.size
     && [...a.titleSet].every((t) => b.titleSet.has(t))
     && ![...b.titleSet].every((t) => terms.includes(t))
@@ -12795,8 +13282,12 @@ export function ambiguousBindingReply(
   // head of at least two candidates ("hammock", "mat",
   // "cake"); a modifier-only sibling ("vest" inside the vest
   // harness) keeps the head-noun single bind.
+  // Hunt2153: head duplicates at one price are one offer
+  // (typed record + "Shop the …" collection record); the
+  // bare-noun ambiguity needs distinct head prices.
   const headMatches = terms.length === 1
-    ? deduped.filter((r) => headTermOf(r.title) === terms[0]).length
+    ? new Set(deduped.filter((r) => headTermOf(r.title) === terms[0])
+      .map((r) => r.value)).size
     : 0;
   const ambiguous = distinctValues.size > 1 && (headMatches >= 2
     || subsetFamily || duplicateTitle || variantFamily);
@@ -14755,7 +15246,26 @@ function buildListedVariantSizes(knowledge: string): string[] {
     const at = listed.indexOf(word);
     if (at >= 0 && listed.includes(letter)) listed.splice(at, 1);
   }
-  const order = ['XXS', 'XS', 'S', 'Small', 'M', 'Medium', 'L', 'Large', 'XL', 'XXL'];
+  const order = ['XXXS', 'XXS', 'XS', 'S', 'Small', 'M', 'Medium', 'L', 'Large', 'XL', 'XXL', 'XXXL'];
+  // Sup1432: range form in prose ("Sizes XS to XL", "available
+  // in sizes S to XXL", "Variant: XS-XL") lists every size
+  // between the endpoints — the [/,-] list fallback below
+  // missed it, so a named item with a listed range was
+  // falsely declined as size-not-listed (EN+RU, pet+fashion).
+  // Size/variant-anchored only, never a stray letter pair.
+  const rangeOrder1432 = ['XXXS', 'XXS', 'XS', 'S', 'M', 'L', 'XL', 'XXL', 'XXXL'];
+  for (const m of (knowledge || '').matchAll(
+    /\b(?:sizes?|variants?)\b[^.\n]{0,40}?\b(XXXS|XXS|XS|S|M|L|XL|XXL|XXXL)\s*(?:to|–|—|-)\s*(XXXS|XXS|XS|S|M|L|XL|XXL|XXXL)\b/gi)) {
+    const [a, b] = [rangeOrder1432.indexOf(m[1].toUpperCase()),
+      rangeOrder1432.indexOf(m[2].toUpperCase())];
+    if (a >= 0 && b > a) for (let i = a; i <= b; i++) pushSize(rangeOrder1432[i]);
+  }
+  for (const m of (knowledge || '').matchAll(
+    /\b(XXXS|XXS|XS|S|M|L|XL|XXL|XXXL)\s*(?:to|–|—|-)\s*(XXXS|XXS|XS|S|M|L|XL|XXL|XXXL)\b[^.\n]{0,20}?\bsizes?\b/gi)) {
+    const [a, b] = [rangeOrder1432.indexOf(m[1].toUpperCase()),
+      rangeOrder1432.indexOf(m[2].toUpperCase())];
+    if (a >= 0 && b > a) for (let i = a; i <= b; i++) pushSize(rangeOrder1432[i]);
+  }
   // Chart rows ("M (55-65 cm)") carry the size range when variant
   // lines list only one size (live: only S).
   for (const row of parseSizeChart(knowledge || '')) pushSize(row.label);
@@ -18756,6 +19266,48 @@ export function buildProductOrderFlow(input: {
   if (order && cards.length > 0) {
     const shown = cards.slice(0, 3);
     const lines = shown.map((c) => `• ${c.title}${priceBit(c)}`).join('\n');
+    // Decline2153: an order ask naming an explicit item that no
+    // listed card carries ("Can I buy a wedding cake from you?"
+    // at a fashion/pet/furniture/electronics store) answered
+    // "Of course — which product would you like to order?",
+    // implying the item can be bought here, while "Do you sell
+    // X?" declined honestly. Name the gap, then list what IS
+    // listed. Generic asks (something/one/this/gift, bare
+    // "place an order") and phrases touching a listed card term
+    // ("buy a red dress") keep the ask-product flow below.
+    const itemMatch = message.toLowerCase().match(
+      /\b(?:mujhe|mujhay|mujhko)\s+(?:ek\s+|aik\s+)?([a-z][a-z-]*(?:\s+[a-z][a-z-]*){0,2}?)\s+(?:chahiye|chahye|order)\b/)
+      || message.toLowerCase().match(
+        /\b(?:buy|purchase|order|get)\s+(?:(?:a|an|the|some)\s+)?([a-z][a-z-]*(?:\s+[a-z][a-z-]*){0,2})/);
+    if (itemMatch) {
+      const STOP = new Set(['from', 'for', 'please', 'now', 'online', 'here',
+        'there', 'today', 'with', 'and', 'in', 'on', 'at', 'to']);
+      const GENERIC = new Set(['something', 'anything', 'one', 'this', 'that',
+        'it', 'gift', 'present', 'product', 'products', 'item', 'items',
+        'stuff', 'order', 'more', 'another', 'new', 'best', 'good',
+        'karna', 'karni', 'hai', 'hain', 'chahiye', 'chahye', 'batao']);
+      const ADJ = new Set(['red', 'blue', 'green', 'black', 'white', 'pink',
+        'yellow', 'orange', 'purple', 'brown', 'grey', 'gray', 'small',
+        'medium', 'large', 'big', 'xl', 'summer', 'winter']);
+      let words = itemMatch[1].split(/\s+/).filter(Boolean);
+      const stopAt = words.findIndex((w) => STOP.has(w));
+      if (stopAt >= 0) words = words.slice(0, stopAt);
+      while (words.length && ADJ.has(words[0])) words = words.slice(1);
+      const cardTerms = cards.flatMap((c) => titleTerms(c.title).map(stemTerm));
+      const touchesListed = words.some((w) =>
+        cardTerms.some((t) => fuzzyTermMatch(stemTerm(w), t)));
+      if (words.length && !GENERIC.has(words[0]) && !touchesListed) {
+        const item = words.join(' ');
+        return {
+          reply: (ru
+            ? `"${item}" yahan listed nahi hai, is liye main andaza nahi lagaunga. Yahan listed cheezein ye hain:\n${lines}\nIn mein se koi chahiye, ya bata dein aap ko kis kaam ke liye chahiye tha?`
+            : `A ${item} is not listed here, so I won't guess. The items listed here are:\n${lines}\nWould any of those work, or tell me what you need it for?`)
+            + shippingBit(),
+          cards: shown,
+          orderContext: { intent: 'order', nextStep: 'ask-product' },
+        };
+      }
+    }
     return {
       reply: (ru
         ? `Zaroor — konsa product order karna hai?\n${lines}\nNaam bata dein, main us ka order link ya agla step de dunga.`
@@ -23236,6 +23788,11 @@ function everydayParaphraseReplyInner(
   // below — this generic websites/team honest quoted
   // another plan's feature line and refused both facets.
   if (saas && /\b(kitni websites|kitne websites|how many websites|kitne log|team mein kitne|how many (team|users|members|seats))\b/.test(m)
+    // Hunt2353: annual-saving compound owns the turn — the
+    // websites/team honest beside exact annual maths is the
+    // contradictory caveat tail (team facet composes in the
+    // compound path, websites were never asked).
+    && !/\b(annual|yearly|salana|bachat|saving|discount)\b/.test(m)
     && !/\b(free|starter|basic|essential|pro|professional|advanced|growth|business|plus|premium|scale|enterprise)\b[^?]{0,25}\bplan\b|\bplan\b[^?]{0,25}\b(free|starter|basic|essential|pro|professional|advanced|growth|business|plus|premium|scale|enterprise)\b/.test(m)) {
     const webLine55 = kbLine(/\b\d+\s+(websites?|agents?)\b/i);
     if (webLine55) {
@@ -24479,6 +25036,24 @@ function everydayParaphraseReplyInner(
     {
       const method53 = m.match(/\b(bank transfer|paypal|apple pay|google pay|zip pay|klarna|visa|mastercard|debit card|credit card)\b/)?.[1];
       if (method53 && /\b(chalega|chalegi|pay|payment|accept|use|kar sakta|kar sakti|se)\b/.test(m)) {
+        // Hunt1053 compound facet drop: this block binds only
+        // the FIRST named method, so "Card ya bank transfer se
+        // payment kar sakte hain?" answered bank transfer only
+        // and "PayPal ya Stripe chalega?" PayPal only — even
+        // when the dropped facet was the listed one. A compound
+        // ask naming two or more payment facets defers to
+        // paymentMethodReply later in the brain chain, which
+        // answers every facet once against the full tenant
+        // KB (this block only sees capability knowledge, so
+        // composing here would falsely decline a listed
+        // facet); single-method asks keep this behaviour.
+        const facet53 = [
+          /\bbank transfer\b/, /\bpaypal\b/, /\bapple pay\b/, /\bgoogle pay\b/,
+          /\b(card|visa|mastercard|debit|credit)\b/, /\bcash on delivery\b|\bcod\b/,
+          /\bcash\b(?!\s+on delivery)/,
+          /\b(whop|stripe|razorpay|afterpay|klarna|humm|zip pay|adyen|square|payfast|easypaisa|jazzcash|gumroad|crypto|bitcoin|cheque)\b/,
+        ].filter((re) => re.test(m)).length;
+        if (facet53 >= 2) return null;
         const line53 = kbLine(new RegExp(method53.replace(/ /g, '\\s+'), 'i'));
         if (line53) {
           return ru
@@ -25169,9 +25744,20 @@ function everydayParaphraseReplyInner(
       // only — was hardcoded Australia even with no shipping
       // scope listed at all.
       const giftScope186 = analyzeFreeShipping(kb).scope;
+      // Hunt0253: same invented-route class as gift card —
+      // the recipient-address route was called "the listed
+      // route" even with no shipping scope listed. Claim it
+      // only with a listed scope; otherwise team confirm.
+      const packingRoute0253 = giftScope186
+        ? (ru
+          ? ` Jo listed route hai woh ye hai: checkout par gift lene wale ka delivery address likh dein, shipping ${giftScope186} ke delivery addresses ke liye listed hai.`
+          : ` The listed route is to enter the gift recipient's delivery address at checkout; shipping is listed for ${giftScope186} delivery addresses.`)
+        : (ru
+          ? ' Team se confirm kar dein ke gift packing mumkin hai ya nahi.'
+          : ' Please confirm with the team whether gift packing is possible.');
       return ru
-        ? `${card52 ? `${cleanDisplayTitle(card52.title)} ki ` : ''}special gift packing yahan listed nahi hai, is liye main us ka wada nahi kar sakta — gift wrap ya gift message bhi listed nahi hai. Jo listed route hai woh ye hai: checkout par gift lene wale ka delivery address likh dein${giftScope186 ? `, shipping ${giftScope186} ke delivery addresses ke liye listed hai` : ''}.${priceBit52(card52)}`
-        : `Special gift packing${card52 ? ` for the ${cleanDisplayTitle(card52.title)}` : ''} is not listed here, so I cannot promise it — gift wrap or a gift message is not listed either. The listed route is to enter the gift recipient's delivery address at checkout${giftScope186 ? `; shipping is listed for ${giftScope186} delivery addresses` : ''}.${priceBit52(card52)}`;
+        ? `${card52 ? `${cleanDisplayTitle(card52.title)} ki ` : ''}special gift packing yahan listed nahi hai, is liye main us ka wada nahi kar sakta — gift wrap ya gift message bhi listed nahi hai.${packingRoute0253}${priceBit52(card52)}`
+        : `Special gift packing${card52 ? ` for the ${cleanDisplayTitle(card52.title)}` : ''} is not listed here, so I cannot promise it — gift wrap or a gift message is not listed either.${packingRoute0253}${priceBit52(card52)}`;
     }
 
     // Material / skin safety with no named product ("material
@@ -25689,27 +26275,11 @@ function everydayParaphraseReplyInner(
     // card dump; "mat wash kese" already worked): quote the
     // named product's own care line or honest listed-nahi.
     if (namedCard51 && /\b(dho|dhona|dhul|machine wash|wash kar|wash kese|wash kaisay|saaf kese|saaf kar sakte)\b/.test(m)) {
-      const head51 = headTermOf(namedCard51.title);
-      // Own care line: names the asked product, or sits under
-      // a generic care/washing heading ("[Care] Machine wash
-      // cold" names no product, brain149/brain17). Another
-      // product's chunk heading never binds (brain18).
-      let heading51 = '';
-      const line51 = kbLines(kb)
-        .flatMap((raw) => {
-          const label51 = raw.match(/^\s*\[([^\]]{1,120})\]\s*/);
-          if (label51) heading51 = label51[1];
-          const genericCare51 = /\b(care|washing|laundry)\b/i.test(heading51)
-            && !/\b(product|price)\b/i.test(raw);
-          return raw.replace(/^\s*\[[^\]]{1,120}\]\s*/, '')
-            .split(/(?<=[.!])\s+/)
-            .map((l) => ({ l: l.replace(/\s+/g, ' ').trim(), genericCare51 }));
-        })
-        .find(({ l, genericCare51 }) => l.length >= 15 && l.length <= 260 && !/\?/.test(l)
-          && !/^(product|price|variant|url):/i.test(l)
-          && /\b(machine wash|hand wash|gentle wash|wash (gently|cold|separately|after)|do not (bleach|tumble)|air dry|rinse)\b/i.test(l)
-          && ((head51 !== null && new RegExp(`\\b${head51}\\b`, 'i').test(l))
-            || genericCare51))?.l || null;
+      // Hunt0753: own-record care line binds too ("Hand wash
+      // cold" inside the vest record names no product) — the
+      // name/generic-heading-only binding declined over listed
+      // care. Sibling record care still never binds (brain18).
+      const line51 = namedProductCareLine(kb, namedCard51.title);
       if (line51) {
         return ru
           ? `${title51} ki care/wash tafseel yahan ye listed hai: ${line51}${priceBit51(namedCard51)}`
@@ -26566,11 +27136,10 @@ if (/\b(qist|qistoon|qistein|qiston|installments?|instalments?|emi)\b/.test(m)) 
         }
         if (/\b(dhul|dhona|wash|washing)\b/.test(m)
           && !/\b(machine|care instructions?)\b/.test(m)) {
-          const terms35 = titleTerms(named35.title)
-            .map((t) => t.toLowerCase()).filter((t) => t.length >= 4);
-          const careLine = kbSentencesNoQ(kb)
-            .find((l) => terms35.some((t) => l.toLowerCase().includes(t))
-              && /\b(wash|soak|care|clean)\b/i.test(l));
+          // Hunt0753: own-record/own-heading care binds, not
+          // only a sentence repeating the product name — else
+          // "Hand wash cold" in the vest record read not-listed.
+          const careLine = namedProductCareLine(kb, named35.title);
           if (!careLine) {
             return ru
               ? `${cleanDisplayTitle(named35.title)} ko dhulne/wash karne ki tafseel yahan listed nahi hai, is liye main andaza nahi lagaunga. Listed price ${namedPrice35} hai — product page ya team se confirm kar lein.`
@@ -26718,11 +27287,12 @@ if (/\b(qist|qistoon|qistein|qiston|installments?|instalments?|emi)\b/.test(m)) 
     // binds from history when the message only says usi/us plan.
     const planMentions = [...m.matchAll(new RegExp(`\\b(${planNames})\\b`, 'gi'))]
       .map((x) => x[1]);
-    const namedPlan = (planMentions.length > 1
-        ? planMentions.find((n) => !/^(team|business|plus)$/i.test(n)
-            || new RegExp(`\\b${n}\\s+plan\\b`, 'i').test(m))
-          || planMentions[0]
-        : planMentions[0])
+    // Hunt2353: a lone "team members" facet mention is not
+    // the Team plan either — it bound Free's 1 team member
+    // as "Team plan mein 1 team members" beside annual maths.
+    // Team/Business/Plus bind only as "<name> plan".
+    const namedPlan = planMentions.find((n) => !/^(team|business|plus)$/i.test(n)
+        || new RegExp(`\\b${n}\\s+plan\\b`, 'i').test(m))
       || (/\b(usi|us|is) plan\b/.test(m) && history.length
         ? [...history].reverse().join(' ')
           .match(new RegExp(`\\b(${planNames})\\b`, 'i'))?.[1]
@@ -27564,8 +28134,12 @@ if (/\b(qist|qistoon|qistein|qiston|installments?|instalments?|emi)\b/.test(m)) 
     // plans; "6 mahine Pro lun to kitna" answered monthly only):
     // derived from the listed monthly price, labelled as hisab.
     {
+      // Hunt2353: "team members" facet is not the Team plan
+      // (it quoted 12 x Team monthly beside annual maths).
       const named = plans.find((pl) =>
-        new RegExp(`\\b${pl.name}\\b`, 'i').test(m));
+        new RegExp(`\\b${pl.name}\\b`, 'i').test(m)
+        && !(/^(team|business|plus)$/i.test(pl.name)
+          && !new RegExp(`\\b${pl.name}\\s+plan\\b`, 'i').test(m)));
       const monthsMatch = m.match(/\b(\d{1,2}|do|teen|char|chaar|paanch|chhe|saat|aath|two|three|four|five|six|seven|eight)\s*(mahine|mahina|months?)\b/);
       const MONTH_WORDS: Record<string, number> = { do: 2, teen: 3, char: 4, chaar: 4, paanch: 5, chhe: 6, saat: 7, aath: 8, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8 };
       const yearAsk = /\b(saal ka total|saal bhar|saal ka kitna|yearly total|annual total|per year|salana|yearly|annual)\b/.test(m);
@@ -28222,9 +28796,22 @@ if (/\b(qist|qistoon|qistein|qiston|installments?|instalments?|emi)\b/.test(m)) 
         ? `${noun} ke baray mein yahan ye listed hai: ${line}.`
         : `On ${noun.toLowerCase()}s, here is what is listed: ${line}.`;
     }
+    // Hunt0253: the recipient-address route was claimed as
+    // "the listed gift route" even on tenants listing no
+    // shipping scope at all (restaurant, dentist, threshold-
+    // only fashion) — an invented route. Mirror the gift-wrap
+    // branch: claim it only when a shipping scope is listed,
+    // with the scope named; otherwise honest not-listed plus
+    // team confirm / listed-options offer.
+    const cardScope0253 = analyzeFreeShipping(kb).scope;
+    if (cardScope0253) {
+      return ru
+        ? `${noun} yahan listed nahi hai, is liye main is ka wada nahi kar sakta. Gift ke liye product seedha lene wale ke address par bhejna listed tareeqa hai — shipping ${cardScope0253} ke delivery addresses ke liye listed hai. Chahein to listed products bata dun?`
+        : `A ${noun.toLowerCase()} is not listed here, so I cannot promise one. Sending a product straight to the recipient's address is the listed gift route — shipping is listed for ${cardScope0253} delivery addresses. Want me to share the listed products?`;
+    }
     return ru
-      ? `${noun} yahan listed nahi hai, is liye main is ka wada nahi kar sakta. Gift ke liye product seedha lene wale ke address par bhejna listed tareeqa hai — chahein to listed products bata dun?`
-      : `A ${noun.toLowerCase()} is not listed here, so I cannot promise one. Sending a product straight to the recipient's address is the listed gift route — want me to share the listed products?`;
+      ? `${noun} yahan listed nahi hai, is liye main is ka wada nahi kar sakta — team se confirm kar dein ke ${noun.toLowerCase()} mil sakta hai ya nahi. Chahein to jo kuch yahan listed hai woh bata dun?`
+      : `A ${noun.toLowerCase()} is not listed here, so I cannot promise one — please confirm with the team whether one is available. Want me to share what is listed here instead?`;
   }
   // Gift wrap ("gift wrapping free hai kya?" answered gift
   // shipping address, brain29). Sup0232 typed facet (see
@@ -29630,9 +30217,103 @@ if (/\b(qist|qistoon|qistein|qiston|installments?|instalments?|emi)\b/.test(m)) 
           .flatMap((v) => v.toUpperCase().split(/[^A-Z]+/))
           .filter((tok) => order.includes(tok)))];
         if (familySizes.length === 0) {
+          // Sup2232 size-facet: prose size list in the bound
+          // product's own record ("Sizes S, M, L available."
+          // under Product: Summer Dress) IS its listed sizes —
+          // variant fields alone missed it, so a named listed
+          // item was falsely declined while the bare size ask
+          // answered from the same line. Bound record only,
+          // never a sibling's size line.
+          // Sup1432: one shared term ("dog") matched the first
+          // sibling block, so a bandana size ask borrowed the
+          // vest's listed range. Best title-term overlap wins
+          // and needs at least two terms (one for a one-term
+          // title) — a sibling's size line never binds.
+          const proseBlock2232 = (() => {
+            const terms1432 = titleTerms(bound.title).filter((t) => t.length >= 3);
+            let best1432: string | undefined;
+            let bestScore1432 = 0;
+            for (const b of kbBlocksHeadedProduct(kb)) {
+              const label = b.match(/^\s*\[([^\]]+)\]/)?.[1]?.trim() || '';
+              const prod = b.match(/(?:^|\n)\s*(?:\[[^\]]+\]\s*)?(?:product|service|dish|item)\s*:\s*([^\n]+)/i)?.[1]?.trim() || '';
+              const head = (prod || label).toLowerCase();
+              if (!head) continue;
+              const score = bound.title.toLowerCase().includes(head)
+                || head.includes(bound.title.toLowerCase())
+                ? terms1432.length + 1
+                : terms1432.filter((t) =>
+                  new RegExp(`\\b${t}\\b`, 'i').test(head)).length;
+              if (score > bestScore1432) { bestScore1432 = score; best1432 = b; }
+            }
+            return bestScore1432 >= Math.min(2, Math.max(1, terms1432.length))
+              ? best1432 : undefined;
+          })() || boundBlock2153;
+          const proseSizes2232 = proseBlock2232
+            ? listedVariantSizes(proseBlock2232) : [];
+          if (proseSizes2232.length > 0) {
+            // Asked letter size outside the list ("XL size
+            // milega is dress mein?", sizes S/M/L): name the
+            // gap, never imply XL availability.
+            const asked2232 = m.match(/\b(xxxs|xxs|xs|xl|xxl|xxxl)\b/i)?.[1]?.toUpperCase();
+            const gap2232 = asked2232 && !proseSizes2232.includes(asked2232)
+              ? (ru ? `${asked2232} size yahan listed nahi hai — `
+                : `${asked2232} is not a listed size here — `) : '';
+            return ru
+              ? `${gap2232}${cleanDisplayTitle(bound.title)} ke listed sizes ye hain: ${proseSizes2232.join(', ')}.${priceBit191} Apna usual size bata dein, team sahi size confirm kar degi.`
+              : `${gap2232}The ${cleanDisplayTitle(bound.title)} is listed in sizes ${proseSizes2232.join(', ')}.${priceBit191} Tell me your usual size and the team can confirm the right fit.`;
+          }
           return ru
             ? `${cleanDisplayTitle(bound.title)} ka size yahan listed nahi hai, is liye main exact fit ka wada nahi kar sakta.${priceBit191} Chahein to main team se size confirm karwa dun?`
             : `The size of the ${cleanDisplayTitle(bound.title)} is not listed here, so I cannot promise an exact fit.${priceBit191} Shall I have the team confirm the size?`;
+        }
+      } else if (cards.length > 0
+        && !/\b(price|cost|kitna|kitne|shipping|delivery|exchange|return|refund|order|buy)\b/.test(m)) {
+        // Sup2232 size-facet hijack (decline2153 candidate): a
+        // size ask naming an item no listed card carries
+        // ("What sizes do your car tyres come in?" at a fashion
+        // store) was answered with the listed product's sizes
+        // by the bare size flow / extractive quote. The size
+        // facet must bind to the item it names: explicit named
+        // item + no bound card + no listed-card term touched
+        // -> honest decline + what IS listed. Bare/generic
+        // size asks ("What sizes are available?", chip "Which
+        // size should I choose?") name no item and keep the
+        // existing size flow.
+        const itemMatch2232 = m.match(
+          /\b(?:what|which) sizes?\s+(?:do|does|is|are)\s+(?:your\s+|the\s+|a\s+|an\s+)?([a-z][a-z-]*(?:\s+[a-z][a-z-]*){0,2}?)\s+(?:come in|available|in)\b/)
+          || m.match(/\bsizes?\s+(?:of|for)\s+(?:your\s+|the\s+|a\s+|an\s+)?([a-z][a-z-]*(?:\s+[a-z][a-z-]*){0,2})/)
+          || m.match(/^([a-z][a-z-]*(?:\s+[a-z][a-z-]*){0,2}?)\s+(?:ke|ki|ka)\s+sizes?\b/);
+        if (itemMatch2232) {
+          const STOP2232 = new Set(['come', 'available', 'here', 'please',
+            'konsay', 'konsa', 'konsi', 'kya', 'hai', 'hain', 'batao',
+            'bata', 'dein', 'in', 'for', 'of', 'the', 'your']);
+          const GENERIC2232 = new Set(['it', 'this', 'that', 'one',
+            'product', 'products', 'item', 'items', 'thing', 'stuff',
+            'available', 'listed', 'size', 'sizes']);
+          const ADJ2232 = new Set(['red', 'blue', 'green', 'black',
+            'white', 'pink', 'yellow', 'orange', 'purple', 'brown',
+            'grey', 'gray', 'small', 'medium', 'large', 'big',
+            'summer', 'winter', 'new', 'best', 'good']);
+          let words2232 = itemMatch2232[1].split(/\s+/).filter(Boolean);
+          const stopAt2232 = words2232.findIndex((w) => STOP2232.has(w));
+          if (stopAt2232 >= 0) words2232 = words2232.slice(0, stopAt2232);
+          while (words2232.length && ADJ2232.has(words2232[0])) {
+            words2232 = words2232.slice(1);
+          }
+          const cardTerms2232 = cards.flatMap((c) =>
+            titleTerms(c.title).map(stemTerm));
+          const touchesListed2232 = words2232.some((w) =>
+            cardTerms2232.some((t) => fuzzyTermMatch(stemTerm(w), t)));
+          if (words2232.length && !GENERIC2232.has(words2232[0])
+            && !touchesListed2232) {
+            const item2232 = words2232.join(' ');
+            const listed2232 = pricedSingles.slice(0, 3)
+              .map((x) => `${cleanDisplayTitle(x.card.title)} — ${x.price}`)
+              .join('; ');
+            return ru
+              ? `"${item2232}" yahan listed nahi hai, is liye us ke sizes bhi yahan listed nahi hain — main andaza nahi lagaunga.${listed2232 ? ` Yahan listed cheezein ye hain: ${listed2232}.` : ''} In mein se kisi ke sizes bata dun?`
+              : `A ${item2232} is not listed here, so its sizes are not listed here either — I won't guess.${listed2232 ? ` The items listed here are: ${listed2232}.` : ''} Want the sizes for one of those?`;
+          }
         }
       }
     }
@@ -30689,7 +31370,11 @@ const specAttrRe = /\b(ram|storage|ssd|hdd|processor|cpu|gpu|graphics|display|re
     && !/\b(kya kya cover|cover hota|what does .* cover|what is covered|mein kya hota)\b/i.test(msg)
     // Brain1753: a lone recurring-fee price ask is a strong
     // typed facet too (see recurringClause1753 above).
-    && !recurringFee1753) return null;
+    && !recurringFee1753
+    // Sup1232: a lone location/address or timing ask hijacked
+    // by a city mention / canned is a strong typed facet too.
+    && !venueLocationAskOf(msg)
+    && !/\b(kab khult\w*|opening hours|timings?)\b/i.test(msg)) return null;
   // Comparison and quantity-total compounds have their own
   // composers (plan/product compare, pack + multi-item totals).
   // Brain154: a comparison beside a non-comparison facet
@@ -32004,8 +32689,11 @@ const specAttrRe = /\b(ram|storage|ssd|hdd|processor|cpu|gpu|graphics|display|re
       { key: 'websites', askRe: /\bwebsites?\b/i, labelEn: 'websites', labelRu: 'websites', valRe: /([\d,]+)\s*websites?\b/i, ansRe: /\bwebsites?\b/i },
     ].filter((f) => f.askRe.test(ask));
     const plans1353 = parsePlanPricing(kb);
+    // Hunt2353: "team members" facet is not the Team plan.
     const named1353 = plans1353.filter((p) =>
-      new RegExp(`\\b${p.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(ask));
+      new RegExp(`\\b${p.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(ask)
+      && !(p.name === 'Team' && /\bteam\s+(members?|seats?|size)\b/i.test(ask)
+        && !/\bteam\s+plan\b/i.test(ask)));
     if (facetDefs.length && named1353.length === 1) {
       const plan = named1353[0];
       const esc = plan.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -32100,7 +32788,10 @@ const specAttrRe = /\b(ram|storage|ssd|hdd|processor|cpu|gpu|graphics|display|re
   add('colours',
     /\b(colours?|colors?|rang)\b/i.test(ask),
     /\b(colour|color|rang)\b/i.test(answer),
-    quoted('Colours ke baray mein', 'On colours', /\b(colour|color)\b[^.]{0,80}\b(options?|available|comes? in)\b/i)
+    // Sup1432: list form "Colours: Blue, Yellow." is a listed
+    // colour line too — the options/available/comes-in shape
+    // alone false-honested it in size+colour compounds.
+    quoted('Colours ke baray mein', 'On colours', /\b(colour|color)\b[^.]{0,80}\b(options?|available|comes? in)\b|\b(colours?|colors?)\s*:\s*[a-z]/i)
       || honest('Colour options', 'Colour options'));
   add('poBox',
     /\bp\.?\s?o\.?\s?box\b/i.test(ask),
@@ -32431,21 +33122,27 @@ const specAttrRe = /\b(ram|storage|ssd|hdd|processor|cpu|gpu|graphics|display|re
       .map((t) => t.toLowerCase().replace(/\s+/g, '')))]
     : [];
   add('timingHours',
-    /\b(timing|hours|kab khulta|opening hours|clinic ki timing)\b/i.test(ask) || supportAsk0653,
+    // Sup1232: "clinic kab khulti hai" beside a price dropped
+    // the hours half — khulti/khulta/khulte, opening/closing
+    // time and when-do-you-open are the same timing facet.
+    /\b(timings?|hours|kab khult\w*|khulne ka time|opening hours|opening time|closing time|when do you (open|close)|kitne baje khult\w*|band kab hot\w*|clinic ki timing)\b/i.test(ask) || supportAsk0653,
     supportAsk0653
       ? (supportLine0653
         ? supportTokens0653.length > 0
           && supportTokens0653.every((t) => answer.toLowerCase().replace(/\s+/g, '').includes(t))
         : /\bsupport\b/i.test(answer)
           && /\b(listed nahi|not listed|don't have|do not have)\b/i.test(answer))
-      : /\b\d\s*(am|pm)\b/i.test(answer) || /\b(timing|hours)\b[^.]{0,40}\b(listed|hai)\b/i.test(answer),
+            // Sup1232: two-digit hours ("12pm to 10pm") never matched
+      // \b\d\s*(am|pm) — a quoted-hours answer read uncovered
+      // and gained a false timing honest beside it.
+      : /\b\d{1,2}(?::\d{2})?\s*(am|pm)\b/i.test(answer) || /\b(timings?|hours)\b[^.]{0,40}\b(listed|hai)\b/i.test(answer),
     supportAsk0653
       ? (supportLine0653
         ? (ru ? `Support hours ke baray mein ye listed hai: ${supportLine0653}.`
               : `On support hours, this is listed: ${supportLine0653}.`)
         : honest('Support hours', 'Support hours'))
       : quoted('Timing ke baray mein', 'On opening hours',
-        /\b(open|hours)\b[^.]{0,80}\b\d\s*(am|pm)\b/i)
+        /\b(open|hours)\b[^.]{0,80}\b\d{1,2}(?::\d{2})?\s*(am|pm)\b/i)
         || honest('Timing/hours', 'The opening hours'));
   // Hunt0753: venue-Wi-Fi / bring-my-pet halves bind the
   // tenant's listed amenity/policy line — a false honest
@@ -32539,6 +33236,28 @@ const specAttrRe = /\b(ram|storage|ssd|hdd|processor|cpu|gpu|graphics|display|re
         ? (ru ? `Parking ke baray mein ye listed hai: ${parkingLine1032}.`
               : `On parking, this is listed: ${parkingLine1032}.`)
         : honest('Parking', 'Parking'));
+    // Sup1232: venue-location half likewise — hours/price/
+    // parking compounds dropped the address half, and a city
+    // mention ("Dental clinic in Melbourne") is not coverage
+    // beside a listed street address. Unlisted stays
+    // address-named honest, never generic canned.
+    const locationAsk1232 = venueLocationAskOf(ask);
+    const locationLine1232 = locationAsk1232
+      ? listedVenueLocationLine(kb) : null;
+    const locationStreet1232 = locationLine1232
+      ?.match(/\b\d{1,5}\s+[A-Za-z][a-z]+(?:\s+[A-Za-z][a-z]+)?\s+(?:street|road|avenue|drive|lane|court|place|boulevard|highway|parade|terrace|crescent|st|rd|ave)\b/i)?.[0]
+      .toLowerCase().replace(/\s+/g, ' ');
+    add('venueLocation', locationAsk1232,
+      locationLine1232
+        ? (locationStreet1232
+            ? answer.toLowerCase().replace(/\s+/g, ' ').includes(locationStreet1232)
+            : /\bonline[- ]only\b|\bno physical\b/i.test(answer))
+          && !/\b(address|location|pata)\b[^.]{0,50}\b(listed nahi|not listed)\b/i.test(answer)
+        : /\b(address|location|pata)\b[^.]{0,50}\b(listed nahi|not listed)\b|\b(listed nahi|not listed)\b[^.]{0,50}\b(address|location|pata)\b/i.test(answer),
+      locationLine1232
+        ? (ru ? `Address ke baray mein ye listed hai: ${locationLine1232}.`
+              : `On location, this is listed: ${locationLine1232}.`)
+        : honest('Address/location', 'The address/location'));
   }
   add('inspection',
     /\binspection\b/i.test(ask),
@@ -32602,6 +33321,13 @@ const specAttrRe = /\b(ram|storage|ssd|hdd|processor|cpu|gpu|graphics|display|re
       // appended beside it.
       || (/(الشحن|شپنگ|ڈیلیوری)/.test(shipAnswer)
         && /(مجاني|مفت|free)/i.test(shipAnswer));
+    // Sup0232: the answer already declines the named
+    // unlisted item's shipping policy — that IS the shipping
+    // coverage; never append the listed product's charge.
+    if (/policy is not listed here either|policy bhi yahan listed nahi hai/i.test(answer)) {
+      covered = true;
+      shippingChargeAsk = false;
+    }
     let segment: string | null =
       quoted('Shipping ke baray mein', 'On shipping', /\bshipping is free\b|\bfree shipping\b|\bdelivery is free\b/i)
       || quoted('Shipping ke baray mein', 'On shipping',
@@ -33063,14 +33789,45 @@ const specAttrRe = /\b(ram|storage|ssd|hdd|processor|cpu|gpu|graphics|display|re
   // Exclusions bind to the scope clause itself, so a compound
   // ("tax filing kar dete hain, aur consultation ki price?")
   // keeps its scope half beside the price half.
-  const scopeClause = msg.split(/\b(?:aur|and)\b|[,;+?]/i)
-    .find((c) => /\baap\b[^?]{0,60}\b(kar dete|kar sakte|karte hain|karti hain|le sakte|de sakte|dete hain|deti hain)\b/i.test(c)
+  const scopeClauses = msg.split(/\b(?:aur|and)\b|[,;+?]/i)
+    .filter((c) => /\baap\b[^?]{0,60}\b(kar dete|kar sakte|karte hain|karti hain|le sakte|de sakte|dete hain|deti hain)\b/i.test(c)
       || /\b(do|can|could) you\b[^?]{0,60}\b(do|offer|provide|handle|take|accept|support|arrange)\b/i.test(c)
       // "Please arrange tax filing…" / "arrange a loan" is the
       // same service-scope ask with the verb first (live
       // 2026-12-26: it opened a booking capture instead).
       || /^\s*(please\s+)?(arrange|provide|handle)\b/i.test(c)
-      || /\b(kar dete|kar sakte|le sakte|de sakte)\b/i.test(c));
+      // Sup0632: bare "tax filing bhi karte hain?" (no aap /
+      // kar dete) is the same scope ask in ordinary typed RU.
+      || /\b(kar dete|kar sakte|karte hain|karti hain|le sakte|de sakte)\b/i.test(c));
+  // Sup0632: a payment-first compound ("Do you accept PayPal
+  // and do you do tax filing?", EN/RU/two-question) dropped
+  // the service half — the picker took the first scope-shaped
+  // clause, the payment clause, whose words are all
+  // payment-facet, so the all-payment covered guard below
+  // closed the facet and the real service clause was never
+  // examined (reversed order worked). Prefer a clause carrying
+  // a real (non-payment-facet) service word; an all-payment
+  // compound keeps the first clause and the old guard path.
+  const scopeClause = scopeClauses.find((c) => {
+    const words = c.toLowerCase().replace(/[^a-z ]/g, ' ').split(/\s+/)
+      .filter((w) => w.length > 2 && !['kya', 'aap', 'bhi', 'kar', 'dete', 'karte',
+        'karti', 'sakte', 'hain', 'hai', 'arrange', 'please', 'companies', 'company',
+        'can', 'could', 'you', 'also', 'offer', 'provide', 'handle', 'take', 'accept',
+        'support', 'for', 'the', 'and', 'aur', 'your', 'what', 'services', 'service',
+        'features', 'feature', 'products', 'product', 'offers'].includes(w));
+    return words.some((w) => !['payment', 'payments', 'method', 'methods', 'pay',
+      'paying', 'card', 'cards', 'credit', 'debit', 'cash', 'paypal', 'visa',
+      'mastercard', 'amex', 'bitcoin', 'crypto', 'bank', 'transfer', 'cheque',
+      'cheques', 'check', 'checks', 'instalment', 'instalments', 'installment',
+      'installments', 'apple', 'google', 'samsung', 'online',
+      // Hunt1153: provider/invoice vocabulary is payment-facet
+      // too — "do you accept PayPal or Stripe?" read Stripe as
+      // a service word and appended a scope tail (below).
+      'stripe', 'whop', 'paddle', 'razorpay', 'adyen', 'square', 'payfast',
+      'easypaisa', 'jazzcash', 'gumroad', 'afterpay', 'klarna', 'humm', 'zip',
+      'invoice', 'receipt', 'raseed', 'cod', 'wallet', 'tax', 'after',
+      'before'].includes(w));
+  }) || scopeClauses[0];
   const scopeShape = !!scopeClause
     && !firstMeetingAsk
     // Hunt0753: "do you offer wifi" / "can you accept dogs"
@@ -33084,20 +33841,48 @@ const specAttrRe = /\b(ram|storage|ssd|hdd|processor|cpu|gpu|graphics|display|re
   // whatever the vertical — services, treatments, products.
   const scopeRecords = (() => {
     const out: Array<{ title: string; price: string | null; text: string; product: boolean }> = [];
+    const priceOf = (s: string) => s.match(/\bprice:\s*((?:A\$|US\$|NZ\$|CA\$|\$|€|£|AUD|USD|EUR|GBP)\s?\d+(?:\.\d{1,2})?)/i)?.[1]
+      ?.replace(/\s+/g, ' ').replace(/\.00$/, '') || null;
+    // Sup0832: a bare generic section heading ("[Products]",
+    // "[Menu]", "[Services]") is furniture, never a listed
+    // record name — the steer said "Listed services here
+    // are: Products." and a first-meeting answer named
+    // "Services" as the free record, because the bracket
+    // title won over the typed Product:/Service:/Dish: line
+    // and every record under the heading deduped into it.
+    const bareSection = /^(products?|services?|menu|treatments?|items?|courses?|offerings?|catalog(?:ue)?|shop|store|pricing|prices?|about(?: us)?|home|overview|details|information|info|general|miscellaneous|other|more)$/i;
     for (const block of kbBlocksHeaded(kb)) {
-      const title = (block.match(/^\s*\[([^\]]+)\]/)?.[1]
-        || block.match(/\b(?:service|product|treatment|dish|course|item|plan|feature)\s*:\s*([^\n|]+)/i)?.[1]
-        || '').trim();
-      if (!title || /\b(policy|shipping|delivery|warranty|exchange|booking|opening|hours|emergency|plans?|features?)\b/i.test(title)) continue;
+      const heading = (block.match(/^\s*\[([^\]]+)\]/)?.[1] || '').trim();
+      // Typed record lines are the records, wherever they sit
+      // (one section block can carry several); each record's
+      // segment runs to the next typed line so a sibling's
+      // price/details never bleed into it.
+      const typed = [...block.matchAll(/\b(service|product|treatment|dish|course|item)\s*:\s*([^\n|]+)/gi)];
+      if (typed.length) {
+        for (let i = 0; i < typed.length && out.length < 12; i++) {
+          const title = typed[i][2]
+            .split(/\s+(?:price|variant|availability|url|details)\s*:/i)[0]
+            .replace(/[.,;]+$/, '').trim();
+          if (title.length < 2 || bareSection.test(title)) continue;
+          if (out.some((r) => r.title.toLowerCase() === title.toLowerCase())) continue;
+          const segment = block.slice(typed[i].index,
+            i + 1 < typed.length ? typed[i + 1].index : undefined);
+          out.push({ title, price: priceOf(segment),
+            text: `${heading} ${segment}`.toLowerCase(),
+            product: /^product$/i.test(typed[i][1]) });
+        }
+        if (out.length >= 12) break;
+        continue;
+      }
+      const title = heading;
+      if (!title || bareSection.test(title)
+        || /\b(policy|shipping|delivery|warranty|exchange|booking|opening|hours|emergency|plans?|features?)\b/i.test(title)) continue;
       // Intro/about blocks are not listed services — a record
       // carries a typed line or a price.
-      if (!/\b(?:service|product|treatment|dish|course|item)\s*:/i.test(block)
-        && !/\bprice\s*:/i.test(block)) continue;
+      if (!/\bprice\s*:/i.test(block)) continue;
       if (/\b(product knowledge|knowledge base|about us)\b/i.test(title)) continue;
       if (out.some((r) => r.title.toLowerCase() === title.toLowerCase())) continue;
-      const price = block.match(/\bprice:\s*((?:A\$|US\$|NZ\$|CA\$|\$|€|£|AUD|USD|EUR|GBP)\s?\d+(?:\.\d{1,2})?)/i)?.[1]
-        ?.replace(/\s+/g, ' ').replace(/\.00$/, '') || null;
-      out.push({ title, price, text: block.toLowerCase(), product: /\bproduct\s*:/i.test(block) });
+      out.push({ title, price: priceOf(block), text: block.toLowerCase(), product: false });
       if (out.length >= 12) break;
     }
     return out;
@@ -33112,9 +33897,12 @@ const specAttrRe = /\b(ram|storage|ssd|hdd|processor|cpu|gpu|graphics|display|re
               ? `${r.title} (free)` : `${r.title} ${r.price}`)).join(', '),
       };
     }
-    const feat = (kb.match(/\bfeatures?\s*:\s*([^.\n]+)/i)?.[1]
-      || kb.match(/\[features?\]\s*([^\n]+)/i)?.[1])?.split(/\bintegrations?\s*:/i)[0];
-    const integ = kb.match(/\bintegrations?\s*:\s*([^.\n]+)/i)?.[1];
+    // Hunt0353: stop at the next [Section] heading — the
+    // features steer bled into "[Payments] We accept Visa…"
+    // when the features line had no full stop before it.
+    const feat = (kb.match(/\bfeatures?\s*:\s*([^.\n[]+)/i)?.[1]
+      || kb.match(/\[features?\]\s*([^\n[]+)/i)?.[1])?.split(/\bintegrations?\s*:/i)[0];
+    const integ = kb.match(/\bintegrations?\s*:\s*([^.\n[]+)/i)?.[1];
     const items = (feat ? feat.split(',').map((s) => s.trim()).filter(Boolean).slice(0, 5) : []);
     if (items.length) {
       return {
@@ -33155,7 +33943,7 @@ const specAttrRe = /\b(ram|storage|ssd|hdd|processor|cpu|gpu|graphics|display|re
   }
   let scopeCoveredChannel = false;
   if (scopeShape) {
-    const scopeStop = new Set(['kya', 'aap', 'aapki', 'aapka', 'bhi', 'kar', 'dete', 'deti', 'karte', 'karti', 'sakta', 'sakte', 'sakti', 'hain', 'hai', 'meri', 'mera', 'mere', 'website', 'site', 'par', 'se', 'ki', 'ka', 'ke', 'ko', 'liye', 'arrange', 'please', 'companies', 'company', 'do', 'can', 'could', 'you', 'also', 'offer', 'provide', 'handle', 'take', 'accept', 'support', 'for', 'the', 'and', 'aur', 'also', 'your', 'my', 'on', 'through', 'via', 'le', 'de', 'deta', 'detay', 'what', 'services', 'service', 'features', 'feature', 'products', 'product', 'offer', 'offers']);
+    const scopeStop = new Set(['kya', 'aap', 'aapki', 'aapka', 'bhi', 'kar', 'dete', 'deti', 'karte', 'karti', 'sakta', 'sakte', 'sakti', 'hain', 'hai', 'meri', 'mera', 'mere', 'website', 'site', 'par', 'se', 'ki', 'ka', 'ke', 'ko', 'liye', 'arrange', 'please', 'companies', 'company', 'do', 'can', 'could', 'you', 'also', 'offer', 'provide', 'handle', 'take', 'accept', 'support', 'for', 'the', 'and', 'aur', 'also', 'your', 'my', 'on', 'through', 'via', 'le', 'de', 'deta', 'detay', 'what', 'services', 'service', 'features', 'feature', 'products', 'product', 'offer', 'offers', 'after', 'before', 'get', 'receive', 'send']);
     const words = (scopeClause || ask).toLowerCase().replace(/[^a-z ]/g, ' ').split(/\s+/)
       .filter((w) => w.length > 2 && !scopeStop.has(w))
       .filter((w, i, arr) => arr.indexOf(w) === i)
@@ -33191,7 +33979,19 @@ const specAttrRe = /\b(ram|storage|ssd|hdd|processor|cpu|gpu|graphics|display|re
         // the beneficiary ("Students receive 10% off…") —
         // never append a not-listed denial beside it.
         || (w === 'discount'
-          && /\b(discount|off|save|saving|concession|reduced)\b/i.test(text));
+          && /\b(discount|off|save|saving|concession|reduced)\b/i.test(text))
+        // Hunt0353: payment-facet synonyms — a listed payment
+        // line ("We accept Visa, Mastercard and PayPal") is
+        // evidence for a payment-methods / credit-cards ask
+        // even without the words "methods"/"cards" standing;
+        // a card ask needs a card/brand word, never PayPal
+        // alone. Specific instruments (cash, bitcoin, PayPal)
+        // still need their own name in the unit.
+        || ((w === 'payment' || w === 'payments' || w === 'method' || w === 'methods')
+          && /\b(payment|accept|checkout)\b/i.test(text)
+          && /\b(visa|mastercard|amex|paypal|cash|card|cards|bank|transfer)\b/i.test(text))
+        || ((w === 'card' || w === 'cards' || w === 'credit' || w === 'debit')
+          && /\b(card|cards|visa|mastercard|amex)\b/i.test(text));
       const evidence = matched ? null : units.find((u) =>
         words.every((w) => synonymIn(u, w))
         && !/\b(not|no|never|nahi|unavailable|not listed|not available)\b/i.test(u));
@@ -33239,8 +34039,135 @@ const specAttrRe = /\b(ram|storage|ssd|hdd|processor|cpu|gpu|graphics|display|re
         || (words.some((w) => ['annual', 'yearly', 'annually', 'billing'].includes(w))
           && /\b(yearly|annual)\b/i.test(answer)
           && /(\$\s?[\d,]+\s*\/\s*year|\bsaving\b|\bsave\s*\d+\s*%)/i.test(answer)
-          && !/\b(annual|yearly)\b[^.]{0,60}\b(not listed|listed nahi|cannot promise)\b/i.test(answer)));
+          && !/\b(annual|yearly)\b[^.]{0,60}\b(not listed|listed nahi|cannot promise)\b/i.test(answer))
+        // Hunt0353: payment is a typed facet with its own
+        // handler, never a service-scope ask. When every
+        // scope word is payment-facet (methods, an instrument,
+        // card/cash…) and the answer already addresses payment
+        // (listed options quoted or honest not-listed), the
+        // guard must not append a second answer — it appended
+        // "payment methods is not in the listed details…
+        // Listed features here are:" under the correct listed
+        // options, a duplicate "paypal is listed here" confirm,
+        // and a "Listed services here are: Products." steer
+        // under honest declines. A compound carrying a real
+        // service word (tax filing) is not all-payment, so
+        // the scope steer still runs for that half; if the
+        // primary handler never addressed payment, the guard
+        // segment above remains the backstop.
+        || (words.every((w) => ['payment', 'payments', 'method', 'methods', 'pay', 'paying',
+            'card', 'cards', 'credit', 'debit', 'cash', 'paypal', 'visa', 'mastercard',
+            'amex', 'bitcoin', 'crypto', 'bank', 'transfer', 'cheque', 'cheques', 'check',
+            'checks', 'instalment', 'instalments', 'installment', 'installments',
+            'apple', 'google', 'samsung', 'online',
+            // Hunt1153: provider names (Stripe/Whop/Easypaisa/
+            // JazzCash/Afterpay/Klarna…) and the invoice facet
+            // were missing here, so an EN compound payment
+            // answer gained "paypal stripe is not in the listed
+            // details here… Listed services here are: …" tail
+            // noise under the correct payment answer. A real
+            // service word beside them (tax filing) is not
+            // all-payment, so that steer still runs.
+            'stripe', 'whop', 'paddle', 'razorpay', 'adyen', 'square', 'payfast',
+            'easypaisa', 'jazzcash', 'gumroad', 'afterpay', 'klarna', 'humm', 'zip',
+            'invoice', 'receipt', 'raseed', 'cod', 'wallet', 'tax'].includes(w))
+          && /\b(payment|pay|paypal|cash|card|cards|stripe|whop|easypaisa|jazzcash|afterpay|klarna|razorpay|bank|invoice|receipt)\b/i.test(answer)
+          && /\b(listed|accept|options|checkout|provider)\b/i.test(answer)));
       add('serviceScope', true, covered, finalSegment);
+    }
+  }
+  // Hunt1153: invoice+method compound — whichever handler
+  // claimed the turn first answered its own facet and dropped
+  // the other half (everyday invoice early-return dropped
+  // card/COD/provider/bank/phone; the COD handler dropped a
+  // listed tax invoice and the scope guard confirmed an
+  // unrelated record instead). Both halves are typed facets
+  // here: covered only when a sentence in the answer names
+  // the facet beside a listed/accept/honest signal, else the
+  // segment quotes this tenant's own listed line or a
+  // facet-named honest — never invented. A lone invoice ask
+  // stays single-topic and bails on the topics<2 guard.
+  {
+    const invoiceAsk1153 = /\b(invoice|receipt|raseed)\b/i.test(ask)
+      && !/\btax return\b/i.test(ask);
+    if (invoiceAsk1153) {
+      const sentenceCovers1153 = (re: RegExp) => answer
+        .split(/(?<=[.!?])\s+/)
+        .some((s) => re.test(s)
+          && /\b(listed|accept|options|checkout|cannot promise|wada nahi|available|provided)\b/i.test(s));
+      add('invoiceFacet1153', true,
+        sentenceCovers1153(/\b(invoice|receipt|raseed)\b/i),
+        quoted('Invoice ke baray mein', 'On invoices',
+          /\b(invoice|receipt)\b/i)
+          || honest('Invoice (tax invoice/receipt) milna',
+            'Whether an invoice/receipt is provided'));
+      const providers1153: Array<[RegExp, string, string]> = [
+        [/\bpaypal\b/i, 'PayPal se payment', 'Payment through PayPal'],
+        [/\bstripe\b/i, 'Stripe se payment', 'Payment through Stripe'],
+        [/\bwhop\b/i, 'Whop se payment', 'Payment through Whop'],
+        [/\brazorpay\b/i, 'Razorpay se payment', 'Payment through Razorpay'],
+        [/\bafterpay\b/i, 'Afterpay se payment', 'Payment through Afterpay'],
+        [/\bklarna\b/i, 'Klarna se payment', 'Payment through Klarna'],
+        [/\beasypaisa\b/i, 'Easypaisa se payment', 'Payment through Easypaisa'],
+        [/\bjazzcash\b/i, 'JazzCash se payment', 'Payment through JazzCash'],
+        [/\bapple pay\b/i, 'Apple Pay se payment', 'Payment through Apple Pay'],
+        [/\bgoogle pay\b/i, 'Google Pay se payment', 'Payment through Google Pay'],
+      ];
+      const facets1153: Array<{ re: RegExp; labelRu: string; labelEn: string; kbRe: RegExp }> = [];
+      if (/\b(cash on delivery|cod)\b/i.test(ask)
+        || /\b(delivery|ghar)\b[^?]{0,20}\b(paise|paisay|cash)\b/i.test(ask)) {
+        facets1153.push({ re: /\bcash on delivery\b/i,
+          labelRu: 'Cash on delivery', labelEn: 'Cash on delivery',
+          kbRe: /\bcash on delivery\b/i });
+      }
+      for (const [re, labelRu, labelEn] of providers1153) {
+        if (re.test(ask)) facets1153.push({ re, labelRu, labelEn, kbRe: re });
+      }
+      if (/\b(card|visa|mastercard)\b/i.test(ask)
+        && !/\bgift card\b/i.test(ask)
+        && !/\bcard\s+(required|chahiye|lagta|mangta)\b|without (a )?card|baghair card/i.test(ask)) {
+        facets1153.push({ re: /\b(card|visa|mastercard)\b/i,
+          labelRu: 'Card se payment', labelEn: 'Card payment',
+          kbRe: /\b(visa|mastercard|debit card|credit card)\b/i });
+      }
+      if (/\bbank transfer\b/i.test(ask)) {
+        facets1153.push({ re: /\bbank transfer\b/i,
+          labelRu: 'Bank transfer se payment',
+          labelEn: 'Payment by bank transfer',
+          kbRe: /\bbank transfer\b/i });
+      }
+      const phoneAsk1153 = /\b(phone|mobile|contact)\s*(number|no\.?)?\b|\bnumber\s+(kia|kya|batao|bata dein)\b/i.test(ask);
+      if (!facets1153.length && !phoneAsk1153
+        && /\bpayment\s+(methods?|options?)\b|\bhow\s+(can|do)\s+i\s+pay\b|\bpayment\s+kaise\b|\bkaise\s+pay\b/i.test(ask)) {
+        facets1153.push({ re: /\bpayment\b/i,
+          labelRu: 'Payment methods', labelEn: 'Payment methods',
+          kbRe: /\b(accept|payment|checkout)\b[^.]{0,80}\b(visa|mastercard|paypal|card|cash|bank transfer|stripe|whop)\b|\b(visa|mastercard|paypal|stripe|whop)\b[^.]{0,80}\b(accept|payment|checkout|billed|billing)\b/i });
+      }
+      const missing1153 = facets1153
+        .filter((f) => !sentenceCovers1153(f.re))
+        .map((f) => quoted(f.labelRu, f.labelEn, f.kbRe)
+          || honest(f.labelRu, f.labelEn));
+      if (phoneAsk1153
+        && !answer.split(/(?<=[.!?])\s+/)
+          .some((s) => /\b(phone|number)\b/i.test(s)
+            && (/\d/.test(s) || /\b(listed|email)\b/i.test(s)))) {
+        const phone1153 = kb.match(/\b(?:phone|tel(?:ephone)?|call(?: us)?|contact(?: us)?(?: at)?)\b[^0-9+]{0,30}(\+?\d[\d\s()-]{6,}\d)/i)?.[1]?.trim()
+          || kb.match(/(\+\d{1,3}[\s-]?\(?\d{1,4}\)?[\s-]?\d{3,4}[\s-]?\d{3,4})\b/)?.[1]?.trim();
+        const email1153 = kb.match(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/)?.[0];
+        missing1153.push(phone1153
+          ? (ru ? `Phone number ye listed hai: ${phone1153}.`
+            : `The listed phone number is ${phone1153}.`)
+          : email1153
+            ? (ru
+              ? `Phone number yahan listed nahi hai, is liye main number invent nahi karunga — email listed hai: ${email1153}.`
+              : `A phone number is not listed here, so I won't invent one — the listed email is ${email1153}.`)
+            : honest('Phone number', 'A phone number'));
+      }
+      if (facets1153.length || phoneAsk1153) {
+        add('invoiceMethodFacet1153', true,
+          missing1153.length === 0,
+          missing1153.join(' ') || null);
+      }
     }
   }
   // Brain1353b: refund half of a cancel+refund compound —
@@ -33344,7 +34271,13 @@ const specAttrRe = /\b(ram|storage|ssd|hdd|processor|cpu|gpu|graphics|display|re
     const annualAsk0953 = /\b(annual|yearly|salana|saal bhar|per year)\b/i.test(ask)
       && /\b(bachat|saving|save|billing|price|rate|kitni|kitna|kitne|bach|paisay|paise|total)\b/i.test(ask);
     if (annualAsk0953) {
-      const plan0953 = ask.match(/\b(Free|Starter|Basic|Essential|Pro|Professional|Advanced|Growth|Team|Business|Plus|Premium|Scale|Enterprise)\b/i)?.[1];
+      // Hunt2353: "team members" facet is not the Team plan.
+      const plan0953 = ask.match(/\b(Free|Starter|Basic|Essential|Pro|Professional|Advanced|Growth|Team|Business|Plus|Premium|Scale|Enterprise)\b/i)?.[1]
+        && !(/^team$/i.test(ask.match(/\b(Free|Starter|Basic|Essential|Pro|Professional|Advanced|Growth|Team|Business|Plus|Premium|Scale|Enterprise)\b/i)![1])
+          && /\bteam\s+(members?|seats?|size)\b/i.test(ask)
+          && !/\bteam\s+plan\b/i.test(ask))
+        ? ask.match(/\b(Free|Starter|Basic|Essential|Pro|Professional|Advanced|Growth|Team|Business|Plus|Premium|Scale|Enterprise)\b/i)![1]
+        : undefined;
       let segment0953: string | null = null;
       if (plan0953) {
         const name0953 = plan0953[0].toUpperCase() + plan0953.slice(1).toLowerCase();
@@ -33365,11 +34298,21 @@ const specAttrRe = /\b(ram|storage|ssd|hdd|processor|cpu|gpu|graphics|display|re
             : `The ${name0953} plan lists a yearly price of $${yearly0953[1]}/year${saving0953 !== null && saving0953 > 0 ? ` — against 12 × $${monthly0953![1]} = $${(monthlyVal0953! * 12).toLocaleString('en-US')} monthly, annual billing saves $${saving0953.toLocaleString('en-US')}${pct0953 ? ` (about ${pct0953}%)` : ''}` : ''}.`;
         }
       }
+      // Hunt2353: annual terms listed in this tenant's KB
+      // (yearly list / percent-save) are never honested here
+      // — the annual facet composer downstream states the
+      // exact maths; an honest segment beside it is the
+      // contradictory caveat tail. Honest only when the KB
+      // carries no annual record at all.
+      const annualListed0953 = /\b(annual|yearly|annually)\b[^.\n]{0,120}\$[\d,]/i.test(kb)
+        || /\$[\d,]+[^.\n]{0,80}\b(per year|\/\s*year|yearly|annually)\b/i.test(kb)
+        || /\b(annual|yearly|annually)\b[^.\n]{0,80}\bsaves?\s*\d+(?:\.\d+)?\s*%/i.test(kb);
       add('planAnnual', true,
         /\b(annual|yearly|salana)\b/i.test(answer)
           && /(\$\s?[\d,]+\s*\/\s*year|bachat|saving|save)/i.test(answer),
-        segment0953 || honest('Annual billing ki bachat/rate ki tafseel',
-          'Annual billing saving/rate details'));
+        segment0953 || (annualListed0953 ? null
+          : honest('Annual billing ki bachat/rate ki tafseel',
+            'Annual billing saving/rate details')));
     }
   }
   add('cancelAnytime',
@@ -33498,7 +34441,7 @@ const specAttrRe = /\b(ram|storage|ssd|hdd|processor|cpu|gpu|graphics|display|re
       // Brain1353b: lone refund half / plan-limit facets
       // hijacked by a neighbouring handler likewise.
       'refundFacet1353b', 'planLimitFacets',
-      'serviceScope', 'firstMeeting', 'duration', 'lifespan', 'coverage', 'categoryList', 'venueWifi', 'petBring', 'venueParking',
+      'serviceScope', 'firstMeeting', 'duration', 'lifespan', 'coverage', 'categoryList', 'venueWifi', 'petBring', 'venueParking', 'venueLocation', 'timingHours',
       // Brain1753: lone recurring-fee facet canned / sibling-
       // priced likewise.
       'recurringFee'].includes(topics[0].key)
@@ -33540,7 +34483,7 @@ const specAttrRe = /\b(ram|storage|ssd|hdd|processor|cpu|gpu|graphics|display|re
         'assembly', 'origin', 'abn', 'ranking',
         'planPricing', 'returnPolicy', 'seatsCapacity', 'tradeIn', 'attributeFacet',
         'refundFacet1353b', 'planLimitFacets',
-        'serviceScope', 'firstMeeting', 'coverage', 'categoryList', 'recurringFee', 'venueWifi', 'petBring', 'venueParking']
+        'serviceScope', 'firstMeeting', 'coverage', 'categoryList', 'recurringFee', 'venueWifi', 'petBring', 'venueParking', 'venueLocation', 'timingHours']
         .includes(t.key)
       && !(t.key === 'namedPrice'
         && /\bFree \$0\/month\b[^.]*\bStarter \$29\b/i.test(t.segment as string)
@@ -33584,7 +34527,7 @@ const specAttrRe = /\b(ram|storage|ssd|hdd|processor|cpu|gpu|graphics|display|re
     // the typed segment replaces the canned, never appends
     // to it.
     || missing.some((t) => ['namedPrice', 'planPricing', 'returnPolicy', 'seatsCapacity', 'tradeIn', 'attributeFacet',
-      'serviceScope', 'firstMeeting', 'duration', 'coverage', 'recurringFee', 'venueWifi', 'petBring'].includes(t.key)))) {
+      'serviceScope', 'firstMeeting', 'duration', 'coverage', 'recurringFee', 'venueWifi', 'petBring', 'venueLocation', 'timingHours'].includes(t.key)))) {
     return { prepend: null, append: null, replace: segments.join(' ') };
   }
   // Brain1753 lone recurring-fee wrong-primary correction:
@@ -34904,9 +35847,29 @@ export function objectionTrustCompletion(
     const garbled = /IT management|data analytics|cloud storage/i.test(answer);
     if (!garbled && /listed nahi|not listed/i.test(answer)
       && /\b(online|checkout|team)\b/i.test(answer)) return null;
-    return replace(ru
+    const codSeg1153 = ru
       ? `Cash on delivery ${honest}, is liye pehle product aur baad mein payment ka wada nahi kar sakta.${route ? ` Listed tareeqa ye hai: ${route}` : ''} ${team}`
-      : `Cash on delivery ${honest}, so I cannot promise payment after delivery.${route ? ` The listed route is: ${route}` : ''} ${team}`);
+      : `Cash on delivery ${honest}, so I cannot promise payment after delivery.${route ? ` The listed route is: ${route}` : ''} ${team}`;
+    // Hunt1153: invoice+COD compound — replace wiped the
+    // invoice half the compound completion had just appended
+    // (listed tax invoice beside COD). Keep both halves:
+    // append beside an answer already addressing invoice,
+    // else compose COD + invoice (listed line or honest).
+    if (/\b(invoice|receipt|raseed)\b/i.test(msg)
+      && !/\btax return\b/i.test(msg)) {
+      if (/\b(invoice|receipt|raseed)\b/i.test(answer)) {
+        return { prepend: null, append: codSeg1153, replace: null };
+      }
+      const invLine1153 = sentenceWith(/\b(invoice|receipt)\b/i);
+      const invSeg1153 = invLine1153
+        ? (ru ? `Invoice ke baray mein yahan ye listed hai: ${/[.!?]$/.test(invLine1153) ? invLine1153 : `${invLine1153}.`}`
+          : `On invoices, here is what is listed: ${/[.!?]$/.test(invLine1153) ? invLine1153 : `${invLine1153}.`}`)
+        : (ru
+          ? 'Invoice (tax invoice/receipt) milna yahan listed nahi hai, is liye main andaza nahi lagaunga.'
+          : 'Whether an invoice/receipt is provided is not listed here, so I will not guess.');
+      return replace(`${codSeg1153} ${invSeg1153}`);
+    }
+    return replace(codSeg1153);
   }
   // Effectiveness doubt: listed mechanism, honest guarantee.
   if (/\b(kaam hi nahi|kaam nahi karta|kaam nahi karti|doesn'?t work|does not work|bekar|faida nahi|asar nahi)\b/i.test(msg)) {
@@ -35608,9 +36571,15 @@ export function giftBulkCorporateCompletion(
     // Generic plan names, not only BurFlow's (brain149: a
     // tenant's listed "Basic plan $190/year" was replaced by
     // a false not-listed dodge because Basic was unknown).
+    // Hunt2353: "team members" is a limit facet, never the
+    // Team plan — binding it made the annual facet hunt a
+    // Team yearly record and caveat beside listed annual
+    // figures. A real Team plan ask says "Team plan".
     const named = ['Starter', 'Pro', 'Advanced', 'Free', 'Basic', 'Essential',
       'Growth', 'Team', 'Business', 'Plus', 'Premium', 'Scale', 'Enterprise']
-      .find((n) => new RegExp(`\\b${n}\\b`, 'i').test(msg));
+      .find((n) => new RegExp(`\\b${n}\\b`, 'i').test(msg)
+        && !(n === 'Team' && /\bteam\s+(members?|seats?|size)\b/i.test(msg)
+          && !/\bteam\s+plan\b/i.test(msg)));
     // Business KB is appended last, so the last yearly
     // sentence wins over any capability-template yearly line.
     const yearlyCandidates = sentences.filter((x) => /\b(yearly|annual|per year|\/\s*year)\b/i.test(x)
@@ -35706,7 +36675,7 @@ export function giftBulkCorporateCompletion(
         // the annual maths beside it instead.
         const compoundLimit = /\b(conversations?|team members?|documents?|knowledge bases?)\b/i.test(msg)
           && /\b(conversations?|team|documents?|knowledge bases?)\b/i.test(answer)
-          && /[\d,]{2,}/.test(answer);
+          && /\d/.test(answer);
         return compoundLimit ? append(annualSeg) : replace(annualSeg);
       }
     }
@@ -36199,11 +37168,18 @@ export function paymentTermsCompletion(
       kbRe: /\b(afterpay|zip pay|humm|klarna|installments?|instalments?|emi|layby|layaway|payment plans?)\b/i,
       labelRu: 'Qiston (EMI/installments/Afterpay/layby) mein payment',
       labelEn: 'Payment in installments (EMI/Afterpay/layby)' },
-    { when: namedMethods.length > 0,
-      keyAll: namedMethods.map(([re]) => re),
-      kbRe: new RegExp(`\\b(${namedMethods.map(([, n]) => n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})\\b`, 'i'),
-      labelRu: `${namedMethods.map(([, n]) => n).join(' ya ')} se payment`,
-      labelEn: `Payment by ${namedMethods.map(([, n]) => n).join(' or ')}` },
+    // Hunt1053: one shape per named method — the joined
+    // label quoted a line naming only ONE method as if it
+    // covered both ("Apple Pay ya Google Pay se payment —
+    // yahan ye listed hai: We accept Apple Pay"), and a
+    // single decline sentence hid which facet was unlisted.
+    ...namedMethods.map(([re, n]) => ({
+      when: true,
+      keyAll: [re],
+      kbRe: new RegExp(`\\b${n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i'),
+      labelRu: `${n} se payment`,
+      labelEn: `Payment by ${n}`,
+    })),
     { when: /\b(aadhi payment|partial payment|half now|aadha abhi)\b/i.test(msg)
         && !/\bgift card\b/i.test(msg),
       keyAll: [/aadhi|partial/i],
@@ -36271,15 +37247,28 @@ export function paymentTermsCompletion(
   const honestRe = /listed nahi|not listed/i;
   const parts: string[] = [];
   const missing: Shape[] = [];
+  // Sup0432: the priced/billing + team suffix below belongs
+  // only beside an honest not-listed half. When every asked
+  // shape is listed and quoted, appending it dumped the whole
+  // pricing line + "confirm with the team" under a complete
+  // answer (listed PayPal, listed deposit).
+  let anyUnlisted = false;
   for (const shape of shapes) {
     const line = (shape.preferRe
       ? [...sentences].reverse().find((x) => shape.kbRe.test(x) && shape.preferRe!.test(x))
       : null) || sentenceWith(shape.kbRe);
     const covered = shape.keyAll.every((re) => re.test(answer))
-      && (honestRe.test(answer) || (line !== null && answer.includes(line.slice(0, 40))))
+      // Sup0632: KB sentence may carry its [Section] heading
+      // and the answer may quote it with ';' not '.' — the
+      // quoted core without heading/trailing stop is what
+      // the answer holds.
+      && (honestRe.test(answer) || (line !== null
+        && answer.includes(line.replace(/^\[[^\]]+\]\s*/, '')
+          .replace(/[.!?]+$/, '').slice(0, 40))))
       && (!shape.needsPrice || /(?:A\$|\$)\s?[\d,]+/.test(answer));
     if (covered) continue;
     missing.push(shape);
+    if (!line) anyUnlisted = true;
     const label = ru ? shape.labelRu : shape.labelEn;
     parts.push(line
       ? (ru ? `${label} — yahan ye listed hai: ${dot(line)}`
@@ -36308,14 +37297,27 @@ export function paymentTermsCompletion(
   if (!planList && singlePriceText) {
     bits.push(ru ? `Listed price A$${singlePriceText} hai.` : `The listed price is A$${singlePriceText}.`);
   }
-  const suffix = ru
-    ? `${bits.length ? ` ${bits.join(' ')}` : ''} Team se confirm kar dein — main team se connect kar dunga.`
-    : `${bits.length ? ` ${bits.join(' ')}` : ''} Please confirm with the team — I can connect you.`;
+  const suffix = !anyUnlisted
+    ? ''
+    : ru
+      ? `${bits.length ? ` ${bits.join(' ')}` : ''} Team se confirm kar dein — main team se connect kar dunga.`
+      : `${bits.length ? ` ${bits.join(' ')}` : ''} Please confirm with the team — I can connect you.`;
   const composed = `${parts.join(' ')}${suffix}`;
   const canned = /ye tafseel mere paas yahan listed nahi hai|temporarily unavailable|I don't have that in the details listed here/i.test(answer);
   const captureOrTotal = /request note|note kar liya|total[^.]{0,30}(A\$|\$)|(?:A\$|\$)[\d,.]+[^.]{0,20}total/i.test(answer);
-  if (!canned && !captureOrTotal && answer.length > 320
-    && honestRe.test(answer) && /team/i.test(answer)) {
+  // Sup0632: replace wipes a compound's other half when that
+  // half was already answered substantively (bookkeeping
+  // honest + team route, then payment replace, then the
+  // bookkeeping handler replaced back — payment half gone).
+  // A substantive honest + team answer with no plan-pricing
+  // dump is the other half: append beside it, never replace.
+  const substantiveOtherHalf = answer.length > 120
+    && /listed nahi|not listed|not in the listed/i.test(answer)
+    && (/\b(and|aur|ya|or)\b/i.test(msg) || (msg.match(/\?/g) || []).length >= 2)
+    && !/pricing:|Free \$0|Starter \$/i.test(answer);
+  if (!canned && !captureOrTotal
+    && ((answer.length > 320 && honestRe.test(answer) && /team/i.test(answer))
+      || substantiveOtherHalf)) {
     return { prepend: null, append: composed, replace: null };
   }
   return { prepend: null, append: null, replace: composed };
@@ -37300,7 +38302,24 @@ export function verticalOutcomeTermsCompletion(
         // (single card + separate pack card are one offer).
         const mergedPacks163 = new Map<number, { text: string; value: number }>();
         for (const o of offers163) {
-          if (baseProductTitle(o.b.title) !== baseProductTitle(offer.b.title)) continue;
+          // Hunt2153: same product recorded under title variants
+          // (typed "Dog Cooling Vest — Wet, Wring & Wear",
+          // collection "Shop the Cooling Vest", pack card "Dog
+          // Cooling Vest 2-Pack") has three different bases, so
+          // exact-base pack merge dropped the pack and bare
+          // "3 vest" totalled singles beside it. A pack block
+          // merges when it shares the offer's head noun plus
+          // another title term and carries no sibling-form term
+          // the offer title lacks (vest harness pack never
+          // merges into the vest offer).
+          const offerTerms163 = new Set(titleTerms(offer.b.title).map(stemTerm));
+          const packTerms163 = titleTerms(o.b.title).map(stemTerm);
+          const sameFamily163 = baseProductTitle(o.b.title) === baseProductTitle(offer.b.title)
+            || (headTermOf(o.b.title) === headTermOf(offer.b.title)
+              && packTerms163.filter((t) => offerTerms163.has(t)).length >= 2
+              && !packTerms163.some((t) => !offerTerms163.has(t)
+                && /^(harness|bandana|hammock|fountain|bottle|cleaner|sprinkler|mat|cover|case|stand|holder|charger|cable|adapter)$/.test(t)));
+          if (!sameFamily163) continue;
           for (const [size, p] of o.packs) {
             const cur = mergedPacks163.get(size);
             if (!cur || p.value < cur.value) mergedPacks163.set(size, p);

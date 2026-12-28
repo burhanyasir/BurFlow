@@ -729,7 +729,7 @@ export function createKnowledgeRoutes(deps: KnowledgeRouteDeps): Router {
       }
       let resolvedCount = 0;
       for (const id of duplicateIds) {
-        deps.unansweredRepo.resolve(id);
+        deps.unansweredRepo.resolve(id, tenantId);
         resolvedCount++;
       }
 

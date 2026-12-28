@@ -33,6 +33,123 @@ export function visitorExitJourneyRows(
   };
 }
 
+/**
+ * Coverage note for a presentation-cut list (dash0953): the API
+ * ships the top 10 entry/exit/most-viewed pages and top 8
+ * journeys, the panel slices again to 5/3 (journeys 4/3), and the
+ * headings ("First page they landed on", "Common journeys") read
+ * as the complete list — the same silent cut sources already
+ * disclose with "top N of M". With the shipped distinct total the
+ * note names top N of M exactly; on a legacy payload without one
+ * it says "at least" the shipped count rather than inventing an
+ * exact M the backend cap may already have cut past. Nothing cut
+ * (or nothing shown) renders nothing. Totals are computed server-
+ * side after the per-kind commerce gate, so the note can never
+ * count a gated cart/checkout page for a clinic/SaaS owner.
+ */
+export function visitorListCoverageNote(
+  shown: number,
+  shipped: number,
+  total: number | null | undefined,
+  noun: string,
+): string | null {
+  if (!Number.isFinite(shown) || shown <= 0) return null;
+  if (typeof total === 'number' && Number.isFinite(total) && total >= shipped) {
+    return total > shown
+      ? `Showing the top ${shown} of ${total.toLocaleString('en-US')} ${noun}.`
+      : null;
+  }
+  return shipped > shown
+    ? `Showing the top ${shown} of at least ${shipped.toLocaleString('en-US')} ${noun}.`
+    : null;
+}
+
+/**
+ * dash1353: monthly usage history is capped at the newest 12 months
+ * server-side (UsageRepository.listByTenant limit 12, period DESC).
+ * Both billing and owner payloads now ship the full month total
+ * beside the page; disclose the cut exactly, stay silent when the
+ * history is complete, and never invent a total on a legacy/corrupt
+ * payload (missing, non-integer, or total below shown).
+ */
+export function usageHistoryCoverageNote(
+  shown: number,
+  total: number | null | undefined,
+): string | null {
+  if (!Number.isInteger(shown) || shown <= 0) return null;
+  if (typeof total !== 'number' || !Number.isInteger(total)) return null;
+  return total > shown
+    ? `Showing the newest ${shown} of ${total.toLocaleString('en-US')} months. Older months are not shown.`
+    : null;
+}
+
+/** Scan-coverage fields the analytics/insights APIs ship beside
+ *  their aggregates (sup0432): the backend scans the newest 5,000
+ *  chats (conversation-scan.ts), so past that bound every rate and
+ *  count covers scannedConversations of totalConversations only. */
+export interface ConversationScanCoverage {
+  scannedConversations?: number | null;
+  totalConversations?: number | null;
+  sampled?: boolean | null;
+  truncated?: boolean | null;
+  /** dash1232: scanned chats longer than the per-conversation
+   *  message window; only their first messages were counted. */
+  messageCappedConversations?: number | null;
+  perConversationMessageLimit?: number | null;
+}
+
+/**
+ * Coverage note for the bounded conversation scan (dash1032).
+ * Only the Results page rendered the shipped scanned/total; Home
+ * and Executive overview showed the same capped aggregates (lead
+ * rate, stage funnel, qualification/confidence/handoff KPIs) as
+ * exact, and Insights bannered a vague "newest chats only" with
+ * no numbers. With usable counts the note names newest N of M
+ * (the numbers alone prove the cut, flags or not); with only the
+ * sampled/truncated flag it stays honest without inventing — or
+ * blanking — counts. A complete scan (including exactly at the
+ * bound) renders nothing.
+ */
+export function conversationScanCoverageNote(
+  scan: ConversationScanCoverage | null | undefined,
+  subject: string,
+): string | null {
+  if (!scan) return null;
+  const scanned = scan.scannedConversations;
+  const total = scan.totalConversations;
+  const countsUsable =
+    typeof scanned === 'number' && Number.isFinite(scanned) && scanned >= 0 &&
+    typeof total === 'number' && Number.isFinite(total) && total >= scanned;
+  // dash1232: per-conversation message window. Only a usable
+  // capped count with its shipped limit prints — legacy/corrupt
+  // payloads invent nothing, and capped can never exceed scanned.
+  const capped = scan.messageCappedConversations;
+  const limit = scan.perConversationMessageLimit;
+  const cappedUsable =
+    typeof capped === 'number' && Number.isInteger(capped) && capped > 0 &&
+    typeof limit === 'number' && Number.isInteger(limit) && limit > 0 &&
+    (!countsUsable || capped <= (scanned as number));
+  const cappedClause = cappedUsable
+    ? `only the first ${(limit as number).toLocaleString('en-US')} messages of ${(capped as number).toLocaleString('en-US')} very long chat${capped === 1 ? '' : 's'} — later messages in those chats are not included`
+    : null;
+  if (countsUsable && (total as number) > (scanned as number)) {
+    const base = `${subject} cover your newest ${(scanned as number).toLocaleString('en-US')} of ${(total as number).toLocaleString('en-US')} chats only — older chats are not included`;
+    return cappedClause
+      ? `${base}, and count ${cappedClause}, so the numbers are not full totals.`
+      : `${base}, so the numbers are not full totals.`;
+  }
+  if (scan.truncated === true || scan.sampled === true) {
+    const base = `${subject} cover your newest chats only — older chats are not included`;
+    return cappedClause
+      ? `${base}, and count ${cappedClause}, so the numbers are not full totals.`
+      : `${base}, so the numbers are not full totals.`;
+  }
+  if (cappedClause) {
+    return `${subject} count ${cappedClause}, so the numbers are not full totals.`;
+  }
+  return null;
+}
+
 export interface ProactiveHelpSummaryInput {
   shown: number;
   clicked: number;
@@ -431,6 +548,9 @@ export interface VisitorTruncationSummary {
   topPathsTruncated?: boolean | null;
   topPathsScannedGroups?: number | null;
   topPathsTotalGroups?: number | null;
+  sourcesTruncated?: boolean | null;
+  sourcesScannedGroups?: number | null;
+  sourcesTotalGroups?: number | null;
   engagementFunnel?: {
     recordedTruncated?: boolean | null;
     recordedScannedLeads?: number | null;
@@ -460,8 +580,13 @@ export interface VisitorTruncationSummary {
  * (sup0832, in-window and pre-window named separately), as do the
  * sequential step scan and the journey scan (hunt0953, named
  * separately so the owner can tell step counts from entry/exit/
- * journey counts), and the bounded most-viewed-pages aggregate
- * (sup1032, scanned/total page entries). Order-feed
+ * journey counts; a visit spanning the journey cut is left out
+ * rather than shown from the middle, hunt0753), and the bounded
+ * most-viewed-pages aggregate
+ * (sup1032, scanned/total page entries), and the bounded
+ * visitor-source aggregate (sup0832-dash, scanned/total source
+ * groups; shown shares are of all page-view visits, so past the
+ * cap they do not add up to the whole mix). Order-feed
  * truncation names orders only when the
  * payload carries an order feed (store/unknown server-side), so no
  * commerce wording reaches a booking/SaaS owner. Complete data
@@ -541,11 +666,11 @@ export function visitorTruncationNote(
     if (typeof scanned === 'number' && typeof total === 'number'
       && scanned > 0 && total > scanned) {
       parts.push(
-        `Entry, exit and journey counts cover only the newest ${scanned.toLocaleString('en-US')} of ${total.toLocaleString('en-US')} page view and exit events in this period, so they may be lower than the real totals.`,
+        `Entry, exit and journey counts cover only the newest ${scanned.toLocaleString('en-US')} of ${total.toLocaleString('en-US')} page view and exit events in this period. A visit that started before that cut is left out rather than shown from the middle, so these counts may be lower than the real totals.`,
       );
     } else {
       parts.push(
-        'Entry, exit and journey counts cover only the newest page views and exits in this period, so they may be lower than the real totals.',
+        'Entry, exit and journey counts cover only the newest page views and exits in this period. A visit that started before that cut is left out rather than shown from the middle, so these counts may be lower than the real totals.',
       );
     }
   }
@@ -565,6 +690,25 @@ export function visitorTruncationNote(
     } else {
       parts.push(
         'Most-viewed pages are ranked from only the most-viewed page entries in this period, so a less-viewed page may be missing from the ranking.',
+      );
+    }
+  }
+  if (v.sourcesTruncated) {
+    // sup0832-dash: the source list is built from the 20
+    // most-visited raw source groups, while each share is of all
+    // page-view visits — past the cap the shown shares silently
+    // summed below the whole mix. Name the coverage; a legacy
+    // payload without numbers stays honest without inventing any.
+    const scanned = v.sourcesScannedGroups;
+    const total = v.sourcesTotalGroups;
+    if (typeof scanned === 'number' && typeof total === 'number'
+      && scanned > 0 && total > scanned) {
+      parts.push(
+        `Visitor sources show the ${scanned.toLocaleString('en-US')} most-visited of ${total.toLocaleString('en-US')} source groups in this period, so a less-visited source is missing from the list and the shown shares do not add up to the whole mix.`,
+      );
+    } else {
+      parts.push(
+        'Visitor sources show only the most-visited source groups in this period, so a less-visited source may be missing from the list.',
       );
     }
   }

@@ -1,5 +1,6 @@
 import { Router, Request, Response } from 'express';
 import { UserRepository, TenantRepository, RefreshTokenRepository, WidgetConfigRepository, generateToken, comparePassword, isValidBcryptHash, hashPassword, unusablePasswordHash, generateVerificationToken, hashToken, SignupEventRepository } from '@conversation-engine/saas-core';
+import type { AsyncSqlDatabase } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger, logAuditEvent } from '@conversation-engine/logger';
 import { authMiddleware, initialAllowedDomains } from '../middleware/auth';
 import {
@@ -159,29 +160,39 @@ function safeNextPath(next: unknown): string {
   return '/dashboard';
 }
 
-export function createAuthRoutes(userRepo: UserRepository, tenantRepo: TenantRepository, refreshTokenRepo: RefreshTokenRepository, jwtSecret: string, widgetConfigRepo?: WidgetConfigRepository, kbJobQueue?: KbJobQueue, signupEventRepo?: SignupEventRepository, googleOptions?: GoogleOAuthOptions, prehijackDeps?: PrehijackPurgeDeps): Router {
+export function createAuthRoutes(userRepo: UserRepository, tenantRepo: TenantRepository, refreshTokenRepo: RefreshTokenRepository, jwtSecret: string, widgetConfigRepo?: WidgetConfigRepository, kbJobQueue?: KbJobQueue, signupEventRepo?: SignupEventRepository, googleOptions?: GoogleOAuthOptions, prehijackDeps?: PrehijackPurgeDeps, asyncDb?: AsyncSqlDatabase | null): Router {
   const router = Router();
   const auth = authMiddleware(jwtSecret, userRepo);
 
-// Role for the JWT: the user's real role in the primary tenant.
+  // Latency hunt-2353: handler-body role reads ride the async pool
+  // when wired (lat2032/lat2232 pattern); exact sync fallback
+  // otherwise. No cache: demotion/removal still bites on the next
+  // login/refresh/password change, and the DB role — never a JWT
+  // claim — is what gets minted.
+  const roleForUser = async (tenantId: string, userId: string) => asyncDb && typeof tenantRepo.roleForUserAsync === 'function'
+    ? tenantRepo.roleForUserAsync(asyncDb, tenantId, userId)
+    : tenantRepo.roleForUser(tenantId, userId);
+
+  // Role for the JWT: the user's real role in the primary tenant.
   // Team-only members (viewer/support/admin) must never receive an
   // owner token; a user with no tenant gets the least-privilege role.
-  function roleForTenant(userId: string, tenantId?: string): string {
+  // Fail-closed: an unverifiable role mints 'viewer', pool or sync.
+  async function roleForTenant(userId: string, tenantId?: string): Promise<string> {
     if (!tenantId) return 'viewer';
     try {
-      return tenantRepo.roleForUser(tenantId, userId) || 'viewer';
+      return await roleForUser(tenantId, userId) || 'viewer';
     } catch {
       return 'viewer';
     }
   }
 
-  function issueSession(user: { id: string; email: string; name: string; tokenVersion?: number }, tenant: { id: string } | null | undefined) {
+  async function issueSession(user: { id: string; email: string; name: string; tokenVersion?: number }, tenant: { id: string } | null | undefined) {
     const accessToken = generateToken({
       sub: user.id,
       email: user.email,
       name: user.name,
       tenantId: tenant?.id,
-      role: roleForTenant(user.id, tenant?.id),
+      role: await roleForTenant(user.id, tenant?.id),
       tv: user.tokenVersion ?? 0,
     }, jwtSecret);
     const { token: refreshTokenValue, expiresAt } = generateRefreshToken();
@@ -391,7 +402,7 @@ export function createAuthRoutes(userRepo: UserRepository, tenantRepo: TenantRep
   router.post('/signup', requireJsonObject, handleSignup);
   router.post('/register', requireJsonObject, handleSignup);
 
-  router.post('/login', requireJsonObject, (req: Request, res: Response) => {
+  router.post('/login', requireJsonObject, async (req: Request, res: Response) => {
     try {
       const { email, password } = req.body;
 
@@ -439,12 +450,16 @@ export function createAuthRoutes(userRepo: UserRepository, tenantRepo: TenantRep
       // client-selected tenants for regular tokens).
       const primaryTenant = tenants[0] || tenantRepo.findByMember(user.id)[0];
 
+      // One fresh DB role read feeds both the token and the body
+      // (the two sync reads could never disagree; one async read
+      // keeps that guarantee without a second pool round-trip).
+      const role = await roleForTenant(user.id, primaryTenant?.id);
       const accessToken = generateToken({
         sub: user.id,
         email: user.email,
         name: user.name,
         tenantId: primaryTenant?.id,
-        role: roleForTenant(user.id, primaryTenant?.id),
+        role,
         tv: user.tokenVersion ?? 0,
       }, jwtSecret);
 
@@ -454,7 +469,7 @@ export function createAuthRoutes(userRepo: UserRepository, tenantRepo: TenantRep
       logAuditEvent(createContextLogger(baseLogger), { event: 'login', success: true, userId: user.id, tenantId: primaryTenant?.id, ip: req.ip });
 
       res.json({
-        user: { id: user.id, email: user.email, name: user.name, emailVerified: user.emailVerified, role: roleForTenant(user.id, primaryTenant?.id) },
+        user: { id: user.id, email: user.email, name: user.name, emailVerified: user.emailVerified, role },
         tenant: primaryTenant ? { id: primaryTenant.id, name: primaryTenant.name, slug: primaryTenant.slug, plan: primaryTenant.plan } : null,
         token: accessToken,
         refreshToken: refreshTokenValue,
@@ -466,32 +481,40 @@ export function createAuthRoutes(userRepo: UserRepository, tenantRepo: TenantRep
     }
   });
 
-  router.get('/me', auth, (req: Request, res: Response) => {
+  router.get('/me', auth, async (req: Request, res: Response) => {
     if (!req.user) {
       return res.status(401).json({ error: 'Not authenticated' });
     }
 
-    const user = userRepo.findById(req.user.sub);
-    if (!user) {
-      return res.status(404).json({ error: 'User not found' });
-    }
+    try {
+      const user = userRepo.findById(req.user.sub);
+      if (!user) {
+        return res.status(404).json({ error: 'User not found' });
+      }
 
-    // Owned AND member workspaces: after a workspace switch the token
-    // may point at a workspace the user only belongs to, and the UI
-    // must show that workspace — not silently fall back to the first
-    // owned one while API calls still hit the switched workspace.
-    const byId = new Map<string, any>();
-    for (const t of [...tenantRepo.findByOwner(user.id), ...tenantRepo.findByMember(user.id)]) {
-      byId.set(t.id, t);
+      // Owned AND member workspaces: after a workspace switch the token
+      // may point at a workspace the user only belongs to, and the UI
+      // must show that workspace — not silently fall back to the first
+      // owned one while API calls still hit the switched workspace.
+      const byId = new Map<string, any>();
+      for (const t of [...tenantRepo.findByOwner(user.id), ...tenantRepo.findByMember(user.id)]) {
+        byId.set(t.id, t);
+      }
+      const tenants = [...byId.values()];
+      const claimTenantId = (req.user as any)?.tenantId as string | undefined;
+      const currentTenantId = claimTenantId && byId.has(claimTenantId) ? claimTenantId : null;
+      // Per-tenant roles in parallel on the pool (order preserved);
+      // a pool error 500s with no roles rather than guessing one.
+      const roles = await Promise.all(tenants.map(t => roleForUser(t.id, user.id)));
+      res.json({
+        user: { id: user.id, email: user.email, name: user.name, avatarUrl: user.avatarUrl, emailVerified: user.emailVerified },
+        tenants: tenants.map((t, i) => ({ id: t.id, name: t.name, slug: t.slug, plan: t.plan, subscriptionStatus: t.subscriptionStatus, role: roles[i] })),
+        currentTenantId,
+      });
+    } catch (err: any) {
+      createContextLogger(baseLogger).error({ err }, 'Get current user failed');
+      res.status(500).json({ error: 'Failed to get current user' });
     }
-    const tenants = [...byId.values()];
-    const claimTenantId = (req.user as any)?.tenantId as string | undefined;
-    const currentTenantId = claimTenantId && byId.has(claimTenantId) ? claimTenantId : null;
-    res.json({
-      user: { id: user.id, email: user.email, name: user.name, avatarUrl: user.avatarUrl, emailVerified: user.emailVerified },
-      tenants: tenants.map(t => ({ id: t.id, name: t.name, slug: t.slug, plan: t.plan, subscriptionStatus: t.subscriptionStatus, role: tenantRepo.roleForUser(t.id, user.id) })),
-      currentTenantId,
-    });
   });
 
   router.put('/me', auth, requireJsonObject, (req: Request, res: Response) => {
@@ -521,7 +544,7 @@ export function createAuthRoutes(userRepo: UserRepository, tenantRepo: TenantRep
     }
   });
 
-  router.put('/password', auth, reauthRateLimit, requireJsonObject, (req: Request, res: Response) => {
+  router.put('/password', auth, reauthRateLimit, requireJsonObject, async (req: Request, res: Response) => {
     if (!req.user) {
       return res.status(401).json({ error: 'Not authenticated' });
     }
@@ -558,11 +581,11 @@ export function createAuthRoutes(userRepo: UserRepository, tenantRepo: TenantRep
       // against DB membership) instead of silently resetting to the
       // primary workspace; fall back to primary when unverifiable.
       const claimTenantId = (req.user as any)?.tenantId as string | undefined;
-      const tenant = (claimTenantId && tenantRepo.roleForUser(claimTenantId, user.id)
+      const tenant = (claimTenantId && await roleForUser(claimTenantId, user.id)
         ? tenantRepo.findById(claimTenantId)
         : null)
         || tenantRepo.findByOwner(user.id)[0] || tenantRepo.findByMember(user.id)[0];
-      const session = issueSession(rotated, tenant);
+      const session = await issueSession(rotated, tenant);
       logAuditEvent(createContextLogger(baseLogger), { event: 'password_change', success: true, userId: user.id, ip: req.ip });
       res.json({ message: 'Password updated', token: session.accessToken, refreshToken: session.refreshTokenValue });
     } catch (err: any) {
@@ -571,7 +594,7 @@ export function createAuthRoutes(userRepo: UserRepository, tenantRepo: TenantRep
     }
   });
 
-  router.post('/refresh', requireJsonObject, (req: Request, res: Response) => {
+  router.post('/refresh', requireJsonObject, async (req: Request, res: Response) => {
     try {
       const { refreshToken } = req.body;
       if (!refreshToken || typeof refreshToken !== 'string') {
@@ -632,11 +655,11 @@ export function createAuthRoutes(userRepo: UserRepository, tenantRepo: TenantRep
       // otherwise it is ignored and the primary workspace is used.
       const hintTenantId = typeof (req.body as any)?.tenantId === 'string'
         ? (req.body as any).tenantId : undefined;
-      const hintedTenant = hintTenantId && tenantRepo.roleForUser(hintTenantId, user.id)
+      const hintedTenant = hintTenantId && await roleForUser(hintTenantId, user.id)
         ? tenantRepo.findById(hintTenantId)
         : null;
       const primaryTenant = hintedTenant || tenants[0] || tenantRepo.findByMember(user.id)[0];
-      const role = roleForTenant(user.id, primaryTenant?.id);
+      const role = await roleForTenant(user.id, primaryTenant?.id);
 
       // Atomic single-use claim + replacement insert. The old
       // revoke()-then-create() pair let two concurrent exchanges of the
@@ -885,7 +908,7 @@ export function createAuthRoutes(userRepo: UserRepository, tenantRepo: TenantRep
         if (!tenant) tenant = provisionWorkspace(user);
       }
 
-      const { accessToken, refreshTokenValue } = issueSession(user, tenant);
+      const { accessToken, refreshTokenValue } = await issueSession(user, tenant);
       logAuditEvent(createContextLogger(baseLogger), { event: 'google_login', success: true, userId: user.id, tenantId: tenant?.id, ip: req.ip });
       // Tokens travel in the URL fragment, which browsers never send
       // to servers, so they stay out of access logs.

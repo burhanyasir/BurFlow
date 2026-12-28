@@ -53,7 +53,7 @@ export function createKnowledgeBaseRoutes(kbRepo: KnowledgeBaseRepository, docRe
 
     const kb = kbRepo.findById(req.params.id);
     if (!kb || kb.tenantId !== req.user.tenantId) return res.status(404).json({ error: 'Knowledge base not found' });
-    kbRepo.delete(kb.id);
+    kbRepo.delete(kb.id, req.user.tenantId);
     res.json({ message: 'Knowledge base deleted' });
   });
 
@@ -65,7 +65,7 @@ export function createKnowledgeBaseRoutes(kbRepo: KnowledgeBaseRepository, docRe
 
     const kb = kbRepo.findById(req.params.id);
     if (!kb || kb.tenantId !== req.user.tenantId) return res.status(404).json({ error: 'Knowledge base not found' });
-    const docs = docRepo.listByKnowledgeBase(kb.id);
+    const docs = docRepo.listByKnowledgeBase(kb.id, req.user.tenantId);
     res.json({ documents: docs });
   });
 

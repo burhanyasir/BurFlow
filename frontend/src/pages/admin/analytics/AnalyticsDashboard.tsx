@@ -10,7 +10,7 @@ import { rateOrNull } from '../dashboard/dashboardMetrics';
 import { apiClient } from '../../../lib/api-client';
 import { BarChart3, AlertTriangle, RefreshCw } from 'lucide-react';
 import VisitorInsights from '../../../components/dash/VisitorInsights';
-import { analyticsNothingYet } from '../../../lib/visitor-insights-core';
+import { analyticsNothingYet, conversationScanCoverageNote, visitorListCoverageNote } from '../../../lib/visitor-insights-core';
 import { useAuth } from '../../../lib/auth-context';
 import { canViewVisitorFunnel } from '../../../lib/owner-powers-core';
 
@@ -135,14 +135,19 @@ export default function AnalyticsDashboard() {
 
   const stages = [...(data?.stageDistribution || [])].sort((a, b) => b.count - a.count).slice(0, 6);
   const stageTotal = (data?.stageDistribution || []).reduce((s, d) => s + d.count, 0);
-  const concerns = [...(data?.topObjections || [])].filter((o) => o.count > 0).sort((a, b) => b.count - a.count).slice(0, 5);
-  const ctaClicks = [...(data?.topCtaClicks || [])].filter((c) => c.count > 0).sort((a, b) => b.count - a.count).slice(0, 5);
+  const concernsAll = [...(data?.topObjections || [])].filter((o) => o.count > 0).sort((a, b) => b.count - a.count);
+  const concerns = concernsAll.slice(0, 5);
+  const ctaAll = [...(data?.topCtaClicks || [])].filter((c) => c.count > 0).sort((a, b) => b.count - a.count);
+  const ctaClicks = ctaAll.slice(0, 5);
+  // dash1153: the backend caps concerns at 5 of 6 possible kinds and
+  // this page slices again — disclose the cut from the shipped
+  // distinct total (shared note, silent when complete, no invented
+  // total on legacy payloads) instead of reading as the whole list.
   const topicRows = concerns.length > 0
-    ? { title: `“\u2068${concerns[0].name}\u2069” comes up most`, sub: 'Concerns people raised in chats', rows: concerns }
+    ? { title: `“\u2068${concerns[0].name}\u2069” comes up most`, sub: 'Concerns people raised in chats', rows: concerns, note: visitorListCoverageNote(concerns.length, concernsAll.length, data?.topObjectionsTotal, 'concerns') }
     : ctaClicks.length > 0
-      ? { title: `People tap “\u2068${ctaClicks[0].name}\u2069” most`, sub: 'Buttons tapped in chats', rows: ctaClicks }
+      ? { title: `People tap “\u2068${ctaClicks[0].name}\u2069” most`, sub: 'Buttons tapped in chats', rows: ctaClicks, note: visitorListCoverageNote(ctaClicks.length, ctaAll.length, data?.topCtaClicksTotal, 'buttons') }
       : null;
-
   const topCurrency = revenue?.currencies[0];
   const salesBySource = (revenue?.bySource || []).filter((r) => r.recordedDeals > 0);
 
@@ -227,9 +232,9 @@ export default function AnalyticsDashboard() {
         />
       ) : (
         <div className="space-y-6">
-          {(data?.truncated === true || data?.sampled === true) && (
+          {conversationScanCoverageNote(data, 'Chat-quality numbers below') && (
             <div role="alert" className="rounded-2xl border border-warning/50 bg-warning/10 px-4 py-3 text-sm font-medium text-warning-600">
-              Chat-quality numbers below cover your newest {data.scannedConversations?.toLocaleString() ?? ''} of {data.totalConversations?.toLocaleString() ?? ''} chats only — older chats are not included, so rates are not full totals.
+              {conversationScanCoverageNote(data, 'Chat-quality numbers below')}
             </div>
           )}
           {/* The four numbers that matter */}
@@ -356,6 +361,9 @@ export default function AnalyticsDashboard() {
                       display={String(row.count)}
                     />
                   ))}
+                  {topicRows.note && (
+                    <p className="text-xs text-muted-foreground">{topicRows.note}</p>
+                  )}
                 </div>
               ) : (
                 <p className="py-6 text-center text-sm text-muted-foreground">

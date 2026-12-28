@@ -42,6 +42,31 @@ export function hasEmailBody(req: Request): boolean {
   return typeof (req.body as any)?.email === 'string' && (req.body as any).email.trim().length > 0;
 }
 
+/**
+ * Paths exempt from the GLOBAL per-IP limiter (index.ts mounts it
+ * before every router):
+ *  - /api/admin/* — dashboard polling has its own 300/min limiter;
+ *    sharing the public widget budget caused spurious 429s.
+ *  - Exact GET/HEAD liveness paths (both health mounts). security70
+ *    left liveness deliberately uncapped — a 429 there can
+ *    restart-loop the process — but the global limiter in front of
+ *    the health routers capped it anyway at 100/min/IP (load2153).
+ *    The handler is a non-blocking flag read in production, so an
+ *    exempt flood costs no DB work. DB-probing detailed/ready are
+ *    NOT exempt: they keep the global cap plus their shared
+ *    600/min health-probe bucket below.
+ */
+const LIVENESS_PATHS = new Set([
+  '/health', '/health/live', '/live',
+  '/api/health', '/api/health/live', '/api/live',
+]);
+
+export function isGlobalRateLimitExempt(req: Request): boolean {
+  if (req.path.startsWith('/api/admin')) return true;
+  return (req.method === 'GET' || req.method === 'HEAD')
+    && LIVENESS_PATHS.has(req.path);
+}
+
 export interface RateLimitOptions {
   windowMs: number;
   max: number;

@@ -131,7 +131,7 @@ export function ChatWidgetDemo() {
               </div>
               <div className="border-t border-hairline p-3">
                 <div className="flex items-center gap-2 rounded-full border border-hairline bg-white/[0.03] px-3 py-2 focus-within:ring-1 focus-within:ring-ring">
-                  <input value={input} onChange={(e) => setInput(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); handleSend(); } }} placeholder="Ask anything…" className="flex-1 bg-transparent text-sm text-foreground placeholder:text-muted-foreground focus:outline-none" />
+                  <input dir="auto" aria-label="Ask anything" value={input} onChange={(e) => setInput(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); handleSend(); } }} placeholder="Ask anything…" className="flex-1 bg-transparent text-sm text-foreground placeholder:text-muted-foreground focus:outline-none" />
                   <button onClick={handleSend} disabled={!input.trim() || typing} className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-white transition disabled:opacity-40 disabled:hover:scale-100 hover:scale-105 wine-gradient" aria-label="Send">
                     <Send className="h-3.5 w-3.5" />
                   </button>

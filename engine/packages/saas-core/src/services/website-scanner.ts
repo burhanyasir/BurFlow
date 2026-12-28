@@ -506,7 +506,7 @@ export class WebsiteScannerService {
     void this.runScan(scan.id).catch(() => {
       const latest = this.deps.scanRepo.findById(scan.id);
       if (latest && latest.status === 'queued') {
-        this.deps.scanRepo.markFailed(scan.id, 'Scan failed before starting');
+        this.deps.scanRepo.markFailed(scan.id, 'Scan failed before starting', tenantId);
       }
     });
 
@@ -525,7 +525,7 @@ export class WebsiteScannerService {
         release = await this.acquireScanSlot();
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
-        this.deps.scanRepo.markFailed(scanId, message);
+        this.deps.scanRepo.markFailed(scanId, message, scan.tenantId);
         return this.deps.scanRepo.findById(scanId)!;
       }
       try {
@@ -544,7 +544,7 @@ export class WebsiteScannerService {
     // Conditional claim: another process/tick may already own this
     // scan (or it was cancelled / is not due). Losing the claim is
     // not an error — return the current row without crawling.
-    if (!this.deps.scanRepo.markRunning(scanId)) {
+    if (!this.deps.scanRepo.markRunning(scanId, { tenantId: scan.tenantId })) {
       return this.deps.scanRepo.findById(scanId)!;
     }
 
@@ -557,7 +557,7 @@ export class WebsiteScannerService {
           this.deps.scanRepo.setCounts(scanId, {
             pagesDiscovered: progress.discovered,
             pagesScanned: progress.pages.length,
-          });
+          }, scan.tenantId);
         } catch { /* progress is best-effort */ }
       });
       const crawled = mergeDuplicatePages(detailed.pages);
@@ -644,7 +644,7 @@ export class WebsiteScannerService {
         primaryCtas,
         confidenceScore,
         nextScanAt: computeNextScanAt(scan.schedule),
-      });
+      }, scan.tenantId);
       return this.deps.scanRepo.findById(scanId)!;
     } catch (err) {
       // A scan cancelled/superseded mid-crawl keeps its cancelled
@@ -652,7 +652,7 @@ export class WebsiteScannerService {
       const current = this.deps.scanRepo.findById(scanId);
       if (current?.status === 'cancelled') return current;
       const message = err instanceof Error ? err.message : String(err);
-      this.deps.scanRepo.markFailed(scanId, message);
+      this.deps.scanRepo.markFailed(scanId, message, scan.tenantId);
       return this.deps.scanRepo.findById(scanId)!;
     }
   }
@@ -1166,7 +1166,7 @@ export class WebsiteScannerService {
       if (status === 'deleted') {
         const prev = this.deps.pageRepo.listLatestByTenant(scan.tenantId)
           .filter(p => p.status !== 'deleted').find(p => p.url === url);
-        if (prev) this.deps.pageRepo.updateStatus(prev.id, 'deleted');
+        if (prev) this.deps.pageRepo.updateStatus(prev.id, 'deleted', scan.tenantId);
         continue;
       }
       const page = pagesByUrl.get(url);
@@ -1237,7 +1237,7 @@ export class WebsiteScannerService {
       chunksDeleted += this.deps.chunkRepo.deleteBySourceUrl(scan.tenantId, url);
       const doc = this.deps.docRepo.findBySourceUrl(scan.tenantId, url);
       if (doc && doc.tenantId === scan.tenantId) {
-        this.deps.docRepo.markDeleted(doc.id);
+        this.deps.docRepo.markDeleted(doc.id, scan.tenantId);
       }
     }
     return chunksDeleted;
@@ -1360,7 +1360,7 @@ export class WebsiteScannerService {
         embedding: embeddings[cursor++],
         metadata: { sourceUrl: url, title: entry.title, chunkIndex: i, crawledBy: 'website-scanner' },
       })));
-      this.deps.docRepo.updateChunkCount(doc.id, entry.chunks.length);
+      this.deps.docRepo.updateChunkCount(doc.id, entry.chunks.length, scan.tenantId);
       chunksWritten += entry.chunks.length;
     }
 
@@ -1378,10 +1378,10 @@ export class WebsiteScannerService {
         try { this.deps.onKnowledgeChanged?.(scan.tenantId); } catch { /* TTL */ }
       }
     } catch { /* best-effort */ }
-    const liveDocs = this.deps.docRepo.listByKnowledgeBase(kb.id)
+    const liveDocs = this.deps.docRepo.listByKnowledgeBase(kb.id, scan.tenantId)
       .filter((d) => (d.status as string) !== 'deleted');
     const hasChunks = liveDocs.some((d) => (d.chunkCount || 0) > 0) || chunksWritten > 0;
-    this.deps.kbRepo.updateStatus(kb.id, hasChunks ? 'completed' : 'pending', liveDocs.length);
+    this.deps.kbRepo.updateStatus(kb.id, hasChunks ? 'completed' : 'pending', liveDocs.length, scan.tenantId);
     const warnings = [
       ...(chunksTruncated > 0
         ? [`Indexing truncated: ${chunksTruncated} chunk(s) beyond the per-scan budget ` +
