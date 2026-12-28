@@ -129,7 +129,7 @@ export function createWebhookRoutes(webhookRepo: WebhookRepository, deliveryRepo
     try {
       const err = validateUUID(req.params.id, 'id');
       if (err) return res.status(400).json({ error: err.message, field: err.field });
-      const webhook = webhookRepo.findById(req.params.id);
+      const webhook = webhookRepo.findById(req.params.id, req.tenantId!); // security114: scoped read
       if (!webhook || webhook.tenantId !== req.tenantId) return res.status(404).json({ error: 'Webhook not found' });
       res.json({ id: webhook.id, url: webhook.url, events: webhook.events, isActive: webhook.isActive, lastSuccessAt: webhook.lastSuccessAt, lastFailureAt: webhook.lastFailureAt, consecutiveFailures: webhook.consecutiveFailures, createdAt: webhook.createdAt, updatedAt: webhook.updatedAt });
     } catch (err: any) {
@@ -142,7 +142,7 @@ export function createWebhookRoutes(webhookRepo: WebhookRepository, deliveryRepo
     try {
       const err = validateUUID(req.params.id, 'id');
       if (err) return res.status(400).json({ error: err.message, field: err.field });
-      const webhook = webhookRepo.findById(req.params.id);
+      const webhook = webhookRepo.findById(req.params.id, req.tenantId!); // security114: scoped read
       if (!webhook || webhook.tenantId !== req.tenantId) return res.status(404).json({ error: 'Webhook not found' });
       const { url, events, isActive } = req.body;
       if (url !== undefined) {
@@ -187,7 +187,7 @@ export function createWebhookRoutes(webhookRepo: WebhookRepository, deliveryRepo
     try {
       const err = validateUUID(req.params.id, 'id');
       if (err) return res.status(400).json({ error: err.message, field: err.field });
-      const webhook = webhookRepo.findById(req.params.id);
+      const webhook = webhookRepo.findById(req.params.id, req.tenantId!); // security114: scoped read
       if (!webhook || webhook.tenantId !== req.tenantId) return res.status(404).json({ error: 'Webhook not found' });
       const newSecret = crypto.randomBytes(32).toString('hex');
       webhookRepo.update(req.params.id, req.tenantId!, { signingSecret: newSecret });
@@ -203,7 +203,7 @@ export function createWebhookRoutes(webhookRepo: WebhookRepository, deliveryRepo
     try {
       const err = validateUUID(req.params.id, 'id');
       if (err) return res.status(400).json({ error: err.message, field: err.field });
-      const webhook = webhookRepo.findById(req.params.id);
+      const webhook = webhookRepo.findById(req.params.id, req.tenantId!); // security114: scoped read
       if (!webhook || webhook.tenantId !== req.tenantId) return res.status(404).json({ error: 'Webhook not found' });
       const page = Math.max(1, parseInt(req.query.page as string) || 1);
       const limit = Math.min(100, Math.max(1, parseInt(req.query.limit as string) || 20));
@@ -223,7 +223,7 @@ export function createWebhookRoutes(webhookRepo: WebhookRepository, deliveryRepo
       if (errDelivery) return res.status(400).json({ error: errDelivery.message, field: errDelivery.field });
       // Ownership: the delivery must belong to this webhook + tenant,
       // otherwise any tenant could replay (and re-send) another's payload.
-      const existing = deliveryRepo.findById(req.params.deliveryId);
+      const existing = deliveryRepo.findById(req.params.deliveryId, req.tenantId!); // security114: scoped read
       if (!existing || existing.webhookId !== req.params.id || existing.tenantId !== req.tenantId) {
         return res.status(404).json({ error: 'Delivery not found' });
       }

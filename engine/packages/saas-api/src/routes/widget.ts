@@ -4,7 +4,7 @@ import { WidgetConfigRepository, TenantRepository, UserRepository, OnboardingPro
 import type { DnsLookupAll } from '@conversation-engine/saas-core';
 import type { WidgetDerivedDefaults } from '@conversation-engine/saas-core';
 import type { AsyncSqlDatabase, SqlDatabase } from '@conversation-engine/saas-core';
-import { loadWidgetKnowledgeChunks, registerKnowledgeCacheClearer } from '../utils/knowledge-chunks';
+import { loadWidgetKnowledgeChunks, loadWidgetKnowledgeChunksAsync, registerKnowledgeCacheClearer } from '../utils/knowledge-chunks';
 import { registerTenantDeletionCacheClearer } from '../utils/tenant-deletion-caches';
 import { resolveHomepageTenant } from '../utils/homepage-tenant';
 import {
@@ -15,6 +15,7 @@ import jwt from 'jsonwebtoken';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { requireJsonObject, validateRequiredString, validationError, LABEL_MAX } from '../middleware/validate';
 import { createRateLimit } from '../middleware/rate-limit';
+import { raceChatMountStage, isChatMountBudgetExceeded, sendChatMountBusy } from '../middleware/chat-load';
 import { authMiddleware, isDemoSeedAllowed, invalidateWidgetAuthCache, checkTokenVersionAsync } from '../middleware/auth';
 import { DEMO_TENANT_IDS } from '../middleware/tenant';
 import { getWidgetSecret, mintWidgetToken, verifyWidgetTokenPayload, WidgetTokenPayload } from '../utils/widget-token';
@@ -894,7 +895,18 @@ export function createWidgetRoutes(
   // Knowledge deletion/rescan invalidates through the shared registry
   // (clearTenantKnowledgeCache); this closure cache was unreachable
   // before, so deleted products stayed in public starter options.
-  registerKnowledgeCacheClearer((tenantId) => { chunksCache.delete(tenantId); });
+  // Latency 1853: in-flight pool chunk loads, deduped like config, plus
+  // a per-tenant generation bumped on every clear so a load that started
+  // before a knowledge deletion/rescan (or tenant deletion) can neither
+  // serve nor re-cache the corpus it read across the invalidation.
+  const chunksInFlight = new Map<string, Promise<any[]>>();
+  const chunksGeneration = new Map<string, number>();
+  const clearChunks = (tenantId: string) => {
+    chunksCache.delete(tenantId);
+    chunksInFlight.delete(tenantId);
+    chunksGeneration.set(tenantId, (chunksGeneration.get(tenantId) || 0) + 1);
+  };
+  registerKnowledgeCacheClearer(clearChunks);
   const companyNameCache = new Map<string, { name: string | undefined; ts: number }>();
   function getConfigCached(tenantId: string): any {
     const cached = configCache.get(tenantId);
@@ -916,7 +928,7 @@ export function createWidgetRoutes(
   // same-id demo re-bootstrap inherited it).
   registerTenantDeletionCacheClearer((tenantId) => {
     configCache.delete(tenantId);
-    chunksCache.delete(tenantId);
+    clearChunks(tenantId);
     companyNameCache.delete(tenantId);
     configInFlight.delete(tenantId);
   });
@@ -967,6 +979,51 @@ export function createWidgetRoutes(
       chunksCache.delete(tenantId);
       return [];
     }
+  }
+
+  /**
+   * Async-pool twin of loadKnowledgeChunks (latency 1853): identical
+   * 10-min cache, empty-eviction and 15-min stale-on-error contract,
+   * but a cache miss rides the pool instead of freezing the event
+   * loop on the sync bridge, and concurrent misses share one query.
+   * No pool = exact sync loader. A pool error degrades inside the
+   * twin (snapshot store / empty) — never a sync-bridge retry.
+   */
+  async function loadKnowledgeChunksAsync(
+    tenantId: string,
+  ): Promise<Array<{ content?: string; metadata?: Record<string, unknown> }>> {
+    const cached = chunksCache.get(tenantId);
+    if (cached && Date.now() - cached.ts < 600_000) return cached.chunks;
+    if (!asyncDb || typeof asyncDb.query !== 'function') return loadKnowledgeChunks(tenantId);
+    const inFlight = chunksInFlight.get(tenantId);
+    if (inFlight) return inFlight;
+    const generation = chunksGeneration.get(tenantId) || 0;
+    let fetchPromise!: Promise<any[]>;
+    fetchPromise = (async () => {
+      try {
+        const chunks = await loadWidgetKnowledgeChunksAsync(asyncDb, knowledgeDb, tenantId, primaryDb);
+        if ((chunksGeneration.get(tenantId) || 0) !== generation) {
+          // Cleared (knowledge/tenant deletion) while loading: the
+          // corpus read across the invalidation is neither served
+          // nor cached; the next load re-reads.
+          return [];
+        }
+        if (chunks.length > 0) {
+          chunksCache.set(tenantId, { chunks, ts: Date.now() });
+          return chunks;
+        }
+        chunksCache.delete(tenantId);
+        return chunks;
+      } catch {
+        if (cached && Date.now() - cached.ts < 15 * 60_000) return cached.chunks;
+        chunksCache.delete(tenantId);
+        return [];
+      } finally {
+        if (chunksInFlight.get(tenantId) === fetchPromise) chunksInFlight.delete(tenantId);
+      }
+    })();
+    chunksInFlight.set(tenantId, fetchPromise);
+    return fetchPromise;
   }
 
 
@@ -1265,9 +1322,16 @@ export function createWidgetRoutes(
       // same tenant through its cache — every widget bootstrap froze
       // concurrent chats. One async id-or-slug query, no loop block.
       // Sync fallback keeps local/SQLite wiring identical.
-      const tenant = asyncDb
-        ? await tenantRepo.findByIdOrSlugAsync(asyncDb, tenantId)
-        : tenantRepo.findById(tenantId) || tenantRepo.findBySlug(tenantId);
+      // Lat2253: the mint mount is stamped with the shared mount
+      // budget (index.ts); the guard already raced its reads, but
+      // this handler re-reads tenant + config, so both race the
+      // remaining budget too — a wedged handler read answers the
+      // coded busy terminal inside the budget instead of holding
+      // the token exchange to the widget's 30s client timeout.
+      // Unstamped direct mounts no-op (exact prior semantics).
+      const tenant = await raceChatMountStage(req, 'token mint tenant lookup', () => (asyncDb
+        ? tenantRepo.findByIdOrSlugAsync(asyncDb, tenantId)
+        : tenantRepo.findById(tenantId) || tenantRepo.findBySlug(tenantId)));
       if (tenant) {
         resolvedTenantId = tenant.id;
       } else if (!DEMO_TENANT_IDS.has(tenantId) || !isDemoSeedAllowed()) {
@@ -1281,7 +1345,7 @@ export function createWidgetRoutes(
       // match. Plain entries are exact-host only (see
       // originAllowedForDomains) — subdomains need an explicit wildcard.
       if (widgetConfigRepo) {
-        const config = await getConfigCachedAsync(resolvedTenantId);
+        const config = await raceChatMountStage(req, 'token mint config', () => getConfigCachedAsync(resolvedTenantId));
         const gate = widgetOriginGate(origin, config);
         if (!gate.ok) {
           return res.status(403).json({
@@ -1297,6 +1361,9 @@ export function createWidgetRoutes(
       // unauthenticated caller (security19).
       res.json({ token, tenantId: tenant?.slug || tenantId, expiresIn: 1800 });
     } catch (err: any) {
+      // Lat2253: budget expiry is the coded busy terminal (widget
+      // retries the exchange), never a generic 500 unavailable.
+      if (isChatMountBudgetExceeded(err)) return sendChatMountBusy(res);
       createContextLogger(logger).error({ err }, 'Public widget token generation failed');
       res.status(500).json({ error: 'Failed to generate widget token' });
     }
@@ -1314,9 +1381,16 @@ export function createWidgetRoutes(
         return res.status(401).json({ error: 'Invalid or expired widget token' });
       }
       if (!consumeWidgetTokenTenantBudget(req, res, payload.tenantId)) return;
-      const config = await getConfigCachedAsync(payload.tenantId);
-      res.json({ valid: true, config: publicWidgetConfig(config, await hideBrandingForAsync(payload.tenantId), await brandingFallbackForAsync(payload.tenantId)) });
+      // Lat2353: bootstrap mounts are budget-stamped; handler pool
+      // stages race the remaining budget (guard already raced its
+      // reads) so a wedged stage answers coded busy inside the
+      // budget instead of holding bootstrap to the client timeout.
+      const config = await raceChatMountStage(req, 'widget verify config', () => getConfigCachedAsync(payload.tenantId));
+      const hideBranding = await raceChatMountStage(req, 'widget verify branding', () => hideBrandingForAsync(payload.tenantId));
+      const branding = await raceChatMountStage(req, 'widget verify branding fallback', () => brandingFallbackForAsync(payload.tenantId));
+      res.json({ valid: true, config: publicWidgetConfig(config, hideBranding, branding) });
     } catch (err: any) {
+      if (isChatMountBudgetExceeded(err)) return sendChatMountBusy(res);
       createContextLogger(logger).error({ err }, 'Widget token verification failed');
       res.status(500).json({ error: 'Failed to verify widget token' });
     }
@@ -1394,7 +1468,9 @@ export function createWidgetRoutes(
 
   router.get('/config', async (req: Request, res: Response) => {
     try {
-      let tenantId: string | null = await tryJwtAuth(req);
+      // Lat2353: every handler pool stage races the shared bootstrap
+      // budget (see POST /verify); expiry is coded busy, verdicts exact.
+      let tenantId: string | null = await raceChatMountStage(req, 'widget config auth', () => tryJwtAuth(req));
       if (!tenantId) {
         const token = (req.query.token as string) || req.get('x-widget-token');
         if (!token) {
@@ -1408,7 +1484,8 @@ export function createWidgetRoutes(
         tenantId = payload.tenantId;
       }
       if (!consumeWidgetTokenTenantBudget(req, res, tenantId)) return;
-      const resolved = await configForTenant(tenantId);
+      const configTenantId = tenantId;
+      const resolved = await raceChatMountStage(req, 'widget config lookup', () => configForTenant(configTenantId));
       tenantId = resolved.tenantId;
       const config = resolved.config;
       if (!config) {
@@ -1420,7 +1497,7 @@ export function createWidgetRoutes(
       }
       // Effective colours: owner (custom > primary > Settings branding) >
       // detected (only when autoDetectTheme on) > default.
-      const branding = await brandingFallbackForAsync(tenantId);
+      const branding = await raceChatMountStage(req, 'widget bootstrap branding', () => brandingFallbackForAsync(tenantId));
       const { effectivePrimary, effectiveHeaderBg, ownerPrimaryColor } =
         resolveEffectiveWidgetColors(config, branding);
       // Site-adaptive defaults: whenever the tenant has not configured explicit
@@ -1429,12 +1506,13 @@ export function createWidgetRoutes(
       let derived: WidgetDerivedDefaults | undefined;
       let knowledgeText = '';
       try {
-        const chunks = loadKnowledgeChunks(tenantId);
+        const chunks = await raceChatMountStage(req, 'widget config chunks', () => loadKnowledgeChunksAsync(tenantId));
         if (chunks.length) {
           derived = deriveWidgetDefaults(chunks);
           knowledgeText = chunks.map((c) => c.content || '').join('\n').slice(0, 30000);
         }
-      } catch {
+      } catch (err) {
+        if (isChatMountBudgetExceeded(err)) throw err;
         // derivation is best-effort — fall through to configured/default values
       }
       const surfaceConfig = derived?.businessType
@@ -1458,7 +1536,7 @@ export function createWidgetRoutes(
         accentColor: publicHexColor((config as any).accentColor) || publicHexColor(branding.secondaryColor),
         logoUrl: publicImageUrl(config.logoUrl) || publicImageUrl(branding.logoUrl),
         avatarUrl: publicImageUrl(config.avatarUrl),
-        companyName: publicCappedString(await resolveCompanyNameAsync(tenantId, config.companyName), 100),
+        companyName: publicCappedString(await raceChatMountStage(req, 'widget config company', () => resolveCompanyNameAsync(tenantId, config.companyName)), 100),
         greeting: publicCappedString(config.greeting, 500),
         launcherText: publicCappedString(config.launcherText, 100),
         businessProfile,
@@ -1475,9 +1553,10 @@ export function createWidgetRoutes(
         customPrimaryColor: publicHexColor(config.customPrimaryColor),
         customHeaderBg: publicHexColor(config.customHeaderBg),
         autoDetectTheme: typeof config.autoDetectTheme === 'boolean' ? config.autoDetectTheme : undefined,
-        hideBranding: await hideBrandingForAsync(tenantId),
+        hideBranding: await raceChatMountStage(req, 'widget config hide-branding', () => hideBrandingForAsync(tenantId)),
       });
     } catch (err: any) {
+      if (isChatMountBudgetExceeded(err)) return sendChatMountBusy(res);
       createContextLogger(logger).error({ err }, 'Widget config fetch failed');
       res.status(500).json({ error: 'Failed to fetch widget config' });
     }
@@ -1487,7 +1566,7 @@ export function createWidgetRoutes(
   // Safely returns non-sensitive widget UI settings based on Origin checking.
   router.get('/config/:tenantId', widgetConfigTenantLimiter, async (req: Request, res: Response) => {
     try {
-      const resolved = await configForTenant(req.params.tenantId);
+      const resolved = await raceChatMountStage(req, 'widget config lookup', () => configForTenant(req.params.tenantId));
       const tenantId = resolved.tenantId;
       const config = resolved.config;
       if (!config) {
@@ -1498,7 +1577,7 @@ export function createWidgetRoutes(
       }
       // Effective colours: owner (custom > primary > Settings branding) >
       // detected (only when autoDetectTheme on) > default.
-      const branding = await brandingFallbackForAsync(tenantId);
+      const branding = await raceChatMountStage(req, 'widget bootstrap branding', () => brandingFallbackForAsync(tenantId));
       const { effectivePrimary, effectiveHeaderBg, ownerPrimaryColor } =
         resolveEffectiveWidgetColors(config, branding);
 
@@ -1511,12 +1590,14 @@ export function createWidgetRoutes(
       let derived: WidgetDerivedDefaults | undefined;
       let knowledgeText = '';
       try {
-        const chunks = loadKnowledgeChunks(tenantId);
+        const chunks = await raceChatMountStage(req, 'widget config chunks', () => loadKnowledgeChunksAsync(tenantId));
         if (chunks.length) {
           derived = deriveWidgetDefaults(chunks);
           knowledgeText = chunks.map((c) => c.content || '').join('\n').slice(0, 30000);
         }
-      } catch {}
+      } catch (err) {
+        if (isChatMountBudgetExceeded(err)) throw err;
+      }
 
       const surfaceConfig = derived?.businessType
         && !config.businessProfile?.businessType && !config.businessProfile?.business_type
@@ -1534,7 +1615,7 @@ export function createWidgetRoutes(
         accentColor: publicHexColor((config as any).accentColor) || publicHexColor(branding.secondaryColor),
         logoUrl: publicImageUrl(config.logoUrl) || publicImageUrl(branding.logoUrl),
         avatarUrl: publicImageUrl(config.avatarUrl),
-        companyName: publicCappedString(await resolveCompanyNameAsync(tenantId, config.companyName), 100),
+        companyName: publicCappedString(await raceChatMountStage(req, 'widget config company', () => resolveCompanyNameAsync(tenantId, config.companyName)), 100),
         greeting: publicCappedString(config.greeting, 500),
         launcherText: publicCappedString(config.launcherText, 100),
         businessProfile: surface.businessProfile,
@@ -1551,9 +1632,10 @@ export function createWidgetRoutes(
         customPrimaryColor: publicHexColor(config.customPrimaryColor),
         customHeaderBg: publicHexColor(config.customHeaderBg),
         autoDetectTheme: typeof config.autoDetectTheme === 'boolean' ? config.autoDetectTheme : undefined,
-        hideBranding: await hideBrandingForAsync(tenantId),
+        hideBranding: await raceChatMountStage(req, 'widget config hide-branding', () => hideBrandingForAsync(tenantId)),
       });
     } catch (err: any) {
+      if (isChatMountBudgetExceeded(err)) return sendChatMountBusy(res);
       createContextLogger(logger).error({ err }, 'Failed to fetch public widget config');
       res.status(500).json({ error: 'Failed to fetch config' });
     }
@@ -1787,7 +1869,7 @@ export function createWidgetRoutes(
 
   router.get('/snippet', async (req: Request, res: Response) => {
     try {
-      let tenantId: string | null = await tryJwtAuth(req);
+      let tenantId: string | null = await raceChatMountStage(req, 'widget snippet auth', () => tryJwtAuth(req));
       if (!tenantId) {
         const token = (req.query.token as string) || req.get('x-widget-token'); // header preferred: query tokens land in access logs (security32)
         if (!token) {
@@ -1826,9 +1908,9 @@ export function createWidgetRoutes(
       // internal tenant id produced a working widget that onboarding
       // reported as not installed.
       const snippetTenant: any = tenantRepo
-        ? (asyncDb && typeof tenantRepo.findByIdOrSlugAsync === 'function'
-          ? await tenantRepo.findByIdOrSlugAsync(asyncDb, tenantId)
-          : tenantRepo.findById(tenantId) || tenantRepo.findBySlug(tenantId))
+        ? await raceChatMountStage(req, 'widget snippet tenant', () => (asyncDb && typeof tenantRepo.findByIdOrSlugAsync === 'function'
+          ? tenantRepo.findByIdOrSlugAsync(asyncDb, tenantId)
+          : tenantRepo.findById(tenantId) || tenantRepo.findBySlug(tenantId)))
         : null;
       const safeTenantId = esc(snippetTenant?.slug || tenantId);
       const safeApiUrl = esc(apiUrl);
@@ -1846,6 +1928,7 @@ export function createWidgetRoutes(
       res.setHeader('Content-Type', 'text/plain');
       res.send(snippet);
     } catch (err: any) {
+      if (isChatMountBudgetExceeded(err)) return sendChatMountBusy(res);
       createContextLogger(logger).error({ err }, 'Snippet generation failed');
       res.status(500).json({ error: 'Failed to generate snippet' });
     }
@@ -1856,7 +1939,7 @@ export function createWidgetRoutes(
   // Auth: same as /config — accepts a JWT (admin/owner) or a widget token (?token=...).
   router.get('/context', async (req: Request, res: Response) => {
     try {
-      let tenantId: string | null = await tryJwtAuth(req);
+      let tenantId: string | null = await raceChatMountStage(req, 'widget context auth', () => tryJwtAuth(req));
       if (!tenantId) {
         const token = (req.query.token as string) || req.get('x-widget-token'); // header preferred: query tokens land in access logs (security32)
         if (!token) {
@@ -1872,7 +1955,7 @@ export function createWidgetRoutes(
 
       if (!consumeWidgetTokenTenantBudget(req, res, tenantId)) return;
       // Load the widget config for greeting/company branding
-      const config = await getConfigCachedAsync(tenantId);
+      const config = await raceChatMountStage(req, 'widget context config', () => getConfigCachedAsync(tenantId));
       const businessProfile = config?.businessProfile || {};
       const systemPromptHint = typeof (businessProfile as any).systemPromptHint === 'string'
         ? (businessProfile as any).systemPromptHint
@@ -1881,7 +1964,7 @@ export function createWidgetRoutes(
       const businessType = surface.businessProfile.business_type || 'general';
       const description = typeof (businessProfile as any).description === 'string' ? (businessProfile as any).description.slice(0, 500) : null;
 
-      const branding = await brandingFallbackForAsync(tenantId);
+      const branding = await raceChatMountStage(req, 'widget bootstrap branding', () => brandingFallbackForAsync(tenantId));
       // Echo only the public identifier (slug) — never the internal
       // tenant id. A public token is mintable by anyone from the slug
       // in the embed snippet, so returning payload.tenantId here
@@ -1889,10 +1972,10 @@ export function createWidgetRoutes(
       // with no slug gets null rather than the internal id; an
       // unresolved id (demo tenants) is already the public name the
       // caller supplied.
-      const contextTenant = await resolveTenantRecordAsync(tenantId);
+      const contextTenant = await raceChatMountStage(req, 'widget context tenant', () => resolveTenantRecordAsync(tenantId));
       res.json({
         tenantId: contextTenant ? (contextTenant.slug || null) : tenantId,
-        companyName: (await resolveCompanyNameAsync(tenantId, config?.companyName)) || null,
+        companyName: (await raceChatMountStage(req, 'widget context company', () => resolveCompanyNameAsync(tenantId, config?.companyName))) || null,
         greeting: config?.greeting || null,
         primaryColor: resolveEffectiveWidgetColors(config || {}, branding).ownerPrimaryColor || null,
         logoUrl: publicImageUrl(config?.logoUrl) || publicImageUrl(branding.logoUrl) || null,
@@ -1902,6 +1985,7 @@ export function createWidgetRoutes(
         hasKnowledge: !!systemPromptHint,
       });
     } catch (err: any) {
+      if (isChatMountBudgetExceeded(err)) return sendChatMountBusy(res);
       createContextLogger(logger).error({ err }, 'Widget context fetch failed');
       res.status(500).json({ error: 'Failed to fetch widget context' });
     }

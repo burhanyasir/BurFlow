@@ -33,6 +33,7 @@ import {
   type OrderFeedSummary,
 } from './order-feed';
 import { recordedRevenue } from './revenue-attribution';
+import { isValidTimezone, zonedTimeToUtc } from './booking-calendar';
 
 export const VISITOR_EVENT_TYPES = [
   'page_view',
@@ -802,7 +803,27 @@ export interface VisitorFunnelSummary {
     shown: number;
     clicked: number;
     dismissed: number;
+    /**
+     * Opened/dismissed as a share of shown, 0-100, or null. Null
+     * also when opened/dismissed exceed shown in-window (prompt
+     * shown before the window, acted on inside it), rather than a
+     * capped 100% — the same refusal the raw stages, sequential
+     * funnel and source shares already apply (dash1953).
+     */
     clickRatePct: number | null;
+    dismissRatePct: number | null;
+    /**
+     * Distinct hashed sessions behind the event counts above
+     * (dash2053): shown/clicked/dismissed are prompt events, so a
+     * visitor shown the prompt on three pages counted three times
+     * under a "Visitors who…" label. Visitor rates divide by
+     * shownSessions and refuse (null) past it, same as event rates.
+     */
+    shownSessions: number;
+    clickedSessions: number;
+    dismissedSessions: number;
+    clickVisitorRatePct: number | null;
+    dismissVisitorRatePct: number | null;
     /** Per-variant playbook results ('unassigned' = pre-A/B events). */
     variants: ProactiveVariantStat[];
     /**
@@ -813,9 +834,10 @@ export interface VisitorFunnelSummary {
     leadingVariant: ProactiveVariant | null;
     minShownForLeader: number;
   };
-  /** Distinct visitor sessions + page views per UTC day, oldest first,
-   *  zero-filled for every UTC date the rolling window touches —
-   *  days+1 dates, the first a partial day from `since` (visitors chart). */
+  /** Distinct visitor sessions + page views per calendar day in the
+   *  owner's timezone (UTC when none/invalid), oldest first,
+   *  zero-filled for every local date the rolling window touches —
+   *  the first a partial day from `since` (visitors chart, dash2153). */
   dailySessions: { date: string; sessions: number; pageViews: number }[];
   privacyNote: string;
 }
@@ -884,12 +906,27 @@ function commercePathSql(pathExpr: string): string {
   return `(${likes.join(' OR ')})`;
 }
 
+/** Calendar date (yyyy-mm-dd) an instant falls on in `tz`. */
+function localDateInTimezone(instant: Date, tz: string): string {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit',
+  }).formatToParts(instant);
+  const get = (type: string) => parts.find((p) => p.type === type)?.value || '';
+  return `${get('year')}-${get('month')}-${get('day')}`;
+}
+
+/** yyyy-mm-dd plus whole days (calendar arithmetic, DST-free). */
+function addCalendarDays(date: string, days: number): string {
+  const [y, m, d] = date.split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, d + days)).toISOString().slice(0, 10);
+}
+
 export function getVisitorFunnelSummary(
   db: BehaviorDb,
   tenantId: string,
   days = 30,
   now: Date = new Date(),
-  options: { compare?: boolean } = {},
+  options: { compare?: boolean; timezone?: string } = {},
 ): VisitorFunnelSummary {
   const windowDays = Math.max(1, Math.min(90, Math.floor(days) || 30));
   const since = new Date(now.getTime() - windowDays * 86_400_000).toISOString();
@@ -1697,8 +1734,11 @@ export function getVisitorFunnelSummary(
     else if (row.event === 'visitor_proactive_dismissed') entry.dismissed += events;
     variantCounts.set(variant, entry);
   }
+  // dash1953: part past whole (shown before the window or under a
+  // variant tag the click lost) is not a 100% rate; refuse it like
+  // every other dashboard percent, so no leader is named on a cap.
   const pct = (part: number, whole: number): number | null =>
-    whole > 0 ? Math.min(100, Math.round((part / whole) * 1000) / 10) : null;
+    whole > 0 && part <= whole ? Math.round((part / whole) * 1000) / 10 : null;
   const variantStat = (variant: ProactiveVariant | 'unassigned'): ProactiveVariantStat => {
     const counts = variantCounts.get(variant) || { shown: 0, clicked: 0, dismissed: 0 };
     return {
@@ -1724,38 +1764,56 @@ export function getVisitorFunnelSummary(
       ? (statA.clickRatePct > statB.clickRatePct ? 'a' : 'b')
       : null;
 
-  // Visitors per day (UTC): distinct hashed sessions + page views.
-  // occurred_at is ISO TEXT on both dialects, so substr is portable.
-  const dailyRows = db
-    .prepare(
-      `SELECT substr(occurred_at, 1, 10) AS day,
-              COUNT(DISTINCT ${sessionExpr}) AS sessions,
-              SUM(CASE WHEN event = 'visitor_page_view' THEN 1 ELSE 0 END) AS page_views
-       FROM analytics_events
-       WHERE tenant_id = ? AND event LIKE 'visitor_%' AND occurred_at >= ? ${ownSignalFilter}
-       GROUP BY day ORDER BY day ASC`,
-    )
-    .all(tenantId, since) as any[];
-  const dailyByDate = new Map<string, { sessions: number; pageViews: number }>();
-  for (const row of dailyRows) {
-    dailyByDate.set(String(row.day), {
-      sessions: Number(row.sessions) || 0,
-      pageViews: Number(row.page_views) || 0,
-    });
-  }
-  // The rolling window (now - windowDays) touches windowDays+1 UTC
-  // calendar dates: the first date contributes only the hours after
-  // `since`. Building the chart from the last windowDays dates
+  // Visitors per day in the owner's timezone (dash2153): distinct
+  // hashed sessions + page views per local calendar day. Bucketing
+  // by UTC day put an owner ahead of UTC's morning visitors on
+  // "yesterday" and last evening's on the bar the dashboard labels
+  // "Today" (behind UTC, the reverse). No/invalid zone keeps the
+  // UTC chart — a zone is never invented. Day bounds are the UTC
+  // instants of local midnights (23/25h on DST days), computed in
+  // JS so one CASE-column query stays portable across dialects;
+  // occurred_at is ISO TEXT on both, so range compares are exact.
+  const dailyTimezone = isValidTimezone(options.timezone) ? options.timezone : 'UTC';
+  // The rolling window (now - windowDays) touches every local date
+  // from `since` to `now`: the first date contributes only the
+  // hours after `since`. Building the chart from fewer dates
   // dropped that partial day, so its visitors inflated totalSessions
   // and the page_view stage while appearing on no chart day and the
-  // chart page views never summed to the stage. Include every date
-  // the window touches, first partial day included.
-  const dailySessions = [...Array(windowDays + 1)].map((_, i) => {
-    const date = new Date(now.getTime() - (windowDays - i) * 86_400_000)
-      .toISOString().slice(0, 10);
-    const counts = dailyByDate.get(date) || { sessions: 0, pageViews: 0 };
-    return { date, ...counts };
-  });
+  // chart page views never summed to the stage (dash1432). Include
+  // every date the window touches, first partial day included.
+  const dailyDates: string[] = [];
+  const lastDailyDate = localDateInTimezone(now, dailyTimezone);
+  for (
+    let date = localDateInTimezone(new Date(since), dailyTimezone);
+    date <= lastDailyDate && dailyDates.length <= windowDays + 2;
+    date = addCalendarDays(date, 1)
+  ) {
+    dailyDates.push(date);
+  }
+  const dailyBounds = dailyDates.map((date) => ({
+    start: (zonedTimeToUtc(date, '00:00', dailyTimezone) || new Date(`${date}T00:00:00.000Z`)).toISOString(),
+    end: (zonedTimeToUtc(addCalendarDays(date, 1), '00:00', dailyTimezone)
+      || new Date(`${addCalendarDays(date, 1)}T00:00:00.000Z`)).toISOString(),
+  }));
+  const dailyColumns = dailyBounds.map((_, i) =>
+    `COUNT(DISTINCT CASE WHEN occurred_at >= ? AND occurred_at < ? THEN ${sessionExpr} END) AS s${i}, `
+    + `SUM(CASE WHEN event = 'visitor_page_view' AND occurred_at >= ? AND occurred_at < ? THEN 1 ELSE 0 END) AS p${i}`,
+  ).join(', ');
+  const dailyRow = db
+    .prepare(
+      `SELECT ${dailyColumns}
+       FROM analytics_events
+       WHERE tenant_id = ? AND event LIKE 'visitor_%' AND occurred_at >= ? ${ownSignalFilter}`,
+    )
+    .get(
+      ...dailyBounds.flatMap((b) => [b.start, b.end, b.start, b.end]),
+      tenantId, since,
+    ) as any;
+  const dailySessions = dailyDates.map((date, i) => ({
+    date,
+    sessions: Number(dailyRow?.[`s${i}`]) || 0,
+    pageViews: Number(dailyRow?.[`p${i}`]) || 0,
+  }));
 
   return {
     days: windowDays,
@@ -1794,7 +1852,21 @@ export function getVisitorFunnelSummary(
       shown,
       clicked,
       dismissed: byType.get('proactive_dismissed')?.events || 0,
-      clickRatePct: shown > 0 ? Math.min(100, Math.round((clicked / shown) * 1000) / 10) : null,
+      clickRatePct: pct(clicked, shown),
+      dismissRatePct: pct(byType.get('proactive_dismissed')?.events || 0, shown),
+      // dash2053: distinct visitors behind the prompt events —
+      // byType already counted distinct hashed sessions per type.
+      shownSessions: byType.get('proactive_shown')?.sessions || 0,
+      clickedSessions: byType.get('proactive_clicked')?.sessions || 0,
+      dismissedSessions: byType.get('proactive_dismissed')?.sessions || 0,
+      clickVisitorRatePct: pct(
+        byType.get('proactive_clicked')?.sessions || 0,
+        byType.get('proactive_shown')?.sessions || 0,
+      ),
+      dismissVisitorRatePct: pct(
+        byType.get('proactive_dismissed')?.sessions || 0,
+        byType.get('proactive_shown')?.sessions || 0,
+      ),
       variants,
       leadingVariant,
       minShownForLeader: PROACTIVE_AB_MIN_SHOWN,

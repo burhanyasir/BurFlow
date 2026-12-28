@@ -657,11 +657,15 @@ export class ApiKeyRepository {
     this.db.prepare(
       'INSERT INTO tenant_api_keys (id, tenant_id, label, key_prefix, key_hash, salt, role, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
     ).run(id, tenantId, label, prefix, hash, salt, role, normalizedExpiry, now);
-    return { key: raw, record: this.findById(id)! };
+    return { key: raw, record: this.findById(id, tenantId)! };
   }
 
-  findById(id: string): TenantApiKey | null {
-    const row = this.db.prepare('SELECT * FROM tenant_api_keys WHERE id = ?').get(id) as any;
+  // security118: optional tenantId scopes the id-keyed read to the
+  // row's own tenant; unscoped legacy/internal callers unchanged.
+  findById(id: string, tenantId?: string): TenantApiKey | null {
+    const row = (tenantId
+      ? this.db.prepare('SELECT * FROM tenant_api_keys WHERE id = ? AND tenant_id = ?').get(id, tenantId)
+      : this.db.prepare('SELECT * FROM tenant_api_keys WHERE id = ?').get(id)) as any;
     return row ? this.mapRow(row) : null;
   }
 
@@ -1601,7 +1605,7 @@ export class UsageRepository {
     this.db.prepare(
       'INSERT INTO usage_records (id, tenant_id, period, recorded_at) VALUES (?, ?, ?, ?)'
     ).run(id, tenantId, period, now);
-    return this.findById(id)!;
+    return this.findById(id, tenantId)!;
   }
 
   /** Async-pool mirror of `getOrCreate`: same SELECT/INSERT/requery. */
@@ -1618,12 +1622,16 @@ export class UsageRepository {
       'INSERT INTO usage_records (id, tenant_id, period, recorded_at) VALUES (?, ?, ?, ?)',
       [id, tenantId, period, now],
     );
-    const row = await asyncDb.get('SELECT * FROM usage_records WHERE id = ?', [id]);
+    const row = await asyncDb.get('SELECT * FROM usage_records WHERE id = ? AND tenant_id = ?', [id, tenantId]);
     return this.mapRow(row);
   }
 
-  findById(id: string): UsageRecord | null {
-    const row = this.db.prepare('SELECT * FROM usage_records WHERE id = ?').get(id) as any;
+  // security118: optional tenantId scopes the id-keyed read to the
+  // row's own tenant; unscoped legacy/internal callers unchanged.
+  findById(id: string, tenantId?: string): UsageRecord | null {
+    const row = (tenantId
+      ? this.db.prepare('SELECT * FROM usage_records WHERE id = ? AND tenant_id = ?').get(id, tenantId)
+      : this.db.prepare('SELECT * FROM usage_records WHERE id = ?').get(id)) as any;
     return row ? this.mapRow(row) : null;
   }
 
@@ -1734,11 +1742,16 @@ export class KnowledgeBaseRepository {
     this.db.prepare(
       'INSERT INTO knowledge_bases (id, tenant_id, name, description, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)'
     ).run(id, tenantId, name, description || null, now, now);
-    return this.findById(id)!;
+    return this.findById(id, tenantId)!;
   }
 
-  findById(id: string): KnowledgeBase | null {
-    const row = this.db.prepare('SELECT * FROM knowledge_bases WHERE id = ?').get(id) as any;
+  // security113: optional tenantId scopes the id-keyed read to the
+  // row's own tenant (foreign name/description must not load before
+  // the route 404); unscoped legacy callers unchanged.
+  findById(id: string, tenantId?: string): KnowledgeBase | null {
+    const row = (tenantId
+      ? this.db.prepare('SELECT * FROM knowledge_bases WHERE id = ? AND tenant_id = ?').get(id, tenantId)
+      : this.db.prepare('SELECT * FROM knowledge_bases WHERE id = ?').get(id)) as any;
     return row ? this.mapRow(row) : null;
   }
 
@@ -1821,11 +1834,16 @@ export class KbDocumentRepository {
     if (result.changes === 0) {
       throw new Error('KbDocumentRepository.create: knowledge base not found for tenant');
     }
-    return this.findById(id)!;
+    return this.findById(id, data.tenantId)!;
   }
 
-  findById(id: string): KbDocument | null {
-    const row = this.db.prepare('SELECT * FROM kb_documents WHERE id = ?').get(id) as any;
+  // security113: optional tenantId scopes the id-keyed read to the
+  // row's own tenant (foreign filename/sourceUrl must not load
+  // before the route 404); unscoped legacy callers unchanged.
+  findById(id: string, tenantId?: string): KbDocument | null {
+    const row = (tenantId
+      ? this.db.prepare('SELECT * FROM kb_documents WHERE id = ? AND tenant_id = ?').get(id, tenantId)
+      : this.db.prepare('SELECT * FROM kb_documents WHERE id = ?').get(id)) as any;
     return row ? this.mapRow(row) : null;
   }
 
@@ -1989,13 +2007,16 @@ export class OnboardingProgressRepository {
     return this.update(tenantId, { firstSuccessfulConversation: conversationId, onboardingStatus: 'completed', completionPercentage: 100 });
   }
 
-  getFirstSuccessDashboard(tenantId: string): {
+  getFirstSuccessDashboard(
+    tenantId: string,
+    options: { todayStart?: string; todayEnd?: string } = {},
+  ): {
     knowledgeUploaded: boolean;
     documentsIndexed: number;
     widgetInstalled: boolean;
     conversationsToday: number;
     averageConfidence: number;
-    groundedAnswerRate: number;
+    groundedAnswerRate: number | null;
     firstUnansweredQuestion: string | null;
     completionPercentage: number;
     currentStep: string | null;
@@ -2003,11 +2024,22 @@ export class OnboardingProgressRepository {
   } {
     const progress = this.get(tenantId);
     const docCount = (this.db.prepare(`SELECT COUNT(*) as c FROM kb_documents WHERE tenant_id = ? AND status IN (${statusPlaceholders(INDEXED_KB_DOCUMENT_STATUSES)})`).get(tenantId, ...INDEXED_KB_DOCUMENT_STATUSES) as any)?.c || 0;
-    const todayUtc = new Date().toISOString().slice(0, 10);
-    const convToday = (this.db.prepare('SELECT COUNT(*) as c FROM conversations WHERE tenant_id = ? AND substr(started_at, 1, 10) = ?').get(tenantId, todayUtc) as any)?.c || 0;
+    // "Chats today" is the owner's local day (dash2253, the dash2153
+    // class): the route passes local-midnight UTC bounds for the
+    // viewer's timezone. Absent/corrupt bounds keep the UTC day —
+    // a zone is never invented here.
+    const startMs = Date.parse(options.todayStart || '');
+    const endMs = Date.parse(options.todayEnd || '');
+    const utcDayStart = new Date();
+    utcDayStart.setUTCHours(0, 0, 0, 0);
+    const todayStart = Number.isFinite(startMs) && Number.isFinite(endMs) && endMs > startMs
+      ? new Date(startMs).toISOString()
+      : utcDayStart.toISOString();
+    const todayEnd = Number.isFinite(startMs) && Number.isFinite(endMs) && endMs > startMs
+      ? new Date(endMs).toISOString()
+      : new Date(utcDayStart.getTime() + 86_400_000).toISOString();
+    const convToday = (this.db.prepare('SELECT COUNT(*) as c FROM conversations WHERE tenant_id = ? AND started_at >= ? AND started_at < ?').get(tenantId, todayStart, todayEnd) as any)?.c || 0;
     const avgConf = (this.db.prepare('SELECT COALESCE(AVG(avg_confidence), 0) as c FROM conversation_insights WHERE tenant_id = ?').get(tenantId) as any)?.c || 0;
-    const totalAnswers = (this.db.prepare("SELECT COUNT(*) as c FROM messages WHERE tenant_id = ? AND role = 'assistant'").get(tenantId) as any)?.c || 0;
-    const groundedAnswers = (this.db.prepare("SELECT COUNT(*) as c FROM messages m WHERE m.tenant_id = ? AND m.role = 'assistant' AND m.safety_flags IS NOT NULL").get(tenantId) as any)?.c || 0;
     const firstUnanswered = this.db.prepare(`SELECT substr(question, 1, ${UNANSWERED_QUESTION_MAX}) AS question FROM unanswered_questions WHERE tenant_id = ? ORDER BY created_at ASC LIMIT 1`).get(tenantId) as any;
     return {
       knowledgeUploaded: docCount > 0,
@@ -2015,7 +2047,13 @@ export class OnboardingProgressRepository {
       widgetInstalled: !!progress?.widgetInstalled,
       conversationsToday: convToday,
       averageConfidence: Math.round(avgConf * 100) / 100,
-      groundedAnswerRate: totalAnswers > 0 ? Math.round((groundedAnswers / totalAnswers) * 100) : 0,
+      // dash2253: no per-answer grounded signal is stored on
+      // messages. The old rate divided assistant rows whose
+      // safety_flags column IS NOT NULL — '[]', 'fallback_triggered'
+      // and 'output_guard_blocked' all counted as "answers from
+      // your info". Not measured is null, never a fabricated
+      // percent (the card renders "— / Not measured yet").
+      groundedAnswerRate: null,
       firstUnansweredQuestion: firstUnanswered?.question
         ? String(firstUnanswered.question).slice(0, UNANSWERED_QUESTION_MAX)
         : null,
@@ -2344,11 +2382,15 @@ export class SubscriptionRepository {
     this.db.prepare(
       'INSERT INTO subscriptions (id, tenant_id, plan, status, current_period_start, current_period_end, trial_start, trial_end, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
     ).run(id, tenantId, plan, 'trialing', now, periodEnd, now, periodEnd, now, now);
-    return this.findById(id)!;
+    return this.findById(id, tenantId)!;
   }
 
-  findById(id: string): Subscription | null {
-    const row = this.db.prepare('SELECT * FROM subscriptions WHERE id = ?').get(id) as any;
+  // security118: optional tenantId scopes the id-keyed read to the
+  // row's own tenant; unscoped legacy/internal callers unchanged.
+  findById(id: string, tenantId?: string): Subscription | null {
+    const row = (tenantId
+      ? this.db.prepare('SELECT * FROM subscriptions WHERE id = ? AND tenant_id = ?').get(id, tenantId)
+      : this.db.prepare('SELECT * FROM subscriptions WHERE id = ?').get(id)) as any;
     return row ? this.mapRow(row) : null;
   }
 
@@ -2446,20 +2488,28 @@ export class PaddleCustomerRepository {
 
   upsert(data: { customerId: string; tenantId: string; email: string; name?: string }): PaddleCustomer {
     const now = new Date().toISOString();
+    // security117: customer_id is the PK and webhook tenant attribution
+    // is buyer-influenced (checkout metadata), so an upsert naming a
+    // customer already mapped to another tenant must not reassign the
+    // mapping (or overwrite its email/name) — same-tenant refresh only.
     this.db.prepare(
       `INSERT INTO customers (customer_id, tenant_id, email, name, created_at, updated_at)
        VALUES (?, ?, ?, ?, ?, ?)
        ON CONFLICT(customer_id) DO UPDATE SET
-         tenant_id = excluded.tenant_id,
          email = excluded.email,
          name = excluded.name,
-         updated_at = excluded.updated_at`
+         updated_at = excluded.updated_at
+       WHERE customers.tenant_id = excluded.tenant_id`
     ).run(data.customerId, data.tenantId, data.email, data.name || null, now, now);
     return this.findById(data.customerId)!;
   }
 
-  findById(customerId: string): PaddleCustomer | null {
-    const row = this.db.prepare('SELECT * FROM customers WHERE customer_id = ?').get(customerId) as any;
+  // security118: optional tenantId scopes the id-keyed read to the
+  // row's own tenant; unscoped legacy/internal callers unchanged.
+  findById(customerId: string, tenantId?: string): PaddleCustomer | null {
+    const row = (tenantId
+      ? this.db.prepare('SELECT * FROM customers WHERE customer_id = ? AND tenant_id = ?').get(customerId, tenantId)
+      : this.db.prepare('SELECT * FROM customers WHERE customer_id = ?').get(customerId)) as any;
     return row ? this.mapRow(row) : null;
   }
 
@@ -2488,8 +2538,12 @@ export class PaddleCustomerRepository {
 export class InvoiceRepository {
   constructor(private db: SqlDatabase) {}
 
-  findById(id: string): Invoice | null {
-    const row = this.db.prepare('SELECT * FROM invoices WHERE id = ?').get(id) as any;
+  // security118: optional tenantId scopes the id-keyed read to the
+  // row's own tenant; unscoped legacy/internal callers unchanged.
+  findById(id: string, tenantId?: string): Invoice | null {
+    const row = (tenantId
+      ? this.db.prepare('SELECT * FROM invoices WHERE id = ? AND tenant_id = ?').get(id, tenantId)
+      : this.db.prepare('SELECT * FROM invoices WHERE id = ?').get(id)) as any;
     return row ? this.mapRow(row) : null;
   }
 
@@ -2509,18 +2563,24 @@ export class InvoiceRepository {
     const existing = this.findByPaddleInvoiceId(data.paddleInvoiceId);
     const now = new Date().toISOString();
     if (existing) {
+      // security117: keyed by provider payment id alone — an upsert
+      // attributed to another tenant (buyer-influenced metadata; the
+      // webhook mismatch guard exempts activate/recordInvoice and the
+      // refund no-invoice branch reaches here with a foreign row) must
+      // not mutate the owning tenant's invoice.
+      if (existing.tenantId !== data.tenantId) return existing;
       // Refresh amount/currency/subscription too: a reprocessed webhook
       // must be able to repair a row first written with amount 0.
       this.db.prepare(
         'UPDATE invoices SET status = ?, amount = ?, currency = ?, subscription_id = ?, paid_at = ?, due_at = ?, updated_at = ? WHERE id = ?'
       ).run(data.status, data.amount, data.currency, data.subscriptionId, data.paidAt || null, data.dueAt || null, now, existing.id);
-      return this.findById(existing.id)!;
+      return this.findById(existing.id, data.tenantId)!;
     }
     const id = generateId();
     this.db.prepare(
       'INSERT INTO invoices (id, tenant_id, paddle_invoice_id, subscription_id, status, amount, currency, paid_at, due_at, period_start, period_end, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
     ).run(id, data.tenantId, data.paddleInvoiceId, data.subscriptionId, data.status, data.amount, data.currency, data.paidAt || null, data.dueAt || null, data.periodStart, data.periodEnd, now, now);
-    return this.findById(id)!;
+    return this.findById(id, data.tenantId)!;
   }
 
   private mapRow(row: any): Invoice {
@@ -2537,8 +2597,12 @@ export class InvoiceRepository {
 export class PaymentRepository {
   constructor(private db: SqlDatabase) {}
 
-  findById(id: string): Payment | null {
-    const row = this.db.prepare('SELECT * FROM payments WHERE id = ?').get(id) as any;
+  // security118: optional tenantId scopes the id-keyed read to the
+  // row's own tenant; unscoped legacy/internal callers unchanged.
+  findById(id: string, tenantId?: string): Payment | null {
+    const row = (tenantId
+      ? this.db.prepare('SELECT * FROM payments WHERE id = ? AND tenant_id = ?').get(id, tenantId)
+      : this.db.prepare('SELECT * FROM payments WHERE id = ?').get(id)) as any;
     return row ? this.mapRow(row) : null;
   }
 
@@ -2562,7 +2626,7 @@ export class PaymentRepository {
     this.db.prepare(
       'INSERT INTO payments (id, tenant_id, paddle_payment_id, invoice_id, amount, currency, status, method, paid_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
     ).run(id, data.tenantId, data.paddlePaymentId, data.invoiceId, data.amount, data.currency, data.status, data.method || null, data.paidAt || null, now);
-    return this.findById(id)!;
+    return this.findById(id, data.tenantId)!;
   }
 
   private mapRow(row: any): Payment {
@@ -2591,7 +2655,7 @@ export class BillingEventRepository {
     this.db.prepare(
       'INSERT INTO billing_events (id, tenant_id, paddle_event_id, event_type, status, payload, processed_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
     ).run(id, data.tenantId || null, data.paddleEventId, data.eventType, data.status, data.payload, now, now);
-    return this.findById(id)!;
+    return this.findById(id, data.tenantId)!;
   }
 
   /**
@@ -2604,20 +2668,31 @@ export class BillingEventRepository {
     const existing = this.findByPaddleEventId(data.paddleEventId);
     const now = new Date().toISOString();
     if (existing) {
+      // security117: keyed by provider event id alone — an upsert
+      // attributed to a different tenant must not move/overwrite the
+      // owning tenant's event record, and a tenant-less redelivery
+      // (ignored / unresolved dead-letter) must not strip the
+      // attribution manual recovery relies on. Attributing a
+      // previously unattributed event stays allowed.
+      if (existing.tenantId && data.tenantId && existing.tenantId !== data.tenantId) return existing;
       this.db.prepare(
         'UPDATE billing_events SET tenant_id = ?, event_type = ?, status = ?, payload = ?, processed_at = ? WHERE id = ?'
-      ).run(data.tenantId || null, data.eventType, data.status, data.payload, now, existing.id);
-      return this.findById(existing.id)!;
+      ).run(data.tenantId || existing.tenantId || null, data.eventType, data.status, data.payload, now, existing.id);
+      return this.findById(existing.id, data.tenantId || existing.tenantId || undefined)!;
     }
     const id = generateId();
     this.db.prepare(
       'INSERT INTO billing_events (id, tenant_id, paddle_event_id, event_type, status, payload, processed_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
     ).run(id, data.tenantId || null, data.paddleEventId, data.eventType, data.status, data.payload, now, now);
-    return this.findById(id)!;
+    return this.findById(id, data.tenantId)!;
   }
 
-  findById(id: string): BillingEvent | null {
-    const row = this.db.prepare('SELECT * FROM billing_events WHERE id = ?').get(id) as any;
+  // security118: optional tenantId scopes the id-keyed read to the
+  // row's own tenant; unscoped legacy/internal callers unchanged.
+  findById(id: string, tenantId?: string): BillingEvent | null {
+    const row = (tenantId
+      ? this.db.prepare('SELECT * FROM billing_events WHERE id = ? AND tenant_id = ?').get(id, tenantId)
+      : this.db.prepare('SELECT * FROM billing_events WHERE id = ?').get(id)) as any;
     return row ? this.mapRow(row) : null;
   }
 
@@ -2834,7 +2909,7 @@ export class UnansweredQuestionRepository {
     let clusterId: string;
     if (existingCluster) {
       await asyncDb.run(
-        'UPDATE unanswered_question_clusters SET occurrence_count = occurrence_count + 1, avg_confidence = (avg_confidence + ?) / 2, last_occurrence_at = ? WHERE id = ? AND tenant_id = ?',
+        'UPDATE unanswered_question_clusters SET occurrence_count = occurrence_count + 1, avg_confidence = (COALESCE(avg_confidence, 0) * occurrence_count + ?) / (occurrence_count + 1), last_occurrence_at = ? WHERE id = ? AND tenant_id = ?',
         [data.confidence, new Date().toISOString(), existingCluster.id, data.tenantId],
       );
       clusterId = existingCluster.id;
@@ -2862,11 +2937,16 @@ export class UnansweredQuestionRepository {
     this.db.prepare(
       'INSERT INTO unanswered_questions (id, tenant_id, conversation_id, question, confidence, retrieval_status, escalation_status, cluster_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
     ).run(id, data.tenantId, data.conversationId, data.question, data.confidence, data.retrievalStatus || 'unanswered', data.escalationStatus || 'none', tenantOwnedClusterId(this.db, data.tenantId, data.clusterId), now);
-    return this.findById(id)!;
+    return this.findById(id, data.tenantId)!;
   }
 
-  findById(id: string): UnansweredQuestion | null {
-    const row = this.db.prepare(`SELECT ${UNANSWERED_READ_COLS} FROM unanswered_questions WHERE id = ?`).get(id) as any;
+  // security114: optional tenantId scopes the id-keyed read to the
+  // row's own tenant (foreign question text must not load before
+  // the route 404); unscoped legacy callers unchanged.
+  findById(id: string, tenantId?: string): UnansweredQuestion | null {
+    const row = (tenantId
+      ? this.db.prepare(`SELECT ${UNANSWERED_READ_COLS} FROM unanswered_questions WHERE id = ? AND tenant_id = ?`).get(id, tenantId)
+      : this.db.prepare(`SELECT ${UNANSWERED_READ_COLS} FROM unanswered_questions WHERE id = ?`).get(id)) as any;
     return row ? this.mapRow(row) : null;
   }
 
@@ -2897,7 +2977,7 @@ export class UnansweredQuestionRepository {
     // tenant A's context resolve tenant B's question, and the
     // cluster increment below bumped whichever tenant's cluster
     // the row pointed at.
-    const existing = this.findById(id);
+    const existing = this.findById(id, tenantId);
     if (tenantId && (!existing || existing.tenantId !== tenantId)) return;
     const tenantClause = tenantId ? ' AND tenant_id = ?' : '';
     this.db.prepare(`UPDATE unanswered_questions SET resolved_at = ?, escalation_status = ? WHERE id = ?${tenantClause}`)
@@ -2975,18 +3055,21 @@ export class UnansweredQuestionClusterRepository {
     const existing = this.db.prepare(`SELECT ${CLUSTER_READ_COLS} FROM unanswered_question_clusters WHERE tenant_id = ? AND topic = ?`).get(tenantId, topic) as any;
     const now = new Date().toISOString();
     if (existing) {
-      this.db.prepare('UPDATE unanswered_question_clusters SET occurrence_count = occurrence_count + 1, avg_confidence = (avg_confidence + ?) / 2, last_occurrence_at = ? WHERE id = ? AND tenant_id = ?').run(confidence, now, existing.id, tenantId);
-      return this.findById(existing.id)!;
+      this.db.prepare('UPDATE unanswered_question_clusters SET occurrence_count = occurrence_count + 1, avg_confidence = (COALESCE(avg_confidence, 0) * occurrence_count + ?) / (occurrence_count + 1), last_occurrence_at = ? WHERE id = ? AND tenant_id = ?').run(confidence, now, existing.id, tenantId);
+      return this.findById(existing.id, tenantId)!;
     }
     const id = generateId();
     this.db.prepare(
       'INSERT INTO unanswered_question_clusters (id, tenant_id, topic, question_pattern, occurrence_count, avg_confidence, last_occurrence_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
     ).run(id, tenantId, topic, questionPattern, 1, confidence, now, now);
-    return this.findById(id)!;
+    return this.findById(id, tenantId)!;
   }
 
-  findById(id: string): UnansweredQuestionCluster | null {
-    const row = this.db.prepare(`SELECT ${CLUSTER_READ_COLS} FROM unanswered_question_clusters WHERE id = ?`).get(id) as any;
+  findById(id: string, tenantId?: string): UnansweredQuestionCluster | null {
+    // security115: optional tenant scope (security114 pattern).
+    const row = tenantId
+      ? this.db.prepare(`SELECT ${CLUSTER_READ_COLS} FROM unanswered_question_clusters WHERE id = ? AND tenant_id = ?`).get(id, tenantId) as any
+      : this.db.prepare(`SELECT ${CLUSTER_READ_COLS} FROM unanswered_question_clusters WHERE id = ?`).get(id) as any;
     return row ? this.mapRow(row) : null;
   }
 
@@ -3134,17 +3217,32 @@ export class CitationAnalyticsRepository {
     if (doc && doc.tenant_id !== tenantId) return;
     const existing = this.db.prepare('SELECT * FROM citation_analytics WHERE tenant_id = ? AND document_id = ?').get(tenantId, documentId) as any;
     const now = new Date().toISOString();
+    // dash2353: count-weighted running mean. The old
+    // (avg + new) / 2 decay gave the newest quote 50% weight
+    // forever — 100 quotes at 0.9 read 50% after one 0.1.
+    // SET RHS reads the pre-update row on sqlite and postgres,
+    // so total_citations here is the old count. Same formula on
+    // every unanswered-cluster twin.
     if (existing) {
-      this.db.prepare('UPDATE citation_analytics SET total_citations = total_citations + 1, avg_confidence = (avg_confidence + ?) / 2, last_cited_at = ? WHERE id = ? AND tenant_id = ?').run(confidence, now, existing.id, tenantId);
+      this.db.prepare('UPDATE citation_analytics SET total_citations = total_citations + 1, avg_confidence = (COALESCE(avg_confidence, 0) * total_citations + ?) / (total_citations + 1), last_cited_at = ? WHERE id = ? AND tenant_id = ?').run(confidence, now, existing.id, tenantId);
     } else {
       const id = generateId();
       this.db.prepare('INSERT INTO citation_analytics (id, tenant_id, document_id, total_citations, unique_conversations, avg_confidence, last_cited_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(id, tenantId, documentId, 1, 1, confidence, now, now);
     }
   }
 
-  getOverview(tenantId: string): { totalCitations: number; avgConfidence: number; averageConfidence: number; uniqueDocuments: number; topDocuments: any[]; unusedDocuments: any[] } {
+  getOverview(tenantId: string): { totalCitations: number; avgConfidence: number | null; averageConfidence: number | null; uniqueDocuments: number; topDocuments: any[]; unusedDocuments: any[] } {
     const totalRow = this.db.prepare('SELECT COALESCE(SUM(total_citations), 0) as c FROM citation_analytics WHERE tenant_id = ?').get(tenantId) as any;
-    const avgRow = this.db.prepare('SELECT COALESCE(AVG(avg_confidence), 0) as c FROM citation_analytics WHERE tenant_id = ?').get(tenantId) as any;
+    // dash2353: citation-weighted mean, not AVG of per-document
+    // averages (a 1-citation doc cancelled a 100-citation one).
+    // No citations measured is null ("not measured"), never a
+    // fabricated 0% match strength.
+    const avgRow = this.db.prepare(
+      `SELECT CASE WHEN COALESCE(SUM(total_citations), 0) > 0
+         THEN SUM(COALESCE(avg_confidence, 0) * total_citations) * 1.0 / SUM(total_citations)
+       END as c FROM citation_analytics WHERE tenant_id = ?`,
+    ).get(tenantId) as any;
+    const averageConfidence = avgRow?.c == null ? null : Number(avgRow.c);
     const uniqueRow = this.db.prepare('SELECT COUNT(DISTINCT document_id) as c FROM citation_analytics WHERE tenant_id = ?').get(tenantId) as any;
     // security106: tenant-condition the JOIN (same shape as every KB
     // retrieval JOIN) so a legacy/planted citation row pointing at
@@ -3153,8 +3251,8 @@ export class CitationAnalyticsRepository {
     const unusedDocs = this.db.prepare('SELECT d.id, d.filename FROM kb_documents d WHERE d.tenant_id = ? AND d.id NOT IN (SELECT document_id FROM citation_analytics WHERE tenant_id = ?)').all(tenantId, tenantId) as any[];
     return {
       totalCitations: totalRow?.c || 0,
-      avgConfidence: avgRow?.c || 0,
-      averageConfidence: avgRow?.c || 0,
+      avgConfidence: averageConfidence,
+      averageConfidence,
       uniqueDocuments: uniqueRow?.c || 0,
       topDocuments: topDocs.map(r => ({ id: r.id, filename: r.filename, documentName: r.filename, citationCount: r.total_citations, citations: r.total_citations, avgConfidence: r.avg_confidence, lastCited: r.last_cited_at })),
       unusedDocuments: unusedDocs.map(r => ({ id: r.id, filename: r.filename })),
@@ -3243,11 +3341,16 @@ export class TeamMemberRepository {
     this.db.prepare(
       'INSERT INTO team_members (id, tenant_id, user_id, email, name, role, invited_by, joined_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
     ).run(id, tenantId, userId, email, name, role, invitedBy, now, now, now);
-    return this.findById(id)!;
+    return this.findById(id, tenantId)!;
   }
 
-  findById(id: string): TeamMember | null {
-    const row = this.db.prepare('SELECT * FROM team_members WHERE id = ?').get(id) as any;
+  // security114: optional tenantId scopes the id-keyed read to the
+  // row's own tenant (foreign member email must not load before
+  // the route 404); unscoped legacy callers unchanged.
+  findById(id: string, tenantId?: string): TeamMember | null {
+    const row = (tenantId
+      ? this.db.prepare('SELECT * FROM team_members WHERE id = ? AND tenant_id = ?').get(id, tenantId)
+      : this.db.prepare('SELECT * FROM team_members WHERE id = ?').get(id)) as any;
     return row ? this.mapRow(row) : null;
   }
 
@@ -3282,8 +3385,7 @@ export class TeamMemberRepository {
       const result = this.db.prepare('UPDATE team_members SET role = ?, updated_at = ? WHERE id = ? AND tenant_id = ?')
         .run(role, new Date().toISOString(), id, tenantId);
       if (result.changes === 0) return null;
-      const member = this.findById(id);
-      return member && member.tenantId === tenantId ? member : null;
+      return this.findById(id, tenantId);
     }
     this.db.prepare('UPDATE team_members SET role = ?, updated_at = ? WHERE id = ?').run(role, new Date().toISOString(), id);
     return this.findById(id);
@@ -3371,11 +3473,15 @@ export class InvitationRepository {
     this.db.prepare(
       'INSERT INTO invitations (id, tenant_id, email, role, token, invited_by, invited_by_name, expires_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
     ).run(id, tenantId, email.trim().toLowerCase(), role, hashToken(token), invitedBy, invitedByName, expiresAt, now, now);
-    return this.findById(id)!;
+    return this.findById(id, tenantId)!;
   }
 
-  findById(id: string): Invitation | null {
-    const row = this.db.prepare('SELECT * FROM invitations WHERE id = ?').get(id) as any;
+  findById(id: string, tenantId?: string): Invitation | null {
+    // security115: optional tenant scope — row carries invitee email
+    // + token hash; a tenant-known caller must not load a foreign one.
+    const row = tenantId
+      ? this.db.prepare('SELECT * FROM invitations WHERE id = ? AND tenant_id = ?').get(id, tenantId) as any
+      : this.db.prepare('SELECT * FROM invitations WHERE id = ?').get(id) as any;
     return row ? this.mapRow(row) : null;
   }
 
@@ -3446,11 +3552,14 @@ export class ActivityRepository {
     this.db.prepare(
       'INSERT INTO activity_history (id, tenant_id, user_id, user_name, action, entity_type, entity_id, metadata, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
     ).run(id, tenantId, userId, userName, action, entityType, entityId || null, JSON.stringify(metadata), now);
-    return this.findById(id)!;
+    return this.findById(id, tenantId)!;
   }
 
-  findById(id: string): ActivityEvent | null {
-    const row = this.db.prepare('SELECT * FROM activity_history WHERE id = ?').get(id) as any;
+  findById(id: string, tenantId?: string): ActivityEvent | null {
+    // security115: optional tenant scope (security114 pattern).
+    const row = tenantId
+      ? this.db.prepare('SELECT * FROM activity_history WHERE id = ? AND tenant_id = ?').get(id, tenantId) as any
+      : this.db.prepare('SELECT * FROM activity_history WHERE id = ?').get(id) as any;
     return row ? this.mapRow(row) : null;
   }
 
@@ -3481,11 +3590,14 @@ export class AuditLogRepository {
     this.db.prepare(
       'INSERT INTO audit_logs (id, tenant_id, user_id, user_name, event_type, resource_type, resource_id, details, ip_address, user_agent, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
     ).run(id, tenantId, data.userId || null, data.userName || null, data.eventType, data.resourceType, data.resourceId || null, data.details || '', data.ipAddress || null, data.userAgent || null, now);
-    return this.findById(id)!;
+    return this.findById(id, tenantId)!;
   }
 
-  findById(id: string): AuditLogEntry | null {
-    const row = this.db.prepare('SELECT * FROM audit_logs WHERE id = ?').get(id) as any;
+  findById(id: string, tenantId?: string): AuditLogEntry | null {
+    // security115: optional tenant scope — row carries details + IP.
+    const row = tenantId
+      ? this.db.prepare('SELECT * FROM audit_logs WHERE id = ? AND tenant_id = ?').get(id, tenantId) as any
+      : this.db.prepare('SELECT * FROM audit_logs WHERE id = ?').get(id) as any;
     return row ? this.mapRow(row) : null;
   }
 
@@ -3692,11 +3804,17 @@ export class WebhookRepository {
     this.db.prepare(
       'INSERT INTO webhooks (id, tenant_id, url, events, signing_secret, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
     ).run(id, tenantId, url, JSON.stringify(events), signingSecret, now, now);
-    return this.findById(id)!;
+    return this.findById(id, tenantId)!;
   }
 
-  findById(id: string): Webhook | null {
-    const row = this.db.prepare('SELECT * FROM webhooks WHERE id = ?').get(id) as any;
+  // security114: optional tenantId scopes the id-keyed read to the
+  // row's own tenant (foreign signingSecret must not load before
+  // the route 404); unscoped legacy callers (delivery worker)
+  // unchanged.
+  findById(id: string, tenantId?: string): Webhook | null {
+    const row = (tenantId
+      ? this.db.prepare('SELECT * FROM webhooks WHERE id = ? AND tenant_id = ?').get(id, tenantId)
+      : this.db.prepare('SELECT * FROM webhooks WHERE id = ?').get(id)) as any;
     return row ? this.mapRow(row) : null;
   }
 
@@ -3788,7 +3906,7 @@ export class WebhookDeliveryRepository {
     this.db.prepare(
       'INSERT INTO webhook_deliveries (id, webhook_id, tenant_id, event_type, payload, max_attempts, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
     ).run(id, webhookId, tenantId, eventType, payload, maxAttempts, now);
-    return this.findById(id)!;
+    return this.findById(id, tenantId)!;
   }
 
   /** Async-pool mirror of `create`: same INSERT, then the same
@@ -3805,8 +3923,13 @@ export class WebhookDeliveryRepository {
     return this.mapRow(row);
   }
 
-  findById(id: string): WebhookDelivery | null {
-    const row = this.db.prepare('SELECT * FROM webhook_deliveries WHERE id = ?').get(id) as any;
+  // security114: optional tenantId scopes the id-keyed read to the
+  // row's own tenant (foreign payload must not load before the
+  // replay route 404); unscoped legacy callers unchanged.
+  findById(id: string, tenantId?: string): WebhookDelivery | null {
+    const row = (tenantId
+      ? this.db.prepare('SELECT * FROM webhook_deliveries WHERE id = ? AND tenant_id = ?').get(id, tenantId)
+      : this.db.prepare('SELECT * FROM webhook_deliveries WHERE id = ?').get(id)) as any;
     return row ? this.mapRow(row) : null;
   }
 
@@ -3968,11 +4091,15 @@ export class UptimeRepository {
     this.db.prepare(
       'INSERT INTO uptime_history (id, tenant_id, date, uptime_percentage, downtime_seconds, created_at) VALUES (?, ?, ?, ?, ?, ?)'
     ).run(id, tenantId, date, uptimePercentage, downtimeSeconds, now);
-    return this.findById(id)!;
+    return this.findById(id, tenantId)!;
   }
 
-  findById(id: string): UptimeHistory | null {
-    const row = this.db.prepare('SELECT * FROM uptime_history WHERE id = ?').get(id) as any;
+  // security118: optional tenantId scopes the id-keyed read to the
+  // row's own tenant; unscoped legacy/internal callers unchanged.
+  findById(id: string, tenantId?: string): UptimeHistory | null {
+    const row = (tenantId
+      ? this.db.prepare('SELECT * FROM uptime_history WHERE id = ? AND tenant_id = ?').get(id, tenantId)
+      : this.db.prepare('SELECT * FROM uptime_history WHERE id = ?').get(id)) as any;
     return row ? this.mapRow(row) : null;
   }
 
@@ -4038,11 +4165,15 @@ export class IncidentRepository {
     this.db.prepare(
       'INSERT INTO incidents (id, tenant_id, title, description, severity, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
     ).run(id, tenantId, title, description, severity, now, now);
-    return this.findById(id)!;
+    return this.findById(id, tenantId)!;
   }
 
-  findById(id: string): Incident | null {
-    const row = this.db.prepare('SELECT * FROM incidents WHERE id = ?').get(id) as any;
+  // security118: optional tenantId scopes the id-keyed read to the
+  // row's own tenant; unscoped legacy/internal callers unchanged.
+  findById(id: string, tenantId?: string): Incident | null {
+    const row = (tenantId
+      ? this.db.prepare('SELECT * FROM incidents WHERE id = ? AND tenant_id = ?').get(id, tenantId)
+      : this.db.prepare('SELECT * FROM incidents WHERE id = ?').get(id)) as any;
     return row ? this.mapRow(row) : null;
   }
 
@@ -4062,8 +4193,7 @@ export class IncidentRepository {
       'UPDATE incidents SET status = ?, resolved_at = ?, updated_at = ? WHERE id = ? AND tenant_id = ?'
     ).run(status, resolvedAt, now, id, tenantId) as { changes?: number };
     if (!result.changes) return null;
-    const updated = this.findById(id);
-    return updated && updated.tenantId === tenantId ? updated : null;
+    return this.findById(id, tenantId);
   }
 
   private mapRow(row: any): Incident {
@@ -4084,11 +4214,15 @@ export class ComplianceDocumentRepository {
     this.db.prepare(
       'INSERT INTO compliance_documents (id, tenant_id, document_type, title, file_url, version, effective_date, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
     ).run(id, tenantId, documentType, title, fileUrl, version, effectiveDate, now, now);
-    return this.findById(id)!;
+    return this.findById(id, tenantId)!;
   }
 
-  findById(id: string): ComplianceDocument | null {
-    const row = this.db.prepare('SELECT * FROM compliance_documents WHERE id = ?').get(id) as any;
+  // security118: optional tenantId scopes the id-keyed read to the
+  // row's own tenant; unscoped legacy/internal callers unchanged.
+  findById(id: string, tenantId?: string): ComplianceDocument | null {
+    const row = (tenantId
+      ? this.db.prepare('SELECT * FROM compliance_documents WHERE id = ? AND tenant_id = ?').get(id, tenantId)
+      : this.db.prepare('SELECT * FROM compliance_documents WHERE id = ?').get(id)) as any;
     return row ? this.mapRow(row) : null;
   }
 
@@ -4147,11 +4281,15 @@ export class SubprocessorRepository {
     this.db.prepare(
       'INSERT INTO subprocessors (id, tenant_id, name, purpose, location, data_processed, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
     ).run(id, tenantId, name, purpose, location, dataProcessed, now, now);
-    return this.findById(id)!;
+    return this.findById(id, tenantId)!;
   }
 
-  findById(id: string): Subprocessor | null {
-    const row = this.db.prepare('SELECT * FROM subprocessors WHERE id = ?').get(id) as any;
+  // security118: optional tenantId scopes the id-keyed read to the
+  // row's own tenant; unscoped legacy/internal callers unchanged.
+  findById(id: string, tenantId?: string): Subprocessor | null {
+    const row = (tenantId
+      ? this.db.prepare('SELECT * FROM subprocessors WHERE id = ? AND tenant_id = ?').get(id, tenantId)
+      : this.db.prepare('SELECT * FROM subprocessors WHERE id = ?').get(id)) as any;
     return row ? this.mapRow(row) : null;
   }
 
@@ -4175,8 +4313,7 @@ export class SubprocessorRepository {
     // though the UPDATE itself was scoped (security102 webhook class),
     // so the trust route answered 200 with tenant B's record instead
     // of 404. Null here is what makes the route 404.
-    const row = this.db.prepare('SELECT * FROM subprocessors WHERE id = ? AND tenant_id = ?').get(id, tenantId) as any;
-    return row ? this.mapRow(row) : null;
+    return this.findById(id, tenantId);
   }
 
   delete(id: string, tenantId: string): boolean {
@@ -4253,11 +4390,15 @@ export class HandoffRequestRepository {
     this.db.prepare(
       'INSERT INTO handoff_requests (id, tenant_id, session_id, visitor_email, conversation_summary, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
     ).run(id, data.tenantId, data.sessionId, data.visitorEmail || null, data.conversationSummary || null, 'pending', now);
-    return this.findById(id)!;
+    return this.findById(id, data.tenantId)!;
   }
 
-  findById(id: string): HandoffRequest | null {
-    const row = this.db.prepare('SELECT * FROM handoff_requests WHERE id = ?').get(id) as any;
+  findById(id: string, tenantId?: string): HandoffRequest | null {
+    // security115: optional tenant scope — row carries visitor email
+    // + conversation summary.
+    const row = tenantId
+      ? this.db.prepare('SELECT * FROM handoff_requests WHERE id = ? AND tenant_id = ?').get(id, tenantId) as any
+      : this.db.prepare('SELECT * FROM handoff_requests WHERE id = ?').get(id) as any;
     return row ? this.mapRow(row) : null;
   }
 
@@ -4281,7 +4422,7 @@ export class HandoffRequestRepository {
         this.db.prepare(
           'UPDATE handoff_requests SET visitor_email = ?, conversation_summary = ? WHERE id = ? AND tenant_id = ?',
         ).run(email, summary, existing.id, data.tenantId);
-        return { handoff: this.findById(existing.id)!, created: false };
+        return { handoff: this.findById(existing.id, data.tenantId)!, created: false };
       }
       return { handoff: existing, created: false };
     }
@@ -4305,7 +4446,7 @@ export class HandoffRequestRepository {
       "UPDATE handoff_requests SET status = 'resolved', resolved_at = ?, resolved_by = ? WHERE id = ? AND tenant_id = ?"
     ).run(new Date().toISOString(), resolvedBy, id, tenantId) as { changes?: number };
     if (!result.changes) return null;
-    return this.findById(id);
+    return this.findById(id, tenantId);
   }
 
   private mapRow(row: any): HandoffRequest {
@@ -5439,11 +5580,17 @@ export class WebsiteScanRepository {
        VALUES (?, ?, ?, ?, ?, ?, ?, '[]', ?, ?, ?)`
     ).run(id, data.tenantId, data.rootUrl, data.crawlMode, data.schedule,
       data.maxDepth ?? 3, data.pageLimit ?? 50, data.nextScanAt || null, now, now);
-    return this.findById(id)!;
+    return this.findById(id, data.tenantId)!;
   }
 
-  findById(id: string): WebsiteScan | null {
-    const row = this.db.prepare('SELECT * FROM website_scans WHERE id = ?').get(id) as any;
+  // security114: optional tenantId scopes the id-keyed read to the
+  // row's own tenant (foreign rootUrl must not load before the
+  // scan-status route 404); unscoped legacy callers (scanner
+  // service) unchanged.
+  findById(id: string, tenantId?: string): WebsiteScan | null {
+    const row = (tenantId
+      ? this.db.prepare('SELECT * FROM website_scans WHERE id = ? AND tenant_id = ?').get(id, tenantId)
+      : this.db.prepare('SELECT * FROM website_scans WHERE id = ?').get(id)) as any;
     return row ? this.mapRow(row) : null;
   }
 
@@ -5702,7 +5849,7 @@ export class ScannedPageRepository {
     ).run(id, data.scanId, data.tenantId, data.url,
       data.title ? data.title.slice(0, MAX_SCANNED_PAGE_TITLE_CHARS) : null,
       data.content || null, data.contentHash || null, data.status, now, now, now);
-    return this.findById(id)!;
+    return this.findById(id, data.tenantId)!;
   }
 
   /**
@@ -5731,8 +5878,12 @@ export class ScannedPageRepository {
     return result.changes || 0;
   }
 
-  findById(id: string): ScannedPage | null {
-    const row = this.db.prepare('SELECT * FROM scanned_pages WHERE id = ?').get(id) as any;
+  // security118: optional tenantId scopes the id-keyed read to the
+  // row's own tenant; unscoped legacy/internal callers unchanged.
+  findById(id: string, tenantId?: string): ScannedPage | null {
+    const row = (tenantId
+      ? this.db.prepare('SELECT * FROM scanned_pages WHERE id = ? AND tenant_id = ?').get(id, tenantId)
+      : this.db.prepare('SELECT * FROM scanned_pages WHERE id = ?').get(id)) as any;
     return row ? this.mapRow(row) : null;
   }
 
