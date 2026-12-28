@@ -16308,7 +16308,12 @@ const BARE_HEAD_FILLER = new Set(['ek', 'aik', 'one', 'do', 'teen', 'char',
   'total', 'kitna', 'kitne', 'kitni', 'price', 'cost', 'qeemat', 'keemat',
   'hoga', 'hogi', 'hai', 'hain', 'ka', 'ki', 'ke', 'batao', 'bata', 'mujhe',
   'chahiye', 'lun', 'lunga', 'loonga', 'loon', 'lena', 'how', 'much',
-  'for', 'mein', 'par', 'se', 'to', 'of', 'kya', 'kia']);
+  'for', 'mein', 'par', 'se', 'to', 'of', 'kya', 'kia',
+  // Hunt1753: form words name the listed form, not the
+  // product — "3 sock pack" / "1 single sock" are bare-head
+  // segments, and an ambiguous head must quote every tied
+  // total instead of nulling into a partial quantity total.
+  'pack', 'packs', 'single']);
 function bareHeadToken(text: string): string | null {
   const toks = (text || '').toLowerCase().replace(/[^a-z0-9 ]/g, ' ')
     .split(/\s+/).filter((w) => w.length > 2 && !BARE_HEAD_FILLER.has(w)
@@ -16752,6 +16757,104 @@ export function isMultiItemTotalAsk(message: string): boolean {
   return false;
 }
 
+/**
+ * Hunt1753 typed pack-form parse for one basket segment.
+ * The number beside "pack" is either the pack SIZE (one pack
+ * of N) or a pack COUNT (N packs) — the two were conflated
+ * live ("2 vest pack aur 1 single vest" totalled as two
+ * 2-packs + single A$259.85, and A$139.85 with an invented
+ * A$39.95 pack price when the pack record was crowded out;
+ * correct is one 2-pack A$99.95 + single A$59.95 = A$159.90).
+ * Class rules, generic for every catalogue:
+ *  - plural "packs" with a quantity is a COUNT ("2 vest
+ *    packs", "vest ke 2 packs"); a quantity before a size
+ *    label is a count of that size ("three 2-packs").
+ *  - digit + product noun(s) + singular "pack" is a SIZE
+ *    label written noun-first ("2 vest pack", "a 3 sock
+ *    pack") — one pack of that many units.
+ *  - word number + noun + singular "pack" is a spoken COUNT
+ *    (brain45/46: "do bandana pack" = two packs), UNLESS a
+ *    sibling segment contrasts the same product's single
+ *    form ("do vest pack aur ek single vest") — then the
+ *    pair selects two listed forms and the number is size.
+ *  - an adjacent size label alone ("vest 2-pack") is size.
+ * Returns null when the segment names no pack form.
+ */
+function parsePackForm1753(
+  segment: string,
+  singleContrast = false,
+): { kind: 'size'; size: number } | { kind: 'count'; count: number; size?: number } | null {
+  const s = (segment || '').toLowerCase();
+  if (!/\bpacks?\b/.test(s)) return null;
+  const wordVal = (w: string) => QTY_WORDS[w] || QTY_WORDS_RU[w]
+    || (w === 'ek' || w === 'aik' || w === 'one' || w === 'a' || w === 'an' ? 1 : undefined);
+  const qtyTok = '(?:[2-9]|10|two|three|four|five|six|seven|eight|nine|ten'
+    + '|do|teen|char|chaar|panch|paanch|chhe|chay|saat|aath|nau|das)';
+  // Count before a size label: "three 2-packs", "do 2-pack",
+  // "ek 2-pack" (count 1 of the size form).
+  const countSize = s.match(new RegExp(
+    `\\b(${qtyTok}|ek|aik|one)\\s+(?:x\\s*)?([2-9]|10)[- ]?packs?\\b`));
+  if (countSize) {
+    const count = wordVal(countSize[1]) || parseInt(countSize[1], 10);
+    const size = parseInt(countSize[2], 10);
+    if (count && size) {
+      return count === 1 ? { kind: 'size', size } : { kind: 'count', count, size };
+    }
+  }
+  // Plural packs with a quantity anywhere before them is a
+  // count; the quantity may sit before the product noun
+  // ("2 vest packs") or after a possessive ("vest ke 2 packs").
+  if (/\bpacks\b/.test(s)) {
+    const plural = s.match(new RegExp(
+      `\\b(${qtyTok})\\s+(?:[a-z][a-z-]*\\s+){0,3}packs\\b`))
+      || s.match(/\bpacks\s+(do|teen|char|chaar|panch|paanch|two|three|four|five)\b/);
+    if (plural) {
+      const count = wordVal(plural[1]) || parseInt(plural[1], 10);
+      if (count && count > 1) return { kind: 'count', count };
+    }
+    // A lone size label in plural dress ("vest 2-packs") with
+    // no count token is still one pack of that size.
+    const label = s.match(/\b([2-9]|10)[- ]packs\b/);
+    if (label) return { kind: 'size', size: parseInt(label[1], 10) };
+    return null;
+  }
+  // Digit + noun(s) + singular pack: noun-first size label.
+  const digitSize = s.match(/\b([2-9]|10)\s+((?:[a-z][a-z-]*\s+){1,3})pack\b/);
+  if (digitSize
+    && !/\b(single|bundle|combo|kit|set|wala|wali|ke|ki|ka)\b/.test(digitSize[2])) {
+    return { kind: 'size', size: parseInt(digitSize[1], 10) };
+  }
+  // Word number + noun(s) + singular pack: spoken count,
+  // unless the single-form contrast makes it a size.
+  const wordForm = s.match(new RegExp(
+    `\\b(${qtyTok})\\s+((?:[a-z][a-z-]*\\s+){1,3})pack\\b`));
+  if (wordForm && !/^\d/.test(wordForm[1])
+    && !/\b(single|bundle|combo|kit|set|wala|wali|ke|ki|ka)\b/.test(wordForm[2])) {
+    const value = wordVal(wordForm[1]);
+    if (value && value > 1) {
+      return singleContrast
+        ? { kind: 'size', size: value }
+        : { kind: 'count', count: value };
+    }
+  }
+  // Adjacent size label alone ("vest 2-pack", "2 pack vest").
+  const label = s.match(/\b([2-9]|10)[- ]?pack\b/);
+  if (label) return { kind: 'size', size: parseInt(label[1], 10) };
+  // Quantity after the pack noun ("bandana pack do"): count.
+  const after = s.match(new RegExp(`\\bpack\\s+(${qtyTok})\\b`));
+  if (after && !/^\d/.test(after[1])) {
+    const count = wordVal(after[1]);
+    if (count && count > 1) return { kind: 'count', count };
+  }
+  // One named pack with no size/count number ("ek vest pack",
+  // "vest pack aur mat"): one listed pack form, never the
+  // single price beside it.
+  if (!new RegExp(`\\b${qtyTok}\\b`).test(s)) {
+    return { kind: 'count', count: 1 };
+  }
+  return null;
+}
+
 export function buildMultiItemTotalReply(
   message: string,
   cards: ProductCard[],
@@ -17078,7 +17181,7 @@ export function buildMultiItemTotalReply(
       ambiguousList47.push({ token: token47, candidates: candidates47 });
     }
   }
-  const items: Array<{ qty: number; title: string; label: string; price: string; value: number; valueHigh?: number; addends: string[] }> = [];
+  const items: Array<{ qty: number; units?: number; title: string; label: string; price: string; value: number; valueHigh?: number; addends: string[] }> = [];
   const packNotes: string[] = [];
   // TypedBind1553 compound total with an unlisted item
   // ("keyboard aur mouse dono ka total?" — no mouse listed):
@@ -17087,15 +17190,33 @@ export function buildMultiItemTotalReply(
   // the unlisted one honestly, never invent a combined total.
   const unlistedSegs: string[] = [];
   const seenBases = new Set<string>();
+  // Hunt1753: form actually requested per base segment —
+  // the item label cannot carry it when a requested pack
+  // form is unlisted and the segment prices as units.
+  const seenSegForms1753 = new Map<string, Set<string>>();
+  const resolvedAmbiguous1753 = new Set<string>();
   for (const [segIndex, segment] of segments.entries()) {
     const qtyMatch = segment.match(/\b(\d{1,2})\b/)
       || segment.match(/\b(two|three|four|five|six|seven|eight|nine|ten)\b/)
       || segment.match(/\b(ek|aik|do|teen|char|chaar|panch|paanch|chhe|chay|saat|aath|nau|das)\b/);
-    const qty = qtyMatch
-      ? (parseInt(qtyMatch[1], 10) || QTY_WORDS[qtyMatch[1]]
-        || QTY_WORDS_RU[qtyMatch[1]]
-        || (qtyMatch[1] === 'ek' || qtyMatch[1] === 'aik' ? 1 : 0))
-      : 1;
+    // Hunt1753: typed pack form for this segment. A sibling
+    // segment naming the same product's single form is the
+    // contrast that makes a word number a pack size.
+    const segToks1753 = new Set(segment.replace(/[^a-z0-9 ]/g, ' ')
+      .split(/\s+/).filter((w) => w.length > 2
+        && !/^(pack|packs|single|wala|wali|total|price)$/.test(w)));
+    const singleContrast1753 = segments.some((other, j) => j !== segIndex
+      && /\bsingle\b/.test(other)
+      && other.replace(/[^a-z0-9 ]/g, ' ').split(/\s+/)
+        .some((w) => segToks1753.has(w)));
+    const packForm1753 = parsePackForm1753(segment, singleContrast1753);
+    const qty = packForm1753
+      ? (packForm1753.kind === 'size' ? packForm1753.size : packForm1753.count)
+      : qtyMatch
+        ? (parseInt(qtyMatch[1], 10) || QTY_WORDS[qtyMatch[1]]
+          || QTY_WORDS_RU[qtyMatch[1]]
+          || (qtyMatch[1] === 'ek' || qtyMatch[1] === 'aik' ? 1 : 0))
+        : 1;
     if (!qty || qty > 10) return null;
     // Bare pack segment ("2-pack ke sath ek bandana..."): the
     // pack product is the one just discussed; bind it from
@@ -17195,6 +17316,13 @@ export function buildMultiItemTotalReply(
     // note below quotes every tied total and asks which one.
     const ambSeg47 = ambiguousList47.find((a) =>
       bareHeadToken(segment) === a.token);
+    // Hunt1753: a segment that binds to exactly one base
+    // resolved its own head ("2 vest pack" binds the vest,
+    // not the vest harness) — no ambiguity note for it.
+    if (ambSeg47 && bound.length
+      && new Set(bound.map((c) => baseProductTitle(c.title))).size === 1) {
+      resolvedAmbiguous1753.add(ambSeg47.token);
+    }
     if (!bound.length && ambSeg47) {
       bound = [ambSeg47.candidates[0].card];
     }
@@ -17257,10 +17385,16 @@ export function buildMultiItemTotalReply(
     // Pack + one more single of the same product ("vest 2-pack
     // aur ek vest", brain35) is two listed forms, not a
     // duplicate segment; same-form repeats still null.
-    const segForm = /\d[- ]?pack\b/.test(segment) ? 'pack' : 'single';
-    if (seenBases.has(base)
-      && items.some((i) => baseProductTitle(i.title) === base
-        && (/pack/i.test(i.label) ? 'pack' : 'single') === segForm)) return null;
+    // Hunt1753: any pack-named segment (size label, noun-first
+    // size, plural count, bare pack) is the pack form beside
+    // a single segment of the same product — reading only
+    // the adjacent label nulled "2 vest pack + 1 single vest"
+    // when the pack record was absent and a partial quantity
+    // total answered instead.
+    const segForm = /\bpacks?\b/.test(segment) ? 'pack' : 'single';
+    if (seenSegForms1753.get(base)?.has(segForm)) return null;
+    if (!seenSegForms1753.has(base)) seenSegForms1753.set(base, new Set());
+    seenSegForms1753.get(base)!.add(segForm);
     seenBases.add(base);
     const singleCard = priced.find((c) => !isBundleForm(c.title)
       && baseProductTitle(c.title) === base && singleVariantPrice(c));
@@ -17364,31 +17498,53 @@ export function buildMultiItemTotalReply(
       .filter((f) => !singlePrice
         || (sameCurrency(f.price, singlePrice)
           && pricePeriod(f.price) === pricePeriod(singlePrice)));
-    // Pack-count quantity ("ek vest aur do bandana pack, total",
-    // brain45): a quantity beside a pack NOUN counts packs, not
-    // units — qty 2 was composed as one 2-Pack and the total
-    // understated by a whole pack. A digit size label ("vest
-    // 2-pack") is the pack's size, never a count; plural
-    // "two packs" is a count.
-    {
-      const sizeLabel = segment.match(/\b(\d)[- ]?pack\b/);
-      const packNounCount = qty > 1 && /\bpacks?\b/.test(segment)
-        && !(sizeLabel && parseInt(sizeLabel[1], 10) === qty
-          && !/\bpacks\b/.test(segment));
-      if (packNounCount) {
-        const packForm = [...forms.values()].filter((f) => f.size >= 2)
-          .sort((a, b) => a.size - b.size)[0];
-        if (packForm) {
-          items.push({
-            qty, title: anchor.title,
-            label: `${qty} x ${packForm.label}`,
-            price: `${currencyOf(packForm.price)}${money2(packForm.value * qty)}`,
-            value: packForm.value * qty,
-            addends: Array.from({ length: qty }, () => packForm.price),
-          });
-          continue;
-        }
+    // Hunt1753 typed pack form (parsePackForm1753): a SIZE
+    // segment prices exactly that listed pack form — never a
+    // sibling amount borrowed as the pack price, and never
+    // qty packs. When that size is not listed, the segment
+    // falls through to the cheapest listed unit combination
+    // with an honest not-listed note. A COUNT segment prices
+    // that many listed packs (brain45 "do bandana pack",
+    // plural "2 vest packs"); no listed pack form likewise
+    // falls through with a note instead of inventing a price.
+    if (packForm1753?.kind === 'size') {
+      const exact1753 = formList.find((f) => f.size === packForm1753.size);
+      if (exact1753) {
+        items.push({
+          qty, title: anchor.title,
+          label: /pack/i.test(exact1753.label)
+            ? exact1753.label
+            : `${cleanDisplayTitle(anchor.title)} ${packForm1753.size}-Pack`,
+          price: exact1753.price, value: exact1753.value,
+          addends: [exact1753.price],
+        });
+        continue;
       }
+      packNotes.push(language === 'roman-urdu'
+        ? `${packForm1753.size}-pack yahan listed nahi hai, is liye ${qty} units ka listed total liya hai.`
+        : `A ${packForm1753.size}-pack is not listed here, so the listed total for ${qty} units is used.`);
+    } else if (packForm1753?.kind === 'count') {
+      const packForms1753 = [...forms.values()].filter((f) => f.size >= 2)
+        .filter((f) => !singlePrice
+          || (sameCurrency(f.price, singlePrice)
+            && pricePeriod(f.price) === pricePeriod(singlePrice)))
+        .sort((a, b) => a.size - b.size);
+      const packForm = (packForm1753.size
+        ? packForms1753.find((f) => f.size === packForm1753.size)
+        : undefined) || packForms1753[0];
+      if (packForm) {
+        items.push({
+          qty, units: qty * packForm.size, title: anchor.title,
+          label: qty > 1 ? `${qty} x ${packForm.label}` : packForm.label,
+          price: `${currencyOf(packForm.price)}${money2(packForm.value * qty)}`,
+          value: packForm.value * qty,
+          addends: Array.from({ length: qty }, () => packForm.price),
+        });
+        continue;
+      }
+      packNotes.push(language === 'roman-urdu'
+        ? 'Pack form yahan listed nahi hai, is liye units ka listed total liya hai.'
+        : 'A pack form is not listed here, so the listed unit total is used.');
     }
     // Pack-only product (brain42: "mat aur bandana mila kar
     // kitna?" answered mat-only -- bandana exists only as a
@@ -17437,10 +17593,11 @@ export function buildMultiItemTotalReply(
     const combo = best[qty];
     if (!combo) return null;
     const cur = currencyOf(combo.parts[0].price);
-    const label = combo.parts.length === 1
-      ? (combo.parts[0].size === 1 && qty > 1
-        ? `${qty} × ${cleanDisplayTitle(anchor.title)}` : combo.parts[0].label)
-      : combo.parts.map((f) => (f.size === 1 ? `${cleanDisplayTitle(anchor.title)} single` : f.label)).join(' + ');
+    const label = combo.parts.every((f) => f.size === 1) && qty > 1
+      ? `${qty} × ${cleanDisplayTitle(anchor.title)}`
+      : combo.parts.length === 1
+        ? combo.parts[0].label
+        : combo.parts.map((f) => (f.size === 1 ? `${cleanDisplayTitle(anchor.title)} single` : f.label)).join(' + ');
     items.push({
       qty, title: anchor.title, label,
       price: `${cur}${money2(combo.cost)}`,
@@ -17457,6 +17614,22 @@ export function buildMultiItemTotalReply(
         : `The ${it.label} is listed at ${it.price}. But ${missing} is not listed here, so I cannot give a combined total for both — that needs a listed ${missing} price.`;
     }
     return null;
+  }
+  // Hunt1753: a bare-$ listed form beside a specific dollar
+  // currency (pack "$24.00" + single "US$10.00") is the same
+  // dollar family sameCurrency already accepts — relabel the
+  // bare amounts with the specific symbol instead of nulling
+  // the whole basket into a partial quantity total.
+  const specificDollar1753 = items.map((i) => currencyOf(i.price))
+    .find((c) => c !== '$' && c.endsWith('$'));
+  if (specificDollar1753) {
+    for (const item of items) {
+      if (currencyOf(item.price) === '$') {
+        item.price = item.price.replace(/^\$/, specificDollar1753);
+      }
+      item.addends = item.addends.map((a) =>
+        currencyOf(a) === '$' ? a.replace(/^\$/, specificDollar1753) : a);
+    }
   }
   const currencies = new Set(items.map((i) => currencyOf(i.price)));
   if (currencies.size > 1) return null;
@@ -17475,10 +17648,16 @@ export function buildMultiItemTotalReply(
   // Brain186: delivered-total claim only when shipping is
   // truly unconditional for this tenant; a conditional fact is
   // stated as listed, never folded into the total.
+  // Hunt1753: an unconditional listed free-shipping fact is
+  // part of the basket total answer even when shipping was
+  // not asked ("2 vest pack aur 1 single vest ka total"
+  // quoted a wrong total with no free-shipping mention
+  // live); conditional/charged facts still only enter when
+  // shipping is asked, below.
+  const shippingAsked1753 = /\b(shipping|delivery|postage|samet|samait)\b/i.test(m);
   const totalShipFact186 = knowledge !== undefined
-    && /\b(shipping|delivery|postage)\b/i.test(m)
     ? analyzeFreeShipping(knowledge) : null;
-  const totalShipSentence186 = totalShipFact186
+  const totalShipSentence186 = totalShipFact186 && shippingAsked1753
     ? freeShippingSentence(totalShipFact186, language === 'roman-urdu' ? 'roman-urdu' : 'en')
     : null;
   // Totals2153: a conditional delivery fact is APPLIED to this
@@ -17504,7 +17683,7 @@ export function buildMultiItemTotalReply(
       shippingNote = language === 'roman-urdu'
         ? ' Shipping free listed hai, is liye total yehi rahega.'
         : ' Shipping is listed as free, so that is the delivered total.';
-    } else if (fact2153 && chargeVal2153 !== null && exact2153
+    } else if (shippingAsked1753 && fact2153 && chargeVal2153 !== null && exact2153
       && totalsMoneyCode(fact2153.charge || '') === totalsMoneyCode(items[0].price)) {
       const chargeText2153 = `${cur}${money2(chargeVal2153)}`;
       const atLeast2153 = /\b(at least|minimum|orders? of)\b/i.test(fact2153.line || '');
@@ -17534,13 +17713,25 @@ export function buildMultiItemTotalReply(
   if (ambiguousList47.length && totalHigh <= total + 0.001) {
     const notes47: string[] = [];
     for (const ambiguous47 of ambiguousList47) {
+      if (resolvedAmbiguous1753.has(ambiguous47.token)) continue;
       const chosen47 = items.find((i) => ambiguous47.candidates
         .some((cand) => baseProductTitle(cand.card.title)
           === baseProductTitle(i.title)));
       if (!chosen47) continue;
+      // Hunt1753: every segment of the ambiguous product
+      // switches together ("3 sock pack + 1 single sock" is
+      // 4 units of whichever sock), and a pack-count segment
+      // contributes its units, not its pack count.
+      const matching47 = items.filter((i) => ambiguous47.candidates
+        .some((cand) => baseProductTitle(cand.card.title)
+          === baseProductTitle(i.title)));
+      const matchingUnits47 = matching47
+        .reduce((sum, i) => sum + (i.units ?? i.qty), 0);
+      const matchingValue47 = matching47
+        .reduce((sum, i) => sum + i.value, 0);
       const options47 = ambiguous47.candidates.map((cand) => {
-        const altTotal47 = total - chosen47.value
-          + ambiguityCombo(priced, cand, chosen47.qty).value;
+        const altTotal47 = total - matchingValue47
+          + ambiguityCombo(priced, cand, matchingUnits47).value;
         return `${cleanDisplayTitle(cand.card.title)} (${cand.price})`
           + ` — total ${cur}${money2(altTotal47)}`;
       }).join('; ');
@@ -18088,31 +18279,37 @@ function buildQuantityAnswerInner(
     && baseProductTitle(c.title) === base);
   // Pack-count quantity, single item (brain46: "do bandana
   // pack" totalled one 2-Pack A$24.95; "paanch bandana pack"
-  // canned — brain45 fixed the multi-item shape only). A qty
-  // beside a product word + pack noun counts PACKS; the digit
-  // size label ("vest 2-pack") has no product word between the
-  // number and "pack" and is never a count.
+  // canned — brain45 fixed the multi-item shape only).
+  // Hunt1753: the typed parse decides — a word-number or
+  // plural pack form counts PACKS, a digit noun-first size
+  // label ("2 vest pack") is one pack of that size and falls
+  // through to the quantity combination, never qty packs.
   {
     const mLow46 = (message || '').toLowerCase();
-    const packCountMatch = mLow46.match(
-      /\b(do|teen|char|chaar|panch|paanch|chhe|saat|aath|nau|das|two|three|four|five|six|seven|eight|nine|ten|[2-9]|10)\s+([a-z][a-z-]*)\s+(packs?)\b/);
-    if (packCountMatch && qty >= 2) {
-      const packCard46 = priced.find((c) => !isComboBundle(c.title)
+    const packForm46 = /\b(aur|and|plus)\b|\+/.test(mLow46)
+      ? null : parsePackForm1753(mLow46);
+    if (packForm46?.kind === 'count' && packForm46.count >= 2) {
+      const count46 = packForm46.count;
+      const packCards46 = priced.filter((c) => !isComboBundle(c.title)
         && packSizeOf(c.title) && baseProductTitle(c.title) === base
-        && c.price && !c.price.includes('\u2013'));
+        && c.price && !c.price.includes('\u2013'))
+        .sort((a, b) => (packSizeOf(a.title) || 99) - (packSizeOf(b.title) || 99));
+      const packCard46 = (packForm46.size
+        ? packCards46.find((c) => packSizeOf(c.title) === packForm46.size)
+        : undefined) || packCards46[0];
       const variantPack46 = !packCard46
         ? [single, anchor].filter(Boolean)
-          .map((c) => packVariantPrice(c as ProductCard, 2)).find(Boolean)
+          .map((c) => packVariantPrice(c as ProductCard, packForm46.size || 2)).find(Boolean)
         : null;
       const packPrice46 = packCard46?.price || variantPack46?.price || null;
       const packValue46 = packPrice46 ? moneyValue(packPrice46) : null;
       if (packPrice46 && packValue46 !== null) {
         const cur46 = currencyOf(packPrice46);
-        const total46 = `${cur46}${money2(packValue46 * qty)}`;
+        const total46 = `${cur46}${money2(packValue46 * count46)}`;
         const title46 = cleanDisplayTitle((packCard46 || anchor).title);
         return language === 'roman-urdu'
-          ? `Total ${total46} hoga \u2014 ${qty} \u00d7 ${title46} (${packPrice46} har pack): ${qty} \u00d7 ${packPrice46} = ${total46}.`
-          : `That would be ${total46} in total \u2014 ${qty} \u00d7 the ${title46} (${packPrice46} per pack): ${qty} \u00d7 ${packPrice46} = ${total46}.`;
+          ? `Total ${total46} hoga \u2014 ${count46} \u00d7 ${title46} (${packPrice46} har pack): ${count46} \u00d7 ${packPrice46} = ${total46}.`
+          : `That would be ${total46} in total \u2014 ${count46} \u00d7 the ${title46} (${packPrice46} per pack): ${count46} \u00d7 ${packPrice46} = ${total46}.`;
       }
     }
   }
