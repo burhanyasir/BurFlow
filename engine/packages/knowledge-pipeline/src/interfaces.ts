@@ -28,8 +28,8 @@ export interface EmbeddingProvider {
 export interface VectorStore {
   upsert(records: VectorRecord[]): Promise<void>;
   search(query: number[], tenantId: string, topK: number, threshold?: number, filters?: Record<string, unknown>, queryText?: string): Promise<VectorSearchResult[]>;
-  softDelete(chunkIds: string[]): Promise<void>;
-  hardDelete(chunkIds: string[]): Promise<void>;
+  softDelete(chunkIds: string[], tenantId?: string): Promise<void>;
+  hardDelete(chunkIds: string[], tenantId?: string): Promise<void>;
   deleteByDocument(documentId: string, tenantId?: string): Promise<void>;
   /** Remove a tenant's vectors for one source page (rescan replacement). */
   deleteBySourceUrl?(tenantId: string, sourceUrl: string): Promise<void>;

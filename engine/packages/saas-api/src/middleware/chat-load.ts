@@ -191,6 +191,46 @@ export function createChatMountBudget(opts: ChatMountBudgetOptions = {}): Reques
   };
 }
 
+/**
+ * Lat2353: scoped stamp for the remaining public widget bootstrap
+ * surface — GET /config, GET /config/:tenantId, GET /context,
+ * GET /snippet, POST /verify (paths relative to the /api/widget
+ * mount). Lat2253 stamped token mint / behaviour / handoff, but
+ * these five ran guard validation (tenant resolve + origin config)
+ * plus 2-6 sequential handler pool reads unstamped, so a wedged or
+ * slow pool stage held widget bootstrap to the widget's own client
+ * timeouts and retries re-entered the same saturated pool. The
+ * guard already honours the budget-expiry flag; the widget handlers
+ * race their pool stages against the same anchor.
+ *
+ * Matching mirrors guardPublicWidgetRoutes exactly (Express routing
+ * is case-insensitive / trailing-slash tolerant, HEAD counts as
+ * GET) so no spelling variant reaches the routes unstamped.
+ * Dashboard writes (PUT/PATCH /config), owner-config,
+ * verify-install and token mint (own stamp) stay unstamped with
+ * exact prior semantics. Lat0053 adds GET /homepage-tenant: it ran
+ * on every homepage load unstamped, resolving the env tenant via
+ * sync-bridge lookups; the handler now races its one pool query
+ * against this same anchor.
+ */
+export function createWidgetBootstrapBudget(
+  opts: ChatMountBudgetOptions = {},
+): RequestHandler {
+  const stamp = createChatMountBudget(opts);
+  return (req: Request, res: Response, next: NextFunction) => {
+    const path = req.path.length > 1 ? req.path.replace(/\/+$/, '') : req.path;
+    const lowerPath = path.toLowerCase();
+    const method = req.method === 'HEAD' ? 'GET' : req.method;
+    const isBootstrap = (method === 'GET' && (
+      lowerPath === '/config' || lowerPath === '/context' || lowerPath === '/snippet'
+      || lowerPath === '/homepage-tenant'
+      || /^\/config\/[^/]+$/.test(lowerPath)
+    )) || (method === 'POST' && lowerPath === '/verify');
+    if (!isBootstrap) return next();
+    return stamp(req, res, next);
+  };
+}
+
 /** True when this request entered through the budgeted chat mount. */
 export function hasChatMountBudget(req: Request): boolean {
   const startedAt = (req as any)?.chatTurnStartedAt;

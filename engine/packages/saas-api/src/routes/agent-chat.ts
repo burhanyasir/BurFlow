@@ -5,7 +5,7 @@ import {
 } from '@conversation-engine/saas-core';
 import { createLogger } from '@conversation-engine/logger';
 import { MESSAGE_MAX, validateUUID } from '../middleware/validate';
-import { takeoverEvents, writeSseEvent, openSessionEventStream } from '../services/takeover-events';
+import { takeoverEvents, writeSseEvent, openSessionEventStream, sendEventStreamLimitExceeded } from '../services/takeover-events';
 import { staffOrAbove, effectiveRole, ADMIN_OR_OWNER } from '../middleware/roles';
 import { normalizeIpForRateLimit } from '../middleware/rate-limit';
 
@@ -181,7 +181,7 @@ export function createAgentChatRoutes(
     const releaseStream = acquireAgentEventStream(
       `${tenantId}\n${agentId}`, tenantId, req.ip || 'unknown');
     if (!releaseStream) {
-      return res.status(429).json({ error: 'Too many agent event streams. Close a tab and retry.' });
+      return sendEventStreamLimitExceeded(res, 'Too many agent event streams. Close a tab and retry.');
     }
 
     // If this agent reconnects within the grace period, cancel pending releases.

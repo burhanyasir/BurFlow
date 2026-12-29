@@ -6,7 +6,7 @@ import type { WidgetDerivedDefaults } from '@conversation-engine/saas-core';
 import type { AsyncSqlDatabase, SqlDatabase } from '@conversation-engine/saas-core';
 import { loadWidgetKnowledgeChunks, loadWidgetKnowledgeChunksAsync, registerKnowledgeCacheClearer } from '../utils/knowledge-chunks';
 import { registerTenantDeletionCacheClearer } from '../utils/tenant-deletion-caches';
-import { resolveHomepageTenant } from '../utils/homepage-tenant';
+import { resolveHomepageTenant, resolveHomepageTenantAsync } from '../utils/homepage-tenant';
 import {
   isSafeImageUrl, customCssError, publicImageUrl, publicHexColor,
   publicCappedString, sanitizePublicCss,
@@ -1286,9 +1286,24 @@ export function createWidgetRoutes(
    * with 404 — the resolver never guesses an operator workspace, so
    * the homepage can never silently run as the wrong tenant.
    */
-  router.get('/homepage-tenant', homepageTenantLimiter, (_req: Request, res: Response) => {
+  router.get('/homepage-tenant', homepageTenantLimiter, async (req: Request, res: Response) => {
     try {
-      const resolution = resolveHomepageTenant(process.env.HOMEPAGE_WIDGET_TENANT_ID, tenantRepo);
+      // Lat0053: pool wired -> one async id-or-slug query instead of
+      // the sync findById/findBySlug pair (up to two Atomics.wait
+      // bridge ops freezing concurrent chats on every homepage
+      // load), raced against the bootstrap mount budget the stamper
+      // now stamps on this path — a wedged lookup answers coded
+      // CHAT_BUSY, an exhausted budget dispatches nothing. No pool
+      // keeps the exact sync fallback; pool errors keep the exact
+      // 500 below, never a sync retry.
+      const resolution = await raceChatMountStage(req, 'homepage tenant lookup', () => (
+        asyncDb && tenantRepo && typeof tenantRepo.findByIdOrSlugAsync === 'function'
+          ? resolveHomepageTenantAsync(
+            process.env.HOMEPAGE_WIDGET_TENANT_ID,
+            (token) => tenantRepo.findByIdOrSlugAsync(asyncDb, token),
+          )
+          : resolveHomepageTenant(process.env.HOMEPAGE_WIDGET_TENANT_ID, tenantRepo)
+      ));
       if (!resolution.ok) {
         return res.status(404).json({
           error: resolution.reason === 'not_configured'
@@ -1297,7 +1312,8 @@ export function createWidgetRoutes(
         });
       }
       return res.json({ tenantId: resolution.tenantId });
-    } catch {
+    } catch (err) {
+      if (isChatMountBudgetExceeded(err)) return sendChatMountBusy(res);
       return res.status(500).json({ error: 'Failed to resolve homepage tenant' });
     }
   });

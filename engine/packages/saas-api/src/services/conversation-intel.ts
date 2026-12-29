@@ -398,12 +398,18 @@ export interface InsightTrend {
   metric: string;
   currentPeriod: number;
   previousPeriod: number;
-  /** Percentage change between periods (0-100 scale, may be negative). */
-  change: number;
+  /**
+   * Percentage change between periods (may be negative), or null
+   * when the previous period is zero and the current is not:
+   * growth from zero is undefined, never a fabricated +100%
+   * (dash0053; the visitor-funnel comparison refuses it the same
+   * way). Both periods zero is an honest 0.
+   */
+  change: number | null;
 }
 
-function pctChange(cur: number, prev: number): number {
-  if (prev === 0) return cur > 0 ? 100 : 0;
+function pctChange(cur: number, prev: number): number | null {
+  if (prev === 0) return cur > 0 ? null : 0;
   return Math.round(((cur - prev) / prev) * 1000) / 10;
 }
 

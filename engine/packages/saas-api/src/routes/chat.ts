@@ -16,7 +16,7 @@ import { requireJsonObject, MESSAGE_MAX, isValidSessionId } from '../middleware/
 import { createRateLimit, normalizeIpForRateLimit } from '../middleware/rate-limit';
 import { CHAT_RATE_LIMIT_WINDOW_MS, CHAT_MAX_MESSAGES_PER_IP, CHAT_RATE_LIMIT_MESSAGE } from '../middleware/chat-load';
 import { startSseHeartbeat } from '../middleware/sse-heartbeat';
-import { openSessionEventStream } from '../services/takeover-events';
+import { openSessionEventStream, sendEventStreamLimitExceeded } from '../services/takeover-events';
 import {
   processConversationBrain,
   DefaultKnowledgeBaseProvider,
@@ -2095,8 +2095,7 @@ export function createChatRoutes(
 
     const releaseStream = acquireEventStream(req.ip || 'unknown', tenantId);
     if (!releaseStream) {
-      res.setHeader('Retry-After', '30');
-      return res.status(429).json({ error: 'Too many live event streams. Please retry shortly.' });
+      return sendEventStreamLimitExceeded(res, 'Too many live event streams. Please retry shortly.');
     }
 
     const closeStream = openSessionEventStream(res, tenantId, sessionId);

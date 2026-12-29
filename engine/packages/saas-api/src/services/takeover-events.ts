@@ -93,6 +93,27 @@ export function writeSseEvent(res: Response, event: Record<string, unknown>): vo
   res.write(`data: ${JSON.stringify(event)}\n\n`);
 }
 
+/** Wait a capped SSE client should observe before resubscribing. */
+export const EVENT_STREAM_LIMIT_RETRY_AFTER_SECONDS = 30;
+
+/**
+ * ops2353: one coded stream-cap refusal for both SSE surfaces
+ * (visitor /chat/events, agent /sessions/events). The visitor 429
+ * was Retry-After header-only with a bare {error} body and the
+ * agent 429 had neither — clients could not tell a wait-and-retry
+ * cap from a terminal refusal, nor read the wait where only the
+ * body/CORS-exposed headers reach them. Header and body agree
+ * (ops2253 precedent); the widget reconnect honours the wait.
+ */
+export function sendEventStreamLimitExceeded(res: Response, error: string): void {
+  res.setHeader('Retry-After', String(EVENT_STREAM_LIMIT_RETRY_AFTER_SECONDS));
+  res.status(429).json({
+    error,
+    code: 'EVENT_STREAM_LIMIT',
+    retryAfterSeconds: EVENT_STREAM_LIMIT_RETRY_AFTER_SECONDS,
+  });
+}
+
 /**
  * Opens a long-lived SSE stream subscribed to a single session's takeover
  * events. Returns a cleanup function that unsubscribes and closes the stream.

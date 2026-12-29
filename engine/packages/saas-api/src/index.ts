@@ -79,7 +79,7 @@ import { createHardeningRoutes } from './routes/hardening';
 import { validateUUID } from './middleware/validate';
 import { errorHandler, requestContextMiddleware, createNotFoundHandler } from './middleware/structured-error';
 import { createQuotaGuard } from './middleware/quota-guard';
-import { createChatMountIpLimiter, createChatConcurrencyCap, createChatMountBudget } from './middleware/chat-load';
+import { createChatMountIpLimiter, createChatConcurrencyCap, createChatMountBudget, createWidgetBootstrapBudget } from './middleware/chat-load';
 import { configureHttpServer, closeHttpServerGracefully } from './http-server';
 import { setEmailProvider, getEmailService, isEmailConfigured, isCustomerDeliverableSender, isMalformedMailKey, isPlaceholderMailKey, resolveReplyTo } from './services/email';
 import { startReminderScheduler, bookingReminderBacklog } from './services/reminder-dispatch';
@@ -706,7 +706,14 @@ app.use('/api/widget/public-token', createChatMountBudget(), createRateLimit({
   max: 60,
   keyFn: (req) => `widget-token:${req.ip || 'unknown'}:${typeof req.query.tenantId === 'string' ? req.query.tenantId : ''}`,
 }));
-app.use('/api/widget', guardPublicWidgetRoutes(tenantRepo, widgetConfigRepo, asyncDb), createWidgetRoutes(widgetConfigRepo, JWT_SECRET, tenantRepo, { primaryDb: db, knowledgeDb, asyncDb }, userRepo));
+// Lat2353: the rest of the public bootstrap surface (GET /config[/:id],
+// /context, /snippet, POST /verify) shares the same budget — guard
+// validation + handler pool reads previously ran unstamped there.
+// Lat0053: GET /homepage-tenant joins the stamp (handler pool lookup
+// races it; the guard passes that path straight through).
+// Scoped by method/path inside the stamper; dashboard config saves
+// and owner routes stay unstamped.
+app.use('/api/widget', createWidgetBootstrapBudget(), guardPublicWidgetRoutes(tenantRepo, widgetConfigRepo, asyncDb), createWidgetRoutes(widgetConfigRepo, JWT_SECRET, tenantRepo, { primaryDb: db, knowledgeDb, asyncDb }, userRepo));
 
 // Protected routes
 // Latency-1553: dashboard auth chain (token-version + tenant +
