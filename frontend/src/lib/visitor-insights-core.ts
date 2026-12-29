@@ -155,6 +155,14 @@ export interface ProactiveHelpSummaryInput {
   clicked: number;
   dismissed: number;
   clickRatePct?: number | null;
+  dismissRatePct?: number | null;
+  /** Distinct visitors behind the prompt events (dash2053);
+   *  absent on legacy payloads, which label events as prompts. */
+  shownSessions?: number | null;
+  clickedSessions?: number | null;
+  dismissedSessions?: number | null;
+  clickVisitorRatePct?: number | null;
+  dismissVisitorRatePct?: number | null;
   variants?: {
     variant: 'a' | 'b' | 'unassigned';
     shown: number;
@@ -168,7 +176,14 @@ export interface ProactiveHelpSummaryInput {
 }
 
 function pctLabel(part: number, whole: number, serverPct?: number | null): string {
-  const pct = serverPct ?? (whole > 0 ? Math.min(100, Math.round((part / whole) * 1000) / 10) : null);
+  // dash1953: an explicit server null is a refused rate (opened/
+  // dismissed past shown in-window), not a missing value to
+  // recompute — `??` resurrected it as a capped 100%. Only an
+  // absent field (legacy payload) computes locally, and that
+  // computation refuses part > whole the same way.
+  const pct = serverPct !== undefined
+    ? serverPct
+    : (whole > 0 && part <= whole ? Math.round((part / whole) * 1000) / 10 : null);
   if (pct == null) return String(part);
   const rounded = Math.min(100, Math.max(0, pct));
   return `${part} · ${Number.isInteger(rounded) ? rounded : rounded.toFixed(1)}%`;
@@ -194,19 +209,54 @@ export function proactiveHelpSummary(
   if (!proactive) return null;
   const { shown, clicked, dismissed } = proactive;
   if (shown <= 0 && clicked <= 0 && dismissed <= 0) return null;
-  const rows = [
-    { label: 'Help prompts shown', value: shown, display: String(shown) },
-    {
-      label: 'Visitors who opened it',
-      value: clicked,
-      display: pctLabel(clicked, shown, proactive.clickRatePct),
-    },
-    {
-      label: 'Visitors who dismissed it',
-      value: dismissed,
-      display: pctLabel(dismissed, shown),
-    },
-  ];
+  // dash2053: shown/clicked/dismissed are prompt EVENTS — one
+  // visitor shown the prompt on three pages read as three
+  // "Visitors who opened it". Only the server's distinct-session
+  // counts earn the visitors label (with a "Visitors who saw it"
+  // row so the visitor-rate denominator is visible); a legacy
+  // payload without them, all-zero sessions beside real events
+  // (session hash missing on stored rows — distinct unknown, not
+  // zero), or corrupt counts past their event totals fall back to
+  // honest prompt-event labels. Counts exact either way.
+  const distinct = (sessions: number | null | undefined, events: number) =>
+    typeof sessions === 'number' && Number.isInteger(sessions)
+    && sessions >= 0 && sessions <= events
+      ? sessions
+      : null;
+  const shownVisitors = distinct(proactive.shownSessions, shown);
+  const clickedVisitors = distinct(proactive.clickedSessions, clicked);
+  const dismissedVisitors = distinct(proactive.dismissedSessions, dismissed);
+  const hasVisitors = shownVisitors !== null && clickedVisitors !== null
+    && dismissedVisitors !== null
+    && shownVisitors + clickedVisitors + dismissedVisitors > 0;
+  const rows = hasVisitors
+    ? [
+        { label: 'Help prompts shown', value: shown, display: String(shown) },
+        { label: 'Visitors who saw it', value: shownVisitors, display: String(shownVisitors) },
+        {
+          label: 'Visitors who opened it',
+          value: clickedVisitors,
+          display: pctLabel(clickedVisitors, shownVisitors, proactive.clickVisitorRatePct),
+        },
+        {
+          label: 'Visitors who dismissed it',
+          value: dismissedVisitors,
+          display: pctLabel(dismissedVisitors, shownVisitors, proactive.dismissVisitorRatePct),
+        },
+      ]
+    : [
+        { label: 'Help prompts shown', value: shown, display: String(shown) },
+        {
+          label: 'Help prompts opened',
+          value: clicked,
+          display: pctLabel(clicked, shown, proactive.clickRatePct),
+        },
+        {
+          label: 'Help prompts dismissed',
+          value: dismissed,
+          display: pctLabel(dismissed, shown, proactive.dismissRatePct),
+        },
+      ];
   if (compact) return { rows, variantNote: null };
   const parts = (proactive.variants || [])
     .filter((v) => v.shown > 0 || v.clicked > 0 || v.dismissed > 0)

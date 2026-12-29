@@ -182,8 +182,8 @@ test('kind cache: scoped per workspace, invalidation clears and notifies', () =>
   assert.equal(notified, 1);
 });
 
-test('funnelPercent caps at 100 and needs a real base', () => {
-  assert.equal(funnelPercent(15, 10), 100); // recorded > page views: never 150%
+test('funnelPercent refuses past the base and needs a real base', () => {
+  assert.equal(funnelPercent(15, 10), null); // recorded > page views: no fabricated 100% (dash2053)
   assert.equal(funnelPercent(10, 10), 100);
   assert.equal(funnelPercent(1, 4), 25);
   assert.equal(funnelPercent(0, 10), 0);

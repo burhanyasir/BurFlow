@@ -27,10 +27,12 @@ const proactive = {
 test('compact Home shows prompt shown/clicked/dismissed with rates', () => {
   const s = proactiveHelpSummary(proactive, true);
   assert.ok(s, 'summary exists when prompts were shown');
+  // dash2053: this fixture carries prompt events only (no distinct
+  // visitor counts), so rows label prompts, never visitors.
   assert.deepEqual(s.rows, [
     { label: 'Help prompts shown', value: 40, display: '40' },
-    { label: 'Visitors who opened it', value: 6, display: '6 · 15%' },
-    { label: 'Visitors who dismissed it', value: 10, display: '10 · 25%' },
+    { label: 'Help prompts opened', value: 6, display: '6 · 15%' },
+    { label: 'Help prompts dismissed', value: 10, display: '10 · 25%' },
   ]);
   // Compact keeps the totals; the A/B split is a full-report extra.
   assert.equal(s.variantNote, null);
