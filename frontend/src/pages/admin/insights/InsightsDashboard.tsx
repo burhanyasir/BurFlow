@@ -34,7 +34,9 @@ interface TrendItem {
   metric: string;
   currentPeriod: number;
   previousPeriod: number;
-  change: number;
+  // null = previous period was zero; growth from zero has no
+  // percent, so the server refuses it instead of inventing +100%.
+  change: number | null;
 }
 
 type Section = 'usage' | 'history' | 'insights' | 'trends';
@@ -109,7 +111,13 @@ function severityTone(severity: string): 'success' | 'warning' | 'error' | 'info
   }
 }
 
-function ChangeDisplay({ value }: { value: number }) {
+function ChangeDisplay({ value }: { value: number | null }) {
+  if (value === null) {
+    return <span className="text-sm font-medium text-success-500">New</span>;
+  }
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return <span className="text-sm font-medium text-muted-foreground">—</span>;
+  }
   const tone = value > 0 ? 'text-success-500' : value < 0 ? 'text-error-500' : 'text-muted-foreground';
   const arrow = value > 0 ? '↑' : value < 0 ? '↓' : '→';
   return (

@@ -3124,7 +3124,6 @@ export class ChatWidget {
         || fallback
         || t('error.unavailable', this.config.locale);
     }
-    this.updateMessageContent(assistantMsg);
     // fe1653: only the turn that owns the live stream may clear the
     // shared streaming state — a stale/queued bubble settling late
     // must not un-stream a newer turn.
@@ -3145,40 +3144,56 @@ export class ChatWidget {
       && assistantMsg.content !== t('error.quota', this.config.locale)
       && copy !== t('error.chat_unavailable', this.config.locale)
       && assistantMsg.content !== t('error.chat_unavailable', this.config.locale);
+    // fe0053: stamp the retry context BEFORE updateMessageContent
+    // persists the bubble, so a reload / second tab restores the
+    // Try again instead of a partial reading as complete or an
+    // unavailable copy pointing at a button that is not there.
+    assistantMsg.retry = isFailureCopy
+      ? { userMessage, idempotencyKey }
+      : undefined;
+    this.updateMessageContent(assistantMsg);
     if (!isFailureCopy) { this.scrollToBottom(); return; }
     const msgEl = this.messagesEl?.querySelector(
       `[data-message-id="${assistantMsg.id}"]`) as HTMLDivElement | null;
-    if (msgEl && !msgEl.querySelector('.cw-try-again')) {
-      const tryAgainBtn = document.createElement('button');
-      tryAgainBtn.type = 'button';
-      tryAgainBtn.className = 'cw-try-again';
-      tryAgainBtn.textContent = t('chat.try_again', this.config.locale);
-      tryAgainBtn.style.cssText = 'margin-top:8px;padding:8px 12px;min-height:44px;border:1px solid #D1D5DB;border-radius:8px;background:#fff;color:#374151;font-size:12px;font-weight:500;cursor:pointer;font-family:inherit;transition:all 0.15s ease;align-self:flex-start;';
-      tryAgainBtn.addEventListener('mouseenter', () => { tryAgainBtn.style.background = '#F3F4F6'; });
-      tryAgainBtn.addEventListener('mouseleave', () => { tryAgainBtn.style.background = '#fff'; });
-      tryAgainBtn.addEventListener('click', () => {
-        if (this.isStreaming) { this.showBusyNotice(); return; }
-        // Retry the SAME turn: keep the original user bubble (the
-        // old input+send() path duplicated it) and reuse the
-        // original idempotency key so a turn the server already
-        // persisted replays instead of double-persisting.
-        const key = this.isAwaitingToken()
-          ? ''
-          : this.claimSendLock(userMessage, idempotencyKey);
-        if (key === null) { this.showBusyNotice(); return; }
-        this.removedMessageIds.add(assistantMsg.id);
-        this.messages = this.messages.filter((m) => m.id !== assistantMsg.id);
-        const el = this.messagesEl?.querySelector(`[data-message-id="${assistantMsg.id}"]`);
-        el?.remove();
-        if (this.isAwaitingToken()) {
-          this.queueSend(userMessage, { skipUserBubble: true });
-          return;
-        }
-        void this.streamResponse(userMessage, key || idempotencyKey || undefined);
-      });
-      msgEl.appendChild(tryAgainBtn);
-    }
+    if (msgEl) this.appendTryAgain(msgEl, assistantMsg);
     this.scrollToBottom();
+  }
+
+  /** fe0053: one Try again renderer for the live failure path and
+   *  for restored failure bubbles (renderMessage), so both carry
+   *  the same replay semantics. */
+  private appendTryAgain(msgEl: HTMLElement, assistantMsg: ChatMessage): void {
+    const retry = assistantMsg.retry;
+    if (!retry || msgEl.querySelector('.cw-try-again')) return;
+    const { userMessage, idempotencyKey } = retry;
+    const tryAgainBtn = document.createElement('button');
+    tryAgainBtn.type = 'button';
+    tryAgainBtn.className = 'cw-try-again';
+    tryAgainBtn.textContent = t('chat.try_again', this.config.locale);
+    tryAgainBtn.style.cssText = 'margin-top:8px;padding:8px 12px;min-height:44px;border:1px solid #D1D5DB;border-radius:8px;background:#fff;color:#374151;font-size:12px;font-weight:500;cursor:pointer;font-family:inherit;transition:all 0.15s ease;align-self:flex-start;';
+    tryAgainBtn.addEventListener('mouseenter', () => { tryAgainBtn.style.background = '#F3F4F6'; });
+    tryAgainBtn.addEventListener('mouseleave', () => { tryAgainBtn.style.background = '#fff'; });
+    tryAgainBtn.addEventListener('click', () => {
+      if (this.isStreaming) { this.showBusyNotice(); return; }
+      // Retry the SAME turn: keep the original user bubble (the
+      // old input+send() path duplicated it) and reuse the
+      // original idempotency key so a turn the server already
+      // persisted replays instead of double-persisting.
+      const key = this.isAwaitingToken()
+        ? ''
+        : this.claimSendLock(userMessage, idempotencyKey);
+      if (key === null) { this.showBusyNotice(); return; }
+      this.removedMessageIds.add(assistantMsg.id);
+      this.messages = this.messages.filter((m) => m.id !== assistantMsg.id);
+      const el = this.messagesEl?.querySelector(`[data-message-id="${assistantMsg.id}"]`);
+      el?.remove();
+      if (this.isAwaitingToken()) {
+        this.queueSend(userMessage, { skipUserBubble: true });
+        return;
+      }
+      void this.streamResponse(userMessage, key || idempotencyKey || undefined);
+    });
+    msgEl.appendChild(tryAgainBtn);
   }
 
   private async streamResponse(
@@ -3629,6 +3644,11 @@ export class ChatWidget {
     el.appendChild(ts);
     el.addEventListener('mouseenter', () => { ts.style.opacity = '1'; });
     el.addEventListener('mouseleave', () => { ts.style.opacity = '0.9'; });
+
+    // fe0053: a restored failed-turn bubble re-renders its Try
+    // again (live path appends via showUnavailable; the guard in
+    // appendTryAgain keeps exactly one).
+    if (msg.retry) this.appendTryAgain(el, msg);
 
     this.messagesEl.appendChild(el);
   }
@@ -4470,6 +4490,15 @@ export class ChatWidget {
           sender: m.sender === 'agent' ? 'agent' : undefined,
           sequenceNumber: typeof m.sequenceNumber === 'number' ? m.sequenceNumber : undefined,
           serverId: typeof m.serverId === 'string' ? m.serverId : undefined,
+          // fe0053: restore the failed-turn retry context (validated
+          // shape only — stored JSON is visitor-controlled).
+          retry: m.retry && typeof m.retry.userMessage === 'string' && m.retry.userMessage.trim()
+            ? {
+              userMessage: m.retry.userMessage,
+              idempotencyKey: typeof m.retry.idempotencyKey === 'string'
+                ? m.retry.idempotencyKey : undefined,
+            }
+            : undefined,
         };
         const keys = ChatWidget.messageKeys(msg);
         if (keys.some((k) => seen.has(k))) continue;
@@ -4481,6 +4510,19 @@ export class ChatWidget {
           && prev?.sender === 'agent' && prev.content === msg.content) continue;
         keys.forEach((k) => seen.add(k));
         out.push(msg);
+      }
+      // fe0053 legacy heal: pre-fix transcripts persisted the
+      // unavailable bubble with no retry context, so it restored as
+      // "tap Try again" with no button. Exact error copy (current
+      // locale) after a user message re-derives the retry from that
+      // message; a genuine answer never equals the error copy.
+      const unavailableCopy = t('error.unavailable', this.config.locale);
+      for (let i = 1; i < out.length; i++) {
+        const msg = out[i];
+        if (!msg.retry && msg.role === 'assistant' && !msg.sender
+          && msg.content === unavailableCopy && out[i - 1].role === 'user') {
+          msg.retry = { userMessage: out[i - 1].content };
+        }
       }
       return out;
     } catch { return []; }
@@ -4514,6 +4556,7 @@ export class ChatWidget {
         sender: m.sender,
         sequenceNumber: m.sequenceNumber,
         serverId: m.serverId,
+        retry: m.retry,
       }));
       window.localStorage.setItem(key, JSON.stringify(toSave));
     } catch { /* ignore quota errors */ }
