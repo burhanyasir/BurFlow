@@ -35804,7 +35804,7 @@ export function variantStockCompletion(
   // shipping free hogi?") can arrive language-tagged en; the
   // conclusion must still answer in the visitor's language.
   const ru = language === 'roman-urdu'
-    || /\b(loon|hogi|hoga|kar sakta|kar sakti|sirf|ke liye|milega|milegi|chahiye|kitna|kitni)\b/i.test(msg);
+    || /\b(loon|hogi|hoga|kar sakta|kar sakti|sirf|ke liye|milega|milegi|chahiye|kitna|kitni|kitne|paregi|parega)\b/i.test(msg);
   const units = kb.split(/\n|(?<=[.!?])\s+/)
     .map((x) => x.replace(/\s+/g, ' ').trim()).filter(Boolean);
   const STATUS = '(out of stock|sold out|unavailable|low stock|only \\d+ left|in stock)';
@@ -35929,6 +35929,13 @@ export function variantStockCompletion(
       const value = moneyValue(priceText);
       if (!m || value === null || value <= 0) return;
       if (/\b(minimum|delivery|shipping|postage|return|exchange|refund|charge|fee|free|total|subtotal|discount|save|saving|was|plan|per month|monthly)\b/i.test(title)) return;
+      // Hunt0053: an offer unit is not a priced product —
+      // "Get $10 off orders over $75" bound a phantom
+      // "Get" item at $10 into the basket. A title made
+      // only of offer/stop words is never a product name.
+      const titleWords = title.toLowerCase().split(/[^a-z]+/).filter(Boolean);
+      if (titleWords.length && titleWords.every((w) =>
+        /^(get|save|spend|use|code|offer|sale|plus|extra|for|now|today|free|discount|off|orders?|over|at|least|with|the|a|an)$/.test(w))) return;
       candidates.push({ title: cleanDisplayTitle(title), priceText: priceText.trim(), value, currency: curNorm2153(m[1]) });
     };
     try {
@@ -35961,7 +35968,16 @@ export function variantStockCompletion(
     const qtyMatch = msg.match(new RegExp(
       `\\b(\\d+|one|two|three|four|five|ek|do|teen|char)\\s+(?:x\\s+)?(?:[a-z]+\\s+){0,2}?${terms[0]}s?\\b`, 'i'))
       || msg.match(new RegExp(`\\b${terms[terms.length - 1]}s?\\s*x\\s*(\\d+)\\b`, 'i'));
-    if (qtyMatch && !/\bpack\b/i.test(msg.slice(Math.max(0, (qtyMatch.index || 0) - 4), (qtyMatch.index || 0) + qtyMatch[0].length + 6))) {
+    // Hunt2353: a percent is not a quantity — "25 percent
+    // off the Trail Jacket" must never total 25 jackets.
+    // Hunt0053: a money amount is not a quantity either —
+    // "$10 off the Trail Jacket" must never total 10.
+    if (qtyMatch && !/%|\bpercent\b/i.test(qtyMatch[0])
+      // Hunt0053: English "do I get..." is not Roman-Urdu
+      // "do" (two) — a pronoun right after it means verb.
+      && !/^do\s+(?:i|you|we|they|he|she|it)\b/i.test(qtyMatch[0])
+      && !/(?:A\$|US\$|NZ\$|CA\$|\$|€|£)\s*$/.test(msg.slice(0, qtyMatch.index || 0))
+      && !/\bpack\b/i.test(msg.slice(Math.max(0, (qtyMatch.index || 0) - 4), (qtyMatch.index || 0) + qtyMatch[0].length + 6))) {
       const q = QTY2153[qtyMatch[1].toLowerCase()] ?? parseInt(qtyMatch[1], 10);
       if (Number.isFinite(q) && q >= 1 && q <= 50) return q;
     }
@@ -36280,6 +36296,333 @@ export function variantStockCompletion(
           if (segments.length === 1
             && /\b(shipping|delivery) is free\b|\bfree shipping\b(?![^.]{0,40}\b(over|above|at least)\b)/i.test(answer)
             && !/\b(price|kitna|kitni|total|cost|return|size|stock|available|how long|kab tak)\b/i.test(msg)) {
+            replaceAll = true;
+          }
+        }
+      }
+    }
+  }
+  // Hunt2353 percent-discount conclusion: the residual the
+  // hunt2153/2253 conditional conclusions left — a listed
+  // percent discount beside a named item derived nothing,
+  // and "after the 25% discount?" read the percent as a
+  // quantity ("25 singles come to $2000", bulk decline).
+  // Typed percent records only: storewide, order-threshold
+  // ("10% off orders over $100", "over" strict / "at
+  // least" inclusive) or named-group ("Students get 10%
+  // off", only when the visitor states the group) against
+  // the named basket's listed total. "Up to X%" is not an
+  // exact cut and prices already including the discount
+  // are never cut twice; an unscoped percent (one product
+  // or category) derives nothing for a different basket.
+  interface Pct2353 {
+    pct: number; kind: 'storewide' | 'threshold' | 'group';
+    threshold?: number; thresholdText?: string; atLeast?: boolean;
+    currency?: string; group?: string; code?: string;
+  }
+  const pctRecords2353: Pct2353[] = [];
+  const alreadyApplied2353 = units.some((u) =>
+    /\b(already|prices? (already )?(include|reflect)|discount (is )?(already )?(applied|included))\b[^.]{0,40}\b(discount|off|sale)\b/i.test(u)
+    || /\b(sale prices?|listed prices?)\b[^.]{0,30}\b(already )?(include|reflect|are after)\b/i.test(u));
+  if (!alreadyApplied2353) {
+    for (const unit of units) {
+      if (/\bup to\s+\d+(?:\.\d+)?\s*(?:%|percent)/i.test(unit)) continue;
+      if (/\b(no|not|never)\b[^.]{0,25}\b(discount|% off|percent off)\b/i.test(unit)) continue;
+      const pm = unit.match(/(\d+(?:\.\d+)?)\s*(?:%|percent)\s*(?:off|discount|reduction)/i)
+        || unit.match(/\b(?:save|discount of|get)\s+(\d+(?:\.\d+)?)\s*(?:%|percent)/i);
+      if (!pm) continue;
+      const pct = parseFloat(pm[1]);
+      if (!Number.isFinite(pct) || pct <= 0 || pct >= 100) continue;
+      const code = unit.match(/\bcode[:\s]+([A-Za-z0-9-]{3,20})\b/i)?.[1];
+      const thr = unit.match(new RegExp(
+        `\\b(?:orders?|spend|spending|purchases?)\\b[^.\\n]{0,30}?\\b(over|above|more than|at least|of at least)\\s*${MONEY2153}`, 'i'))
+        || unit.match(new RegExp(
+          `\\bspend\\s*${MONEY2153}[^.\\n]{0,40}?(?:%|percent)`, 'i'));
+      if (thr && thr[2] && thr[3]) {
+        pctRecords2353.push({
+          pct, kind: 'threshold',
+          threshold: parseFloat(thr[3].replace(/,/g, '')),
+          thresholdText: fmtMoney2153(`${thr[2]}${thr[3]}`, parseFloat(thr[3].replace(/,/g, ''))),
+          atLeast: /at least/i.test(thr[1] || ''), currency: curNorm2153(thr[2]), code,
+        });
+        continue;
+      }
+      const grp = unit.match(/^([A-Za-z][A-Za-z-]{2,24})s?\s+(?:get|receive|enjoy|save)\b/i)
+        || unit.match(/\bfor\s+([A-Za-z][A-Za-z-]{2,24})s?\b[^.]{0,20}(?:%|percent)/i);
+      if (grp && !/^(order|orders|you|we|sale|get|save|spend|buy|shop|everyone|all)$/i.test(grp[1])) {
+        pctRecords2353.push({ pct, kind: 'group', group: grp[1].toLowerCase().replace(/s$/, ''), code });
+        continue;
+      }
+      if (/\b(everything|sitewide|storewide|all (items|products|orders|stock)|every (item|product)|entire (store|range|site))\b/i.test(unit)
+        || /^\s*(sale|offer|promotion|promo)\b[^.]{0,30}\d+(?:\.\d+)?\s*(?:%|percent)\s*off\s*[.!]?\s*$/i.test(unit)) {
+        pctRecords2353.push({ pct, kind: 'storewide', code });
+      }
+    }
+  }
+  // Hunt0053 fixed-amount discount records: the residual
+  // hunt2353 named — "$10 off orders over $50" beside a
+  // named item derived nothing and worse, the money
+  // amount was read as a quantity ("Ten x the Trail
+  // Jacket would be $800", bulk decline), a qualifying
+  // basket drew a false no-code decline, and storewide
+  // "$15 off everything" was answered with the shipping
+  // charge. Same typed shapes as the percent records:
+  // storewide, order-threshold ("over" strict / "at
+  // least" and "spend $X" inclusive) or named-group
+  // (only when the visitor states the group), same
+  // currency only. "Up to $X off" is not an exact cut,
+  // shipping-only and first-order cuts never derive for
+  // a basket, and prices already including the discount
+  // are never cut twice.
+  interface Fixed0053 {
+    amount: number; currency: string;
+    kind: 'storewide' | 'threshold' | 'group';
+    threshold?: number; thresholdText?: string; atLeast?: boolean;
+    thresholdCurrency?: string; group?: string; code?: string;
+  }
+  const fixedRecords0053: Fixed0053[] = [];
+  if (!alreadyApplied2353) {
+    for (const unit of units) {
+      if (new RegExp(`\\bup to\\s*${MONEY2153}`, 'i').test(unit)) continue;
+      if (/\b(no|not|never)\b[^.]{0,25}\b(discount|off)\b/i.test(unit)) continue;
+      if (/\bfirst order\b/i.test(unit)) continue;
+      const cm = unit.match(new RegExp(`${MONEY2153}\\s*(?:off|discount|reduction)\\b`, 'i'))
+        || unit.match(new RegExp(`\\b(?:save|discount of|extra)\\s*${MONEY2153}`, 'i'));
+      if (!cm) continue;
+      // "$10 off shipping/delivery" cuts the charge, not
+      // the basket — never derive a basket pay amount.
+      if (new RegExp(`${MONEY2153}\\s*off\\s+(?:the\\s+)?(?:shipping|delivery|postage)\\b`, 'i').test(unit)) continue;
+      const amount = parseFloat(cm[2].replace(/,/g, ''));
+      if (!Number.isFinite(amount) || amount <= 0) continue;
+      const currency = curNorm2153(cm[1]);
+      const code = unit.match(/\bcode[:\s]+([A-Za-z0-9-]{3,20})\b/i)?.[1];
+      const thr = unit.match(new RegExp(
+        `\\b(?:orders?|purchases?)\\b[^.\\n]{0,30}?\\b(over|above|more than|at least|of at least)\\s*${MONEY2153}`, 'i'))
+        || unit.match(new RegExp(
+          `\\bminimum spend\\b[^.\\n]{0,20}?${MONEY2153}`, 'i'))
+        || unit.match(new RegExp(
+          `\\bspend\\s*${MONEY2153}`, 'i'));
+      if (thr) {
+        const hasRel = thr.length > 3 && thr[3] !== undefined;
+        const thrCur = hasRel ? thr[2] : thr[1];
+        const thrAmt = parseFloat((hasRel ? thr[3] : thr[2]).replace(/,/g, ''));
+        // The cut amount itself is never its own threshold
+        // ("save $10" beside no spend record).
+        if (Number.isFinite(thrAmt) && thrAmt > 0
+          && !(thrAmt === amount && curNorm2153(thrCur) === currency
+            && /\bspend\b/i.test(thr[0]) && !/\b(over|above|more than|at least)\b/i.test(thr[0])
+            && unit.indexOf(thr[0]) === unit.indexOf(cm[0]))) {
+          fixedRecords0053.push({
+            amount, currency, kind: 'threshold',
+            threshold: thrAmt,
+            thresholdText: fmtMoney2153(`${thrCur}${hasRel ? thr[3] : thr[2]}`, thrAmt),
+            atLeast: hasRel ? /at least/i.test(thr[1]) : true,
+            thresholdCurrency: curNorm2153(thrCur), code,
+          });
+          continue;
+        }
+      }
+      const grp = unit.match(/^([A-Za-z][A-Za-z-]{2,24})s?\s+(?:get|receive|enjoy|save)\b/i)
+        || unit.match(new RegExp(`\\bfor\\s+([A-Za-z][A-Za-z-]{2,24})s?\\b[^.]{0,20}(?:off|discount|${MONEY2153})`, 'i'));
+      if (grp && !/^(order|orders|you|we|sale|get|save|spend|buy|shop|everyone|all)$/i.test(grp[1])) {
+        fixedRecords0053.push({ amount, currency, kind: 'group', group: grp[1].toLowerCase().replace(/s$/, ''), code });
+        continue;
+      }
+      if (/\b(everything|sitewide|storewide|all (items|products|orders|stock)|every (item|product)|entire (store|range|site))\b/i.test(unit)
+        || new RegExp(`^\\s*(sale|offer|promotion|promo)\\b[^.]{0,30}${MONEY2153}\\s*off\\s*[.!]?\\s*$`, 'i').test(unit)) {
+        fixedRecords0053.push({ amount, currency, kind: 'storewide', code });
+      }
+    }
+  }
+  // A percent cut and a fixed cut listed together: stacking
+  // is not listed, so a generic discount ask derives
+  // neither single-cut total (hunt2353 two-cuts rule,
+  // across kinds). A visitor naming one cut ("25%
+  // discount?" / "$10 discount?") still gets that one.
+  const fixedApplies0053 = (basket: Basket2153): boolean =>
+    fixedRecords0053.some((r) => r.currency === basket.currency
+      && r.amount < basket.total
+      && (r.kind === 'storewide'
+        || (r.kind === 'group' && r.group
+          && new RegExp(`\\b${r.group}s?\\b`, 'i').test(msg))
+        || (r.kind === 'threshold' && r.threshold !== undefined
+          && r.thresholdCurrency === basket.currency
+          && (r.atLeast ? basket.total >= r.threshold : basket.total > r.threshold))));
+  const pctApplies0053 = (basket: Basket2153): boolean =>
+    pctRecords2353.some((r) =>
+      r.kind === 'storewide'
+      || (r.kind === 'group' && r.group
+        && new RegExp(`\\b${r.group}s?\\b`, 'i').test(msg))
+      || (r.kind === 'threshold' && r.currency === basket.currency
+        && r.threshold !== undefined
+        && (r.atLeast ? basket.total >= r.threshold : basket.total > r.threshold)));
+  const segmentsBeforeDiscount0053 = segments.length;
+  const groupStated2353 = pctRecords2353.some((r) => r.kind === 'group' && r.group
+    && new RegExp(`\\b${r.group}s?\\b`, 'i').test(msg));
+  const discountAsk2353 = /\b(discount|riayat|% ?off|percent off|sale price|discount ke baad|after (the )?discount)\b/i.test(msg)
+    || (groupStated2353 && /\b(how much|pay|price|kitna|kitni|kitne|cost)\b/i.test(msg));
+  if (discountAsk2353 && pctRecords2353.length
+    && !/after (the )?(listed )?\d+(?:\.\d+)?%[^.]{0,60}(?:A\$|US\$|\$|€|£|AUD|USD|EUR|GBP)\s?\d/i.test(answer)) {
+    const basket = namedBasket2153();
+    if (basket) {
+      const askPct = parseFloat(msg.match(/(\d+(?:\.\d+)?)\s*(?:%|percent)/i)?.[1] || 'NaN');
+      let applicable = pctRecords2353.filter((r) =>
+        r.kind === 'storewide'
+        || (r.kind === 'group' && r.group
+          && new RegExp(`\\b${r.group}s?\\b`, 'i').test(msg))
+        || (r.kind === 'threshold' && r.currency === basket.currency));
+      if (Number.isFinite(askPct)
+        && applicable.some((r) => r.pct === askPct)) {
+        applicable = applicable.filter((r) => r.pct === askPct);
+      }
+      // Two different applicable cuts: stacking is not
+      // listed, so deriving either total would guess.
+      const distinct = [...new Set(applicable.map((r) => `${r.kind}:${r.pct}`))];
+      // Hunt0053: a fixed cut that also applies makes a
+      // generic ask ambiguous (stacking unlisted) unless
+      // the visitor named this percent themselves.
+      const rec = distinct.length === 1
+        && !(fixedApplies0053(basket)
+          && !(Number.isFinite(askPct) && applicable[0].pct === askPct))
+        ? applicable[0] : null;
+      if (rec) {
+        const subjectEn = basketSubject2153(basket);
+        const subjectRu = basketSubject2153(basket, true);
+        const fmt = (v: number) => fmtMoney2153(basket.priceText, Math.round(v * 100) / 100);
+        const cut = basket.total * rec.pct / 100;
+        const pay = basket.total - cut;
+        const codeBit = rec.code ? (ru ? ` (listed code: ${rec.code})` : ` (listed code: ${rec.code})`) : '';
+        const mismatch = Number.isFinite(askPct) && askPct !== rec.pct
+          ? (ru ? `Listed discount ${rec.pct}% hai, ${askPct}% nahi. `
+            : `The listed discount is ${rec.pct}%, not ${askPct}%. `)
+          : '';
+        let segment = '';
+        if (rec.kind === 'threshold' && rec.threshold !== undefined) {
+          const qualifies = rec.atLeast
+            ? basket.total >= rec.threshold : basket.total > rec.threshold;
+          if (qualifies) {
+            segment = ru
+              ? `${mismatch}${subjectRu}, jo ${rec.thresholdText} ki threshold ${rec.atLeast ? 'pura karta hai' : 'se upar hai'}, is liye listed ${rec.pct}% discount lag jayega — aap ko ${fmt(pay)} dene honge (${fmt(cut)} ki bachat)${codeBit}.`
+              : `${mismatch}${subjectEn} ${rec.atLeast ? 'meets' : 'is over'} the ${rec.thresholdText} threshold, so the listed ${rec.pct}% off applies — you would pay ${fmt(pay)} (a ${fmt(cut)} discount)${codeBit}.`;
+          } else {
+            const shortfall = rec.threshold - basket.total;
+            const relEn = basket.total < rec.threshold ? 'is below' : 'does not exceed';
+            const relRu = basket.total < rec.threshold ? 'se neeche hai' : 'se upar nahi hai';
+            segment = ru
+              ? `${mismatch}${subjectRu}, jo ${rec.thresholdText} ki threshold ${relRu}, is liye listed ${rec.pct}% discount sirf is basket par nahi lagega — ${rec.atLeast ? `kam az kam ${fmt(shortfall)}` : `${fmt(shortfall)} se zyada`} ki aur cheez add karni hogi.`
+              : `${mismatch}${subjectEn} ${relEn} the ${rec.thresholdText} threshold for the listed ${rec.pct}% off, so that discount does not apply to this basket alone — you would need to add ${rec.atLeast ? `at least ${fmt(shortfall)}` : `more than ${fmt(shortfall)}`} more.`;
+          }
+        } else if (rec.kind === 'group') {
+          segment = ru
+            ? `${mismatch}Listed ${rec.pct}% ${rec.group} discount ke sath ${subjectRu} — discount ke baad aap ko ${fmt(pay)} dene honge (${fmt(cut)} ki bachat)${codeBit}.`
+            : `${mismatch}With the listed ${rec.pct}% ${rec.group} discount, ${subjectEn.charAt(0).toLowerCase()}${subjectEn.slice(1)} comes to ${fmt(pay)} (a ${fmt(cut)} discount)${codeBit}.`;
+        } else {
+          segment = ru
+            ? `${mismatch}${subjectRu} — listed ${rec.pct}% discount ke baad aap ko ${fmt(pay)} dene honge (${fmt(cut)} ki bachat)${codeBit}.`
+            : `${mismatch}${subjectEn} — after the listed ${rec.pct}% off, you would pay ${fmt(pay)} (a ${fmt(cut)} discount)${codeBit}.`;
+        }
+        segments.push(segment);
+        // A percent-as-quantity bulk misread, a not-listed
+        // decline, or an answer naming neither the discount
+        // nor the item price contradicts / dodges the
+        // conclusion on a pure discount ask: replace it.
+        // A compound facet keeps its other half (append).
+        if (segments.length === 1
+          && !/\b(delivery|shipping|return|size|stock|available|how long|kab tak|warranty)\b/i.test(msg)
+          && (/\bsingles come to\b|bulk\/wholesale rate is not listed/i.test(answer)
+            || /\bnot listed\b/i.test(answer)
+            || (!/%|discount/i.test(answer)
+              && !new RegExp(fmtMoney2153(basket.priceText, basket.total).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).test(answer)))) {
+          replaceAll = true;
+        }
+      }
+    }
+  }
+  // Hunt0053 fixed-amount discount conclusion: derive the
+  // pay amount (or the threshold miss) from the typed
+  // fixed record against the named basket's listed total,
+  // cut once per order. A percent cut that also applies
+  // blocks a generic ask (stacking unlisted) unless the
+  // visitor named this amount; a cut at or above the
+  // basket total derives no zero/negative pay guess.
+  const groupStatedFixed0053 = fixedRecords0053.some((r) => r.kind === 'group' && r.group
+    && new RegExp(`\\b${r.group}s?\\b`, 'i').test(msg));
+  const fixedAsk0053 = discountAsk2353
+    || (/\b(code|coupon|voucher)\b/i.test(msg)
+      && /\b(how much|pay|price|kitna|kitni|kitne|paregi|parega|cost)\b/i.test(msg))
+    || (groupStatedFixed0053 && /\b(how much|pay|price|kitna|kitni|kitne|cost)\b/i.test(msg));
+  if (fixedAsk0053 && fixedRecords0053.length
+    && !/listed (?:A\$|US\$|NZ\$|CA\$|\$|€|£|AUD|USD|EUR|GBP|NZD|CAD)\s?[\d,]+(?:\.\d{1,2})? off[^.]{0,80}(?:you would pay|aap ko)/i.test(answer)) {
+    const basket = namedBasket2153();
+    if (basket) {
+      const askAmtMatch = msg.match(new RegExp(`${MONEY2153}\\s*(?:off|discount)\\b`, 'i'))
+        || msg.match(new RegExp(`\\b(?:discount of|save)\\s*${MONEY2153}`, 'i'));
+      const askAmt = askAmtMatch && curNorm2153(askAmtMatch[1]) === basket.currency
+        ? parseFloat(askAmtMatch[2].replace(/,/g, '')) : NaN;
+      let applicable = fixedRecords0053.filter((r) =>
+        r.currency === basket.currency
+        && (r.kind === 'storewide'
+          || (r.kind === 'group' && r.group
+            && new RegExp(`\\b${r.group}s?\\b`, 'i').test(msg))
+          || (r.kind === 'threshold' && r.thresholdCurrency === basket.currency)));
+      if (Number.isFinite(askAmt)
+        && applicable.some((r) => r.amount === askAmt)) {
+        applicable = applicable.filter((r) => r.amount === askAmt);
+      }
+      const distinctFixed = [...new Set(applicable.map((r) => `${r.kind}:${r.amount}`))];
+      const rec = distinctFixed.length === 1
+        && !(pctApplies0053(basket)
+          && !(Number.isFinite(askAmt) && applicable[0].amount === askAmt))
+        ? applicable[0] : null;
+      if (rec) {
+        const subjectEn = basketSubject2153(basket);
+        const subjectRu = basketSubject2153(basket, true);
+        const fmt = (v: number) => fmtMoney2153(basket.priceText, Math.round(v * 100) / 100);
+        const pay = basket.total - rec.amount;
+        const codeBit = rec.code ? ` (listed code: ${rec.code})` : '';
+        const mismatch = Number.isFinite(askAmt) && askAmt !== rec.amount
+          ? (ru ? `Listed discount ${fmt(rec.amount)} hai, ${fmt(askAmt)} nahi. `
+            : `The listed discount is ${fmt(rec.amount)}, not ${fmt(askAmt)}. `)
+          : '';
+        let segment = '';
+        if (rec.kind === 'threshold' && rec.threshold !== undefined) {
+          const qualifies = rec.atLeast
+            ? basket.total >= rec.threshold : basket.total > rec.threshold;
+          if (qualifies && pay > 0) {
+            segment = ru
+              ? `${mismatch}${subjectRu}, jo ${rec.thresholdText} ki threshold ${rec.atLeast ? 'pura karta hai' : 'se upar hai'}, is liye listed ${fmt(rec.amount)} discount lag jayega — discount ke baad aap ko ${fmt(pay)} dene honge${codeBit}.`
+              : `${mismatch}${subjectEn} ${rec.atLeast ? 'meets' : 'is over'} the ${rec.thresholdText} threshold, so the listed ${fmt(rec.amount)} off applies — you would pay ${fmt(pay)}${codeBit}.`;
+          } else if (!qualifies) {
+            const shortfall = rec.threshold - basket.total;
+            const relEn = basket.total < rec.threshold ? 'is below' : 'does not exceed';
+            const relRu = basket.total < rec.threshold ? 'se neeche hai' : 'se upar nahi hai';
+            segment = ru
+              ? `${mismatch}${subjectRu}, jo ${rec.thresholdText} ki threshold ${relRu}, is liye listed ${fmt(rec.amount)} discount sirf is basket par nahi lagega — ${rec.atLeast ? `kam az kam ${fmt(shortfall)}` : `${fmt(shortfall)} se zyada`} ki aur cheez add karni hogi.`
+              : `${mismatch}${subjectEn} ${relEn} the ${rec.thresholdText} threshold for the listed ${fmt(rec.amount)} off, so that discount does not apply to this basket alone — you would need to add ${rec.atLeast ? `at least ${fmt(shortfall)}` : `more than ${fmt(shortfall)}`} more.`;
+          }
+        } else if (pay > 0 && rec.kind === 'group') {
+          segment = ru
+            ? `${mismatch}Listed ${fmt(rec.amount)} ${rec.group} discount ke sath ${subjectRu} — discount ke baad aap ko ${fmt(pay)} dene honge${codeBit}.`
+            : `${mismatch}With the listed ${fmt(rec.amount)} ${rec.group} discount, ${subjectEn.charAt(0).toLowerCase()}${subjectEn.slice(1)} comes to ${fmt(pay)}${codeBit}.`;
+        } else if (pay > 0) {
+          segment = ru
+            ? `${mismatch}${subjectRu} — listed ${fmt(rec.amount)} discount ke baad aap ko ${fmt(pay)} dene honge${codeBit}.`
+            : `${mismatch}${subjectEn} — after the listed ${fmt(rec.amount)} off, you would pay ${fmt(pay)}${codeBit}.`;
+        }
+        if (segment) {
+          segments.push(segment);
+          // An amount-as-quantity bulk misread, a false
+          // no-code/not-listed decline, or an answer that
+          // never mentions the discount contradicts /
+          // dodges the conclusion on a pure discount ask:
+          // replace it. A compound facet keeps its other
+          // half (append); earlier non-discount segments
+          // are never dropped.
+          if (segmentsBeforeDiscount0053 === 0
+            && !/\b(delivery|shipping|return|size|stock|available|how long|kab tak|warranty)\b/i.test(msg)
+            && (/\bsingles come to\b|\bbulk\b|× the .* would be/i.test(answer)
+              || /\bnot listed\b|not in the listed|don'?t have a discount|do not have a discount|no discount code listed|discount code listed nahi|koi discount/i.test(answer)
+              || !/discount|% ?off|\boff\b|code|riayat/i.test(answer))) {
             replaceAll = true;
           }
         }
