@@ -8,6 +8,7 @@ import {
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { requestHandoff } from '../services/handoff-request';
 import { createRateLimit } from '../middleware/rate-limit';
+import { chatMountBudgetExhausted, sendChatMountBusy } from '../middleware/chat-load';
 
 const logger = createLogger('saas-api:widget-handoff');
 
@@ -71,6 +72,15 @@ export function createWidgetHandoffHandler(deps: WidgetHandoffDeps) {
       const contactPhone = typeof phone === 'string' && phone.trim() ? phone.trim().slice(0, 40) : undefined;
       const contactName = typeof name === 'string' && name.trim() ? name.trim().slice(0, 120) : undefined;
       const note = typeof message === 'string' && message.trim() ? message.trim().slice(0, 2000) : undefined;
+
+      // Lat2253: the handoff mount is stamped with the shared
+      // mount budget (index.ts) and the auth/origin stages race
+      // it. The writes below are sync (sync DB bridge) and cannot
+      // be interrupted mid-call, so an already-exhausted budget
+      // must not dispatch them at all: coded busy terminal, form
+      // + typed values kept for retry, no half-recorded lead.
+      // Validation verdicts above (400) are real and stay first.
+      if (chatMountBudgetExhausted(req)) return sendChatMountBusy(res);
 
       const { handoff, created, leadId } = requestHandoff(
         {

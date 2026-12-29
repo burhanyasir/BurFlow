@@ -54,10 +54,28 @@ export class SqliteVectorStore implements VectorStore {
   }
 
   async upsert(records: VectorRecord[]): Promise<void> {
+    // security119: chunk_id is the sole PK and chunk ids are
+    // deterministic hashes without the tenant, so INSERT OR REPLACE
+    // let one tenant's record silently replace (steal) another
+    // tenant's row on a chunkId collision. Conflict-update only
+    // fires for the owning tenant; a foreign collision is a no-op
+    // and the owning row is left byte-untouched. Same-tenant
+    // rescan/reindex refresh is unchanged.
     const insert = this.db.prepare(`
-      INSERT OR REPLACE INTO knowledge_vectors
+      INSERT INTO knowledge_vectors
         (chunk_id, tenant_id, document_id, knowledge_version, embedding_version, embedding_model, chunking_version, embedding, content, metadata, deleted)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(chunk_id) DO UPDATE SET
+        document_id = excluded.document_id,
+        knowledge_version = excluded.knowledge_version,
+        embedding_version = excluded.embedding_version,
+        embedding_model = excluded.embedding_model,
+        chunking_version = excluded.chunking_version,
+        embedding = excluded.embedding,
+        content = excluded.content,
+        metadata = excluded.metadata,
+        deleted = excluded.deleted
+      WHERE knowledge_vectors.tenant_id = excluded.tenant_id
     `);
 
     const tx = this.db.transaction(() => {
@@ -179,17 +197,30 @@ export class SqliteVectorStore implements VectorStore {
     return scores;
   }
 
-  async softDelete(chunkIds: string[]): Promise<void> {
-    const stmt = this.db.prepare('UPDATE knowledge_vectors SET deleted = 1 WHERE chunk_id = ?');
+  async softDelete(chunkIds: string[], tenantId?: string): Promise<void> {
+    // security119: optional tenant fence (same pattern as
+    // deleteByDocument) — a tenant-known caller must not soft-delete
+    // another tenant's chunk by id. Unscoped legacy unchanged.
+    const stmt = tenantId
+      ? this.db.prepare('UPDATE knowledge_vectors SET deleted = 1 WHERE chunk_id = ? AND tenant_id = ?')
+      : this.db.prepare('UPDATE knowledge_vectors SET deleted = 1 WHERE chunk_id = ?');
     this.db.transaction(() => {
-      for (const id of chunkIds) stmt.run(id);
+      for (const id of chunkIds) {
+        if (tenantId) stmt.run(id, tenantId);
+        else stmt.run(id);
+      }
     })();
   }
 
-  async hardDelete(chunkIds: string[]): Promise<void> {
-    const stmt = this.db.prepare('DELETE FROM knowledge_vectors WHERE chunk_id = ?');
+  async hardDelete(chunkIds: string[], tenantId?: string): Promise<void> {
+    const stmt = tenantId
+      ? this.db.prepare('DELETE FROM knowledge_vectors WHERE chunk_id = ? AND tenant_id = ?')
+      : this.db.prepare('DELETE FROM knowledge_vectors WHERE chunk_id = ?');
     this.db.transaction(() => {
-      for (const id of chunkIds) stmt.run(id);
+      for (const id of chunkIds) {
+        if (tenantId) stmt.run(id, tenantId);
+        else stmt.run(id);
+      }
     })();
   }
 
@@ -219,7 +250,15 @@ export class SqliteVectorStore implements VectorStore {
   }
 
   async reindex(records: VectorRecord[]): Promise<void> {
-    await this.hardDelete(records.map(r => r.chunkId));
+    // security119: delete each chunk only under its own record's
+    // tenant — an unscoped delete let a reindex destroy another
+    // tenant's chunk before the (now fenced) upsert.
+    const stmt = this.db.prepare(
+      'DELETE FROM knowledge_vectors WHERE chunk_id = ? AND tenant_id = ?',
+    );
+    this.db.transaction(() => {
+      for (const r of records) stmt.run(r.chunkId, r.tenantId);
+    })();
     await this.upsert(records);
   }
 

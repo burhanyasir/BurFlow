@@ -134,7 +134,10 @@ export default function OwnerPowers({ tenants, notify }: {
     if (!tenantId) { setVisitorsLoading(false); return; }
     setVisitorsLoading(true);
     try {
-      setVisitors(await ownerFetch(`/tenants/${tenantId}/visitors?days=30`));
+      // Viewer's timezone so the daily chart buckets by local
+      // calendar day, matching the tenant dashboard (dash2153).
+      const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+      setVisitors(await ownerFetch(`/tenants/${tenantId}/visitors?days=30${tz ? `&tz=${encodeURIComponent(tz)}` : ''}`));
     } catch (err: any) {
       setVisitorsError(err.message || 'Visitor activity could not be loaded');
     } finally { setVisitorsLoading(false); }

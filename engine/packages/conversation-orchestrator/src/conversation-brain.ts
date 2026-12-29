@@ -95,7 +95,7 @@ import {
   buildPackDisambiguationAnswer, buildStatedFactsRecall, extractStatedFacts,
   singleVariantPrice, mergeProductCard, packSizeOfCard, parseNegatedIntent, buildPetHeatReply, parseShippingScope, negatedProductSwitchReply, petAgeSpeciesSafetyReply, medicalClaimReply, haggleReply, originReply, bundlePriceReply, privacyDataReply, sellForMeReply,
   isIntentChangeToPricing, everydayParaphraseReply, verticalTypedReply, ambiguousBindingReply, supportHoursReply, supportResponseReply, venueWifiReply, petBringReply, venueParkingReply,
-  categoryMissCompletion, compoundTwoQuestionCompletion, grandTotalWithDeliveryCompletion, conditionalConsequenceCompletion, comparisonCompletion, objectionTrustCompletion, verticalDetailCompletion, postPurchaseAccountCompletion, giftBulkCorporateCompletion, suitabilitySafetyCareCompletion, paymentTermsCompletion, multiTurnCorrectionCompletion, verticalOutcomeTermsCompletion, postPurchaseResidualCompletion, privacySecurityCompletion, serviceTermsCompletion, accessibilityInclusionCompletion, environmentSustainabilityCompletion, childcarePetTradesCompletion, realEstateAutoTravelCompletion, educationFitnessSalonCompletion, cleaningRemovalistEventsCompletion, legalAccountingFinanceCompletion, alliedHealthCompletion, tradesSpecificCompletion, homeImprovementCompletion, hireSkipStorageCompletion, funeralPhotoFloristCompletion, homeCareSupportMealsCompletion, smashWindscreenTowDetailingCompletion, insuranceBrokerAdviserCompletion, pharmacyChemistCompletion, drivingSchoolCompletion, swimSchoolCompletion, martialArtsCompletion, musicLessonsCompletion, danceStudioCompletion, gymnasticsCompletion, tennisCompletion, horseRidingCompletion, codingCompletion, childcareResidualCompletion, artClassesCompletion, migrationAgentCompletion, carRentalCompletion, cookingClassesCompletion, chessClassesCompletion, tattooStudioCompletion, escapeRoomCompletion, dryCleaningCompletion, locksmithCompletion, acupunctureCompletion, coworkingCompletion, surfLessonsCompletion, bowlingEntertainmentCompletion, goKartPaintballCompletion, rockClimbingCompletion, axeThrowingCompletion, iceSkatingCompletion, indoorSkydivingCompletion, archeryCompletion, padelCompletion, karaokeCompletion, battingCageCompletion, rollerSkatingCompletion, pickleballCompletion, squashCompletion, trampolineParkCompletion, vrArcadeCompletion, brain151ResidualCompletion, brain152ResidualCompletion, brain156ResidualCompletion, brain159ResidualCompletion,
+  categoryMissCompletion, compoundTwoQuestionCompletion, grandTotalWithDeliveryCompletion, conditionalConsequenceCompletion, variantStockCompletion, comparisonCompletion, objectionTrustCompletion, verticalDetailCompletion, postPurchaseAccountCompletion, giftBulkCorporateCompletion, suitabilitySafetyCareCompletion, paymentTermsCompletion, multiTurnCorrectionCompletion, verticalOutcomeTermsCompletion, postPurchaseResidualCompletion, privacySecurityCompletion, serviceTermsCompletion, accessibilityInclusionCompletion, environmentSustainabilityCompletion, childcarePetTradesCompletion, realEstateAutoTravelCompletion, educationFitnessSalonCompletion, cleaningRemovalistEventsCompletion, legalAccountingFinanceCompletion, alliedHealthCompletion, tradesSpecificCompletion, homeImprovementCompletion, hireSkipStorageCompletion, funeralPhotoFloristCompletion, homeCareSupportMealsCompletion, smashWindscreenTowDetailingCompletion, insuranceBrokerAdviserCompletion, pharmacyChemistCompletion, drivingSchoolCompletion, swimSchoolCompletion, martialArtsCompletion, musicLessonsCompletion, danceStudioCompletion, gymnasticsCompletion, tennisCompletion, horseRidingCompletion, codingCompletion, childcareResidualCompletion, artClassesCompletion, migrationAgentCompletion, carRentalCompletion, cookingClassesCompletion, chessClassesCompletion, tattooStudioCompletion, escapeRoomCompletion, dryCleaningCompletion, locksmithCompletion, acupunctureCompletion, coworkingCompletion, surfLessonsCompletion, bowlingEntertainmentCompletion, goKartPaintballCompletion, rockClimbingCompletion, axeThrowingCompletion, iceSkatingCompletion, indoorSkydivingCompletion, archeryCompletion, padelCompletion, karaokeCompletion, battingCageCompletion, rollerSkatingCompletion, pickleballCompletion, squashCompletion, trampolineParkCompletion, vrArcadeCompletion, brain151ResidualCompletion, brain152ResidualCompletion, brain156ResidualCompletion, brain159ResidualCompletion,
 } from './advanced-sales';
 import { filterToolPageKnowledge } from './tool-chunks';
 import {
@@ -4878,7 +4878,11 @@ buyingIntentDetected: memory.buyingIntentDetected,
       .split(/\s+/).filter((w) => w.length > 2
         && !/^(well|how|much|what|price|cost|the|for|and|please|total|want|need|dog|cat|pet)$/.test(w))
       .map((w) => w.replace(/s$/, ''));
+    // Hunt1853: never headline a pack-titled duplicate record
+    // here — the per-unit pack record (A$49.98) headlined a
+    // 2-vest total ask; the single-form card prices the name.
     const card = allCards.find((c) => c.price && !isComboBundle(c.title)
+      && !/\b\d[- ]?pack\b/i.test(c.title)
       && !['harness', 'bandana', 'hammock', 'fountain', 'bottle', 'cleaner']
         .some((f) => new RegExp(`\\b${f}\\b`, 'i').test(c.title)
           && !new RegExp(`\\b${f}(?:e?s)?\\b`, 'i').test(message))
@@ -9875,6 +9879,28 @@ funnelStage: ciResult.funnelStage,
     && !enrichedResponse.includes(totalsReply2153.slice(0, 60))) {
     enrichedResponse = totalsReply2153;
     declineReply = null;
+  }
+  // Hunt2053 variant stock + conditional conclusions: the
+  // asked variant's own listed status (XL out of stock, UK 9
+  // sold out, White out of stock) binds over not-listed/
+  // generic/quantity-misread answers; final-sale exception
+  // and free-returns threshold conclusions are completed.
+  if (tenantOwnKnowledge && !fillerReply && !ambiguousReply
+    && !clinicSafetyReply(message, visitorLanguage)) {
+    try {
+      const completion = variantStockCompletion(
+        routingMessage,
+        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        visitorLanguage,
+        enrichedResponse);
+      if (completion?.replace) {
+        enrichedResponse = completion.replace;
+        declineReply = null;
+      } else if (completion?.append
+        && !enrichedResponse.includes(completion.append.slice(0, 40))) {
+        enrichedResponse = `${enrichedResponse} ${completion.append}`;
+      }
+    } catch {}
   }
   // Safety: symptom + pet/product compound mein vet line
   // kisi completer/composer ke replace se gayab na ho.

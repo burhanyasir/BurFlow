@@ -28,19 +28,55 @@ export type HomepageTenantResolution =
 
 const TENANT_TOKEN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
 
-export function resolveHomepageTenant(
+type HomepageTenantRow = { id: string; slug?: string | null } | null | undefined;
+
+/** Shared config gate: a string is a lookup token, anything else is
+ *  the terminal resolution — sync/async twins can never drift. */
+function configuredToken(
   configuredRaw: string | undefined | null,
-  lookup: HomepageTenantLookup | null | undefined,
-): HomepageTenantResolution {
+): string | HomepageTenantResolution {
   const configured = (configuredRaw || '').trim();
   if (!configured) return { ok: false, reason: 'not_configured' };
   if (!TENANT_TOKEN.test(configured) || HOMEPAGE_DEMO_SLUGS.includes(configured)) {
     return { ok: false, reason: 'invalid_config' };
   }
-  if (!lookup) return { ok: false, reason: 'not_found' };
-  const tenant = lookup.findById(configured) || lookup.findBySlug(configured);
+  return configured;
+}
+
+function resolutionFor(tenant: HomepageTenantRow): HomepageTenantResolution {
   if (!tenant || HOMEPAGE_DEMO_SLUGS.includes(tenant.slug || '') || HOMEPAGE_DEMO_SLUGS.includes(tenant.id)) {
     return { ok: false, reason: 'not_found' };
   }
   return { ok: true, tenantId: tenant.slug || tenant.id };
+}
+
+export function resolveHomepageTenant(
+  configuredRaw: string | undefined | null,
+  lookup: HomepageTenantLookup | null | undefined,
+): HomepageTenantResolution {
+  const configured = configuredToken(configuredRaw);
+  if (typeof configured !== 'string') return configured;
+  if (!lookup) return { ok: false, reason: 'not_found' };
+  return resolutionFor(lookup.findById(configured) || lookup.findBySlug(configured));
+}
+
+/**
+ * Lat0053 async-pool twin: the homepage-tenant handler runs on every
+ * homepage load and previously resolved through the sync
+ * findById/findBySlug pair — up to two Atomics.wait sync-bridge ops
+ * freezing the event loop for concurrent visitor chats during a DB
+ * stall. `lookupAsync` is the repository's one-query id-or-slug pool
+ * read (same id-before-slug precedence); config gating and demo
+ * rejection are the shared helpers above, so verdicts cannot drift
+ * from the sync path. Lookup errors propagate (handler answers its
+ * exact 500) — never a sync-bridge retry.
+ */
+export async function resolveHomepageTenantAsync(
+  configuredRaw: string | undefined | null,
+  lookupAsync: ((token: string) => Promise<HomepageTenantRow>) | null | undefined,
+): Promise<HomepageTenantResolution> {
+  const configured = configuredToken(configuredRaw);
+  if (typeof configured !== 'string') return configured;
+  if (!lookupAsync) return { ok: false, reason: 'not_found' };
+  return resolutionFor(await lookupAsync(configured));
 }

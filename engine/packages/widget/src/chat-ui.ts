@@ -1,8 +1,8 @@
 import { WidgetConfig, ChatMessage, ConversationUIState, SmartButton } from './types';
-import { streamChat, CHAT_BUSY_MESSAGE, CONVERSATION_QUOTA_MESSAGE } from './stream-client';
+import { streamChat, CHAT_BUSY_MESSAGE, CONVERSATION_QUOTA_MESSAGE, MONTHLY_SPEND_LIMIT_MESSAGE, WIDGET_GATE_MESSAGE, RATE_LIMITED_MESSAGE } from './stream-client';
 import { t, detectLocale, dirForLocale, dirForText, langForText, LOCALES } from './i18n';
 import { BehaviorTracker, ProactivePrompt } from './behavior';
-import { nextHistoryPollDelayMs, nextConfigPollDelayMs } from './poll-schedule';
+import { nextHistoryPollDelayMs, nextConfigPollDelayMs, nextSseReconnectDelayMs } from './poll-schedule';
 import { isSafeCustomCss } from './custom-css';
 import { localFallbackAnswer } from './local-fallback';
 import { readOkJson } from './ok-json';
@@ -800,6 +800,11 @@ export class ChatWidget {
   /** Long-lived SSE stream of takeover events (TAKEOVER_STARTED / OPERATOR_MESSAGE / TAKEOVER_ENDED). */
   private takeoverEventsController: AbortController | null = null;
   private takeoverEventsSubscribed = false;
+  /** ops2353: pending SSE resubscribe after a drop + its backoff
+   *  count. Cancelled on unmount / session rebind so a dead widget
+   *  or abandoned session never reconnects. */
+  private takeoverReconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private sseReconnectFailures = 0;
   /** Polls GET /api/chat/history for operator messages during a human takeover. */
   private agentPollTimer: ReturnType<typeof setTimeout> | null = null;
   private agentPollController: AbortController | null = null;
@@ -807,6 +812,12 @@ export class ChatWidget {
    *  and visibilitychange returns join it instead of stacking a
    *  second (potentially hung) history socket. */
   private agentPollInFlight: Promise<boolean> | null = null;
+  /** fe1853: controller of the current history-poll attempt, so a
+   *  session change (Restart / token upgrade) can abort the attempt
+   *  bound to the old session instead of letting it settle into the
+   *  new conversation. Identity-checked on settle: a newer attempt
+   *  may already have replaced it. */
+  private agentPollAttemptController: AbortController | null = null;
   private agentPollFailures = 0;
   private sseConnected = false;
   private configPollTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1389,6 +1400,8 @@ export class ChatWidget {
     this.takeoverEventsController?.abort();
     this.takeoverEventsController = null;
     this.takeoverEventsSubscribed = false;
+    if (this.takeoverReconnectTimer) { clearTimeout(this.takeoverReconnectTimer); this.takeoverReconnectTimer = null; }
+    this.sseReconnectFailures = 0;
     this.agentPollController?.abort();
     this.agentPollController = null;
     // lat0053: the abort above propagates to the in-flight
@@ -1396,6 +1409,8 @@ export class ChatWidget {
     // handle so a remount starts a fresh poll instead of
     // joining the dying one.
     this.agentPollInFlight = null;
+    this.agentPollAttemptController = null;
+    this.sseConnected = false;
     if (this.placeholderInterval) { clearInterval(this.placeholderInterval); this.placeholderInterval = null; }
     if (this.autoOpenTimer) { clearTimeout(this.autoOpenTimer); this.autoOpenTimer = null; }
     if (this.agentPollTimer) { clearTimeout(this.agentPollTimer); this.agentPollTimer = null; }
@@ -1711,10 +1726,38 @@ export class ChatWidget {
     } catch (err) {
       pending = Promise.reject(err);
     }
+    // ops2353: how this attempt ended decides the resubscribe —
+    // terminal auth/gate refusals never retry, a cap 429 waits the
+    // server's Retry-After, everything else backs off.
+    let terminalRefusal = false;
+    let retryAfterSeconds: number | undefined;
+    let connectedAt = 0;
     pending
       .then(async (res) => {
-        if (!res?.ok || !res.body) return;
+        if (!res?.ok || !res.body) {
+          if (res?.status === 401 || res?.status === 403) terminalRefusal = true;
+          const headerWait = Number(res?.headers?.get?.('retry-after'));
+          if (Number.isFinite(headerWait) && headerWait > 0) retryAfterSeconds = headerWait;
+          if (res?.status === 429 && retryAfterSeconds === undefined) {
+            try {
+              const body = await res.json();
+              if (typeof body?.retryAfterSeconds === 'number') {
+                retryAfterSeconds = body.retryAfterSeconds;
+              }
+            } catch { /* header/body both unreadable — plain backoff */ }
+          }
+          return;
+        }
+        // fe1853: a stream bound to a superseded session (Restart /
+        // token upgrade rebound the channel while this fetch was in
+        // flight) must not mark SSE healthy or deliver its frames —
+        // its operator messages belong to the abandoned conversation.
+        const isCurrent = () =>
+          this.takeoverEventsController === controller
+          && this.config.sessionId === sessionId;
+        if (!isCurrent()) return;
         this.sseConnected = true;
+        connectedAt = Date.now();
         const reader = res.body.getReader();
         const decoder = new TextDecoder();
         let buffer = '';
@@ -1729,6 +1772,9 @@ export class ChatWidget {
             if (!dataLine) continue;
             const raw = dataLine.slice(5).trim();
             if (!raw) continue;
+            // Buffered frames can still be delivered after the abort
+            // that rebound the channel — drop them by identity.
+            if (!isCurrent()) return;
             try {
               this.handleTakeoverEvent(JSON.parse(raw));
             } catch {
@@ -1738,16 +1784,74 @@ export class ChatWidget {
         }
       })
       .catch(() => {
-        // SSE is best-effort; the 4s poll covers failures.
+        // SSE is best-effort; the history poll covers the gap until
+        // the ops2353 resubscribe below lands.
       })
       .finally(() => {
+        // fe1853: only the current subscription owns the health flag —
+        // a superseded stream settling late must not mark the new
+        // session's healthy SSE down (poll would drop to fast cadence
+        // for no reason) or clear its subscribed latch.
+        if (this.takeoverEventsController !== controller) return;
         this.sseConnected = false;
-        // Allow a later token refresh / remount to resubscribe, unless a
-        // newer subscription has already replaced this one.
-        if (this.takeoverEventsController === controller) {
-          this.takeoverEventsSubscribed = false;
-        }
+        this.takeoverEventsSubscribed = false;
+        // ops2353: resubscribe after a drop (deploy restart, proxy
+        // timeout, cap 429) instead of staying poll-only for the
+        // rest of the page session. A stream that lived >=30s was
+        // healthy, so its drop restarts the backoff; instant-close
+        // loops keep backing off. Terminal refusals and a torn-down
+        // widget/session never reconnect.
+        if (terminalRefusal || !this.container || this.config.sessionId !== sessionId) return;
+        if (connectedAt && Date.now() - connectedAt >= 30_000) this.sseReconnectFailures = 0;
+        this.sseReconnectFailures++;
+        if (this.takeoverReconnectTimer) clearTimeout(this.takeoverReconnectTimer);
+        this.takeoverReconnectTimer = setTimeout(() => {
+          this.takeoverReconnectTimer = null;
+          if (!this.container || this.config.sessionId !== sessionId) return;
+          this.subscribeTakeoverEvents();
+        }, nextSseReconnectDelayMs({
+          consecutiveFailures: this.sseReconnectFailures,
+          retryAfterSeconds,
+        }));
       });
+  }
+
+  /**
+   * fe1853: the operator channel (SSE + history poll) is bound to a
+   * sessionId at subscribe/poll time. When the session identity
+   * changes under a live widget — Restart mints a fresh session,
+   * fetchTokenInBackground upgrades an ephemeral session to the
+   * persisted tenant session — the old binding must be torn down and
+   * rebuilt under the new id. Without this the SSE stream kept
+   * delivering the abandoned conversation's operator messages into
+   * the new one (and the new session's never arrived), sseConnected
+   * stayed true off the wrong stream so polling idled at the SSE
+   * fallback cadence, and an in-flight old-session poll could settle
+   * into the fresh conversation and push lastAgentSeq past the new
+   * session's sequence space. Call AFTER config.sessionId changes.
+   */
+  private rebindTakeoverChannel(): void {
+    try { this.takeoverEventsController?.abort(); } catch { /* ignore */ }
+    this.takeoverEventsController = null;
+    this.takeoverEventsSubscribed = false;
+    this.sseConnected = false;
+    // ops2353: a pending reconnect belongs to the old session.
+    if (this.takeoverReconnectTimer) { clearTimeout(this.takeoverReconnectTimer); this.takeoverReconnectTimer = null; }
+    this.sseReconnectFailures = 0;
+    try { this.agentPollAttemptController?.abort(); } catch { /* ignore */ }
+    this.agentPollAttemptController = null;
+    // Drop the join handle (as unmount does) so the next poll starts
+    // fresh under the new session instead of joining the dying
+    // old-session attempt; its late settle is dropped by the
+    // session check in pollForAgentMessagesOnce.
+    this.agentPollInFlight = null;
+    if (!this.container || !this.hasChatAuth()) return;
+    this.subscribeTakeoverEvents();
+    // Catch up on operator messages for the new session now instead
+    // of waiting out a poll delay scheduled for the old one — only
+    // when polling is already running; startAgentPolling's first
+    // tick covers the not-yet-started case.
+    if (this.agentPollTimer) void this.pollForAgentMessages();
   }
 
   private handleTakeoverEvent(event: { type?: string; payload?: Record<string, unknown> }): void {
@@ -1847,6 +1951,8 @@ export class ChatWidget {
     const timer = controller
       ? setTimeout(() => controller.abort(), HISTORY_POLL_TIMEOUT_MS)
       : undefined;
+    // fe1853: expose the attempt so a session change can abort it.
+    if (controller) this.agentPollAttemptController = controller;
 
     try {
       const headers: Record<string, string> = { Accept: 'application/json' };
@@ -1862,6 +1968,13 @@ export class ChatWidget {
       const res = await fetch(url, { headers, signal: controller?.signal ?? parent?.signal });
       if (!res?.ok || typeof res.json !== 'function') return false;
       const data = await res.json();
+      // fe1853: the session changed while this poll was in flight
+      // (Restart / token upgrade). These operator messages belong to
+      // the abandoned conversation — adding them would leak them
+      // into the fresh one and bump lastAgentSeq past the new
+      // session's sequence space, skipping its early operator
+      // messages. Not a failure: no backoff penalty.
+      if (this.config.sessionId !== sessionId) return true;
       const incoming: Array<{ id: string; content: string; sequenceNumber: number; createdAt: string }> = data?.messages || [];
       let added = 0;
       for (const m of incoming) {
@@ -1886,6 +1999,11 @@ export class ChatWidget {
       if (timer) clearTimeout(timer);
       if (onParentAbort && parent) {
         parent.signal.removeEventListener('abort', onParentAbort);
+      }
+      // fe1853: identity-checked — a newer session's attempt may
+      // already own the field.
+      if (controller && this.agentPollAttemptController === controller) {
+        this.agentPollAttemptController = null;
       }
     }
   }
@@ -2998,12 +3116,14 @@ export class ChatWidget {
     idempotencyKey?: string,
   ): void {
     assistantMsg.streaming = false;
+    let usedLocalFallback = false;
     if (!assistantMsg.content.replace(/[\u2728\s]/g, '')) {
+      const fallback = copy ? null : localFallbackAnswer(userMessage);
+      usedLocalFallback = !!fallback;
       assistantMsg.content = copy
-        || localFallbackAnswer(userMessage)
+        || fallback
         || t('error.unavailable', this.config.locale);
     }
-    this.updateMessageContent(assistantMsg);
     // fe1653: only the turn that owns the live stream may clear the
     // shared streaming state — a stale/queued bubble settling late
     // must not un-stream a newer turn.
@@ -3012,44 +3132,68 @@ export class ChatWidget {
       this.isStreaming = false;
       this.updateSendButton();
     }
-    // A local fallback answer is a real answer, not a failure —
-    // only failure copy (which names Try again) gets the button.
-    const isFailureCopy = assistantMsg.content === t('error.unavailable', this.config.locale)
-      || assistantMsg.content === t('error.busy', this.config.locale);
+    // A local fallback answer is a real answer, not a failure, and
+    // terminal copy (month quota, ops2053 widget gate) must not
+    // offer a retry that cannot succeed. Everything else reaching
+    // here is a failed turn — including fe2053's partial streamed
+    // text after a truncated stream / exhausted ladder, which
+    // previously finalized with no Try again and read as the
+    // complete answer.
+    const isFailureCopy = !usedLocalFallback
+      && copy !== t('error.quota', this.config.locale)
+      && assistantMsg.content !== t('error.quota', this.config.locale)
+      && copy !== t('error.chat_unavailable', this.config.locale)
+      && assistantMsg.content !== t('error.chat_unavailable', this.config.locale);
+    // fe0053: stamp the retry context BEFORE updateMessageContent
+    // persists the bubble, so a reload / second tab restores the
+    // Try again instead of a partial reading as complete or an
+    // unavailable copy pointing at a button that is not there.
+    assistantMsg.retry = isFailureCopy
+      ? { userMessage, idempotencyKey }
+      : undefined;
+    this.updateMessageContent(assistantMsg);
     if (!isFailureCopy) { this.scrollToBottom(); return; }
     const msgEl = this.messagesEl?.querySelector(
       `[data-message-id="${assistantMsg.id}"]`) as HTMLDivElement | null;
-    if (msgEl && !msgEl.querySelector('.cw-try-again')) {
-      const tryAgainBtn = document.createElement('button');
-      tryAgainBtn.type = 'button';
-      tryAgainBtn.className = 'cw-try-again';
-      tryAgainBtn.textContent = t('chat.try_again', this.config.locale);
-      tryAgainBtn.style.cssText = 'margin-top:8px;padding:8px 12px;min-height:44px;border:1px solid #D1D5DB;border-radius:8px;background:#fff;color:#374151;font-size:12px;font-weight:500;cursor:pointer;font-family:inherit;transition:all 0.15s ease;align-self:flex-start;';
-      tryAgainBtn.addEventListener('mouseenter', () => { tryAgainBtn.style.background = '#F3F4F6'; });
-      tryAgainBtn.addEventListener('mouseleave', () => { tryAgainBtn.style.background = '#fff'; });
-      tryAgainBtn.addEventListener('click', () => {
-        if (this.isStreaming) { this.showBusyNotice(); return; }
-        // Retry the SAME turn: keep the original user bubble (the
-        // old input+send() path duplicated it) and reuse the
-        // original idempotency key so a turn the server already
-        // persisted replays instead of double-persisting.
-        const key = this.isAwaitingToken()
-          ? ''
-          : this.claimSendLock(userMessage, idempotencyKey);
-        if (key === null) { this.showBusyNotice(); return; }
-        this.removedMessageIds.add(assistantMsg.id);
-        this.messages = this.messages.filter((m) => m.id !== assistantMsg.id);
-        const el = this.messagesEl?.querySelector(`[data-message-id="${assistantMsg.id}"]`);
-        el?.remove();
-        if (this.isAwaitingToken()) {
-          this.queueSend(userMessage, { skipUserBubble: true });
-          return;
-        }
-        void this.streamResponse(userMessage, key || idempotencyKey || undefined);
-      });
-      msgEl.appendChild(tryAgainBtn);
-    }
+    if (msgEl) this.appendTryAgain(msgEl, assistantMsg);
     this.scrollToBottom();
+  }
+
+  /** fe0053: one Try again renderer for the live failure path and
+   *  for restored failure bubbles (renderMessage), so both carry
+   *  the same replay semantics. */
+  private appendTryAgain(msgEl: HTMLElement, assistantMsg: ChatMessage): void {
+    const retry = assistantMsg.retry;
+    if (!retry || msgEl.querySelector('.cw-try-again')) return;
+    const { userMessage, idempotencyKey } = retry;
+    const tryAgainBtn = document.createElement('button');
+    tryAgainBtn.type = 'button';
+    tryAgainBtn.className = 'cw-try-again';
+    tryAgainBtn.textContent = t('chat.try_again', this.config.locale);
+    tryAgainBtn.style.cssText = 'margin-top:8px;padding:8px 12px;min-height:44px;border:1px solid #D1D5DB;border-radius:8px;background:#fff;color:#374151;font-size:12px;font-weight:500;cursor:pointer;font-family:inherit;transition:all 0.15s ease;align-self:flex-start;';
+    tryAgainBtn.addEventListener('mouseenter', () => { tryAgainBtn.style.background = '#F3F4F6'; });
+    tryAgainBtn.addEventListener('mouseleave', () => { tryAgainBtn.style.background = '#fff'; });
+    tryAgainBtn.addEventListener('click', () => {
+      if (this.isStreaming) { this.showBusyNotice(); return; }
+      // Retry the SAME turn: keep the original user bubble (the
+      // old input+send() path duplicated it) and reuse the
+      // original idempotency key so a turn the server already
+      // persisted replays instead of double-persisting.
+      const key = this.isAwaitingToken()
+        ? ''
+        : this.claimSendLock(userMessage, idempotencyKey);
+      if (key === null) { this.showBusyNotice(); return; }
+      this.removedMessageIds.add(assistantMsg.id);
+      this.messages = this.messages.filter((m) => m.id !== assistantMsg.id);
+      const el = this.messagesEl?.querySelector(`[data-message-id="${assistantMsg.id}"]`);
+      el?.remove();
+      if (this.isAwaitingToken()) {
+        this.queueSend(userMessage, { skipUserBubble: true });
+        return;
+      }
+      void this.streamResponse(userMessage, key || idempotencyKey || undefined);
+    });
+    msgEl.appendChild(tryAgainBtn);
   }
 
   private async streamResponse(
@@ -3120,20 +3264,19 @@ export class ChatWidget {
     // content present the old watchdog no-opped, leaving
     // isStreaming stuck and chips silently dead. At 90s, finalize
     // whatever real text streamed (never replace it with unavailable)
-    // and abort the ladder — Try again / a re-ask replays the same
-    // idempotency key and collects the stored answer if it lands.
+    // and abort the ladder. fe2153: the partial branch used to
+    // finalize silently, so the cut-off text read as the complete
+    // answer with no retry — inconsistent with fe2053's truncated
+    // stream, which keeps the partial AND offers Try again.
+    // showUnavailable owns both shapes (empty -> unavailable copy,
+    // partial -> kept text), adds exactly one Try again, and the
+    // aborted ladder settling later through onError cannot
+    // duplicate the button or the bubble. Try again replays the
+    // same idempotency key and collects the stored answer if it
+    // lands.
     const watchdog = setTimeout(() => {
       if (!isCurrentTurn() || !assistantMsg.streaming) return;
-      if (!assistantMsg.content.replace(/[✨\s]/g, '')) {
-        this.showUnavailable(assistantMsg, userMessage, undefined, turnKey);
-      } else {
-        assistantMsg.streaming = false;
-        this.updateMessageContent(assistantMsg);
-        this.hideTypingIndicator();
-        this.isStreaming = false;
-        this.updateSendButton();
-        this.scrollToBottom();
-      }
+      this.showUnavailable(assistantMsg, userMessage, undefined, turnKey);
       this.abortController?.abort();
     }, 90_000);
 
@@ -3222,16 +3365,24 @@ export class ChatWidget {
         if (!isCurrentTurn()) return;
         // Over-cap busy (503 CHAT_BUSY after the retry ladder) gets
         // honest busy copy, not the generic unavailable bubble.
-        // Monthly quota exhausted gets honest limit copy (quota1153);
-        // no Try-again button — it cannot succeed until reset.
+        // Monthly quota / spend cap exhausted gets honest limit
+        // copy (quota1153 / ops1953); no Try-again button — it
+        // cannot succeed until reset. Widget gate (paused /
+        // domain not allowed, ops2053) likewise: honest terminal
+        // copy, no Try again, no owner-setting leak. Generic rate
+        // limit (ops2253) is temporary: honest copy, Try again.
         this.showUnavailable(
           assistantMsg,
           userMessage,
           error === CHAT_BUSY_MESSAGE
             ? t('error.busy', this.config.locale)
-            : error === CONVERSATION_QUOTA_MESSAGE
+            : error === RATE_LIMITED_MESSAGE
+              ? t('error.rate_limited', this.config.locale)
+            : error === CONVERSATION_QUOTA_MESSAGE || error === MONTHLY_SPEND_LIMIT_MESSAGE
               ? t('error.quota', this.config.locale)
-              : undefined,
+              : error === WIDGET_GATE_MESSAGE
+                ? t('error.chat_unavailable', this.config.locale)
+                : undefined,
           turnKey,
         );
       },
@@ -3247,12 +3398,18 @@ export class ChatWidget {
       // an unhandled rejection from send()). Fill the bubble too — an
       // aborted/silent stream must never leave an empty reply behind
       // (booking-intent turns showed exactly that blank bubble).
-      if (!assistantMsg.content.replace(/[\u2728\s]/g, '')) {
+      // fe2253: a partial reply used to finalize silently here, so
+      // the cut-off text read as the complete answer with no retry
+      // — unlike fe2053 truncation / fe2153 watchdog. Route a
+      // still-streaming bubble through showUnavailable (empty ->
+      // unavailable copy, partial -> kept text + exactly one Try
+      // again replaying the same key). The streaming flag is the
+      // guard fe2153 left for this slice: onComplete and
+      // showUnavailable (onError incl. terminal quota/gate copy,
+      // watchdog) both clear it, so a throw after a complete
+      // answer or terminal copy never gains a Try again.
+      if (assistantMsg.streaming) {
         this.showUnavailable(assistantMsg, userMessage, undefined, turnKey);
-      } else {
-        assistantMsg.streaming = false;
-        this.updateMessageContent(assistantMsg);
-        this.hideTypingIndicator();
       }
     }
 
@@ -3267,7 +3424,20 @@ export class ChatWidget {
     if (this.activeStreamMsg === assistantMsg) this.activeStreamMsg = null;
     // Safety net: a stream that settled without onComplete/onError
     // (silent abort) still owes the visitor a visible reply.
-    if (!assistantMsg.content.replace(/[\u2728\s]/g, '')) {
+    // fe2353: this only filled EMPTY bubbles, so a silent settle
+    // after tokens left the partial streaming=true forever —
+    // cursor stuck, cut-off text reading as the complete answer,
+    // no Try again, and excluded from persistence so it vanished
+    // on reload. Route a still-streaming bubble through
+    // showUnavailable like fe2053 truncation / fe2153 watchdog /
+    // fe2253 catch (empty -> unavailable copy, partial -> kept
+    // text + exactly one Try again replaying the same key). The
+    // streaming flag is the guard: onComplete and showUnavailable
+    // (onError incl. terminal quota/gate copy, watchdog, catch)
+    // both clear it, so a complete answer or terminal copy
+    // settling silently never gains a Try again, and the
+    // .cw-try-again guard prevents a duplicate button.
+    if (assistantMsg.streaming) {
       this.showUnavailable(assistantMsg, userMessage, undefined, turnKey);
     }
     // Safety net: always reset streaming state even if callbacks are missed
@@ -3366,6 +3536,11 @@ export class ChatWidget {
     }
     this.removedMessageIds.clear();
     this.lastAgentSeq = 0;
+    // fe1853: the operator channel was bound to the old session —
+    // abort/resubscribe under the freshly minted one so the new
+    // conversation neither receives the old one's operator messages
+    // nor misses its own.
+    this.rebindTakeoverChannel();
     this.welcomeMessageId = this.addMessage({ role: 'assistant', content: this.getWelcomeMessage() }).id;
     this.renderInitialActions();
     this.scrollToBottom();
@@ -3469,6 +3644,11 @@ export class ChatWidget {
     el.appendChild(ts);
     el.addEventListener('mouseenter', () => { ts.style.opacity = '1'; });
     el.addEventListener('mouseleave', () => { ts.style.opacity = '0.9'; });
+
+    // fe0053: a restored failed-turn bubble re-renders its Try
+    // again (live path appends via showUnavailable; the guard in
+    // appendTryAgain keeps exactly one).
+    if (msg.retry) this.appendTryAgain(el, msg);
 
     this.messagesEl.appendChild(el);
   }
@@ -3714,19 +3894,25 @@ export class ChatWidget {
     };
 
     const seen = new Set<string>();
-    const clean = (label: unknown): string => String(label ?? '').trim().slice(0, 64);
+    // fe1953: the 64-char cap is display-only. Using the truncated
+    // label as the send payload mutilated long options (chip sent a
+    // question cut mid-sentence, unlike typed/pre-open full text),
+    // and deduping on it collapsed distinct options sharing a
+    // 64-char prefix. Payload + dedupe key use the full trimmed text.
+    const full = (label: unknown): string => String(label ?? '').trim();
+    const display = (label: string): string => label.slice(0, 64);
     chips.forEach((chip: any) => {
-      const label = clean(chip?.label);
+      const label = full(chip?.label);
       if (!label || seen.has(label.toLowerCase()) || seen.size >= 4) return;
       seen.add(label.toLowerCase());
-      renderBtn(label, chip.category || '', chip.variant || 'secondary', chip.payload || label, chip.action || 'send_text');
+      renderBtn(display(label), chip.category || '', chip.variant || 'secondary', chip.payload || label, chip.action || 'send_text');
     });
     if (seen.size === 0) {
       options.forEach((opt) => {
-        const label = clean(opt);
+        const label = full(opt);
         if (!label || seen.has(label.toLowerCase()) || seen.size >= 4) return;
         seen.add(label.toLowerCase());
-        renderBtn(label, 'followup', 'secondary', label, 'send_text');
+        renderBtn(display(label), 'followup', 'secondary', label, 'send_text');
       });
     }
 
@@ -4304,6 +4490,15 @@ export class ChatWidget {
           sender: m.sender === 'agent' ? 'agent' : undefined,
           sequenceNumber: typeof m.sequenceNumber === 'number' ? m.sequenceNumber : undefined,
           serverId: typeof m.serverId === 'string' ? m.serverId : undefined,
+          // fe0053: restore the failed-turn retry context (validated
+          // shape only — stored JSON is visitor-controlled).
+          retry: m.retry && typeof m.retry.userMessage === 'string' && m.retry.userMessage.trim()
+            ? {
+              userMessage: m.retry.userMessage,
+              idempotencyKey: typeof m.retry.idempotencyKey === 'string'
+                ? m.retry.idempotencyKey : undefined,
+            }
+            : undefined,
         };
         const keys = ChatWidget.messageKeys(msg);
         if (keys.some((k) => seen.has(k))) continue;
@@ -4315,6 +4510,19 @@ export class ChatWidget {
           && prev?.sender === 'agent' && prev.content === msg.content) continue;
         keys.forEach((k) => seen.add(k));
         out.push(msg);
+      }
+      // fe0053 legacy heal: pre-fix transcripts persisted the
+      // unavailable bubble with no retry context, so it restored as
+      // "tap Try again" with no button. Exact error copy (current
+      // locale) after a user message re-derives the retry from that
+      // message; a genuine answer never equals the error copy.
+      const unavailableCopy = t('error.unavailable', this.config.locale);
+      for (let i = 1; i < out.length; i++) {
+        const msg = out[i];
+        if (!msg.retry && msg.role === 'assistant' && !msg.sender
+          && msg.content === unavailableCopy && out[i - 1].role === 'user') {
+          msg.retry = { userMessage: out[i - 1].content };
+        }
       }
       return out;
     } catch { return []; }
@@ -4348,6 +4556,7 @@ export class ChatWidget {
         sender: m.sender,
         sequenceNumber: m.sequenceNumber,
         serverId: m.serverId,
+        retry: m.retry,
       }));
       window.localStorage.setItem(key, JSON.stringify(toSave));
     } catch { /* ignore quota errors */ }
@@ -4846,9 +5055,25 @@ export class ChatWidget {
         // Session was ephemeral (no tenant to key persistence on at mount).
         // Switch to the persisted tenant-keyed session for continuity
         // across page loads, then restore any saved messages for it.
+        const ephemeralSessionId = this.config.sessionId;
         this.config.sessionId = undefined as any;
         this.restoreSessionId();
-        if (this.messages.length === 0) this.loadMessages();
+        if (this.messages.length === 0) {
+          this.loadMessages();
+        } else if (this.config.sessionId !== ephemeralSessionId) {
+          // fe1853: lastAgentSeq was tracking the ephemeral session's
+          // operator sequence; carrying it into the persisted session
+          // would skip that session's early operator messages.
+          // Rendered messages still dedupe by server id / sequence.
+          this.lastAgentSeq = 0;
+        }
+        // fe1853: if the operator channel already started under the
+        // ephemeral id (apiKey embeds), rebind it to the persisted
+        // session; the start-once calls below then no-op. When it
+        // had not started yet, those calls start it under the new id.
+        if (this.config.sessionId !== ephemeralSessionId) {
+          this.rebindTakeoverChannel();
+        }
       }
     }
     this.setConnectionError(null);

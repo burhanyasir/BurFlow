@@ -87,6 +87,12 @@ export default function OwnerInbox() {
   const [tickets, setTickets] = useState<SupportTicket[]>([]);
   const [chatConvs, setChatConvs] = useState<AgentConversation[]>([]);
   const [payments, setPayments] = useState<PaymentConfirmation[]>([]);
+  // Exact server totals (dash1853): lists are capped waiting-first,
+  // so badges/"All clear" must read waitingTotal, not the loaded page.
+  const [ticketsTotal, setTicketsTotal] = useState<number | null>(null);
+  const [ticketsWaitingTotal, setTicketsWaitingTotal] = useState<number | null>(null);
+  const [paymentsTotal, setPaymentsTotal] = useState<number | null>(null);
+  const [paymentsWaitingTotal, setPaymentsWaitingTotal] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
 
   const [selectedTicket, setSelectedTicket] = useState<SupportTicket | null>(null);
@@ -110,13 +116,21 @@ export default function OwnerInbox() {
   const loadInbox = useCallback(async () => {
     setLoading(true);
     const [ticketsRes, chatRes, paymentsRes] = await Promise.allSettled([
-      ownerFetch<{ tickets: SupportTicket[] }>('/tickets'),
+      ownerFetch<{ tickets: SupportTicket[]; total?: number; waitingTotal?: number }>('/tickets'),
       ownerFetch<{ conversations: AgentConversation[] }>('/agent-conversations?limit=50'),
-      ownerFetch<{ payments: PaymentConfirmation[] }>('/payments'),
+      ownerFetch<{ payments: PaymentConfirmation[]; total?: number; waitingTotal?: number }>('/payments'),
     ]);
-    if (ticketsRes.status === 'fulfilled') setTickets(ticketsRes.value.tickets || []);
+    if (ticketsRes.status === 'fulfilled') {
+      setTickets(ticketsRes.value.tickets || []);
+      setTicketsTotal(typeof ticketsRes.value.total === 'number' ? ticketsRes.value.total : null);
+      setTicketsWaitingTotal(typeof ticketsRes.value.waitingTotal === 'number' ? ticketsRes.value.waitingTotal : null);
+    }
     if (chatRes.status === 'fulfilled') setChatConvs(chatRes.value.conversations || []);
-    if (paymentsRes.status === 'fulfilled') setPayments(paymentsRes.value.payments || []);
+    if (paymentsRes.status === 'fulfilled') {
+      setPayments(paymentsRes.value.payments || []);
+      setPaymentsTotal(typeof paymentsRes.value.total === 'number' ? paymentsRes.value.total : null);
+      setPaymentsWaitingTotal(typeof paymentsRes.value.waitingTotal === 'number' ? paymentsRes.value.waitingTotal : null);
+    }
     // Surface partial failures instead of silently showing empty lists.
     setFailedLists([
       ticketsRes.status === 'rejected' ? 'tickets' as InboxTab : null,
@@ -226,8 +240,8 @@ export default function OwnerInbox() {
   };
 
   const fmtDate = (d: string | null) => d ? new Date(d).toLocaleString() : '—';
-  const openTickets = tickets.filter(t => t.status === 'open').length;
-  const pendingPayments = payments.filter(p => p.status === 'pending').length;
+  const openTickets = ticketsWaitingTotal ?? tickets.filter(t => t.status === 'open').length;
+  const pendingPayments = paymentsWaitingTotal ?? payments.filter(p => p.status === 'pending').length;
   const ticketRank = (t: SupportTicket) => t.status === 'open' ? 0 : t.status === 'replied' ? 1 : 2;
   const sortedTickets = [...tickets].sort((a, b) =>
     ticketRank(a) - ticketRank(b) ||
@@ -312,7 +326,11 @@ export default function OwnerInbox() {
                   : <button type="button" onClick={loadInbox} className="mt-3 inline-flex min-h-11 items-center gap-1.5 rounded-full border border-hairline bg-surface px-4 text-sm font-semibold"><RefreshCw className="size-4" /> Refresh</button>}
               </div>
             ) :
-            sortedTickets.map(t => (
+            <>
+            {ticketsTotal !== null && ticketsTotal > sortedTickets.length && (
+              <p className="border-b border-hairline px-4 py-2 text-xs text-muted-foreground">Showing {sortedTickets.length} of {ticketsTotal} support messages — waiting ones first, then the most recent. Older closed messages are not listed here.</p>
+            )}
+            {sortedTickets.map(t => (
               <button key={t.id} aria-current={selectedTicket?.id === t.id || undefined} onClick={() => openTicket(t)} className={cn('w-full border-b border-hairline px-4 py-3 text-left transition hover:bg-surface-2', selectedTicket?.id === t.id && 'bg-surface-2')}>
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-sm font-medium min-w-0 flex-1 truncate">{t.user_email}</span>
@@ -321,7 +339,8 @@ export default function OwnerInbox() {
                 <p dir="auto" className="text-xs text-muted-foreground mt-0.5 truncate">{t.subject}</p>
                 <p className="text-xs text-muted-foreground/60 mt-0.5">{t.status === 'open' ? 'Waiting since' : 'Last update'} {fmtDate(t.updated_at)}</p>
               </button>
-            ))
+            ))}
+            </>
           ) : tab === 'conversations' ? (
             sortedConvs.length === 0 ? (
               <div className="p-4 text-center">
@@ -355,7 +374,11 @@ export default function OwnerInbox() {
                   : <button type="button" onClick={loadInbox} className="mt-3 inline-flex min-h-11 items-center gap-1.5 rounded-full border border-hairline bg-surface px-4 text-sm font-semibold"><RefreshCw className="size-4" /> Refresh</button>}
               </div>
             ) :
-            sortedPayments.map(p => (
+            <>
+            {paymentsTotal !== null && paymentsTotal > sortedPayments.length && (
+              <p className="border-b border-hairline px-4 py-2 text-xs text-muted-foreground">Showing {sortedPayments.length} of {paymentsTotal} payment proofs — waiting ones first, then the most recent. Older decided proofs are not listed here.</p>
+            )}
+            {sortedPayments.map(p => (
               <button key={p.id} aria-current={selectedPayment?.id === p.id || undefined} onClick={() => { setSelectedPayment(p); setSelectedTicket(null); setSelectedConv(null); }} className={cn('w-full border-b border-hairline px-4 py-3 text-left transition hover:bg-surface-2', selectedPayment?.id === p.id && 'bg-surface-2')}>
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-sm font-medium min-w-0 flex-1 truncate">{p.user_email}</span>
@@ -364,7 +387,8 @@ export default function OwnerInbox() {
                 <p className="text-xs text-muted-foreground mt-0.5">{planLabel(p.requested_plan)} plan &middot; {p.amount} {p.currency}</p>
                 <p className="text-xs text-muted-foreground/60 mt-0.5">{p.status === 'pending' ? 'Waiting since' : 'Sent'} {fmtDate(p.created_at)}</p>
               </button>
-            ))
+            ))}
+            </>
           )}
         </div>
       </div>

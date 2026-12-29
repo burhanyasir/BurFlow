@@ -5,8 +5,9 @@ import {
 } from '@conversation-engine/saas-core';
 import { createLogger } from '@conversation-engine/logger';
 import { MESSAGE_MAX, validateUUID } from '../middleware/validate';
-import { takeoverEvents, writeSseEvent, openSessionEventStream } from '../services/takeover-events';
+import { takeoverEvents, writeSseEvent, openSessionEventStream, sendEventStreamLimitExceeded } from '../services/takeover-events';
 import { staffOrAbove, effectiveRole, ADMIN_OR_OWNER } from '../middleware/roles';
+import { normalizeIpForRateLimit } from '../middleware/rate-limit';
 
 const logger = createLogger('saas-api:agent-chat');
 
@@ -23,8 +24,9 @@ const agentStreamsByAgent = new Map<string, number>();
 const agentStreamsByTenant = new Map<string, number>();
 const agentStreamsByIp = new Map<string, number>();
 function acquireAgentEventStream(
-  agentKey: string, tenantId: string, ip: string,
+  agentKey: string, tenantId: string, rawIp: string,
 ): (() => void) | null {
+  const ip = normalizeIpForRateLimit(rawIp);
   const byAgent = agentStreamsByAgent.get(agentKey) || 0;
   const byTenant = agentStreamsByTenant.get(tenantId) || 0;
   const byIp = agentStreamsByIp.get(ip) || 0;
@@ -179,7 +181,7 @@ export function createAgentChatRoutes(
     const releaseStream = acquireAgentEventStream(
       `${tenantId}\n${agentId}`, tenantId, req.ip || 'unknown');
     if (!releaseStream) {
-      return res.status(429).json({ error: 'Too many agent event streams. Close a tab and retry.' });
+      return sendEventStreamLimitExceeded(res, 'Too many agent event streams. Close a tab and retry.');
     }
 
     // If this agent reconnects within the grace period, cancel pending releases.

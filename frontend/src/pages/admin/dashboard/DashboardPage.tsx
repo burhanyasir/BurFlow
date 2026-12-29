@@ -149,8 +149,16 @@ export default function DashboardPage() {
   // when analytics is absent or the rate was computed over zero chats.
   const usefulChatRate = rateOrNull(analyticsData?.qualificationCompletionRate, analyticsData?.totalSessions);
 
-  const groundedRate = totalSessions > 0 && dashboard?.groundedAnswerRate != null
-    ? Math.min(100, Math.round(dashboard.groundedAnswerRate))
+  // dash2253: the API ships null (not measured — no per-answer
+  // grounded signal is stored). A legacy/corrupt out-of-range
+  // value refuses too; capping it at 100% would fabricate the
+  // same percent the backend stopped inventing (dash1953 rule).
+  const groundedRate = totalSessions > 0
+    && typeof dashboard?.groundedAnswerRate === 'number'
+    && Number.isFinite(dashboard.groundedAnswerRate)
+    && dashboard.groundedAnswerRate >= 0
+    && dashboard.groundedAnswerRate <= 100
+    ? Math.round(dashboard.groundedAnswerRate)
     : null;
 
   const workspaceName = subscription?.companyName || subscription?.workspaceName || tenant?.name || 'your business';

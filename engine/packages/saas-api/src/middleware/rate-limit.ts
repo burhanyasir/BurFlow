@@ -1,5 +1,148 @@
 import { Request, Response, NextFunction } from 'express';
 import { createHash } from 'crypto';
+import { isIPv6 } from 'net';
+
+/**
+ * Canonical rate-limit identity for an IP (ops2153).
+ *
+ * Limiters keyed on the raw req.ip string, so a visitor with a
+ * routed IPv6 /64 (typical residential/VPS allocation) rotated the
+ * host part per request and got a fresh bucket every time — chat,
+ * login, widget-token and global limits all evadable without
+ * spoofing anything. Respelling one address (expanded/compressed,
+ * upper case, ::ffff:a.b.c.d vs a.b.c.d, zone id) also minted a
+ * fresh bucket. IPv6 therefore keys on its /64 (one household/LAN,
+ * the IPv4-NAT analogue; /56 would group ~256 households),
+ * IPv4-mapped IPv6 keys as the IPv4, IPv4 canonicalises leading
+ * zeros. Non-IP values pass through unchanged.
+ */
+export function normalizeIpForRateLimit(ip: string): string {
+  const bare = ip.split('%')[0];
+  if (isIPv6(bare)) {
+    const groups = expandIpv6(bare);
+    if (!groups) return ip;
+    const mapped = groups.slice(0, 5).every((g) => g === 0) && groups[5] === 0xffff;
+    if (mapped) return `${groups[6] >> 8}.${groups[6] & 0xff}.${groups[7] >> 8}.${groups[7] & 0xff}`;
+    return `${groups.slice(0, 4).map((g) => g.toString(16)).join(':')}::/64`;
+  }
+  const quad = parseIpv4Quad(bare);
+  if (quad) return quad;
+  return ip;
+}
+
+function parseIpv4Quad(value: string): string | null {
+  const parts = value.split('.');
+  if (parts.length !== 4) return null;
+  const nums: number[] = [];
+  for (const part of parts) {
+    if (!/^\d{1,3}$/.test(part)) return null;
+    const n = Number(part);
+    if (n > 255) return null;
+    nums.push(n);
+  }
+  return nums.join('.');
+}
+
+function expandIpv6(value: string): number[] | null {
+  let tail: number[] = [];
+  let body = value;
+  const lastColon = value.lastIndexOf(':');
+  const lastPart = value.slice(lastColon + 1);
+  if (lastPart.includes('.')) {
+    const quad = parseIpv4Quad(lastPart);
+    if (!quad) return null;
+    const [a, b, c, d] = quad.split('.').map(Number);
+    tail = [(a << 8) | b, (c << 8) | d];
+    body = value.slice(0, lastColon);
+    // "::ffff:1.2.3.4" leaves body "::ffff"; "1.2.3.4" alone is not IPv6.
+    if (body.endsWith(':')) body += ':';
+  }
+  const halves = body.split('::');
+  if (halves.length > 2) return null;
+  const parseSide = (side: string): number[] | null => {
+    if (side === '') return [];
+    const out: number[] = [];
+    for (const part of side.split(':')) {
+      if (!/^[0-9a-fA-F]{1,4}$/.test(part)) return null;
+      out.push(parseInt(part, 16));
+    }
+    return out;
+  };
+  const head = parseSide(halves[0]);
+  const rest = halves.length === 2 ? parseSide(halves[1]) : [];
+  if (!head || !rest) return null;
+  const known = head.length + rest.length + tail.length;
+  if (halves.length === 1 && known !== 8) return null;
+  if (known > 8) return null;
+  return [...head, ...Array(8 - known).fill(0), ...rest, ...tail];
+}
+
+/**
+ * Normalize IP material inside a composite limiter key
+ * ("ip-tenant:<ip>:<tenant>", "login:<ip>:<email>", plain "<ip>").
+ * Central class guard in createRateLimit, like the security7 key
+ * bound below: every keyFn inherits it, none can forget. Only runs
+ * that validate as a real IP are rewritten; tenant/email/UUID
+ * suffixes stay distinct. One ambiguity is resolved fail-closed: a
+ * trailing suffix segment that is itself a valid hextet (a pure
+ * <=4-hex tenant slug) is consumed into the address — same /64,
+ * shared bucket — because preferring the shorter parse would let
+ * compressed-form host rotation evade again. An email suffix is
+ * recognised by the following '@' and never consumed.
+ */
+export function normalizeRateLimitKey(key: string): string {
+  return key.replace(/[0-9a-fA-F:.]+(?:%[0-9a-zA-Z]+)?/g, (run, offset: number) => {
+    const nextChar = key[offset + run.length] || '';
+    return normalizeKeyRun(run, nextChar) ?? run;
+  });
+}
+
+function normalizeKeyRun(run: string, nextChar: string): string | null {
+  const zoneAt = run.indexOf('%');
+  let body = zoneAt >= 0 ? run.slice(0, zoneAt) : run;
+  // Email local part glued to the address ("login:<ip>:cafe@x"):
+  // the last colon segment is the mailbox, not address material.
+  // It is set aside for parsing and re-attached verbatim.
+  let emailSuffix = '';
+  if (nextChar === '@' && body.includes(':')) {
+    const cut = body.lastIndexOf(':');
+    emailSuffix = body.slice(cut);
+    body = body.slice(0, cut);
+  }
+  const colonCount = (body.match(/:/g) || []).length;
+  if (colonCount < 2) {
+    // Plain IPv4 (possibly leading-zero respelling) or not an IP.
+    const lead = body.startsWith(':') ? 1 : 0;
+    const quad = parseIpv4Quad(body.slice(lead));
+    return quad ? body.slice(0, lead) + quad + emailSuffix : null;
+  }
+  // The run may carry separator colons ("login:" + "::ffff:..." is
+  // ":::ffff:...") and one glued suffix segment (tenant UUID head).
+  // Try longest valid parse first; at most one segment dropped, so
+  // a bogus run can never shrink into a valid "::" prefix.
+  for (let lead = 0; lead <= 2; lead++) {
+    if (lead > 0 && body[lead - 1] !== ':') break;
+    let candidate = body.slice(lead);
+    for (let drop = 0; drop <= 1; drop++) {
+      const trimmed = candidate.replace(/:+$/, '');
+      if (isIPv6(trimmed)) {
+        const remainder = body.slice(lead + trimmed.length);
+        return body.slice(0, lead) + normalizeIpForRateLimit(trimmed) + remainder + emailSuffix;
+      }
+      const cut = candidate.lastIndexOf(':');
+      if (cut < 0) break;
+      candidate = candidate.slice(0, cut);
+    }
+  }
+  // Plain IPv4 with a glued suffix segment ("<ip>:<tenant>") reaches
+  // here with 2+ colons but is not IPv6; canonicalise the quad.
+  const quadMatch = body.match(/^(:?)(\d{1,3}(?:\.\d{1,3}){3})(:.*)?$/);
+  if (quadMatch) {
+    const quad = parseIpv4Quad(quadMatch[2]);
+    if (quad) return quadMatch[1] + quad + (quadMatch[3] || '') + emailSuffix;
+  }
+  return null;
+}
 
 /**
  * Bound an attacker-controlled key part. Login keys embedded the raw
@@ -150,7 +293,11 @@ export function createRateLimit(options: RateLimitOptions) {
     // Class guard: no keyFn may retain an unbounded attacker string
     // as a map key, whatever it embeds (security7).
     const rawKey = keyFn ? keyFn(req) : (req.ip || 'unknown');
-    const key = rawKey.length > 256 ? boundKeyPart(rawKey) : rawKey;
+    // Class guard: IP material in any key normalises to its /64 /
+    // canonical form, so IPv6 rotation or respelling cannot mint a
+    // fresh bucket whatever keyFn a route uses (ops2153).
+    const normalizedKey = normalizeRateLimitKey(rawKey);
+    const key = normalizedKey.length > 256 ? boundKeyPart(normalizedKey) : normalizedKey;
     const now = Date.now();
     let entry = store.get(key);
 
@@ -169,11 +316,16 @@ export function createRateLimit(options: RateLimitOptions) {
 
     if (entry.count >= max) {
       const retryAfterMs = entry.resetAt - now;
-      res.setHeader('Retry-After', String(Math.ceil(retryAfterMs / 1000)));
+      const retryAfterSeconds = Math.ceil(retryAfterMs / 1000);
+      res.setHeader('Retry-After', String(retryAfterSeconds));
       res.setHeader('RateLimit-Limit', String(max));
       res.setHeader('RateLimit-Remaining', '0');
-      res.setHeader('RateLimit-Reset', String(Math.ceil(retryAfterMs / 1000)));
-      return res.status(429).json({ error: message });
+      res.setHeader('RateLimit-Reset', String(retryAfterSeconds));
+      // Ops2253: the wait also rides the body (CHAT_BUSY precedent).
+      // Header-only was unreadable cross-origin (CORS exposed only
+      // X-Request-Id), so the widget ladder retried inside the
+      // window and settled on generic unavailable.
+      return res.status(429).json({ error: message, code: 'RATE_LIMITED', retryAfterSeconds });
     }
     entry.count++;
     res.setHeader('RateLimit-Limit', String(max));
@@ -275,8 +427,13 @@ export const signupGlobalRateLimit = (_req: Request, res: Response, next: NextFu
   res.setHeader('RateLimit-Remaining', String(remaining));
   res.setHeader('RateLimit-Reset', String(Math.ceil(resetInMs / 1000)));
   if (!allowed) {
-    res.setHeader('Retry-After', String(Math.ceil(resetInMs / 1000)));
-    return res.status(429).json({ error: 'Too many signups right now. Please try again later.' });
+    const retryAfterSeconds = Math.ceil(resetInMs / 1000);
+    res.setHeader('Retry-After', String(retryAfterSeconds));
+    return res.status(429).json({
+      error: 'Too many signups right now. Please try again later.',
+      code: 'RATE_LIMITED',
+      retryAfterSeconds,
+    });
   }
   next();
 };

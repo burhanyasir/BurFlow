@@ -81,7 +81,7 @@ export function createWebsiteScannerRoutes(deps: WebsiteScannerRouteDeps): Route
 
       const scanId = typeof req.query.scanId === 'string' ? req.query.scanId : undefined;
       const scan = scanId
-        ? deps.scanRepo.findById(scanId)
+        ? deps.scanRepo.findById(scanId, tenantId) // security114: scoped read
         : deps.scanRepo.findLatestByTenant(tenantId);
       if (scanId) {
         if (!scan || scan.tenantId !== tenantId) {
@@ -151,7 +151,7 @@ export function createWebsiteScannerRoutes(deps: WebsiteScannerRouteDeps): Route
 
       const nextScanAt = computeNextScanAt(schedule);
       deps.scanRepo.updateSchedule(scan.id, schedule, nextScanAt, tenantId);
-      res.json({ scan: deps.scanRepo.findById(scan.id) });
+      res.json({ scan: deps.scanRepo.findById(scan.id, tenantId) }); // security114: scoped requery
     } catch (err: any) {
       res.status(500).json({ error: 'Failed to update scan schedule' });
     }

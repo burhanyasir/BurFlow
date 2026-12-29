@@ -9,7 +9,8 @@ import { progressAttrs } from '../../../hooks/progressCore';
 interface OverviewData {
   totalCitations: number;
   uniqueDocuments: number;
-  averageConfidence: number;
+  // dash2353: null = no citations measured yet (render —), not 0%.
+  averageConfidence: number | null;
 }
 
 interface ConfidenceBucket {
@@ -110,7 +111,8 @@ export default function CitationDashboard() {
 
   useEffect(() => { loadData(); }, [loadData]);
 
-  const avgConfidence = overview ? pct(overview.averageConfidence ?? 0) : null;
+  const avgConfidence = overview && overview.averageConfidence != null
+    ? pct(overview.averageConfidence) : null;
   const distributionTotal = distribution.reduce((sum, b) => sum + (b.count ?? 0), 0);
   const allEmpty = !loading && !errors.overview && !errors.distribution && !errors.documents
     && (overview?.totalCitations ?? 0) === 0 && distribution.length === 0 && topDocs.length === 0;

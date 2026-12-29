@@ -264,7 +264,7 @@ export function recordTurnQuality(db: QualityDb, input: RecordTurnInput): Record
       let clusterId: string;
       if (existingCluster) {
         db.prepare(
-          'UPDATE unanswered_question_clusters SET occurrence_count = occurrence_count + 1, avg_confidence = (avg_confidence + ?) / 2, last_occurrence_at = ? WHERE id = ? AND tenant_id = ?',
+          'UPDATE unanswered_question_clusters SET occurrence_count = occurrence_count + 1, avg_confidence = (COALESCE(avg_confidence, 0) * occurrence_count + ?) / (occurrence_count + 1), last_occurrence_at = ? WHERE id = ? AND tenant_id = ?',
         ).run(confidence, now, existingCluster.id, input.tenantId);
         clusterIncremented = true;
         clusterId = existingCluster.id;
@@ -997,7 +997,7 @@ export async function recordTurnQualityAsync(
       let clusterId: string;
       if (existingCluster) {
         await db.run(
-          'UPDATE unanswered_question_clusters SET occurrence_count = occurrence_count + 1, avg_confidence = (avg_confidence + ?) / 2, last_occurrence_at = ? WHERE id = ? AND tenant_id = ?',
+          'UPDATE unanswered_question_clusters SET occurrence_count = occurrence_count + 1, avg_confidence = (COALESCE(avg_confidence, 0) * occurrence_count + ?) / (occurrence_count + 1), last_occurrence_at = ? WHERE id = ? AND tenant_id = ?',
           [confidence, now, existingCluster.id, input.tenantId],
         );
         clusterIncremented = true;

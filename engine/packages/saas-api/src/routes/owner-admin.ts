@@ -345,8 +345,11 @@ export function createOwnerAdminRoutes(
         return res.status(404).json({ error: 'Tenant not found' });
       }
       const days = Number(req.query.days);
+      // Daily chart in the viewer's timezone, like the tenant
+      // dashboard (dash2153); summary validates, UTC when absent.
+      const timezone = typeof req.query.tz === 'string' ? req.query.tz : undefined;
       return res.json(getVisitorFunnelSummary(
-        db, req.params.tenantId, Number.isFinite(days) ? days : 30, new Date(), { compare: true },
+        db, req.params.tenantId, Number.isFinite(days) ? days : 30, new Date(), { compare: true, timezone },
       ));
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'Owner tenant visitors failed');

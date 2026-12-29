@@ -29,7 +29,7 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from 'crypto';
 import { promises as dns } from 'dns';
 import { isIP } from 'net';
-import { isPrivateHostname, isPrivateIpAddress } from '@conversation-engine/saas-core';
+import { isPrivateHostname, isPrivateIpAddress, type AsyncSqlDatabase } from '@conversation-engine/saas-core';
 
 export type DbDialect = 'postgres' | 'mysql';
 
@@ -1303,22 +1303,28 @@ export class DataSourceStore {
     return records;
   }
 
-  listSyncedRecords(
+  /** Shared SQL/params for the sync and async-pool synced-record reads. */
+  private syncedRecordsQuery(
     tenantId: string,
-    limitOrOpts: number | { limit?: number; dataSourceId?: string } = MAX_SYNC_ROWS_PER_TABLE,
-  ): SyncedRecord[] {
+    limitOrOpts: number | { limit?: number; dataSourceId?: string },
+  ): { sql: string; params: unknown[] } {
     const opts = typeof limitOrOpts === 'number' ? { limit: limitOrOpts } : limitOrOpts || {};
     const capped = Math.max(1, Math.min(1000, Math.floor(opts.limit || MAX_SYNC_ROWS_PER_TABLE)));
-    const rows = (opts.dataSourceId
-      ? this.db.prepare(
-        `SELECT * FROM tenant_synced_records WHERE tenant_id = ? AND data_source_id = ?
+    return opts.dataSourceId
+      ? {
+        sql: `SELECT * FROM tenant_synced_records WHERE tenant_id = ? AND data_source_id = ?
          ORDER BY synced_at DESC, title ASC LIMIT ?`,
-      ).all(tenantId, opts.dataSourceId, capped)
-      : this.db.prepare(
-        `SELECT * FROM tenant_synced_records WHERE tenant_id = ?
+        params: [tenantId, opts.dataSourceId, capped],
+      }
+      : {
+        sql: `SELECT * FROM tenant_synced_records WHERE tenant_id = ?
          ORDER BY synced_at DESC, title ASC LIMIT ?`,
-      ).all(tenantId, capped)) as Record<string, unknown>[];
-    return rows.map((row) => ({
+        params: [tenantId, capped],
+      };
+  }
+
+  private mapSyncedRecordRow(row: Record<string, unknown>): SyncedRecord {
+    return {
       id: String(row.id),
       tenantId: String(row.tenant_id),
       dataSourceId: String(row.data_source_id),
@@ -1328,7 +1334,35 @@ export class DataSourceStore {
       fields: safeJsonParse<Record<string, unknown>>(row.fields_json, {}),
       chunkText: String(row.chunk_text || ''),
       syncedAt: String(row.synced_at),
-    }));
+    };
+  }
+
+  listSyncedRecords(
+    tenantId: string,
+    limitOrOpts: number | { limit?: number; dataSourceId?: string } = MAX_SYNC_ROWS_PER_TABLE,
+  ): SyncedRecord[] {
+    const { sql, params } = this.syncedRecordsQuery(tenantId, limitOrOpts);
+    const rows = this.db.prepare(sql).all(...params) as Record<string, unknown>[];
+    return rows.map((row) => this.mapSyncedRecordRow(row));
+  }
+
+  /**
+   * Async-pool twin of listSyncedRecords (lat1953): same SQL, params,
+   * order and row mapping, off the sync bridge. The chat route runs
+   * this on every price/stock/availability ask; on the bridge one
+   * dropped Neon connection froze every concurrent visitor
+   * (Atomics.wait watchdog + worker respawn). Bounded like the
+   * knowledge relevance prefilter — a wedged read falls through to
+   * the normal answer pipeline instead of holding the turn.
+   */
+  async listSyncedRecordsAsync(
+    asyncDb: AsyncSqlDatabase,
+    tenantId: string,
+    limitOrOpts: number | { limit?: number; dataSourceId?: string } = MAX_SYNC_ROWS_PER_TABLE,
+  ): Promise<SyncedRecord[]> {
+    const { sql, params } = this.syncedRecordsQuery(tenantId, limitOrOpts);
+    const rows = await asyncDb.query(sql, params, { timeoutMs: 700 }) as Record<string, unknown>[];
+    return rows.map((row) => this.mapSyncedRecordRow(row));
   }
 
   /**

@@ -480,7 +480,7 @@ export function createAdminRoutes(
       const err = validateUUID(req.params.documentId, 'documentId');
       if (err) return res.status(400).json({ error: err.message, field: err.field });
       const { documentId } = req.params;
-      const doc = docRepo.findById(documentId);
+      const doc = docRepo.findById(documentId, req.tenantId!);
       if (!doc || doc.tenantId !== req.tenantId) return res.status(404).json({ error: 'Document not found' });
       if (knowledgeDeps?.primaryDb) {
         // Delete from EVERY store: kb_chunks/kb_documents plus the
@@ -522,7 +522,7 @@ export function createAdminRoutes(
       const err = validateUUID(req.params.documentId, 'documentId');
       if (err) return res.status(400).json({ error: err.message, field: err.field });
       const { documentId } = req.params;
-      const doc = docRepo.findById(documentId);
+      const doc = docRepo.findById(documentId, req.tenantId!);
       if (!doc || doc.tenantId !== req.tenantId) return res.status(404).json({ error: 'Document not found' });
       if (!doc.sourceUrl || !/^https?:\/\//i.test(doc.sourceUrl)) {
         return res.status(409).json({

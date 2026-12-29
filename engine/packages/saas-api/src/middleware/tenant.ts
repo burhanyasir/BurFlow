@@ -3,6 +3,12 @@ import { isConfiguredOwnerEmail } from '../utils/owner-email';
 import { TenantRepository } from '@conversation-engine/saas-core';
 import type { AsyncSqlDatabase } from '@conversation-engine/saas-core';
 import { createLogger } from '@conversation-engine/logger';
+import { recordChatAdmissionFailure } from '../utils/chat-turn-stats';
+import {
+  raceChatMountStage,
+  isChatMountBudgetExceeded,
+  sendChatMountBusy,
+} from './chat-load';
 
 const logger = createLogger('saas-api:tenant');
 
@@ -107,16 +113,30 @@ export function requireTenant(tenantRepo: TenantRepository, opts?: { allowDemoTe
       // only the event-loop block goes. Exact-id read both ways
       // (findById parity: a slug-only match is not this tenant id).
       try {
+        // Lat2153: on the chat mount the row read races the shared
+        // mount budget (no-op on unstamped mounts).
         if (cacheable && opts?.asyncDb) {
-          tenant = await tenantRepo.findByIdOrSlugAsync(opts.asyncDb, tenantId);
+          tenant = await raceChatMountStage(req, 'tenant row',
+            () => tenantRepo.findByIdOrSlugAsync(opts.asyncDb!, tenantId));
           // findById parity: a slug-only match is not this tenant id.
           if (tenant && tenant.id !== tenantId) tenant = null;
         } else if (opts?.asyncDb) {
-          tenant = await tenantRepo.findByIdAsync(opts.asyncDb, tenantId);
+          tenant = await raceChatMountStage(req, 'tenant row',
+            () => tenantRepo.findByIdAsync(opts.asyncDb!, tenantId));
         } else {
           tenant = tenantRepo.findById(tenantId);
         }
       } catch (err) {
+        // Ops 1853: on the chat mount this 500 rejects a visitor
+        // pre-route — count it in checks.chat (gate inside the
+        // recorder keeps dashboard mounts out of the signal).
+        recordChatAdmissionFailure('account_lookup', req);
+        // Lat2153: budget expiry is the coded busy terminal, not a
+        // generic next(err) 500 the widget renders unavailable.
+        if (isChatMountBudgetExceeded(err)) {
+          sendChatMountBusy(res);
+          return;
+        }
         next(err);
         return;
       }
@@ -173,7 +193,8 @@ export function requireTenant(tenantRepo: TenantRepository, opts?: { allowDemoTe
       let repoRole: string | null;
       try {
         hasAccess = opts?.asyncDb && typeof repo.hasTenantAccessAsync === 'function'
-          ? await repo.hasTenantAccessAsync(opts.asyncDb, tenantId, user.sub)
+          ? await raceChatMountStage(req, 'tenant membership',
+              () => repo.hasTenantAccessAsync(opts.asyncDb, tenantId, user.sub))
           : typeof repo.hasTenantAccess === 'function'
             ? repo.hasTenantAccess(tenantId, user.sub)
             : (tenant as any).ownerId === user.sub;
@@ -187,11 +208,17 @@ export function requireTenant(tenantRepo: TenantRepository, opts?: { allowDemoTe
         // member demoted since login must lose the old role immediately,
         // not at token expiry.
         repoRole = opts?.asyncDb && typeof repo.roleForUserAsync === 'function'
-          ? await repo.roleForUserAsync(opts.asyncDb, tenantId, user.sub)
+          ? await raceChatMountStage(req, 'tenant role',
+              () => repo.roleForUserAsync(opts.asyncDb, tenantId, user.sub))
           : typeof repo.roleForUser === 'function'
             ? repo.roleForUser(tenantId, user.sub)
             : null;
       } catch (err) {
+        recordChatAdmissionFailure('account_lookup', req);
+        if (isChatMountBudgetExceeded(err)) {
+          sendChatMountBusy(res);
+          return;
+        }
         next(err);
         return;
       }

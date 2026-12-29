@@ -80,15 +80,19 @@ export class KnowledgeAdminStore {
     chunkCount?: number;
     contentHash?: string;
   }): void {
-    const existing = this.db.prepare('SELECT version FROM knowledge_documents WHERE document_id = ?').get(meta.documentId) as any;
+    const existing = this.db.prepare('SELECT version, tenant_id FROM knowledge_documents WHERE document_id = ?').get(meta.documentId) as any;
+    // security116: document_id is the PK, so an upsert naming another
+    // tenant's document must not blank/corrupt that tenant's row
+    // (process/reindex error paths upsert with empty title/name).
+    if (existing && existing.tenant_id !== meta.tenantId) return;
     const version = existing ? existing.version + 1 : 1;
     const now = new Date().toISOString();
 
     if (existing) {
       this.db.prepare(`
         UPDATE knowledge_documents SET original_name = ?, source_type = ?, title = ?, status = ?, error = ?, chunk_count = ?, content_hash = ?, version = ?, updated_at = ?
-        WHERE document_id = ?
-      `).run(meta.originalName, meta.sourceType, meta.title, meta.status, meta.error || null, meta.chunkCount || 0, meta.contentHash || '', version, now, meta.documentId);
+        WHERE document_id = ? AND tenant_id = ?
+      `).run(meta.originalName, meta.sourceType, meta.title, meta.status, meta.error || null, meta.chunkCount || 0, meta.contentHash || '', version, now, meta.documentId, meta.tenantId);
     } else {
       this.db.prepare(`
         INSERT INTO knowledge_documents (document_id, tenant_id, original_name, source_type, title, status, error, chunk_count, content_hash, version, created_at, updated_at)
@@ -99,8 +103,12 @@ export class KnowledgeAdminStore {
     this.updateMonitoringStats(meta.tenantId);
   }
 
-  getDocument(documentId: string): KnowledgeDocMeta | null {
-    const row = this.db.prepare('SELECT * FROM knowledge_documents WHERE document_id = ?').get(documentId) as any;
+  // security116: optional tenantId scopes the id-keyed read to the
+  // row's own tenant; unscoped legacy/internal callers unchanged.
+  getDocument(documentId: string, tenantId?: string): KnowledgeDocMeta | null {
+    const row = (tenantId
+      ? this.db.prepare('SELECT * FROM knowledge_documents WHERE document_id = ? AND tenant_id = ?').get(documentId, tenantId)
+      : this.db.prepare('SELECT * FROM knowledge_documents WHERE document_id = ?').get(documentId)) as any;
     if (!row) return null;
     return this.mapDoc(row);
   }
@@ -122,9 +130,13 @@ export class KnowledgeAdminStore {
     return { documents: rows.map(r => this.mapDoc(r)), total };
   }
 
-  deleteDocument(documentId: string): void {
-    const doc = this.getDocument(documentId);
-    this.db.prepare('DELETE FROM knowledge_documents WHERE document_id = ?').run(documentId);
+  deleteDocument(documentId: string, tenantId?: string): void {
+    const doc = this.getDocument(documentId, tenantId);
+    if (tenantId) {
+      this.db.prepare('DELETE FROM knowledge_documents WHERE document_id = ? AND tenant_id = ?').run(documentId, tenantId);
+    } else {
+      this.db.prepare('DELETE FROM knowledge_documents WHERE document_id = ?').run(documentId);
+    }
     if (doc) this.updateMonitoringStats(doc.tenantId);
   }
 

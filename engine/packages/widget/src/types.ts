@@ -50,6 +50,11 @@ export interface ChatMessage {
   /** Stable server message id (operator messages) — dedupe key that
    *  survives reload alongside sequenceNumber. */
   serverId?: string;
+  /** fe0053: failed-turn bubble (unavailable copy or cut-off partial)
+   *  carries its retry context so the Try again button survives
+   *  persistence — without it a reload restored the partial as the
+   *  complete answer and the unavailable copy as a dead instruction. */
+  retry?: { userMessage: string; idempotencyKey?: string };
 }
 
 export interface SmartButton {

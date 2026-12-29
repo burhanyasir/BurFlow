@@ -58,3 +58,33 @@ export function nextConfigPollDelayMs(
 ): number {
   return jitter(state.hidden ? CONFIG_HIDDEN_MS : CONFIG_MS, random);
 }
+
+const SSE_RECONNECT_BASE_MS = 2_000;
+const SSE_RECONNECT_MAX_MS = 60_000;
+/** A server wait longer than this is honoured only up to the cap —
+ *  a bogus/huge Retry-After must not kill live delivery for hours;
+ *  the history poll covers the gap meanwhile. */
+const SSE_RETRY_AFTER_MAX_MS = 300_000;
+
+/**
+ * ops2353: delay before resubscribing a dropped takeover SSE
+ * stream. The subscription used to be one-shot — a deploy restart,
+ * proxy idle timeout or stream-cap 429 ended live operator
+ * delivery for the whole page session. Jittered exponential
+ * backoff (a store full of widgets must not reconnect in lockstep
+ * after a restart), never sooner than the server's Retry-After.
+ */
+export function nextSseReconnectDelayMs(
+  state: { consecutiveFailures: number; retryAfterSeconds?: number },
+  random: () => number = Math.random,
+): number {
+  const failures = Math.max(1, Math.floor(state.consecutiveFailures) || 1);
+  const base = Math.min(
+    SSE_RECONNECT_BASE_MS * 2 ** (failures - 1), SSE_RECONNECT_MAX_MS);
+  let delay = jitter(base, random);
+  const retryAfter = state.retryAfterSeconds;
+  if (typeof retryAfter === 'number' && Number.isFinite(retryAfter) && retryAfter > 0) {
+    delay = Math.max(delay, Math.min(retryAfter * 1_000, SSE_RETRY_AFTER_MAX_MS));
+  }
+  return delay;
+}

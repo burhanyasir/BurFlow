@@ -10,6 +10,9 @@ import {
 import { createTtlCache } from '../utils/ttl-cache';
 import { registerTenantDeletionCacheClearer } from '../utils/tenant-deletion-caches';
 import { createRateLimit } from '../middleware/rate-limit';
+import {
+  raceChatMountStage, isChatMountBudgetExceeded, sendChatMountBusy,
+} from '../middleware/chat-load';
 
 /**
  * Ingest bounds (security64). Per IP+tenant alone is not a bound:
@@ -44,7 +47,7 @@ const logger = createLogger('saas-api:visitor-behavior');
  * 15s TTL cache for the funnel summary, like /analytics/summary.
  * Results loads the funnel twice (headline + VisitorInsights) and
  * each uncached read runs ~10 queries including 20k-row scans.
- * Keyed by tenant|days|compare so tenants never share an entry,
+ * Keyed by tenant|days|compare|tz so tenants never share an entry,
  * and invalidated for a tenant on every ingest so freshly recorded
  * visits are never hidden behind a stale entry. (Recorded
  * lead/booking/sale changes can lag by at most the TTL.)
@@ -113,12 +116,21 @@ export function createVisitorBehaviorIngestRoutes(
       // insert, event loop never frozen); exact sync fallback when
       // no pool. A pool failure lands in the catch below as the
       // same 500 the sync path always returned.
-      const recorded = asyncDb
-        ? await recordVisitorEventsAsync(asyncDb, tenantId, result.batch)
-        : recordVisitorEvents(db, tenantId, result.batch);
+      // Lat2253: the behaviour mount is stamped with the shared
+      // mount budget (index.ts), so the ingest races the remaining
+      // budget like the auth/tenant/origin stages in front of it.
+      // Expiry answers coded CHAT_BUSY — the widget treats 5xx as
+      // transient and requeues (server dedupes replays by
+      // session+type+seq, so a late-landing insert cannot
+      // double-count). An already-exhausted budget dispatches
+      // nothing into the pool. Unstamped mounts no-op.
+      const recorded = await raceChatMountStage(req, 'visitor behavior ingest', () => (asyncDb
+        ? recordVisitorEventsAsync(asyncDb, tenantId, result.batch)
+        : recordVisitorEvents(db, tenantId, result.batch)));
       funnelCache.deletePrefix(`${tenantId}|`);
       return res.status(202).json({ recorded });
     } catch (err: any) {
+      if (isChatMountBudgetExceeded(err)) return sendChatMountBusy(res);
       createContextLogger(logger).error({ err }, 'Visitor behavior ingest failed');
       return res.status(500).json({ error: 'Failed to record visitor events' });
     }
@@ -133,14 +145,19 @@ export function visitorFunnelHandler(db: BehaviorDb) {
     if (!tenantId) return res.status(403).json({ error: 'Tenant context required' });
     const days = Number(req.query.days);
     const compare = req.query.compare === '1' || req.query.compare === 'true';
+    // Owner's browser timezone buckets the daily chart by local
+    // day (dash2153); the summary validates it, UTC when absent.
+    const timezone = typeof req.query.tz === 'string' ? req.query.tz : undefined;
     // Same normalization getVisitorFunnelSummary applies, so
-    // ?days=30 and no days share one cache entry.
+    // ?days=30 and no days share one cache entry. The timezone is
+    // part of the key: two members in different zones must never
+    // share a cached daily chart.
     const windowDays = Math.max(1, Math.min(90, Math.floor(days) || 30));
-    const cacheKey = `${tenantId}|${windowDays}|${compare ? 1 : 0}`;
+    const cacheKey = `${tenantId}|${windowDays}|${compare ? 1 : 0}|${timezone || ''}`;
     try {
       const cached = funnelCache.get(cacheKey);
       if (cached !== undefined) return res.json(cached);
-      const summary = getVisitorFunnelSummary(db, tenantId, windowDays, new Date(), { compare });
+      const summary = getVisitorFunnelSummary(db, tenantId, windowDays, new Date(), { compare, timezone });
       funnelCache.set(cacheKey, summary);
       return res.json(summary);
     } catch (err: any) {

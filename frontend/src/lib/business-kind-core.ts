@@ -207,16 +207,20 @@ export function createBusinessKindCache() {
 export type BusinessKindCache = ReturnType<typeof createBusinessKindCache>;
 
 /**
- * Funnel step as a whole percent of the first step, capped at
- * 100. Recorded steps (leads/bookings/sales) and chat opens can
- * legitimately exceed page-view sessions (manual leads, chat-only
- * visitors, page-view loss); showing "150%" reads as a bug, and
- * the backend already refuses >100% for its own stage percents.
+ * Funnel step as a whole percent of the first step. Recorded
+ * steps (leads/bookings/sales) and chat opens can legitimately
+ * exceed page-view sessions (manual leads, chat-only visitors,
+ * page-view loss) — that shape has no honest percent of visits,
+ * so it refuses (null, count shown alone) instead of capping at
+ * a fabricated 100% (dash2053: 15 bought on 10 visits read as
+ * every visitor buying), the same refusal the backend stage
+ * percents, source shares and proactive rates already apply.
  * Returns null when there is no base to divide by.
  */
 export function funnelPercent(value: number, base: number): number | null {
   if (!Number.isFinite(value) || !Number.isFinite(base) || base <= 0) return null;
-  return Math.min(100, Math.max(0, Math.round((value / base) * 100)));
+  if (value < 0 || value > base) return null;
+  return Math.round((value / base) * 100);
 }
 
 /**

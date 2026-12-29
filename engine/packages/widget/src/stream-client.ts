@@ -28,6 +28,93 @@ export const CONVERSATION_QUOTA_CODE = 'CONVERSATION_QUOTA_EXCEEDED';
 export const CONVERSATION_QUOTA_MESSAGE =
   "This chat has reached its monthly conversation limit, so I can't reply right now. Please contact the business directly, or try again next month.";
 
+// Monthly spend cap exhausted (saas-api routes/chat.ts): the second
+// month-terminal 429 beside the conversation quota. It carried no
+// code, so the ladder retried it like a rate limit and settled on
+// generic "temporarily unavailable" (ops 1953). Same terminal
+// handling; chat-ui maps this sentinel to the localized
+// error.quota bubble (same visitor meaning: monthly limit reached,
+// contact the business, try next month).
+export const MONTHLY_SPEND_LIMIT_CODE = 'MONTHLY_SPEND_LIMIT_REACHED';
+export const MONTHLY_SPEND_LIMIT_MESSAGE =
+  "This chat has reached its monthly response limit, so I can't reply right now. Please contact the business directly, or try again next month.";
+
+/** Month-terminal limit refusals: retrying cannot succeed. */
+export function isTerminalLimitCode(code: string | undefined): boolean {
+  return code === CONVERSATION_QUOTA_CODE || code === MONTHLY_SPEND_LIMIT_CODE;
+}
+
+export function terminalLimitMessage(code: string | undefined): string {
+  return code === MONTHLY_SPEND_LIMIT_CODE
+    ? MONTHLY_SPEND_LIMIT_MESSAGE
+    : CONVERSATION_QUOTA_MESSAGE;
+}
+
+// Owner kill-switch / domain allowlist refusals (saas-api
+// evaluateOrigin + widgetOriginGate): coded terminal 403s. A fresh
+// widget token cannot fix any of them, yet the ladder read 403 as
+// "expired token" — it burned a public-token mint (itself gated)
+// and settled on generic "temporarily unavailable" + Try again, a
+// retry that can never succeed (ops 2053). One honest sentinel for
+// all three; it must not leak which owner setting refused, and
+// chat-ui maps it to error.chat_unavailable with no Try again.
+// Plain 401/403 (no gate code) keeps the refresh ladder.
+export const WIDGET_GATE_CODES = [
+  'WIDGET_PAUSED',
+  'DOMAIN_NOT_ALLOWED',
+  'ALLOWLIST_NOT_CONFIGURED',
+] as const;
+export const WIDGET_GATE_MESSAGE =
+  "This chat isn't available on this website right now. Please contact the business directly.";
+
+export function isTerminalGateCode(code: string | undefined): boolean {
+  return !!code && (WIDGET_GATE_CODES as readonly string[]).includes(code);
+}
+
+/** Coded terminal refusals (month limits + widget gate): no ladder. */
+export function isTerminalCode(code: string | undefined): boolean {
+  return isTerminalLimitCode(code) || isTerminalGateCode(code);
+}
+
+// Generic rate limit (saas-api createRateLimit, chat 20/min/IP in a
+// 60s fixed window): the last uncoded chat refusal (ops2253). The
+// server sent Retry-After header-only and CORS did not expose it,
+// and this ladder never read it — retries at 1.5s/4s/8s all landed
+// inside the same window (three doomed POSTs) and settled on
+// generic "temporarily unavailable" + Try again, inviting a tap
+// the server just said would fail for up to a minute. Server now
+// codes the 429 RATE_LIMITED with retryAfterSeconds in the body;
+// the ladder waits the server wait when it fits the ladder budget,
+// settles this honest copy at once when it cannot, and an
+// exhausted generic 429 reads rate-limited, not unavailable.
+// Temporary, so chat-ui keeps Try again (unlike terminal codes).
+export const RATE_LIMITED_CODE = 'RATE_LIMITED';
+export const RATE_LIMITED_MESSAGE =
+  "You're sending messages a bit too fast — please wait a moment and tap Try again.";
+
+/** Server-advised wait from a 429 body/header, in ms (0 = none). */
+export function parseRetryAfterMs(
+  headers: { get?: (name: string) => string | null } | undefined,
+  data: any,
+): number {
+  const bodySeconds = Number(data?.retryAfterSeconds);
+  if (Number.isFinite(bodySeconds) && bodySeconds > 0) return bodySeconds * 1000;
+  try {
+    const raw = headers?.get?.('retry-after');
+    if (raw) {
+      const seconds = Number(raw);
+      if (Number.isFinite(seconds) && seconds > 0) return seconds * 1000;
+      const at = Date.parse(raw);
+      if (Number.isFinite(at)) return Math.max(0, at - Date.now());
+    }
+  } catch { /* header unreadable cross-origin on old servers */ }
+  return 0;
+}
+
+export function terminalCodeMessage(code: string | undefined): string {
+  return isTerminalGateCode(code) ? WIDGET_GATE_MESSAGE : terminalLimitMessage(code);
+}
+
 // Typed free-text turns run the slow LLM path (live median ~9s, tail
 // past 25s under cold-wake/load) while chips answer deterministically
 // fast. A fixed total timer killed slow-but-alive typed turns at 25s
@@ -103,6 +190,17 @@ export async function streamChat(options: StreamClientOptions): Promise<void> {
   // Last server error code seen (e.g. CHAT_BUSY), so the final
   // onError can render honest busy copy after the ladder exhausts.
   let lastErrorCode: string | undefined;
+  // Ops2253: last HTTP status + server-advised 429 wait deadline,
+  // so the ladder can honour Retry-After instead of retrying
+  // inside the rate-limit window.
+  let lastStatusCode: number | undefined;
+  let retryAfterUntil = 0;
+  const remainingRetryAfterMs = (): number => Math.max(0, retryAfterUntil - Date.now());
+  const recordRateLimitWait = (status: number | undefined, retryAfterMs: number): void => {
+    if (status === 429 && retryAfterMs > 0) {
+      retryAfterUntil = Math.max(retryAfterUntil, Date.now() + retryAfterMs);
+    }
+  };
   type JsonAttempt = { ok: true } | { ok: false; status?: number; code?: string };
   const jsonAttempt = async (): Promise<JsonAttempt> => {
     const fbController = new AbortController();
@@ -123,11 +221,15 @@ export async function streamChat(options: StreamClientOptions): Promise<void> {
       });
       if (!res?.ok) {
         let code: string | undefined;
+        let retryAfterMs = 0;
         try {
           const data = typeof res?.json === 'function' ? await res.json() : null;
           if (typeof data?.code === 'string') code = data.code;
+          retryAfterMs = parseRetryAfterMs(res?.headers, data);
         } catch {}
         lastErrorCode = code;
+        lastStatusCode = res?.status;
+        recordRateLimitWait(res?.status, retryAfterMs);
         return { ok: false, status: res?.status, code };
       }
       const data = await res.json();
@@ -167,26 +269,50 @@ export async function streamChat(options: StreamClientOptions): Promise<void> {
     return false;
   };
 
-  const fail = async (errorMsg: string, status?: number, code?: string): Promise<void> => {
+  // Ops2253: a 429 whose server wait outlasts the remaining ladder
+  // sleeps can only fail again — settle honest rate-limit copy
+  // instead of burning doomed POSTs inside the window. In-progress
+  // 429s poll (the turn exists); terminal codes settle above.
+  const rateLimitWaitExceeds = (ladderBudgetMs: number): boolean =>
+    lastStatusCode === 429
+    && lastErrorCode !== CHAT_TURN_IN_PROGRESS_CODE
+    && !isTerminalCode(lastErrorCode)
+    && remainingRetryAfterMs() > ladderBudgetMs;
+  const settleRateLimited = (): void => {
+    if (!signal?.aborted) onError(RATE_LIMITED_MESSAGE);
+  };
+
+  const fail = async (errorMsg: string, status?: number, code?: string, retryAfterMs = 0): Promise<void> => {
     if (code) lastErrorCode = code;
+    if (status !== undefined) lastStatusCode = status;
+    recordRateLimitWait(status, retryAfterMs);
     if (completeCalled) return;
-    // Quota 429 is terminal for the month — never enter the ladder.
-    if (lastErrorCode === CONVERSATION_QUOTA_CODE) {
-      if (!signal?.aborted) onError(CONVERSATION_QUOTA_MESSAGE);
+    // Coded terminal refusal (month limit / widget gate) — never ladder.
+    if (isTerminalCode(lastErrorCode)) {
+      if (!signal?.aborted) onError(terminalCodeMessage(lastErrorCode));
       return;
     }
     if (fallbackTried || signal?.aborted) { onError(errorMsg); return; }
     fallbackTried = true;
     if (code === CHAT_TURN_IN_PROGRESS_CODE) {
       if (await pollInProgress()) return;
-      if (!signal?.aborted) onError(errorMsg);
+      if (!signal?.aborted) {
+        onError(isTerminalCode(lastErrorCode) ? terminalCodeMessage(lastErrorCode)
+          : lastStatusCode === 429 && lastErrorCode !== CHAT_TURN_IN_PROGRESS_CODE
+            ? RATE_LIMITED_MESSAGE
+            : errorMsg);
+      }
       return;
     }
+    // Whole ladder sleeps 1.5s+4s+8s; a longer server wait dooms
+    // every retry (ops2253).
+    if (rateLimitWaitExceeds(13_500)) { settleRateLimited(); return; }
     let lastStatus = status;
     if (lastStatus === 401 || lastStatus === 403) {
       if (await refreshToken()) {
         const attempt = await jsonAttempt();
         if (attempt.ok || signal?.aborted) return;
+        if (isTerminalCode(attempt.code)) { onError(terminalCodeMessage(attempt.code)); return; }
         lastStatus = attempt.status;
         if (lastStatus === 401 || lastStatus === 403) { onError(errorMsg); return; }
       } else {
@@ -194,24 +320,30 @@ export async function streamChat(options: StreamClientOptions): Promise<void> {
         return;
       }
     } else {
-      await sleep(1_500);
+      // Honour a server wait that fits the ladder (ops2253): a 3s
+      // Retry-After retried at 1.5s is a doomed POST.
+      await sleep(Math.max(1_500, Math.min(remainingRetryAfterMs(), 13_500)));
       if (signal?.aborted) return;
       let attempt = await jsonAttempt();
       if (attempt.ok || signal?.aborted) return;
-      if (attempt.code === CONVERSATION_QUOTA_CODE) { onError(CONVERSATION_QUOTA_MESSAGE); return; }
+      if (isTerminalCode(attempt.code)) { onError(terminalCodeMessage(attempt.code)); return; }
       lastStatus = attempt.status;
+      if (rateLimitWaitExceeds(12_000)) { settleRateLimited(); return; }
       if (lastStatus === 401 || lastStatus === 403) {
         if (await refreshToken()) {
           attempt = await jsonAttempt();
           if (attempt.ok || signal?.aborted) return;
+          if (isTerminalCode(attempt.code)) { onError(terminalCodeMessage(attempt.code)); return; }
           lastStatus = attempt.status;
+          if (rateLimitWaitExceeds(12_000)) { settleRateLimited(); return; }
         }
       }
     }
-    const retryable = lastErrorCode !== CONVERSATION_QUOTA_CODE
+    const retryable = !isTerminalCode(lastErrorCode)
       && (lastStatus === undefined || lastStatus === 429 || lastStatus >= 500);
     if (retryable && !signal?.aborted) {
-      await sleep(4_000);
+      if (rateLimitWaitExceeds(12_000)) { settleRateLimited(); return; }
+      await sleep(Math.max(4_000, Math.min(remainingRetryAfterMs(), 12_000)));
       if (signal?.aborted) return;
       let attempt = await jsonAttempt();
       if (attempt.ok || signal?.aborted) return;
@@ -222,10 +354,11 @@ export async function streamChat(options: StreamClientOptions): Promise<void> {
       // but only when attempts failed fast: if they already burned
       // most of the 90s UI watchdog on timeouts, settle honestly
       // instead of starting an attempt the watchdog will cut off.
-      const stillRetryable = lastErrorCode !== CONVERSATION_QUOTA_CODE
+      const stillRetryable = !isTerminalCode(lastErrorCode)
         && (lastStatus === undefined || lastStatus === 429 || lastStatus >= 500);
+      if (stillRetryable && rateLimitWaitExceeds(8_000)) { settleRateLimited(); return; }
       if (stillRetryable && Date.now() - ladderStartedAt < 45_000 && !signal?.aborted) {
-        await sleep(8_000);
+        await sleep(Math.max(8_000, remainingRetryAfterMs()));
         if (signal?.aborted) return;
         attempt = await jsonAttempt();
         if (attempt.ok || signal?.aborted) return;
@@ -235,9 +368,13 @@ export async function streamChat(options: StreamClientOptions): Promise<void> {
       if (await pollInProgress()) return;
     }
     if (!signal?.aborted) {
+      // Exhausted generic 429 (incl. old servers with no wait info)
+      // is a rate limit, not generic unavailable (ops2253).
       onError(lastErrorCode === CHAT_BUSY_CODE ? CHAT_BUSY_MESSAGE
-        : lastErrorCode === CONVERSATION_QUOTA_CODE ? CONVERSATION_QUOTA_MESSAGE
-        : errorMsg);
+        : isTerminalCode(lastErrorCode) ? terminalCodeMessage(lastErrorCode)
+        : lastStatusCode === 429 && lastErrorCode !== CHAT_TURN_IN_PROGRESS_CODE
+          ? RATE_LIMITED_MESSAGE
+          : errorMsg);
     }
   };
 
@@ -297,16 +434,18 @@ export async function streamChat(options: StreamClientOptions): Promise<void> {
   if (!response.ok) {
     let errorMsg = `HTTP ${response.status}`;
     let errorCode: string | undefined;
+    let retryAfterMs = 0;
     try {
       const data = typeof response.json === 'function' ? await response.json() : null;
       errorMsg = data?.error || errorMsg;
       if (typeof data?.code === 'string') errorCode = data.code;
+      retryAfterMs = parseRetryAfterMs(response.headers, data);
     } catch {}
     // fe1632: status only in the tenant console; the JSON
     // data.error intended copy still reaches onError untouched.
     console.error('[BurFlow Widget] HTTP error: status', response.status);
     cleanupTimeout();
-    await fail(errorMsg, response.status, errorCode);
+    await fail(errorMsg, response.status, errorCode, retryAfterMs);
     return;
   }
 
@@ -390,7 +529,9 @@ export async function streamChat(options: StreamClientOptions): Promise<void> {
           const event: StreamEvent = JSON.parse(data);
           switch (event.type) {
             case 'token':
-              if (event.content) {
+              // fe2053: a terminal event already settled this turn —
+              // trailing tokens must not mutate the finalized bubble.
+              if (event.content && !completeCalled) {
                 fullContent += event.content;
                 onToken(event.content);
               }
@@ -401,34 +542,49 @@ export async function streamChat(options: StreamClientOptions): Promise<void> {
               if (event.humanTakeover) options.onHumanTakeover?.();
               break;
             case 'complete':
+              if (completeCalled) break;
               if (options.onUiState && (event.suggestedOptions || event.uiState || event.cta || event.quickReplies || event.productCards)) {
                 options.onUiState(event.uiState, event.cta, event.suggestedOptions, event.quickReplies, event.productCards, event.citations);
               }
+              if (event.humanTakeover) options.onHumanTakeover?.();
               if (!completeCalled) {
                 const content = event.fullContent || fullContent;
                 if (content) { completeCalled = true; onComplete(content, event.turnId || ''); }
-                else await fail('Empty response from server');
+                else {
+                  // Terminal like error: EOF after this must not
+                  // re-run fail() and fire onError a second time.
+                  await fail('Empty response from server');
+                  return;
+                }
               }
-              if (event.humanTakeover) options.onHumanTakeover?.();
               break;
             case 'ui_state':
-              if (options.onUiState) options.onUiState(event.uiState, event.cta, event.suggestedOptions, event.quickReplies, event.productCards, event.citations);
-              if (event.humanTakeover) options.onHumanTakeover?.();
+              if (!completeCalled && options.onUiState) options.onUiState(event.uiState, event.cta, event.suggestedOptions, event.quickReplies, event.productCards, event.citations);
+              if (!completeCalled && event.humanTakeover) options.onHumanTakeover?.();
               break;
             case 'error':
+              // fe2053: error is terminal for this stream. Keeping
+              // the reader loop alive after fail() let later
+              // token/complete events mutate (or re-complete) a
+              // turn the ladder had already settled.
               await fail(event.error || 'Unknown error');
-              break;
+              return;
           }
         } catch {}
       }
     }
-    // Fallback: if stream ended without [DONE] sentinel, fire onComplete with
-    // whatever content was accumulated so the UI can finalize the message.
-    if (!completeCalled && fullContent) {
-      completeCalled = true;
-      onComplete(fullContent, lastTurnId);
-    } else if (!completeCalled) {
-      await fail(timedOut ? 'Response timed out' : 'Empty response from server');
+    // fe2053: EOF without complete/[DONE] is a truncated turn, not
+    // a finished answer — both servers always send complete after
+    // tokens. Finalizing the partial here presented a cut-off
+    // reply (price mid-number, chips/cards from the lost complete
+    // event missing) as the whole answer with no retry. Run the
+    // JSON ladder instead: same idempotency key replays the
+    // stored full answer, and only an exhausted ladder settles
+    // on the partial + Try again (chat-ui showUnavailable).
+    if (!completeCalled) {
+      await fail(timedOut ? 'Response timed out'
+        : fullContent ? 'Stream ended before complete'
+        : 'Empty response from server');
     }
   } catch (err: any) {
     if (timedOut) {
