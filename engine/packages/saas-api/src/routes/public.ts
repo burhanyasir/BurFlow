@@ -513,7 +513,13 @@ export function createPublicRoutes(leadRepo: LeadRepository, tenantRepo: TenantR
         if (emailErr) errors.push(emailErr);
       }
 
-      if (source === 'tool') {
+      // security152: these caps apply whatever the source claims.
+      // The fields are stored in lead metadata (and toolName/
+      // resultSummary emailed) for every source below, so gating
+      // the caps on source === 'tool' let an unauthenticated
+      // caller pick 'contact'/'scan' and attach a body-cap-sized
+      // (~256KB) or non-string tool field the caps exist to stop.
+      {
         if (tool && (typeof tool !== 'string' || tool.length > 120)) {
           errors.push({ field: 'tool', message: 'tool must be a short string' });
         }

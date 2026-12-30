@@ -638,7 +638,20 @@ export function startReminderScheduler(
     logger.info('Reminder scheduler disabled via REMINDER_SCHEDULER=off');
     return null;
   }
+  // Ops 0753 tick coalescing: this was the only background loop
+  // with no overlap guard (autopilot/webhook/scan all skip), and
+  // its tick is the heaviest (every tenant, up to 50k leads each,
+  // sequential sends). A tick slower than the interval enqueued
+  // another full all-tenants dispatch onto the serialised chain
+  // every interval — stale ticks queued unboundedly, then ran
+  // back-to-back redundant full scans, delaying the manual staff
+  // run behind them and hammering the DB while already behind.
+  // Skip instead: the in-flight tick already covers every due
+  // entry, and the next interval after it settles re-scans fresh.
+  let ticking = false;
   const tick = async () => {
+    if (ticking) return; // skipped tick records no heartbeat (below)
+    ticking = true;
     try {
       const r = await runReminderDispatchAllTenants(deps);
       if (r.sent || r.failed || r.retryScheduled || r.expired || r.skippedOptOut
@@ -646,13 +659,20 @@ export function startReminderScheduler(
         || r.skippedRateLimited || r.truncated) {
         logger.info({ ...r }, 'Reminder dispatch tick');
       }
+      // Tick heartbeat (ops 0632, narrowed ops 1253): successful
+      // completion only — a skipped overlap (ops 0753) records
+      // nothing, and neither does a tick that failed outright
+      // (tenant enumeration throwing before any tenant was scanned).
+      // Recording in `finally` refreshed lastTickAt every interval
+      // while every reminder expired unsent, so staleJobs never
+      // named bookingReminders and health read healthy behind a
+      // dead loop; the backlog snapshot already only records on a
+      // complete tick (ops 1632) for the same reason.
+      recordBackgroundJobTick('bookingReminders');
     } catch (err) {
       createContextLogger(logger).error({ err }, 'Reminder scheduler tick failed');
     } finally {
-      // Tick heartbeat (ops 0632): completion only — this scheduler is
-      // not overlap-guarded, so start heartbeats would keep firing
-      // while every tick hangs and the job would never read stale.
-      recordBackgroundJobTick('bookingReminders');
+      ticking = false;
     }
   };
   // Seed heartbeat (ops 0632): a first tick that wedges must still age

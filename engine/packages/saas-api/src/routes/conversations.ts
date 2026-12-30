@@ -49,16 +49,27 @@ export function createConversationRoutes(conversationRepo: ConversationRepositor
       const { conversations, total } = conversationRepo.listByTenant(
         req.user.tenantId, 1, EXPORT_CAP,
       );
-      const exported = conversations.map((conversation) => ({
-        ...conversation,
+      // dash0453: the per-conversation message cap is a second,
+      // independent cut — page 1 is the OLDEST 500 messages, so a
+      // longer chat silently lost its newest messages while the
+      // conversation-level headers still claimed a complete file.
+      // Name it in the headers and in each record, so the file
+      // stays honest after it leaves the dashboard.
+      let messagesTruncatedConversations = 0;
+      const exported = conversations.map((conversation) => {
         // security95: tenant-scoped export transcript.
-        messages: messageRepo.listByConversation(
+        const { messages, total: messagesTotal } = messageRepo.listByConversation(
           conversation.id, 1, MESSAGES_PER_CONVERSATION, req.user!.tenantId,
-        ).messages,
-      }));
+        );
+        const messagesTruncated = messagesTotal > messages.length;
+        if (messagesTruncated) messagesTruncatedConversations += 1;
+        return { ...conversation, messages, messagesTotal, messagesTruncated };
+      });
       res.setHeader('X-Export-Total', String(total));
       res.setHeader('X-Export-Returned', String(exported.length));
       res.setHeader('X-Export-Truncated', total > exported.length ? 'true' : 'false');
+      res.setHeader('X-Export-Messages-Truncated', String(messagesTruncatedConversations));
+      res.setHeader('X-Export-Messages-Per-Conversation-Limit', String(MESSAGES_PER_CONVERSATION));
       res.setHeader('Content-Type', 'application/json; charset=utf-8');
       res.setHeader('Content-Disposition', 'attachment; filename="conversations-export.json"');
       res.setHeader('X-Content-Type-Options', 'nosniff');

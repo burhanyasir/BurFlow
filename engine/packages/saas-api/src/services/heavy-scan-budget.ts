@@ -149,8 +149,11 @@ export function claimHeavyScan(req: Request, res: Response): boolean {
   if (claim.allowed) return true;
   res.setHeader('Retry-After', String(claim.retryAfterSec));
   res.setHeader('RateLimit-Reset', String(claim.retryAfterSec));
+  // Ops 2353: coded body + retryAfterSeconds (export-budget twin).
   res.status(429).json({
     error: 'Too many heavy dashboard scans right now. Please wait a few minutes and try again.',
+    code: 'HEAVY_SCAN_RATE_LIMITED',
+    retryAfterSeconds: claim.retryAfterSec,
   });
   return false;
 }

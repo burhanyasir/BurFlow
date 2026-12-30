@@ -40,6 +40,8 @@ import { randomUUID } from 'crypto';
 import { recordTurnQualityFireAndForget } from '../services/knowledge-quality/wiring';
 import { registerTenantDeletionCacheClearer } from '../utils/tenant-deletion-caches';
 import { recordChatTurn, recordChatPersistenceDegraded } from '../utils/chat-turn-stats';
+import { recordStageTiming } from '../utils/stage-timing';
+import { shouldAlertSpend } from '../utils/spend-alert';
 import { detectDbQuestion, answerFromSyncedRecords } from '../services/db-connector';
 import type { DataSourceStore } from '../services/db-connector';
 
@@ -1032,6 +1034,11 @@ export function createChatRoutes(
         } catch { markPersistenceDegraded(); }
       }
       const SPEND_CAP_USD = SPEND_CAPS[planId] || 50;
+      // Platform-dec30 (13): one operator alert at >=80% of cap,
+      // before the visitor-facing exhaustion 429 below.
+      if (shouldAlertSpend(tenantId!, period, currentCost, SPEND_CAP_USD)) {
+        console.warn(`[Chat] SPEND CAP 80% ALERT — tenant=${tenantId} period=${period} cost=$${currentCost.toFixed(2)} cap=$${SPEND_CAP_USD}`);
+      }
       if (currentCost >= SPEND_CAP_USD) {
         console.warn(`[Chat] SPEND CAP REACHED — tenant=${tenantId} cost=$${currentCost.toFixed(2)} cap=$${SPEND_CAP_USD}`);
         // Month-terminal like the conversation quota (quota1153):
@@ -1950,6 +1957,11 @@ export function createChatRoutes(
       // Ops 1553: same turn, monitor-visible outcome (checks.chat).
       // Visitor-truth latency (request start), not pipeline-only.
       recordChatTurn(pipelineResult.isFallback ? 'fallback' : 'answered', Date.now() - startTime);
+      // Platform-dec30 (14): split the same turn into pre-brain vs
+      // brain for checks.chatStages — counts/latencies only.
+      recordStageTiming('pre_brain', pipelineStartedAt - startTime);
+      recordStageTiming('brain', Math.max(0, latencyMs - (pipelineStartedAt - startTime)));
+      recordStageTiming('total', Date.now() - startTime);
 
       if (stream) {
         const acceptHeader = String(req.headers.accept || '');

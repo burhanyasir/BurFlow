@@ -2,7 +2,7 @@ import { Router, Request, Response } from 'express';
 import {
   WebsiteScannerService,
   WebsiteScanRepository, ScannedPageRepository, KbChunkRepository,
-  computeNextScanAt, validateRootUrl,
+  computeNextScanAt, validateRootUrl, verifyRescanToken, lastSyncedAt,
 } from '@conversation-engine/saas-core';
 import { adminOrOwner } from '../middleware/roles';
 import { createRateLimit } from '../middleware/rate-limit';
@@ -40,7 +40,7 @@ export function createWebsiteScannerRoutes(deps: WebsiteScannerRouteDeps): Route
       const tenantId = req.tenantId;
       if (!tenantId) return res.status(401).json({ error: 'Tenant context required' });
 
-      const { url, crawlMode, schedule, maxDepth, pageLimit } = req.body || {};
+      const { url, crawlMode, schedule, maxDepth, pageLimit, allowShrink } = req.body || {};
       if (!url || typeof url !== 'string' || url.trim().length === 0) {
         return res.status(400).json({ error: 'url is required' });
       }
@@ -62,6 +62,7 @@ export function createWebsiteScannerRoutes(deps: WebsiteScannerRouteDeps): Route
         schedule,
         maxDepth,
         pageLimit,
+        allowShrink: allowShrink === true,
       });
       res.status(202).json({ scan });
     } catch (err: any) {
@@ -91,14 +92,18 @@ export function createWebsiteScannerRoutes(deps: WebsiteScannerRouteDeps): Route
         // Polling without an explicit scan id — a tenant that has never run a
         // scan is a valid state, not an error (avoids 404 noise on the
         // knowledge dashboard).
-        return res.json({ scan: null, pages: [], chunk_count: 0 });
+        return res.json({ scan: null, pages: [], chunk_count: 0, last_synced_at: null });
       }
       // Metadata only: full page content made every status poll a
       // multi-MB payload (P2-5); the dashboard needs counts/status.
       const pages = deps.pageRepo.listMetadataByScan(scan.id, tenantId);
       let chunkCount: number | undefined;
       try { chunkCount = deps.chunkRepo?.countByTenant(tenantId); } catch { chunkCount = undefined; }
-      res.json({ scan, pages, chunk_count: chunkCount });
+      // Last-synced (D19): when knowledge last actually completed
+      // a sync, so staleness is visible instead of guessed.
+      let lastSynced: string | null = null;
+      try { lastSynced = lastSyncedAt(deps.scanRepo.listByTenant(tenantId, 20)); } catch { /* best-effort */ }
+      res.json({ scan, pages, chunk_count: chunkCount, last_synced_at: lastSynced });
     } catch (err: any) {
       res.status(500).json({ error: 'Failed to fetch scan status' });
     }
@@ -169,5 +174,67 @@ export function createWebsiteScannerRoutes(deps: WebsiteScannerRouteDeps): Route
     }
   });
 
+  return router;
+}
+
+/**
+ * Token-protected rescan trigger (D19) for schedulers / store
+ * webhooks: POST /api/knowledge/scan/trigger with header
+ * `x-rescan-token` and body { tenantId, url }. Mounted WITHOUT
+ * session auth, so it is deliberately narrow:
+ * - disabled (503) unless BURFLOW_RESCAN_TOKEN is configured
+ *   (>=16 chars); constant-time compare, never falls open;
+ * - only re-scans a site the tenant has already scanned (the url
+ *   must match an existing scan) — no arbitrary-URL crawling;
+ * - inherits that scan's depth/limit/schedule; rate-limited.
+ * The scheduled daily/weekly path (processDueScans) remains the
+ * primary refresher; this is the on-change accelerator.
+ */
+export function createRescanTriggerRoutes(
+  deps: WebsiteScannerRouteDeps,
+  opts: { token?: string } = {},
+): Router {
+  const router = Router();
+  const limiter = createRateLimit({
+    windowMs: 60_000, max: 5,
+    keyFn: (req) => `rescan-trigger:${req.ip || 'unknown'}`,
+    message: 'Too many rescan triggers. Please wait a moment.',
+  });
+  router.post('/scan/trigger', limiter, (req: Request, res: Response) => {
+    const expected = opts.token ?? process.env.BURFLOW_RESCAN_TOKEN;
+    if (!expected || expected.length < 16) {
+      return res.status(503).json({ error: 'Rescan trigger is not configured' });
+    }
+    const provided = req.header('x-rescan-token');
+    if (!verifyRescanToken(provided, expected)) {
+      return res.status(401).json({ error: 'Invalid rescan token' });
+    }
+    const { tenantId, url } = req.body || {};
+    if (!tenantId || typeof tenantId !== 'string' || !url || typeof url !== 'string') {
+      return res.status(400).json({ error: 'tenantId and url are required' });
+    }
+    let normalized: string;
+    try {
+      const parsed = validateRootUrl(url.trim());
+      parsed.hash = '';
+      if (parsed.pathname !== '/' && parsed.pathname.endsWith('/')) {
+        parsed.pathname = parsed.pathname.replace(/\/+$/, '');
+      }
+      normalized = parsed.toString();
+    } catch {
+      return res.status(400).json({ error: 'Invalid website URL' });
+    }
+    const previous = deps.scanRepo.findLatestByTenantAndUrl(tenantId, normalized);
+    if (!previous) {
+      return res.status(404).json({ error: 'No scan exists for this tenant and url' });
+    }
+    const scan = deps.scanner.startScan(tenantId, normalized, {
+      crawlMode: 'discover',
+      schedule: previous.schedule,
+      maxDepth: previous.maxDepth,
+      pageLimit: previous.pageLimit,
+    });
+    return res.status(202).json({ scan });
+  });
   return router;
 }

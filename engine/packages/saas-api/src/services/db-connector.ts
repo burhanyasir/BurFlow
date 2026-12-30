@@ -224,10 +224,48 @@ export interface AssertPublicDbHostOptions {
   /** Defaults to process.env.ALLOW_PRIVATE_DB_HOSTS === 'true'. Local dev only. */
   allowPrivateHosts?: boolean;
   lookupImpl?: DbDnsLookup;
+  /**
+   * Bound on DNS resolution (lat0953). Callers await this inside the
+   * owner request (create/test data source) and inside syncDataSource
+   * after the sync slot is taken and the sync deadline armed, so a
+   * hung resolver latched the request and held the slot past every
+   * downstream bound (pool connect 10s, statement 10s, sync 60s).
+   * Timeout takes the existing resolution-failure path exactly
+   * (public: fail closed; allowPrivate dev mode: unpinned fallback).
+   * Resolution is read-only validation before any row is stored or
+   * query issued, so a retry after timeout cannot double-apply.
+   */
+  dnsTimeoutMs?: number;
 }
 
 const defaultLookup: DbDnsLookup = (hostname) =>
   dns.lookup(hostname, { all: true, verbatim: true });
+
+/** Default DNS bound, mirroring ssrf-guard DEFAULT_DNS_TIMEOUT_MS:
+ *  generous for a cold resolver, far below the pool-connect bound. */
+export const DEFAULT_DB_DNS_TIMEOUT_MS = 5_000;
+
+async function lookupDbHostBounded(
+  lookup: DbDnsLookup,
+  hostname: string,
+  dnsTimeoutMs?: number,
+): Promise<Array<{ address: string; family: number } | string>> {
+  const budgetMs = Number.isFinite(dnsTimeoutMs) && (dnsTimeoutMs as number) > 0
+    ? Math.min(30_000, Math.max(10, dnsTimeoutMs as number))
+    : DEFAULT_DB_DNS_TIMEOUT_MS;
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([
+      lookup(hostname),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('DNS lookup timed out')), budgetMs);
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
 
 /**
  * Parse a DB connection string and reject private/loopback/link-local
@@ -277,7 +315,7 @@ export async function resolvePublicDbHost(
   if (allowPrivate) {
     if (isIP(bare)) return { url, addresses: [{ address: bare, family: isIP(bare) }] };
     try {
-      const answers = await (opts.lookupImpl || defaultLookup)(bare);
+      const answers = await lookupDbHostBounded(opts.lookupImpl || defaultLookup, bare, opts.dnsTimeoutMs);
       const normalized = answers.map((a) => typeof a === 'string'
         ? { address: a, family: isIP(a) || 4 } : a);
       if (normalized.length) return { url, addresses: normalized };
@@ -292,7 +330,7 @@ export async function resolvePublicDbHost(
 
   let answers: Array<{ address: string; family: number } | string>;
   try {
-    answers = await (opts.lookupImpl || defaultLookup)(bare);
+    answers = await lookupDbHostBounded(opts.lookupImpl || defaultLookup, bare, opts.dnsTimeoutMs);
   } catch {
     throw new Error('Could not resolve database host');
   }

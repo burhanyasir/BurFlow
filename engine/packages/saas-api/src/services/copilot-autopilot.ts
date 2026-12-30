@@ -410,6 +410,10 @@ export interface SlaRow {
   channel: 'website' | 'whatsapp';
   status: 'breached' | 'at_risk' | 'waiting' | 'answered' | 'closed';
   waitingMinutes: number | null;
+  /** dash0153: when the current unanswered run began (first
+   *  visitor message since the last reply); null when not
+   *  waiting. waitingMinutes is measured from here. */
+  waitingSinceAt: string | null;
   firstResponseMinutes: number | null;
   assignedAgentId: string | null;
   leadScore: number | null;
@@ -436,8 +440,25 @@ export function computeSla(entries: SlaEntryInput[], policy: SlaPolicy, now = ne
     const lastVisitorAt = messageSummary ? messageSummary.lastVisitorAt : lastVisitor?.createdAt || null;
     const closed = conversation.sessionState === 'closed' || conversation.status === 'ended';
     const waiting = !closed && lastRole === 'user';
-    const waitingMinutes = waiting && lastVisitorAt
-      ? Math.max(0, Math.round((now.getTime() - new Date(lastVisitorAt).getTime()) / 60000))
+    // dash0153: the wait runs from the first message of the
+    // current unanswered run, not the visitor's last ping — a
+    // "?" after 2 unanswered hours read "waiting 1 min", lost
+    // the breached status and sank in the longest-waiting
+    // queue. Summary path carries waitingSinceAt from SQL;
+    // a legacy summary without it falls back to lastVisitorAt
+    // (the old behaviour) rather than inventing a start.
+    let waitingSinceAt: string | null = null;
+    if (waiting) {
+      if (messageSummary) {
+        waitingSinceAt = messageSummary.waitingSinceAt ?? lastVisitorAt;
+      } else {
+        for (let i = sorted.length - 1; i >= 0 && sorted[i].role === 'user'; i--) {
+          waitingSinceAt = sorted[i].createdAt;
+        }
+      }
+    }
+    const waitingMinutes = waiting && waitingSinceAt
+      ? Math.max(0, Math.round((now.getTime() - new Date(waitingSinceAt).getTime()) / 60000))
       : null;
     const status: SlaRow['status'] = closed
       ? 'closed'
@@ -454,6 +475,7 @@ export function computeSla(entries: SlaEntryInput[], policy: SlaPolicy, now = ne
       channel: channelOfConversation(conversation),
       status,
       waitingMinutes,
+      waitingSinceAt,
       firstResponseMinutes,
       assignedAgentId: conversation.assignedAgentId || null,
       leadScore: lead?.leadScore ?? null,

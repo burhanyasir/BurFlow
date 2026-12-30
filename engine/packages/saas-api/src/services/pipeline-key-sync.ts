@@ -69,3 +69,18 @@ export async function revokeKeyInPipeline(tenantId: string, keyPrefix: string, k
     });
   } catch { /* pipeline may not be available */ }
 }
+
+/**
+ * Revoke every synced pipeline copy of a tenant's live keys
+ * (security143: tenant deletion). The caller captures the live keys
+ * BEFORE deleting the tenant — the cascade destroys the SaaS-side
+ * rows and with them the prefixes this needs — then calls this
+ * after the delete. Best-effort like the pre-hijack purge: a
+ * pipeline outage must not block or undo the deletion.
+ */
+export async function revokeTenantKeysInPipeline(
+  tenantId: string,
+  keys: Array<{ id: string; keyPrefix: string }>,
+): Promise<void> {
+  await Promise.all(keys.map((k) => revokeKeyInPipeline(tenantId, k.keyPrefix, k.id)));
+}

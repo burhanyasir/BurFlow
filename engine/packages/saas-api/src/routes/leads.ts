@@ -33,7 +33,8 @@ import {
 import { runReminderDispatchForTenant } from '../services/reminder-dispatch';
 import { claimHeavyScan } from '../services/heavy-scan-budget';
 import {
-  mergeLeadMetadata, recordVisitorNotification, findBookingCopy, patchBookingCopies,
+  mergeLeadMetadata, recordVisitorNotification, recordVisitorNotificationAsync,
+  findBookingCopy, patchBookingCopies,
 } from '../services/lead-metadata-merge';
 
 const logger = createLogger('saas-api:leads');
@@ -223,6 +224,37 @@ export function createLeadRoutes(
       (t, params) => searchLeads(t, params as Parameters<LeadRepository['searchLeads']>[1]),
       tenantId, baseFilters,
     );
+  // Booking decision writes (hunt0253, hunt0153 residual): PATCH
+  // /bookings/:id persisted the decision and then the visitor
+  // notification outcome with two synchronous CAS merges (read + CAS
+  // update + re-read each) on the Atomics.wait bridge, freezing
+  // concurrent visitor chats behind a dashboard confirm/decline
+  // during a Neon stall, though prod wires asyncDb here and
+  // mergeLeadMetadataAsync exists since lat1632. Same seam shape:
+  // pool only when complete (asyncDb get+run AND the merge twin,
+  // the lat1632 completeness rule), exact sync arm otherwise
+  // (partial pool included); a pool error lands in the handler
+  // catch (500, decision unpersisted, no email sent) exactly like
+  // the sync throw did, never a sync retry.
+  const bookingMergePoolComplete = !!(asyncDb
+    && typeof (asyncDb as any).get === 'function'
+    && typeof (asyncDb as any).run === 'function'
+    && typeof leadRepo.mergeLeadMetadataAsync === 'function');
+  const mergeBookingMetadata = async (
+    leadId: string, tenantId: string,
+    mutate: (metadata: Record<string, any>) => Record<string, any> | null,
+  ) => (bookingMergePoolComplete
+    ? leadRepo.mergeLeadMetadataAsync(asyncDb!, leadId, tenantId, mutate)
+    : mergeLeadMetadata(leadRepo, leadId, tenantId, mutate));
+  const recordBookingNotification = async (
+    leadId: string, tenantId: string, bookingId: string,
+    outcome: { forStatus: string }, expectedDecidedAt?: string | null,
+  ) => (bookingMergePoolComplete
+    ? recordVisitorNotificationAsync(
+      (id, t, mutate) => leadRepo.mergeLeadMetadataAsync(asyncDb!, id, t, mutate),
+      leadId, tenantId, bookingId, outcome, expectedDecidedAt)
+    : recordVisitorNotification(
+      leadRepo, leadId, tenantId, bookingId, outcome, expectedDecidedAt));
 
   // Bulk lead PII: staff and above (viewer is read-only, no bulk PII).
   router.get('/', staffOrAbove(), async (req: Request, res: Response) => {
@@ -474,8 +506,11 @@ export function createLeadRoutes(
     res.setHeader('RateLimit-Remaining', '0');
     res.setHeader('Retry-After', String(err.retryAfterSec));
     res.setHeader('RateLimit-Reset', String(err.retryAfterSec));
+    // Ops 2353: coded body + retryAfterSeconds (export-budget twin).
     return res.status(429).json({
       error: 'Too many booking lookups right now. Please wait a few minutes and try again.',
+      code: 'BOOKING_LOOKUP_RATE_LIMITED',
+      retryAfterSeconds: err.retryAfterSec,
     });
   }
 
@@ -637,6 +672,7 @@ export function createLeadRoutes(
       const { leads, total } = await searchLeads(req.tenantId!, { page: 1, limit: CAP, maxLimit: CAP });
       res.json(buildRevenueAttribution(leads, await collectBookings(req.tenantId!), {
         startDate, endDate, truncated: total > leads.length,
+        scannedLeads: leads.length, totalLeads: total,
         // Known store: no booking/demo counts in the ROI funnel.
         includeBookings: (await resolveKind(req.tenantId!)) !== 'store',
       }));
@@ -777,7 +813,7 @@ export function createLeadRoutes(
       // reminder claim) is never overwritten by this stale copy.
       let updatedBooking: any = null;
       let decisionConflict = false;
-      const decision = mergeLeadMetadata(leadRepo, lead.id, req.tenantId!, (metadata) => {
+      const decision = await mergeBookingMetadata(lead.id, req.tenantId!, (metadata) => {
         const fresh = findBookingCopy(metadata, lead.id, bookingId);
         if (!fresh) return null;
         if (fresh.status !== current.status) { decisionConflict = true; return null; }
@@ -842,8 +878,8 @@ export function createLeadRoutes(
         // window where another staff member can cancel/reschedule or
         // a reminder claim can land; writing back the pre-await
         // metadata resurrected the old status over theirs.
-        const recorded = recordVisitorNotification(
-          leadRepo, lead.id, req.tenantId!, bookingId, outcome, updatedBooking.decidedAt);
+        const recorded = await recordBookingNotification(
+          lead.id, req.tenantId!, bookingId, outcome, updatedBooking.decidedAt);
         if (recorded.applied) {
           updatedBooking = { ...updatedBooking, visitorNotification: outcome };
           return res.json({ booking: serializeBooking(recorded.lead || persisted, updatedBooking) });

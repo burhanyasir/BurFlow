@@ -6,6 +6,7 @@ import {
   validateRequiredEnum, validationError, NAME_MAX, DESCRIPTION_MAX, LABEL_MAX, VALID_DOC_SOURCE_TYPES,
 } from '../middleware/validate';
 import { adminOrOwner } from '../middleware/roles';
+import { isPublicHttpUrl, publicHttpUrl } from '../utils/website-url';
 
 export function createKnowledgeBaseRoutes(kbRepo: KnowledgeBaseRepository, docRepo: KbDocumentRepository, subRepo?: SubscriptionRepository): Router {
   const router = Router();
@@ -66,7 +67,9 @@ export function createKnowledgeBaseRoutes(kbRepo: KnowledgeBaseRepository, docRe
     const kb = kbRepo.findById(req.params.id, req.user.tenantId);
     if (!kb || kb.tenantId !== req.user.tenantId) return res.status(404).json({ error: 'Knowledge base not found' });
     const docs = docRepo.listByKnowledgeBase(kb.id, req.user.tenantId);
-    res.json({ documents: docs });
+    // security136: legacy private sourceUrls are dropped, not handed
+    // back as clickable dashboard links.
+    res.json({ documents: docs.map(d => ({ ...d, sourceUrl: publicHttpUrl(d.sourceUrl) ?? null })) });
   });
 
   router.post('/:id/documents', adminOrOwner(), requireJsonObject, (req: Request, res: Response) => {
@@ -85,14 +88,13 @@ export function createKnowledgeBaseRoutes(kbRepo: KnowledgeBaseRepository, docRe
       validateOptionalString(sourceUrl, 'sourceUrl', { maxLength: 500 }),
     ].filter(Boolean);
 
-    // sourceUrl is rendered as a link in the dashboard: http(s) only,
-    // never javascript:/data: stored for a later click.
-    if (typeof sourceUrl === 'string' && sourceUrl.trim()) {
-      let parsed: URL | null = null;
-      try { parsed = new URL(sourceUrl.trim()); } catch { /* handled below */ }
-      if (!parsed || (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || parsed.username || parsed.password) {
-        errors.push({ field: 'sourceUrl', message: 'sourceUrl must be an http(s) URL' } as any);
-      }
+    // sourceUrl is rendered as a link in the dashboard and handed to
+    // the crawl queue on retry: public http(s) only — never
+    // javascript:/data: for a later click, and never a private/
+    // loopback/link-local/local host (security136, the stored-URL
+    // intranet class of security131-135).
+    if (typeof sourceUrl === 'string' && sourceUrl.trim() && !isPublicHttpUrl(sourceUrl)) {
+      errors.push({ field: 'sourceUrl', message: 'sourceUrl must be a public http(s) URL' } as any);
     }
 
     if (errors.length > 0) return validationError(res, errors as any);

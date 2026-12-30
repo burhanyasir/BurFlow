@@ -1,6 +1,6 @@
 import { Router, Request, Response } from 'express';
 import jwt from 'jsonwebtoken';
-import { UserRepository, TenantRepository, ConversationRepository, MessageRepository, SubscriptionRepository, WidgetConfigRepository, TeamMemberRepository, HandoffRequestRepository, LeadRepository, normalizePlanId, type SqlDatabase, type AsyncSqlDatabase, MailerService } from '@conversation-engine/saas-core';
+import { UserRepository, TenantRepository, ConversationRepository, MessageRepository, SubscriptionRepository, WidgetConfigRepository, TeamMemberRepository, HandoffRequestRepository, LeadRepository, normalizePlanId, isPrivateHostname, type SqlDatabase, type AsyncSqlDatabase, MailerService } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { randomBytes } from 'crypto';
 import { verifyWidgetToken, checkAllowedOrigin, isServableTenant, isDemoTenantId, isDemoSeedAllowed, checkTokenVersionAsync } from '../middleware/auth';
@@ -43,6 +43,27 @@ const MAX_AMOUNT_LENGTH = 32;
 const MAX_WALLET_LENGTH = 128;
 const MAX_SCREENSHOT_URL_LENGTH = 2048;
 const MAX_NOTES_LENGTH = 2000;
+
+/**
+ * Payment-proof screenshot URL safe to auto-load as an <img> in the
+ * platform owner's inbox (security131): public http(s) only, no
+ * embedded credentials, and never a private/loopback/link-local/local
+ * host — `http://127.0.0.1:2375/...` or `http://169.254.169.254/...`
+ * turned opening a payment into an intranet probe from the owner's
+ * browser. A proof the owner can view is hosted publicly by
+ * definition. Applied at submit AND when listing, so legacy rows
+ * written before the write-side guard (or by another writer) are
+ * nulled instead of fetched. Returns the trimmed URL or null.
+ */
+function publicScreenshotUrl(value: unknown): string | null {
+  if (typeof value !== 'string' || !value.trim()) return null;
+  let parsed: URL;
+  try { parsed = new URL(value.trim()); } catch { return null; }
+  if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:')
+    || parsed.username || parsed.password
+    || isPrivateHostname(parsed.hostname)) return null;
+  return value.trim();
+}
 // Same bound the aggregated owner inbox already uses; the ticket and
 // payment lists returned the whole table in one synchronous read.
 const SUPPORT_LIST_LIMIT = 200;
@@ -205,7 +226,9 @@ export function createSupportRoutes(
       // first (dash1853) so the cap cuts history, never the queue;
       // exact totals ship so nothing is silently truncated.
       const tickets = db.prepare(`SELECT * FROM support_tickets ORDER BY ${TICKET_QUEUE_ORDER} LIMIT ${SUPPORT_LIST_LIMIT}`).all();
-      const payments = db.prepare(`SELECT * FROM payment_confirmations ORDER BY ${PAYMENT_QUEUE_ORDER} LIMIT ${SUPPORT_LIST_LIMIT}`).all();
+      const payments = (db.prepare(`SELECT * FROM payment_confirmations ORDER BY ${PAYMENT_QUEUE_ORDER} LIMIT ${SUPPORT_LIST_LIMIT}`).all() as any[])
+        // security131: same stored-screenshot nulling as GET /payments.
+        .map(r => ({ ...r, screenshot_url: publicScreenshotUrl(r.screenshot_url) }));
       const subRequests = db.prepare(`SELECT * FROM subscription_requests WHERE status = ? ORDER BY created_at ASC, id ASC LIMIT ${SUPPORT_LIST_LIMIT}`).all('pending');
 
       res.json({
@@ -237,7 +260,11 @@ export function createSupportRoutes(
         ORDER BY last_message_at DESC
         LIMIT ?
       `).all(limit);
-      res.json({ conversations: rows });
+      // dash1953: exact total like tickets/payments (dash1853) — the
+      // panel was guessing truncation from page size, claiming older
+      // chats might be hidden even when the page held every chat.
+      const total = countRows(db, 'SELECT COUNT(*) AS n FROM conversations');
+      res.json({ conversations: rows, total });
     } catch (err: any) {
       res.status(500).json({ error: 'Failed to load conversations' });
     }
@@ -252,8 +279,12 @@ export function createSupportRoutes(
       if (!conversation) return res.status(404).json({ error: 'Conversation not found' });
       // security95: owner sees every tenant, but only the
       // conversation's own tenant rows belong to its transcript.
-      const { messages } = messageRepo.listByConversation(req.params.convId, 1, 100, conversation.tenantId);
-      res.json({ messages });
+      // dash1353: latest window, not page 1 (oldest) — past 100
+      // messages the owner replying from the inbox never saw the
+      // visitor's latest message. Exact total ships so the cut
+      // can be named instead of posing as the whole chat.
+      const { messages, total } = messageRepo.listLatestByConversation(req.params.convId, 100, conversation.tenantId);
+      res.json({ messages, total });
     } catch (err: any) {
       res.status(500).json({ error: 'Failed' });
     }
@@ -331,8 +362,20 @@ export function createSupportRoutes(
     try {
       const ticket = db.prepare('SELECT * FROM support_tickets WHERE id = ?').get(req.params.ticketId);
       if (!ticket) return res.status(404).json({ error: 'Ticket not found' });
-      const messages = db.prepare('SELECT * FROM support_messages WHERE ticket_id = ? ORDER BY created_at ASC').all(req.params.ticketId);
-      res.json({ ticket, messages });
+      // dash2053: latest window, not the whole thread — this was the
+      // last unbounded owner-inbox read (every message, up to 10k
+      // chars each, in one synchronous payload OwnerInbox rendered
+      // in full). Same shape as the visitor transcript (dash1353):
+      // newest SUPPORT_LIST_LIMIT messages in thread order, exact
+      // total alongside so the panel names the cut. id breaks
+      // same-timestamp ties deterministically.
+      const total = countRows(db,
+        'SELECT COUNT(*) AS n FROM support_messages WHERE ticket_id = ?', [req.params.ticketId]);
+      const messages = (db.prepare(
+        `SELECT * FROM support_messages WHERE ticket_id = ?
+         ORDER BY created_at DESC, id DESC LIMIT ${SUPPORT_LIST_LIMIT}`,
+      ).all(req.params.ticketId) as any[]).reverse();
+      res.json({ ticket, messages, total });
     } catch (err: any) { res.status(500).json({ error: 'Failed' }); }
   });
 
@@ -392,14 +435,12 @@ export function createSupportRoutes(
       if (amount === null || walletAccount === null || screenshotUrl === null) {
         return res.status(400).json({ error: 'Invalid amount, walletAccount or screenshotUrl' });
       }
-      // Rendered as an <img src> in the owner inbox: http(s) only, no
-      // embedded credentials (mirrors the knowledge-base sourceUrl guard).
-      if (screenshotUrl) {
-        let parsed: URL | null = null;
-        try { parsed = new URL(screenshotUrl); } catch { /* handled below */ }
-        if (!parsed || (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || parsed.username || parsed.password) {
-          return res.status(400).json({ error: 'screenshotUrl must be an http(s) URL' });
-        }
+      // Rendered as an <img src> in the owner inbox: public http(s)
+      // only, no embedded credentials, no private/local host
+      // (security131 — the owner's browser must never be aimed at an
+      // intranet address by a customer-submitted proof URL).
+      if (screenshotUrl && !publicScreenshotUrl(screenshotUrl)) {
+        return res.status(400).json({ error: 'screenshotUrl must be a public http(s) URL' });
       }
       const requestedPlan = typeof req.body.requestedPlan === 'string' ? req.body.requestedPlan : '';
       if (!requestedPlan) return res.status(400).json({ error: 'Plan required' });
@@ -436,7 +477,14 @@ export function createSupportRoutes(
         : countRows(db, 'SELECT COUNT(*) AS n FROM payment_confirmations WHERE status = ?', [status]);
       const waitingTotal = countRows(db, "SELECT COUNT(*) AS n FROM payment_confirmations WHERE status = 'pending'");
       res.json({
-        payments: rows.map(r => ({ ...r, billing_period: normalizeBillingPeriod(r.billing_period) ?? 'month' })),
+        // security131: never hand the owner inbox a stored screenshot
+        // URL it would auto-fetch from a private/local host (or with
+        // credentials / a scriptable scheme) — legacy rows included.
+        payments: rows.map(r => ({
+          ...r,
+          billing_period: normalizeBillingPeriod(r.billing_period) ?? 'month',
+          screenshot_url: publicScreenshotUrl(r.screenshot_url),
+        })),
         total, waitingTotal,
       });
     } catch (err: any) { res.status(500).json({ error: 'Failed' }); }

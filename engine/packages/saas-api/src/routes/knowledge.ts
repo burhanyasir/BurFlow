@@ -528,10 +528,82 @@ function persistProcessedDocumentInBackground(
     })
     .catch((err: any) => {
       const message = err?.message || 'Background document processing/persistence failed';
-      try { pipeline.failPublishedDocument(documentId, message); } catch { /* status stays as-is */ }
+      try { pipeline.failPublishedDocument(documentId, message, tenantId); } catch { /* status stays as-is */ }
       createContextLogger(logger).warn({ err, documentId, tenantId }, 'Background document processing/persistence failed');
     })
     .finally(() => { onSettled?.(); });
+}
+
+/**
+ * lat0553: reusable durable-chunk objects for searchDurableChunks.
+ * Building fresh chunk objects per request defeated rankChunks' WeakMap
+ * token cache, so every /search re-tokenized up to 1000 chunks and
+ * re-parsed each row's metadata twice. Entries are keyed by tenant+id
+ * and served only when every source field (document, content, raw
+ * metadata string, embedding bytes) is byte-identical to the row just
+ * read, so an edited/backfilled chunk is rebuilt, never served stale.
+ * Bounded: at the cap the map clears rather than growing; entries for
+ * deleted chunks are inert (never served without an identical row).
+ */
+interface DurableChunk {
+  id: string;
+  documentId: string;
+  content: string;
+  title: string;
+  sourceUrl: string;
+  embedding: number[];
+}
+interface DurableChunkCacheEntry {
+  documentId: string;
+  content: string;
+  metadata: string | null;
+  embeddingRaw: Buffer | null;
+  chunk: DurableChunk;
+}
+const DURABLE_CHUNK_CACHE_MAX = 2000;
+const durableChunkCache = new Map<string, DurableChunkCacheEntry>();
+
+function durableChunkForRow(
+  tenantId: string,
+  r: { id: string; document_id: string; content: string; embedding: Buffer | Uint8Array | null; metadata: string | null },
+): DurableChunk {
+  const key = `${tenantId}\0${r.id}`;
+  const cached = durableChunkCache.get(key);
+  if (cached
+    && cached.documentId === r.document_id
+    && cached.content === r.content
+    && cached.metadata === r.metadata) {
+    const raw = r.embedding;
+    if (cached.embeddingRaw === null && !raw) return cached.chunk;
+    if (cached.embeddingRaw !== null && raw
+      && cached.embeddingRaw.byteLength === raw.byteLength
+      && cached.embeddingRaw.equals(
+        Buffer.isBuffer(raw) ? raw : Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength),
+      )) return cached.chunk;
+  }
+  let title = '';
+  let sourceUrl = '';
+  let embeddingModel = '';
+  try {
+    const meta = JSON.parse(r.metadata || '{}');
+    title = meta.title || '';
+    sourceUrl = meta.sourceUrl || '';
+    embeddingModel = meta.embeddingModel || '';
+  } catch { /* metadata is best-effort */ }
+  const chunk: DurableChunk = {
+    id: r.id, documentId: r.document_id, content: r.content, title, sourceUrl,
+    // Mock-model vectors are never served.
+    embedding: /^mock/i.test(embeddingModel) ? [] : deserializeEmbedding(r.embedding),
+  };
+  if (!cached && durableChunkCache.size >= DURABLE_CHUNK_CACHE_MAX) durableChunkCache.clear();
+  durableChunkCache.set(key, {
+    documentId: r.document_id,
+    content: r.content,
+    metadata: r.metadata,
+    embeddingRaw: r.embedding ? Buffer.from(r.embedding) : null,
+    chunk,
+  });
+  return chunk;
 }
 
 /**
@@ -552,22 +624,7 @@ async function searchDurableChunks(
        WHERE tenant_id = ? AND content IS NOT NULL AND LENGTH(content) > 0
        ORDER BY created_at DESC LIMIT 1000`,
     ).all(tenantId) as Array<{ id: string; document_id: string; content: string; embedding: Buffer | Uint8Array | null; metadata: string | null }>;
-    const chunks = rows.map((r) => {
-      let title = '';
-      let sourceUrl = '';
-      try {
-        const meta = JSON.parse(r.metadata || '{}');
-        title = meta.title || '';
-        sourceUrl = meta.sourceUrl || '';
-      } catch { /* metadata is best-effort */ }
-      let embeddingModel = '';
-      try { embeddingModel = JSON.parse(r.metadata || '{}').embeddingModel || ''; } catch { /* best-effort */ }
-      return {
-        id: r.id, documentId: r.document_id, content: r.content, title, sourceUrl,
-        // Mock-model vectors are never served.
-        embedding: /^mock/i.test(embeddingModel) ? [] : deserializeEmbedding(r.embedding),
-      };
-    });
+    const chunks = rows.map((r) => durableChunkForRow(tenantId, r));
     // Hybrid fusion when a real provider and stored vectors exist;
     // honest BM25-only otherwise (no query embedding is fabricated).
     let queryEmbedding: number[] | null = null;
@@ -1126,7 +1183,7 @@ export function createKnowledgeRoutes(deps: KnowledgeRouteDeps): Router {
     const idErr = validateId(req.params.id, 'id');
     if (idErr) return validationError(res, [idErr]);
 
-    const status = pipeline.getQueueStatus(req.params.id);
+    const status = pipeline.getQueueStatus(req.params.id, req.user.tenantId);
     if (status && status.tenantId === req.user.tenantId) {
       return res.json({ source: status });
     }
@@ -1165,7 +1222,7 @@ export function createKnowledgeRoutes(deps: KnowledgeRouteDeps): Router {
 
     const tenantId = req.user.tenantId;
     const docId = req.params.id;
-    const status = pipeline.getQueueStatus(docId);
+    const status = pipeline.getQueueStatus(docId, tenantId);
     if (status && status.tenantId !== tenantId) {
       return res.status(404).json({ error: 'Source not found' });
     }
@@ -1207,7 +1264,7 @@ export function createKnowledgeRoutes(deps: KnowledgeRouteDeps): Router {
     const idErr = validateId(req.params.id, 'id');
     if (idErr) return validationError(res, [idErr]);
 
-    const status = pipeline.getQueueStatus(req.params.id);
+    const status = pipeline.getQueueStatus(req.params.id, req.user.tenantId);
     if (!status || status.tenantId !== req.user.tenantId) {
       return res.status(404).json({ error: 'Source not found' });
     }
@@ -1263,7 +1320,7 @@ export function createKnowledgeRoutes(deps: KnowledgeRouteDeps): Router {
     const idErr = validateId(req.params.id, 'id');
     if (idErr) return validationError(res, [idErr]);
 
-    const status = pipeline.getQueueStatus(req.params.id);
+    const status = pipeline.getQueueStatus(req.params.id, req.user.tenantId);
     if (!status || status.tenantId !== req.user.tenantId) {
       return res.status(404).json({ error: 'Source not found' });
     }
@@ -1294,7 +1351,7 @@ export function createKnowledgeRoutes(deps: KnowledgeRouteDeps): Router {
 
     try {
       const result = await Promise.race([
-        pipeline.processDocument(req.params.id, content),
+        pipeline.processDocument(req.params.id, content, undefined, undefined, { tenantId: req.user.tenantId }),
         new Promise<never>((_, reject) =>
           setTimeout(() => reject(new Error('Processing timeout')), PROCESS_TIMEOUT_MS)
         ),
@@ -1313,7 +1370,7 @@ export function createKnowledgeRoutes(deps: KnowledgeRouteDeps): Router {
         knowledgeVersion: result.knowledgeVersion,
       });
     } catch (err: any) {
-      const updatedStatus = pipeline.getQueueStatus(req.params.id);
+      const updatedStatus = pipeline.getQueueStatus(req.params.id, req.user.tenantId);
       if (err.message === 'Processing timeout') {
         return res.status(504).json({
           error: 'Processing timed out',

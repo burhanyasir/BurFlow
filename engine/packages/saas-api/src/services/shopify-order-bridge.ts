@@ -29,6 +29,27 @@ function num(v: unknown): number | undefined {
   return Number.isFinite(n) ? n : undefined;
 }
 
+/**
+ * Optional visitor-session link from cart note attributes
+ * (`burflow_session`, set by the store theme from the widget
+ * session key). Only the opaque key shape passes; anything else is
+ * dropped, never a 400 on a real order over an optional link —
+ * validateOrderEvent hashes it tenant-scoped like the visitor
+ * session, raw key never stored.
+ */
+function sessionKeyFromNoteAttributes(attrs: unknown): string | undefined {
+  if (!Array.isArray(attrs)) return undefined;
+  for (const attr of attrs) {
+    const name = typeof (attr as any)?.name === 'string' ? (attr as any).name.toLowerCase().trim() : '';
+    const value = (attr as any)?.value;
+    if ((name === 'burflow_session' || name === 'burflow_session_key')
+      && typeof value === 'string' && /^[A-Za-z0-9_-]{8,128}$/.test(value)) {
+      return value;
+    }
+  }
+  return undefined;
+}
+
 function itemCount(lineItems: unknown): number | undefined {
   if (!Array.isArray(lineItems)) return undefined;
   let total = 0;
@@ -88,6 +109,8 @@ export function mapShopifyOrderPayload(body: unknown, topic?: string | null): Sh
     || (typeof p.test === 'string' && p.test.toLowerCase().trim() === 'true');
   const orderId = `shopify:${id}`;
   const occurredAt = p.processed_at ?? p.created_at ?? undefined;
+  const sessionKey = sessionKeyFromNoteAttributes(p.note_attributes);
+  const sessionLink = sessionKey ? { sessionKey } : {};
 
   // Superseding statuses must carry the time the order BECAME
   // cancelled/refunded, not the original payment time: with
@@ -97,7 +120,7 @@ export function mapShopifyOrderPayload(body: unknown, topic?: string | null): Sh
   if (t === 'orders/cancelled' || p.cancelled_at) {
     return {
       ok: true, ignored: false,
-      body: { orderId, status: 'cancelled', source: 'shopify', occurredAt: p.cancelled_at ?? p.updated_at ?? occurredAt },
+      body: { orderId, status: 'cancelled', source: 'shopify', occurredAt: p.cancelled_at ?? p.updated_at ?? occurredAt, ...sessionLink },
     };
   }
 
@@ -105,7 +128,7 @@ export function mapShopifyOrderPayload(body: unknown, topic?: string | null): Sh
   if (financial === 'refunded' || financial === 'voided') {
     return {
       ok: true, ignored: false,
-      body: { orderId, status: 'refunded', source: 'shopify', occurredAt: p.updated_at ?? occurredAt },
+      body: { orderId, status: 'refunded', source: 'shopify', occurredAt: p.updated_at ?? occurredAt, ...sessionLink },
     };
   }
   if (financial === 'partially_refunded') {
@@ -123,7 +146,7 @@ export function mapShopifyOrderPayload(body: unknown, topic?: string | null): Sh
     if (net <= 0) {
       return {
         ok: true, ignored: false,
-        body: { orderId, status: 'refunded', source: 'shopify', occurredAt: p.updated_at ?? occurredAt },
+        body: { orderId, status: 'refunded', source: 'shopify', occurredAt: p.updated_at ?? occurredAt, ...sessionLink },
       };
     }
     if (isTestOrder) {
@@ -140,7 +163,7 @@ export function mapShopifyOrderPayload(body: unknown, topic?: string | null): Sh
       ok: true, ignored: false,
       body: {
         orderId, status: 'partially_refunded', amount: net, currency,
-        source: 'shopify', occurredAt: p.updated_at ?? occurredAt,
+        source: 'shopify', occurredAt: p.updated_at ?? occurredAt, ...sessionLink,
       },
     };
   }
@@ -171,7 +194,7 @@ export function mapShopifyOrderPayload(body: unknown, topic?: string | null): Sh
     ok: true, ignored: false,
     body: {
       orderId, status: 'paid', amount, currency,
-      itemCount: itemCount(p.line_items), source: 'shopify', occurredAt,
+      itemCount: itemCount(p.line_items), source: 'shopify', occurredAt, ...sessionLink,
     },
   };
 }

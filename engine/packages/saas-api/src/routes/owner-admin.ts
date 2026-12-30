@@ -6,6 +6,7 @@ import {
   ApiKeyRepository, AnalyticsRepository, SubscriptionRepository,
   MessageRepository, LeadRepository, HandoffRequestRepository,
   TeamMemberRepository, WidgetConfigRepository, findPlanByWhopPlanId, normalizePlanId, effectivePlanId, getPlanLimits,
+  getTierById, getTierWhopPlanId, whopVariantId,
   PAST_DUE_GRACE_DAYS, PAST_DUE_GRACE_ACTION,
 } from '@conversation-engine/saas-core';
 import type { AsyncSqlDatabase } from '@conversation-engine/saas-core';
@@ -19,6 +20,8 @@ import { getVisitorFunnelSummary } from '../services/visitor-behavior';
 import { initialAllowedDomains, invalidateWidgetAuthCache } from '../middleware/auth';
 import { invalidateTenantCache } from '../middleware/tenant';
 import { configuredOwnerEmail } from '../utils/owner-email';
+import { revokeTenantKeysInPipeline } from '../services/pipeline-key-sync';
+import { collectTenantDeletionIds } from '../utils/tenant-deletion';
 import { resolveAppVersion, isEnvValueConfigured } from '../utils/env-config';
 
 const logger = createLogger('saas-api:owner-admin');
@@ -657,17 +660,28 @@ export function createOwnerAdminRoutes(
   });
 
   // ─── DELETE TENANT ──────────────────────────────────────────────────
-  router.delete('/tenants/:tenantId', ownerOnly, (req: Request, res: Response) => {
+  router.delete('/tenants/:tenantId', ownerOnly, async (req: Request, res: Response) => {
     try {
       const uuidErr = validateUUID(req.params.tenantId, 'tenantId');
       if (uuidErr) return res.status(400).json({ error: uuidErr.message, field: uuidErr.field });
 
       const { tenantId } = req.params;
+      // security143/144: capture live keys before the cascade destroys
+      // their prefixes; revoke the synced pipeline copies after.
+      // Agency children cascade-delete with the parent, so every
+      // purge runs for each descendant too.
+      const deletionIds = collectTenantDeletionIds(tenantRepo, [tenantId]);
+      const liveKeysByTenant = new Map(deletionIds.map((id) => [
+        id, apiKeyRepo.findByTenant(id),
+      ]));
       const deleted = tenantRepo.delete(tenantId);
       if (!deleted) return res.status(404).json({ error: 'Tenant not found' });
-      purgeTenantKnowledgePipeline(knowledgeDb || db, tenantId);
-      invalidateTenantCaches(tenantId);
-      clearTenantDeletionCaches(tenantId); // security97
+      for (const id of deletionIds) {
+        await revokeTenantKeysInPipeline(id, liveKeysByTenant.get(id) || []);
+        purgeTenantKnowledgePipeline(knowledgeDb || db, id);
+        invalidateTenantCaches(id);
+        clearTenantDeletionCaches(id); // security97
+      }
 
       createContextLogger(logger).info({ tenantId }, 'Owner deleted tenant');
       res.json({ ok: true });
@@ -985,6 +999,48 @@ function getPlanPrice(plan: string): number {
   return prices[normalizedPlan] || 0;
 }
 
+/**
+ * Monthly value of one active plan (dash1753-dec29): an annual
+ * subscriber was priced at the MONTHLY list price, so a $950/year
+ * Advanced plan read as $99/month instead of ~$79.17 — the yearly
+ * price never divided by its 12 months. The bound Whop variant id
+ * recorded on the subscription identifies the interval (the same
+ * signal billing's currentInterval reads, variant-alias env
+ * included); a known annual variant counts at yearly/12 from the
+ * tier catalog. Monthly, unknown-variant and variant-less rows
+ * (manual overrides) keep the monthly list price — an interval is
+ * never invented for a row that does not record one.
+ */
+function getMonthlyPlanValue(plan: string, paddlePriceId?: string): number {
+  const tier = getTierById(normalizePlanId(plan));
+  if (tier && paddlePriceId
+    && (paddlePriceId === getTierWhopPlanId(tier.id, 'year')
+      || paddlePriceId === whopVariantId(tier.id, 'year'))) {
+    return tier.yearly.price / 12;
+  }
+  return getPlanPrice(plan);
+}
+
+/**
+ * dash1853: whether the row's billing interval is actually recorded.
+ * A variant-less row (manual override) or a variant id absent from
+ * env (rotated/unset Whop plan env) is priced at the monthly list
+ * price by getMonthlyPlanValue even when the subscriber is annual,
+ * while the panel claimed "annual plans at yearly price ÷ 12"
+ * unqualified. The interval cannot be inferred instead — period span
+ * is not evidence, since webhook renewals keep the original
+ * currentPeriodStart and a loyal monthly row's span grows past a
+ * year — so the overview counts these rows and the panel names the
+ * count beside the estimate.
+ */
+function hasRecordedInterval(plan: string, paddlePriceId?: string): boolean {
+  const tier = getTierById(normalizePlanId(plan));
+  if (!tier || !paddlePriceId) return false;
+  return (['month', 'year'] as const).some(interval =>
+    paddlePriceId === getTierWhopPlanId(tier.id, interval)
+    || paddlePriceId === whopVariantId(tier.id, interval));
+}
+
 // Aggregate owner overview from live rows only — every number below is a
 // COUNT/SUM over tenant data or an env-config boolean. No placeholders.
 function buildOverview(db: any, tenantRepo: any, subRepo: any, conversationRepo: any, leadRepo: any, teamMemberRepo: any) {
@@ -1003,16 +1059,25 @@ function buildOverview(db: any, tenantRepo: any, subRepo: any, conversationRepo:
   const tenants = listAllTenants(tenantRepo);
   const subs = listAllSubscriptions(subRepo);
   const subByTenant = new Map(subs.map((s: any) => [s.tenantId, s]));
-  let mrr = 0, activeSubscriptions = 0, trialSubscriptions = 0, pastDue = 0, cancelled = 0;
+  let mrr = 0, mrrUnknownIntervalCount = 0, activeSubscriptions = 0, trialSubscriptions = 0, pastDue = 0, cancelled = 0;
   const planDistribution: Record<string, number> = {};
   for (const t of tenants) {
     const s: any = subByTenant.get(t.id);
     const plan = normalizePlanId((s?.plan || t.plan || 'free').toLowerCase());
     const status = (s?.status || t.subscriptionStatus || 'none').toLowerCase();
     planDistribution[plan] = (planDistribution[plan] || 0) + 1;
-    // Modelled MRR: list price x active-status rows. Not collected
-    // revenue — no payment/invoice amount is read here.
-    if (status === 'active') { activeSubscriptions++; mrr += getPlanPrice(plan); }
+    // Modelled MRR: list price x active-status rows, annual plans
+    // at yearly/12 (dash1753-dec29). Not collected revenue — no
+    // payment/invoice amount is read here.
+    if (status === 'active') {
+      activeSubscriptions++;
+      mrr += getMonthlyPlanValue(plan, s?.paddlePriceId);
+      // dash1853: paid rows priced at monthly list without a recorded
+      // interval — named on the panel, never silently annual-priced.
+      if (getPlanPrice(plan) > 0 && !hasRecordedInterval(plan, s?.paddlePriceId)) {
+        mrrUnknownIntervalCount++;
+      }
+    }
     if (status === 'trialing') trialSubscriptions++;
     if (status === 'past_due') pastDue++;
     if (status === 'cancelled' || status === 'expired') cancelled++;
@@ -1044,7 +1109,9 @@ function buildOverview(db: any, tenantRepo: any, subRepo: any, conversationRepo:
 
   return {
     totalTenants: tenants.length,
-    mrr,
+    // Cents: yearly/12 fractions must not ship as 108.16666666666667.
+    mrr: Math.round(mrr * 100) / 100,
+    mrrUnknownIntervalCount,
     activeSubscriptions,
     trialSubscriptions,
     pastDueSubscriptions: pastDue,

@@ -8,7 +8,7 @@ import { staffOrAbove, adminOrOwner } from '../middleware/roles';
 import type { AsyncSqlDatabase } from '@conversation-engine/saas-core';
 import { createRateLimit } from '../middleware/rate-limit';
 import { requireJsonObject, validateUUID } from '../middleware/validate';
-import { getEmailService, EmailPayload, tryConsumeFollowupEmail, tryConsumeRoiEmail } from '../services/email';
+import { getEmailService, EmailPayload, claimFollowupEmail, claimRoiEmail } from '../services/email';
 import { mergeLeadMetadata } from '../services/lead-metadata-merge';
 import { claimHeavyScan } from '../services/heavy-scan-budget';
 import { resolveTenantBusinessKind } from '../services/order-feed';
@@ -175,6 +175,36 @@ function autopilotPool(deps: AutopilotDeps): AsyncSqlDatabase | null {
     deps.messageRepo.listByConversationsAsync,
   ];
   return twins.every((fn) => typeof fn === 'function') ? db : null;
+}
+
+/**
+ * hunt0153: copilot lead-metadata merge writes were the residual named
+ * by lat1553 + lat1632 — queueDueFollowups (once per due lead on the
+ * hourly scheduler tick + manual run), approve claim/outcome, reject
+ * and opt-out all ran the sync CAS (read + CAS update + re-read, up to
+ * 3 attempts) on the Atomics.wait bridge though prod wires asyncDb
+ * into autopilotDeps and mergeLeadMetadataAsync exists since lat1632.
+ * A queue run with N due leads froze the event loop behind N bridge
+ * round-trips for concurrent visitor chats during a Neon stall.
+ * Pool complete (asyncDb get+run AND the merge twin, the lat1632
+ * reminder completeness rule) rides the pool; otherwise the exact
+ * sync merge arm (partial pool included). A pool error propagates to
+ * the handler 500 / scheduler per-tenant catch — never a sync retry,
+ * and a failed approve claim sends nothing. Mutate guards, consent
+ * and statuses are the callers' unchanged closures.
+ */
+async function mergeAutopilotLeadMetadata(
+  deps: AutopilotDeps,
+  leadId: string,
+  tenantId: string,
+  mutate: (metadata: Record<string, any>) => Record<string, any> | null,
+): Promise<{ lead: Lead | null; applied: boolean }> {
+  const db: any = deps.asyncDb;
+  if (db && typeof db.get === 'function' && typeof db.run === 'function'
+    && typeof deps.leadRepo.mergeLeadMetadataAsync === 'function') {
+    return deps.leadRepo.mergeLeadMetadataAsync(db, leadId, tenantId, mutate);
+  }
+  return mergeLeadMetadata(deps.leadRepo as any, leadId, tenantId, mutate);
 }
 
 async function loadEntries(
@@ -349,7 +379,7 @@ async function loadEntries(
           messageSummary: summariesByConversation.get(conversation.id) || {
             messageCount: 0, firstVisitorAt: null, firstReplyAt: null,
             lastRole: null, lastVisitorAt: null, lastVisitorPreview: null,
-            maxCreatedAt: null,
+            maxCreatedAt: null, waitingSinceAt: null,
           },
         }
       : {}),
@@ -441,8 +471,9 @@ async function queueDueFollowups(deps: AutopilotDeps, tenantId: string, actor: s
   // already queued/sent since the tick snapshot was loaded. The old
   // whole-blob write from the stale snapshot could resurrect an
   // opt-out or revert a booking recorded during the tick.
-  const queued = plan.due.filter((item) => {
-    const { applied } = mergeLeadMetadata(deps.leadRepo as any, item.leadId, tenantId, (metadata) => {
+  const queued: typeof plan.due = [];
+  for (const item of plan.due) {
+    const { applied } = await mergeAutopilotLeadMetadata(deps, item.leadId, tenantId, (metadata) => {
       if (consentOf({ metadata } as Lead) === 'opted_out') return null;
       const previous = (metadata.autopilot && typeof metadata.autopilot === 'object')
         ? metadata.autopilot : {};
@@ -460,8 +491,8 @@ async function queueDueFollowups(deps: AutopilotDeps, tenantId: string, actor: s
       };
       return metadata;
     });
-    return applied;
-  });
+    if (applied) queued.push(item);
+  }
   return { queued, excluded: plan.excluded, scan };
 }
 
@@ -503,6 +534,16 @@ async function loadRoiEntries(deps: AutopilotDeps, tenantId: string, periodDays:
   return { entries, leads, scan, leadSummary };
 }
 
+/** Flood-ceiling refusal carrying the exact window wait (ops0253),
+ *  so the manual route can answer a coded 429 with
+ *  retryAfterSeconds instead of a bare "try again later". */
+class RoiEmailRateLimitError extends Error {
+  constructor(readonly retryAfterSeconds?: number) {
+    super('ROI report email rate limit reached; try again later');
+    this.name = 'RoiEmailRateLimitError';
+  }
+}
+
 async function sendRoiReport(deps: AutopilotDeps, tenantId: string, now = new Date(), idempotencyScope?: string) {
   const config = getAutopilotConfig(deps, tenantId);
   const tenant = deps.tenantRepo.findById(tenantId);
@@ -526,8 +567,9 @@ async function sendRoiReport(deps: AutopilotDeps, tenantId: string, now = new Da
   // no arbitrary subset of a report is mailed; past the ceiling the
   // run fails honestly (manual 502 / scheduled lastStatus) and a
   // later run inside the window slide still sends.
-  if (!tryConsumeRoiEmail(config.roi.recipients)) {
-    throw new Error('ROI report email rate limit reached; try again later');
+  const roiClaim = claimRoiEmail(config.roi.recipients);
+  if (!roiClaim.ok) {
+    throw new RoiEmailRateLimitError(roiClaim.retryAfterSeconds);
   }
   const send = deps.sendEmail || ((payload: EmailPayload) => getEmailService().send(payload));
   for (const to of config.roi.recipients) {
@@ -617,9 +659,9 @@ export async function runDueAutopilotForTenant(deps: AutopilotDeps, tenantId: st
  *  Tenant enumeration rides the async pool when the caller wires
  *  listTenantIdsAsync (latency-1653: the hourly tick's inline sync
  *  SELECT froze visitors on the bridge before any per-tenant work);
- *  absent seam = exact sync enumeration, seam error propagates out of
- *  the tick exactly as a sync enumeration throw did — never a sync
- *  retry. */
+ *  absent seam = exact sync enumeration. An enumeration error is
+ *  caught and logged by the tick (ops 1353) — never a sync retry,
+ *  never an unhandled rejection escaping the timer. */
 export function startAutopilotScheduler(
   deps: AutopilotDeps & {
     listTenantIds: () => string[];
@@ -632,27 +674,38 @@ export function startAutopilotScheduler(
   const tick = async () => {
     if (ticking) return; // a slow tick must not overlap the next hour
     ticking = true;
-    // Tick heartbeat (ops 0632): a tick that actually begins records;
-    // the overlap skip above must not mask a wedged tick.
-    recordBackgroundJobTick('autopilot');
     try {
-    const tenantIds = deps.listTenantIdsAsync
-      ? await deps.listTenantIdsAsync()
-      : deps.listTenantIds();
-    for (const tenantId of tenantIds) {
-      try {
-        await runDueAutopilotForTenant(deps, tenantId);
-      } catch (err) {
-        createContextLogger(logger).error({ err, tenantId }, 'Autopilot scheduler tick failed');
+      const tenantIds = deps.listTenantIdsAsync
+        ? await deps.listTenantIdsAsync()
+        : deps.listTenantIds();
+      // Tick heartbeat (ops 0632, narrowed ops 1353): only once
+      // enumeration has succeeded, and again on completion — a
+      // begin/finally heartbeat refreshed lastTickAt every hour
+      // while enumeration threw before any tenant was scanned, so
+      // staleJobs never named autopilot and health read healthy
+      // behind a dead loop (no backlog probe contradicts it). A
+      // failed tick leaves the seed/last-success stamp to age into
+      // stale; the overlap skip above records nothing either.
+      recordBackgroundJobTick('autopilot');
+      for (const tenantId of tenantIds) {
+        try {
+          await runDueAutopilotForTenant(deps, tenantId);
+        } catch (err) {
+          createContextLogger(logger).error({ err, tenantId }, 'Autopilot scheduler tick failed');
+        }
       }
-    }
+      recordBackgroundJobTick('autopilot');
+    } catch (err) {
+      // Enumeration failure (ops 1353): log and retry next interval,
+      // like the reminder scheduler's caught tick (ops 1253) —
+      // previously this escaped as an hourly unhandled rejection.
+      createContextLogger(logger).error({ err }, 'Autopilot scheduler enumeration failed');
     } finally {
       ticking = false;
-      recordBackgroundJobTick('autopilot');
     }
   };
-  // Seed heartbeat (ops 0632): first tick is an interval out; a wedged
-  // first tick must still age into stale.
+  // Seed heartbeat (ops 0632): first tick is an interval out; a first
+  // tick that wedges or fails enumeration must still age into stale.
   recordBackgroundJobTick('autopilot');
   const timer = setInterval(() => { void tick(); }, intervalMs);
   if (timer.unref) timer.unref();
@@ -1057,15 +1110,23 @@ export function createCopilotAutopilotRoutes(deps: AutopilotDeps): Router {
     // after timeout: exactly one caller claims, the rest get 409
     // and send nothing.
     let claimedState: Record<string, any> | null = null;
-    const claim = mergeLeadMetadata(deps.leadRepo as any, lead.id, tenantId, (metadata) => {
-      const state = (metadata.autopilot && typeof metadata.autopilot === 'object')
-        ? metadata.autopilot : {};
-      if (state.status !== 'queued') return null;
-      if (consentOf({ metadata } as Lead) !== 'granted') return null;
-      claimedState = { ...state, status: 'sending', draft, claimedAt: now, approvedBy: req.user!.sub };
-      metadata.autopilot = claimedState;
-      return metadata;
-    });
+    let claim: { lead: Lead | null; applied: boolean };
+    try {
+      claim = await mergeAutopilotLeadMetadata(deps, lead.id, tenantId, (metadata) => {
+        const state = (metadata.autopilot && typeof metadata.autopilot === 'object')
+          ? metadata.autopilot : {};
+        if (state.status !== 'queued') return null;
+        if (consentOf({ metadata } as Lead) !== 'granted') return null;
+        claimedState = { ...state, status: 'sending', draft, claimedAt: now, approvedBy: req.user!.sub };
+        metadata.autopilot = claimedState;
+        return metadata;
+      });
+    } catch (err) {
+      // Claim never landed: nothing was sent, draft stays queued.
+      // Express 4 does not forward async rejections, so answer here.
+      createContextLogger(logger).error({ err }, 'Follow-up claim failed');
+      return res.status(500).json({ error: 'Internal server error' });
+    }
     if (!claim.applied || !claimedState) {
       const fresh = deps.leadRepo.findById(lead.id, tenantId); // security108: scoped read
       if (fresh && consentOf(fresh) !== 'granted' && autopilotStateOf(fresh).status === 'queued') {
@@ -1080,8 +1141,8 @@ export function createCopilotAutopilotRoutes(deps: AutopilotDeps): Router {
     const state: Record<string, any> = claimedState;
     // Outcome writes merge into fresh metadata, guarded on still
     // being our 'sending' claim — never whole-blob from stale state.
-    const recordOutcome = (patch: Record<string, any>) => {
-      mergeLeadMetadata(deps.leadRepo as any, lead.id, tenantId, (metadata) => {
+    const recordOutcome = async (patch: Record<string, any>) => {
+      await mergeAutopilotLeadMetadata(deps, lead.id, tenantId, (metadata) => {
         const current = (metadata.autopilot && typeof metadata.autopilot === 'object')
           ? metadata.autopilot : {};
         if (current.status !== 'sending' || current.claimedAt !== now) return null;
@@ -1098,11 +1159,20 @@ export function createCopilotAutopilotRoutes(deps: AutopilotDeps): Router {
         // (not-queued/no-consent/no-email above consumed nothing);
         // past the ceiling release the claim back to queued so the
         // draft can be approved once the window slides.
-        if (!tryConsumeFollowupEmail(lead.email!)) {
-          recordOutcome({ status: 'queued' });
+        const followupClaim = claimFollowupEmail(lead.email!);
+        if (!followupClaim.ok) {
+          await recordOutcome({ status: 'queued' });
+          // Ops0253: carry the exact window wait like every other
+          // 429 — body + header agree; absent only when waiting
+          // cannot help (blank recipient).
+          if (followupClaim.retryAfterSeconds) {
+            res.setHeader('Retry-After', String(followupClaim.retryAfterSeconds));
+          }
           return res.status(429).json({
             error: 'Follow-up email rate limit reached for this recipient. The draft stays queued; try again later.',
             code: 'followup_email_rate_limited',
+            ...(followupClaim.retryAfterSeconds
+              ? { retryAfterSeconds: followupClaim.retryAfterSeconds } : {}),
           });
         }
         const send = deps.sendEmail || ((payload: EmailPayload) => getEmailService().send(payload));
@@ -1118,7 +1188,7 @@ export function createCopilotAutopilotRoutes(deps: AutopilotDeps): Router {
           idempotencyKey: `followup:${lead.id}:${state.pendingTouch || (state.touchCount || 0) + 1}:${state.lastQueuedAt || ''}`,
         });
         if (sent === false) throw new Error('Email provider rejected the send');
-        recordOutcome({
+        await recordOutcome({
           status: 'sent',
           touchCount: state.pendingTouch || (state.touchCount || 0) + 1,
           lastSentAt: now,
@@ -1127,40 +1197,53 @@ export function createCopilotAutopilotRoutes(deps: AutopilotDeps): Router {
       }
       // WhatsApp / call tasks are approved and handed back ready — the API
       // does not pretend a message went out on a channel it cannot send on.
-      recordOutcome({ status: 'ready_to_send' });
+      await recordOutcome({ status: 'ready_to_send' });
       return res.json({
         leadId: lead.id, status: 'ready_to_send', channel: state.channel, draft,
         note: 'Approved and ready. Send it from the channel itself — BurFlow did not send it.',
       });
     } catch (err: any) {
       // Release the claim back to queued so staff can retry; the
-      // idempotency key above makes that retry safe.
-      recordOutcome({ status: 'queued' });
+      // idempotency key above makes that retry safe. A failed release
+      // merge must not swallow the 502 (Express 4 async rejection).
+      await recordOutcome({ status: 'queued' }).catch((releaseErr) => {
+        createContextLogger(logger).error({ err: releaseErr }, 'Follow-up claim release failed');
+      });
       createContextLogger(logger).error({ err }, 'Follow-up send failed');
       return res.status(502).json({ error: 'Email provider rejected the send; the draft stays queued' });
     }
   });
 
-  router.post('/followups/:leadId/reject', admin, requireJsonObject, (req: Request, res: Response) => {
+  router.post('/followups/:leadId/reject', admin, requireJsonObject, async (req: Request, res: Response) => {
     const lead = loadLead(req, res);
     if (!lead) return;
-    mergeLeadMetadata(deps.leadRepo as any, lead.id, req.tenantId!, (metadata) => {
-      const state = (metadata.autopilot && typeof metadata.autopilot === 'object') ? metadata.autopilot : {};
-      metadata.autopilot = { ...state, status: 'rejected', approvedBy: req.user!.sub };
-      return metadata;
-    });
+    try {
+      await mergeAutopilotLeadMetadata(deps, lead.id, req.tenantId!, (metadata) => {
+        const state = (metadata.autopilot && typeof metadata.autopilot === 'object') ? metadata.autopilot : {};
+        metadata.autopilot = { ...state, status: 'rejected', approvedBy: req.user!.sub };
+        return metadata;
+      });
+    } catch (err) {
+      createContextLogger(logger).error({ err }, 'Follow-up reject failed');
+      return res.status(500).json({ error: 'Internal server error' });
+    }
     res.json({ leadId: lead.id, status: 'rejected' });
   });
 
-  router.post('/followups/:leadId/opt-out', staff, requireJsonObject, (req: Request, res: Response) => {
+  router.post('/followups/:leadId/opt-out', staff, requireJsonObject, async (req: Request, res: Response) => {
     const lead = loadLead(req, res);
     if (!lead) return;
-    mergeLeadMetadata(deps.leadRepo as any, lead.id, req.tenantId!, (metadata) => {
-      const state = (metadata.autopilot && typeof metadata.autopilot === 'object') ? metadata.autopilot : {};
-      metadata.optOut = true;
-      metadata.autopilot = { ...state, status: 'rejected', optOut: true };
-      return metadata;
-    });
+    try {
+      await mergeAutopilotLeadMetadata(deps, lead.id, req.tenantId!, (metadata) => {
+        const state = (metadata.autopilot && typeof metadata.autopilot === 'object') ? metadata.autopilot : {};
+        metadata.optOut = true;
+        metadata.autopilot = { ...state, status: 'rejected', optOut: true };
+        return metadata;
+      });
+    } catch (err) {
+      createContextLogger(logger).error({ err }, 'Follow-up opt-out failed');
+      return res.status(500).json({ error: 'Internal server error' });
+    }
     res.json({ leadId: lead.id, status: 'opted_out' });
   });
 
@@ -1257,9 +1340,12 @@ export function createCopilotAutopilotRoutes(deps: AutopilotDeps): Router {
       // Honest outcome: a flood-ceiling refusal (security77) is not
       // a provider rejection.
       if (String((err as any)?.message || '').includes('rate limit')) {
+        const retryAfterSeconds = (err as RoiEmailRateLimitError)?.retryAfterSeconds;
+        if (retryAfterSeconds) res.setHeader('Retry-After', String(retryAfterSeconds));
         return res.status(429).json({
           error: 'ROI report email rate limit reached; try again later',
           code: 'roi_email_rate_limited',
+          ...(retryAfterSeconds ? { retryAfterSeconds } : {}),
         });
       }
       res.status(502).json({ error: 'Email provider rejected the report send' });
