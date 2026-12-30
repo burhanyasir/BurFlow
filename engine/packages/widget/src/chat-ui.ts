@@ -349,9 +349,10 @@ function widgetIsPrivateIpv6(ip: string): boolean {
 function isPrivateWidgetHostname(hostname: string): boolean {
   const lower = hostname.toLowerCase().replace(/\.$/, '');
   if (!lower) return true;
+  // security158: bare home.arpa apex too (mirror of the API guard).
   if (lower === 'localhost' || lower.endsWith('.localhost') || lower.endsWith('.local')
     || lower.endsWith('.internal') || lower.endsWith('.intranet')
-    || lower.endsWith('.home.arpa')) return true;
+    || lower === 'home.arpa' || lower.endsWith('.home.arpa')) return true;
   // security157: mirror of the API guard — local-only suffixes
   // (.lan/.home/.corp/.localdomain) and dotless single-label names
   // resolve only on the visitor's LAN, never on the public internet.
@@ -4461,20 +4462,27 @@ export class ChatWidget {
       return base + (catStyles[category] || varStyles[variant] || varStyles.secondary);
     };
 
-    const renderBtn = (label: string, category: string, variant: string, payload: string, action: string) => {
+    const renderBtn = (label: string, fullLabel: string, category: string, variant: string, payload: string, action: string) => {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = `cw-chip cw-chip-${category || 'default'}`;
       btn.setAttribute('dir', 'auto'); // mixed-script labels self-direct
-      const chipLang = langForText(label);
+      const chipLang = langForText(fullLabel);
       if (chipLang) btn.setAttribute('lang', chipLang);
       btn.textContent = label;
+      // fe1653: a capped display must not be the accessible name —
+      // AT read the cut text as the whole action while the chip
+      // sends the full unseen label. Full label in aria + title.
+      const truncated = label !== fullLabel;
+      if (truncated) btn.title = fullLabel;
       // A navigate chip that really opens a new tab warns AT first;
       // same-origin and store-funnel-fallback chips stay in-tab/chat.
       const funnelOnStore = action === 'navigate' && this.isStoreWidget()
-        && /sign ?up|trial|demo/i.test(`${label} ${payload}`);
+        && /sign ?up|trial|demo/i.test(`${fullLabel} ${payload}`);
       if (action === 'navigate' && !funnelOnStore && this.opensNewTab(payload)) {
-        btn.setAttribute('aria-label', `${label}${this.newTabWarningText()}`);
+        btn.setAttribute('aria-label', `${fullLabel}${this.newTabWarningText()}`);
+      } else if (truncated) {
+        btn.setAttribute('aria-label', fullLabel);
       }
       btn.style.cssText = getChipStyle(category, variant);
       btn.addEventListener('mouseenter', () => { btn.style.transform = 'translateY(-1px)'; btn.style.boxShadow = '0 2px 8px rgba(0,0,0,0.1)'; });
@@ -4501,19 +4509,36 @@ export class ChatWidget {
     // and deduping on it collapsed distinct options sharing a
     // 64-char prefix. Payload + dedupe key use the full trimmed text.
     const full = (label: unknown): string => String(label ?? '').trim();
-    const display = (label: string): string => label.slice(0, 64);
+    // fe1653: the old bare slice(0, 64) had no ellipsis, so distinct
+    // options sharing a 64-char prefix rendered as identical chips
+    // sending different questions, and the cut split surrogate
+    // pairs/grapheme clusters (emoji, Arabic combining marks).
+    // Head…tail keeps the distinguishing qualifier (…Queensland? vs
+    // …Tasmania?) inside the same cap, grapheme-safe.
+    const display = (label: string): string => {
+      const segmenter = (Intl as any).Segmenter
+        ? new (Intl as any).Segmenter(undefined, { granularity: 'grapheme' })
+        : null;
+      const graphemes: string[] = segmenter
+        ? [...segmenter.segment(label)].map((s: any) => s.segment)
+        : Array.from(label);
+      if (graphemes.length <= 64) return label;
+      const head = graphemes.slice(0, 40).join('').trimEnd();
+      const tail = graphemes.slice(-23).join('').trimStart();
+      return `${head}…${tail}`;
+    };
     chips.forEach((chip: any) => {
       const label = full(chip?.label);
       if (!label || seen.has(label.toLowerCase()) || seen.size >= 4) return;
       seen.add(label.toLowerCase());
-      renderBtn(display(label), chip.category || '', chip.variant || 'secondary', chip.payload || label, chip.action || 'send_text');
+      renderBtn(display(label), label, chip.category || '', chip.variant || 'secondary', chip.payload || label, chip.action || 'send_text');
     });
     if (seen.size === 0) {
       options.forEach((opt) => {
         const label = full(opt);
         if (!label || seen.has(label.toLowerCase()) || seen.size >= 4) return;
         seen.add(label.toLowerCase());
-        renderBtn(display(label), 'followup', 'secondary', label, 'send_text');
+        renderBtn(display(label), label, 'followup', 'secondary', label, 'send_text');
       });
     }
 

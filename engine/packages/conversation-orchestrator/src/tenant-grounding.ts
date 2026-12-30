@@ -1764,6 +1764,72 @@ function hasUngroundedNonPriceClaim(reply: string, kbRaw: string): boolean {
       }
     }
 
+    // Fulfilment-method promises (hunt1653): same-day/next-day
+    // delivery was grounded above, but its unseen siblings were
+    // not — "express shipping available", "overnight shipping",
+    // "click and collect", "pick up in store today" and "we ship
+    // worldwide" all passed on tenants whose knowledge states
+    // none of them, while the ask side declines
+    // international/worldwide delivery when unlisted and binds
+    // express tiers and pickup only to listed lines. An
+    // Australia-wide-only store could be sold as worldwide and a
+    // dispatch-in-1-3-days store as express/overnight, plus
+    // cross-vertical chips ("Express shipping?") surviving the
+    // chip filter that shares this verifier. Each asserted
+    // method needs that method stated non-negated in the
+    // tenant's own knowledge; a neighbouring fact (American
+    // Express payment, Australia-wide free shipping, a dispatch
+    // window) never grounds a different method, and the honest
+    // "X is not listed here" decline survives.
+    const FULFILMENT_CLAIMS: Array<{
+      claim: RegExp; evidence: RegExp; honestScope?: RegExp;
+    }> = [
+      {
+        claim: /\bexpress\s+(?:shipping|delivery|postage|courier)\b/i,
+        evidence: /\bexpress\s+(?:shipping|delivery|postage|courier)\b/i,
+      },
+      {
+        claim: /\bpriority\s+(?:shipping|delivery|postage)\b/i,
+        evidence: /\bpriority\s+(?:shipping|delivery|postage)\b/i,
+      },
+      {
+        claim: /\bovernight\s+(?:shipping|delivery|postage)\b/i,
+        evidence: /\bovernight\b|\bnext[- ]day\b/i,
+      },
+      {
+        claim: /\bclick\s*(?:and|&)\s*collect\b|\bclick[- ]and[- ]collect\b/i,
+        evidence: /\bclick\s*(?:and|&)\s*collect\b|\bclick[- ]and[- ]collect\b|\bpickup\b|\bpick up\b|\bcollect in store\b/i,
+      },
+      {
+        claim: /\b(?:in[- ]store|store)\s+pickup\b|\bpickup\s+(?:is\s+)?(?:available|option)\b|\bpick\s*up\s+(?:in store|in person|from our|at our|today|your order)\b|\bcollect\s+in\s+store\b/i,
+        evidence: /\bpickup\b|\bpick up\b|\bcollect in store\b|\bclick\s*(?:and|&)\s*collect\b|\bclick[- ]and[- ]collect\b/i,
+      },
+      {
+        claim: /\b(?:ship|ships|shipping|deliver|delivers|delivery|postage)\b[^.]{0,30}\b(?:worldwide|internationally|overseas|globally)\b|\b(?:worldwide|international|global)\s+(?:shipping|delivery|postage)\b/i,
+        evidence: /\b(?:ship|ships|shipping|deliver|delivers|delivery|postage)\b[^.\n]{0,40}\b(?:worldwide|internationally|international|overseas|globally|global)\b|\b(?:worldwide|international|global)\s+(?:shipping|delivery|postage)\b/i,
+        // Honest scope limit ("shipping is Australia-wide only,
+        // not worldwide") names the scope to deny it.
+        honestScope: /\bonly\b[^.]{0,24}\bnot\s+(?:worldwide|internationally|overseas|globally)\b/i,
+      },
+    ];
+    for (const method of FULFILMENT_CLAIMS) {
+      const global = new RegExp(method.claim.source,
+        method.claim.flags.includes('g') ? method.claim.flags : `${method.claim.flags}g`);
+      for (const m of sentence.matchAll(global)) {
+        const at = m.index ?? 0;
+        if (isNegatedClaim(sentence, at)) continue;
+        if (method.honestScope && method.honestScope.test(sentence)) continue;
+        const after = sentence.slice(at + m[0].length);
+        const declineTail = after.match(
+          /^([^.]{0,70}?)\b(?:is|are) not listed\b/i)
+          || after.match(/^([^.]{0,70}?)\blisted nahi\b/i);
+        if (declineTail
+          && !/\b(certified|compliant|available|accepted|welcome|offered|included|proven|approved)\b/i
+            .test(declineTail[1])) continue;
+        if (!kbHasNonNegated(method.evidence)) return true;
+      }
+    }
+
     // Vague social proof and founding claims: "thousands of happy
     // customers", "serving since 2015" and "a decade of experience"
     // are figures with the digits filed off.

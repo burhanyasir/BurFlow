@@ -44,7 +44,9 @@ test('leadinbox: visible scoring reasons are per-item bdi isolates, not a join',
   const s = inbox();
   assert.doesNotMatch(s, /reasons\.slice\(0, 3\)\.join\(/,
     'visible reasons join remains');
-  assert.equal((s.match(/reasons\.slice\(0, 3\)\.map\(/g) || []).length, 2,
+  // dash1653: reasons render through the shared ScoreReasons
+  // component (all reasons, no 3-row cut) at both sites.
+  assert.equal((s.match(/<ScoreReasons reasons=\{lead\.scoring\?\.reasons\}/g) || []).length, 2,
     'mobile + desktop reasons rendered per-item');
   assert.match(s, /<bdi>\{reason\}<\/bdi>/, 'each reason isolated first-strong');
 });

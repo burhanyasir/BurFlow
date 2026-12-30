@@ -161,7 +161,11 @@ export function isPrivateHostname(hostname: string): boolean {
   const lower = hostname.toLowerCase().replace(/\.$/, '');
   if (!lower) return true;
   if (lower === 'localhost' || lower.endsWith('.localhost') || lower.endsWith('.local')) return true;
-  if (lower.endsWith('.internal') || lower.endsWith('.intranet') || lower.endsWith('.home.arpa')) return true;
+  // security158: the bare home.arpa apex (RFC 8375 special-use) too —
+  // endsWith('.home.arpa') only caught subdomains, and the dotless
+  // rule below cannot catch a dotted name.
+  if (lower.endsWith('.internal') || lower.endsWith('.intranet')
+    || lower === 'home.arpa' || lower.endsWith('.home.arpa')) return true;
   // security157: local-only suffixes routers hand out (.lan/.home/
   // .corp/.localdomain — none delegated in public DNS) and dotless
   // single-label names (nas, router, intranet) resolve only through

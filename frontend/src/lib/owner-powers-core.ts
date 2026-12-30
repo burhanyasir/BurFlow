@@ -458,3 +458,19 @@ export function calendarResultMessage(
   }
   return parts.join(' ');
 }
+
+/**
+ * Every lead-score reason, cleaned (dash1653). explainLeadScore
+ * always pushes qualification, intent and contact first, then the
+ * conditional owner signals (booking/demo requested, recorded
+ * revenue, pipeline stage, follow-up overdue, freshness decay) —
+ * slicing to the first 3 hid exactly those signals, with no cut
+ * disclosure. The list is short (<=8 short phrases), so the honest
+ * view is all of it; corrupt/legacy entries drop, nothing invented.
+ */
+export function leadScoreReasonsView(reasons: unknown): string[] {
+  if (!Array.isArray(reasons)) return [];
+  return reasons
+    .filter((r): r is string => typeof r === 'string' && r.trim().length > 0)
+    .map((r) => r.trim());
+}
