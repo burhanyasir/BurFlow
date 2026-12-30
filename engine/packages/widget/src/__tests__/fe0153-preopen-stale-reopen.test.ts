@@ -49,7 +49,7 @@ describe('fe0153 pre-open teaser consumed on open (every path)', () => {
     vi.useFakeTimers();
     mount();
     await vi.advanceTimersByTimeAsync(2_100);
-    expect(panel().style.getPropertyValue('display')).toBe('block');
+    expect(panel().style.getPropertyValue('display')).toBe('flex'); // fe0353: capped flex-column panel
     expect(panel().textContent).toContain('See pricing');
   });
 
@@ -57,7 +57,7 @@ describe('fe0153 pre-open teaser consumed on open (every path)', () => {
     vi.useFakeTimers();
     const w = mount();
     await vi.advanceTimersByTimeAsync(2_100);
-    expect(panel().style.getPropertyValue('display')).toBe('block');
+    expect(panel().style.getPropertyValue('display')).toBe('flex'); // fe0353: capped flex-column panel
 
     const bubble = document.querySelector('.cw-bubble') as HTMLElement;
     bubble.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
@@ -71,7 +71,7 @@ describe('fe0153 pre-open teaser consumed on open (every path)', () => {
     vi.useFakeTimers();
     const w = mount();
     await vi.advanceTimersByTimeAsync(2_100);
-    expect(panel().style.getPropertyValue('display')).toBe('block');
+    expect(panel().style.getPropertyValue('display')).toBe('flex'); // fe0353: capped flex-column panel
 
     w.toggle(); // open (auto-open takes this same path)
     w.toggle(); // close
@@ -85,7 +85,7 @@ describe('fe0153 pre-open teaser consumed on open (every path)', () => {
       trigger: 'hesitation', pageType: 'pricing', variant: 'a',
       message: 'Comparing plans?', options: ['Compare plans', 'Talk to sales'],
     });
-    expect(panel().style.getPropertyValue('display')).toBe('block');
+    expect(panel().style.getPropertyValue('display')).toBe('flex'); // fe0353: capped flex-column panel
     expect(panel().textContent).toContain('Compare plans');
 
     const bubble = document.querySelector('.cw-bubble') as HTMLElement;
