@@ -829,7 +829,21 @@ export function createOwnerAdminRoutes(
     try { today = signupEventRepo.getTodayCount(); } catch {}
     let scannedWebsites = 0;
     try {
-      scannedWebsites = (db.prepare("SELECT COUNT(*) as c FROM widget_configs WHERE detected_primary_color IS NOT NULL").get() as any).c || 0;
+      // dash1753: numerator and denominator must be the same
+      // population. Counting every widget_configs row with a colour
+      // (owner-created/demo businesses, second businesses) over
+      // signup_events read as e.g. "167% of all signups". Count
+      // signups whose own business has a detected colour, once per
+      // signup; legacy rows link by email, same as GET /signups.
+      scannedWebsites = (db.prepare(`
+        SELECT COUNT(DISTINCT se.id) as c
+        FROM signup_events se
+        JOIN users u ON u.id = se.user_id OR LOWER(u.email) = LOWER(se.email)
+        JOIN tenants t ON t.owner_id = u.id
+        JOIN widget_configs wc ON wc.tenant_id = t.id
+        WHERE wc.detected_primary_color IS NOT NULL
+          AND TRIM(wc.detected_primary_color) <> ''
+      `).get() as any).c || 0;
     } catch {}
     res.json({ total, today, scannedWebsites, conversionRate: total > 0 ? Math.round((scannedWebsites / total) * 100) : 0 });
   });

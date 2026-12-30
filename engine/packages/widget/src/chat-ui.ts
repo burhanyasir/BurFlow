@@ -1047,6 +1047,9 @@ export class ChatWidget {
    *  closed and no reply or explanation (VM visual 2026-12-28). */
   private busyNoticeEl: HTMLDivElement | null = null;
   private busyNoticeTimer: ReturnType<typeof setTimeout> | null = null;
+  /** fe1753: i18n key behind the visible busy notice, so a late
+   *  remote-config locale change can relocalize it in place. */
+  private busyNoticeKey: string | null = null;
   /** A4: body-level visually-hidden polite announcer. The messages log
    *  (role="log", aria-relevant="additions") never reliably announces a
    *  streamed reply because tokens mutate text inside an existing node,
@@ -1863,7 +1866,8 @@ export class ChatWidget {
    *  Transient neutral banner (role=status) beside the launcher/chat,
    *  auto-removed so it never becomes stale chrome; a repeat blocked
    *  click re-shows it and resets the timer. */
-  private showBusyNotice(text: string = t('error.busy', this.config.locale)): void {
+  private showBusyNotice(text: string = t('error.busy', this.config.locale), key = 'error.busy'): void {
+    this.busyNoticeKey = key;
     this.announceStatus(text);
     if (typeof document === 'undefined') return;
     if (!this.busyNoticeEl) {
@@ -3492,7 +3496,7 @@ export class ChatWidget {
         this.updateCharCounter();
         this.updateSendButton();
       }
-      this.showBusyNotice(t('input.too_long', this.config.locale));
+      this.showBusyNotice(t('input.too_long', this.config.locale), 'input.too_long');
       return;
     }
     const blocked = () => {
@@ -6314,6 +6318,56 @@ export class ChatWidget {
       && !this.messages.some((m) => m.role === 'user')
       && !chipsEl.contains(document.activeElement)) {
       this.renderInitialActions();
+    }
+    // fe1753: one-shot surfaces built once kept the mount language for
+    // as long as they stay up — the lead handoff form (until
+    // submit/dismiss), the human-takeover banner (until release) and
+    // the busy notice. An ar/ur tenant whose visitor opened the chat
+    // + contact form before remote config landed got an RTL panel
+    // around an English lead form, while its submit-time errors
+    // already spoke the new locale.
+    if (this.busyNoticeEl && this.busyNoticeKey) {
+      this.busyNoticeEl.setAttribute('lang', lang);
+      this.busyNoticeEl.setAttribute('dir', dir);
+      this.busyNoticeEl.textContent = t(this.busyNoticeKey, locale);
+    }
+    if (this.takeoverShown && this.takeoverEl) {
+      // Text swap only — re-showing would re-announce the takeover.
+      const lines = this.takeoverEl.querySelectorAll('p');
+      if (lines[0]) lines[0].textContent = t('takeover.banner_title', locale);
+      if (lines[1]) lines[1].textContent = t('takeover.banner_desc', locale);
+    }
+    if (this.handoffShown && this.handoffEl
+      && this.handoffEl.style.display !== 'none'
+      && this.handoffEl.querySelector('.cw-handoff-email')
+      // A submit in flight owns this exact form node (fe1753 stale-
+      // submit guard); rebuilding it would detach the submit button
+      // and swallow the success/error render. Its inline errors
+      // already use the current locale.
+      && !this.handoffSubmitting) {
+      const values = ['.cw-handoff-email', '.cw-handoff-phone', '.cw-handoff-message']
+        .map((sel) => (this.handoffEl!.querySelector(sel) as HTMLInputElement | HTMLTextAreaElement | null)?.value ?? '');
+      const focusedSel = ['.cw-handoff-email', '.cw-handoff-phone', '.cw-handoff-message', '.cw-handoff-submit', '.cw-handoff-close', '.cw-handoff-dismiss']
+        .find((sel) => this.handoffEl!.querySelector(sel) === document.activeElement);
+      const errEl = this.handoffEl.querySelector('.cw-handoff-error') as HTMLElement | null;
+      const errorVisible = !!errEl && errEl.style.display !== 'none' && !!errEl.textContent;
+      this.showHandoffForm();
+      ['.cw-handoff-email', '.cw-handoff-phone', '.cw-handoff-message'].forEach((sel, i) => {
+        const el = this.handoffEl!.querySelector(sel) as HTMLInputElement | HTMLTextAreaElement | null;
+        if (el && values[i]) el.value = values[i];
+      });
+      if (errorVisible) {
+        const nextErr = this.handoffEl.querySelector('.cw-handoff-error') as HTMLElement | null;
+        if (nextErr) {
+          nextErr.textContent = t('handoff.email_error', locale);
+          nextErr.style.display = 'block';
+        }
+        this.handoffEl.querySelector('.cw-handoff-email')
+          ?.setAttribute('aria-invalid', 'true');
+      }
+      if (focusedSel) {
+        (this.handoffEl.querySelector(focusedSel) as HTMLElement | null)?.focus();
+      }
     }
   }
 

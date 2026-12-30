@@ -35,6 +35,8 @@ export interface WebhookDeliveryDeps {
   lookupImpl?: DnsLookupAll;
   timeoutMs?: number;
   batchSize?: number;
+  /** Max simultaneous sends across different webhooks (lat1753). */
+  concurrency?: number;
   /** Fired once due deliveries are enumerated (ops 1453 heartbeat). */
   onEnumerated?: () => void;
 }
@@ -196,7 +198,7 @@ export async function processPendingWebhookDeliveries(
   // Enumeration succeeded: the pass is really running (ops 1453).
   deps.onEnumerated?.();
 
-  for (const delivery of due) {
+  const deliverOne = async (delivery: WebhookDelivery): Promise<void> => {
     let claimed = false;
     try {
       claimed = deps.deliveryRepo.claimDelivery(delivery.id, undefined, delivery.tenantId);
@@ -205,7 +207,7 @@ export async function processPendingWebhookDeliveries(
     }
     if (!claimed) {
       summary.skipped++;
-      continue;
+      return;
     }
     summary.claimed++;
 
@@ -214,12 +216,12 @@ export async function processPendingWebhookDeliveries(
       if (!webhook || webhook.tenantId !== delivery.tenantId) {
         deps.deliveryRepo.markTerminalFailed(delivery.id, undefined, 'webhook not found', delivery.tenantId);
         summary.terminalFailed++;
-        continue;
+        return;
       }
       if (!webhook.isActive) {
         deps.deliveryRepo.markTerminalFailed(delivery.id, undefined, 'webhook inactive', delivery.tenantId);
         summary.terminalFailed++;
-        continue;
+        return;
       }
 
       // Fail closed: a legacy/corrupt row with an empty signing secret
@@ -228,7 +230,7 @@ export async function processPendingWebhookDeliveries(
       if (!webhook.signingSecret) {
         deps.deliveryRepo.markTerminalFailed(delivery.id, undefined, 'webhook signing secret missing', delivery.tenantId);
         summary.terminalFailed++;
-        continue;
+        return;
       }
       // Flood ceiling (security78): claim per-target + global slots
       // only now, when a real send is about to happen (missing /
@@ -238,7 +240,7 @@ export async function processPendingWebhookDeliveries(
       if (!tryConsumeOutboundWebhook('registered', webhook.url)) {
         deps.deliveryRepo.deferDelivery(delivery.id, 15 * 60_000, delivery.tenantId);
         summary.rateLimited++;
-        continue;
+        return;
       }
       const timestamp = new Date().toISOString();
       const headers: Record<string, string> = {
@@ -291,7 +293,55 @@ export async function processPendingWebhookDeliveries(
         logger.warn({ err, deliveryId: delivery.id }, 'Webhook delivery failed; retry scheduled');
       }
     }
+  };
+
+  // Lat1753: the pass used to walk the batch strictly serially, so
+  // one slow endpoint (10s timeout per hop, up to 4 hops) head-of-
+  // line blocked every other tenant's deliveries behind it — a
+  // 50-row batch of slow receivers took tens of minutes while the
+  // 15s poll skipped, and healthy endpoints waited on the slowest.
+  // Deliveries to different webhooks are independent: run them
+  // concurrently under a bounded cap. Deliveries to the SAME
+  // webhook stay in one serial lane, so a receiver never sees its
+  // events overtake each other. The claim happens inside deliverOne
+  // after a slot is granted, so the 5-minute claim lease only ever
+  // covers an actual send, never time queued behind other lanes.
+  const rawConcurrency = Math.floor(deps.concurrency ?? 8);
+  const concurrency = Number.isFinite(rawConcurrency)
+    ? Math.min(32, Math.max(1, rawConcurrency))
+    : 8;
+  const lanes = new Map<string, WebhookDelivery[]>();
+  for (const delivery of due) {
+    const lane = lanes.get(delivery.webhookId);
+    if (lane) lane.push(delivery);
+    else lanes.set(delivery.webhookId, [delivery]);
   }
+  let active = 0;
+  const slotWaiters: Array<() => void> = [];
+  const acquireSlot = async (): Promise<void> => {
+    if (active < concurrency) { active++; return; }
+    await new Promise<void>((resolve) => slotWaiters.push(resolve));
+    // Slot handed over by releaseSlot; `active` already counts us.
+  };
+  const releaseSlot = (): void => {
+    const next = slotWaiters.shift();
+    if (next) next();
+    else active--;
+  };
+  await Promise.all([...lanes.values()].map(async (lane) => {
+    for (const delivery of lane) {
+      await acquireSlot();
+      try {
+        await deliverOne(delivery);
+      } catch (err) {
+        // One row's bookkeeping failure must not abandon the other
+        // lanes mid-pass; its claim lease expiry requeues it.
+        logger.error({ err, deliveryId: delivery.id }, 'Webhook delivery pass item failed');
+      } finally {
+        releaseSlot();
+      }
+    }
+  }));
   return summary;
 }
 

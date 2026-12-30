@@ -2584,6 +2584,84 @@ export function replaceUngroundedPlatformSpeech(reply: string, knowledge: string
         }
       }
     }
+    // Hunt1753 bare pack binding: product-bound scoring above
+    // only binds a claim when the clause names a product. A bare
+    // pack amount ("2-pack sirf A$44.95 mein milega, single
+    // A$59.95 hai") named nothing, so amount-only grounding
+    // bound the bandana 2-pack price to a vest ask live. When
+    // the catalogue lists more than one pack price for that
+    // size, an unnamed pack amount is an invented binding —
+    // the named-product claim above and a sole listed pack
+    // price both stand. Saving amounts beside a pack word are
+    // not pack price claims.
+    {
+      const packAmountsBySize1753 = new Map<string, Set<string>>();
+      for (const unit of knowledgeUnits(kb)) {
+        const haystack1753 = `${unit.context || ''} ${unit.text}`;
+        const sizes1753 = new Set<string>();
+        for (const m of haystack1753.matchAll(/\b(\d{1,2})[- ]?pack\b/gi)) {
+          sizes1753.add(m[1]);
+        }
+        if (sizes1753.size === 0) continue;
+        for (const mention of priceMentions(unit.text)) {
+          if (mention.role !== 'current' && mention.role !== 'from') continue;
+          for (const size of sizes1753) {
+            const set = packAmountsBySize1753.get(size) || new Set<string>();
+            set.add(mention.amount);
+            packAmountsBySize1753.set(size, set);
+          }
+        }
+      }
+      const allPackAmounts1753 = new Set(
+        [...packAmountsBySize1753.values()].flatMap((s) => [...s]));
+      if (allPackAmounts1753.size >= 2) {
+        const generic1753 = new Set(['the', 'a', 'an', 'one', 'two', 'three',
+          'four', 'ek', 'aik', 'do', 'teen', 'char', 'ye', 'yeh', 'is', 'are',
+          'sirf', 'only', 'just', 'wala', 'wali', 'walay', 'total', 'price',
+          'listed', 'best', 'sasta', 'cheapest', 'single', 'pack', 'bundle',
+          'combo', 'set', 'kit', 'for', 'with', 'and', 'aur', 'hai', 'hain',
+          'mein', 'par', 'ka', 'ki', 'ke', 'ko', 'se', 'bhi', 'to', 'of']);
+        for (const sentence of replySentences(verifyReply)) {
+          const lower = normalizeSpelledNumbers(sentence).toLowerCase();
+          if (/\b(bachat|saving|save|discount)\b/.test(lower)) continue;
+          const sentenceClaims = [...priceMentions(sentence)];
+          sentenceClaims.push(...barePriceMentions(sentence, sentenceClaims));
+          for (const claim of sentenceClaims) {
+            if (!allPackAmounts1753.has(claim.amount)) continue;
+            // Pack mention adjacent to the amount, no other
+            // amount between them.
+            const before1753 = lower.slice(Math.max(0, claim.index - 64), claim.index);
+            const after1753 = lower.slice(claim.end, claim.end + 64);
+            const packBefore = [...before1753.matchAll(/\b(\d{1,2})[- ]?pack\b|\bpack\b/g)].pop();
+            const packAfter = after1753.match(/\b(\d{1,2})[- ]?pack\b|\bpack\b/);
+            let packSize1753: string | null = null;
+            let named1753 = false;
+            if (packBefore
+              && !/\d+\.\d{2}/.test(before1753.slice((packBefore.index ?? 0) + packBefore[0].length))) {
+              packSize1753 = packBefore[1] || null;
+              const wordsBefore = before1753.slice(0, packBefore.index)
+                .split(/[^a-z]+/).filter(Boolean).slice(-4);
+              named1753 = wordsBefore.some((w) => w.length >= 3 && !generic1753.has(w));
+            } else if (packAfter
+              && !/\d+\.\d{2}/.test(after1753.slice(0, packAfter.index))) {
+              packSize1753 = packAfter[1] || null;
+              const wordsBefore = after1753.slice(0, packAfter.index)
+                .split(/[^a-z]+/).filter(Boolean).slice(-4);
+              named1753 = wordsBefore.some((w) => w.length >= 3 && !generic1753.has(w));
+            } else {
+              continue;
+            }
+            if (named1753) continue;
+            const sizeAmounts = packSize1753
+              ? packAmountsBySize1753.get(packSize1753) : allPackAmounts1753;
+            if (sizeAmounts && sizeAmounts.size >= 2
+              && sizeAmounts.has(claim.amount)) {
+              return OUT_OF_KNOWLEDGE_REPLY;
+            }
+          }
+        }
+      }
+    }
   }
   return reply;
 }

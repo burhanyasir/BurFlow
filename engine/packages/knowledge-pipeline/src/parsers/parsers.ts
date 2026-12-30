@@ -1651,7 +1651,7 @@ export class WebsiteCrawler implements WebCrawler {
     const cached = this.robotsCache.get(origin);
     if (cached && Date.now() - cached.fetchedAt < 3600000) return cached.rules;
 
-    const rules: RobotsRules = { disallowAll: false, rules: [] };
+    const rules: RobotsRules = { disallowAll: false, rules: [], sitemaps: [] };
     try {
       const robotsUrl = `${origin}/robots.txt`;
       const resp = await this.fetchWithLimits(robotsUrl);
@@ -1673,7 +1673,19 @@ export class WebsiteCrawler implements WebCrawler {
       if (colonIdx < 0) continue;
       const key = line.slice(0, colonIdx).trim().toLowerCase();
       const val = line.slice(colonIdx + 1).trim();
-      if (key === 'user-agent') { currentAgents = [val]; }
+      // Ops 1753: `Sitemap:` is group-independent (it may precede
+      // any user-agent group) and is the standard discovery
+      // mechanism — collect it instead of discarding it with the
+      // per-agent directives. Bounded; same-site filtering happens
+      // where the declarations are consumed.
+      if (key === 'sitemap') {
+        const declared = val.split(/\s+/)[0];
+        if (declared && declared.length <= CRAWLER_MAX_URL_CHARS
+          && rules.sitemaps.length < 16 && !rules.sitemaps.includes(declared)) {
+          rules.sitemaps.push(declared);
+        }
+      }
+      else if (key === 'user-agent') { currentAgents = [val]; }
       else { for (const agent of currentAgents) { rawDirectives.push({ agent, directive: key, value: val }); } }
     }
 
@@ -1774,8 +1786,11 @@ export class WebsiteCrawler implements WebCrawler {
         throw new Error('DNS resolution failed or resolved to a private IP');
       }
 
-      let robotsRules: RobotsRules = { disallowAll: false, rules: [] };
-      if (respectRobots) {
+      let robotsRules: RobotsRules = { disallowAll: false, rules: [], sitemaps: [] };
+      // Ops 1753: robots.txt is also the sitemap discovery channel,
+      // so read it for declarations even when its rules are not
+      // being respected (rule checks stay gated on respectRobots).
+      if (respectRobots || useSitemap) {
         robotsRules = await this.checkRobotsTxt(origin);
       }
 
@@ -1786,10 +1801,48 @@ export class WebsiteCrawler implements WebCrawler {
       if (useSitemap && maxDepth > 0) {
         const budget = { remaining: 1000, childSitemapsLeft: 12 };
         const found: string[] = [];
-        for (const path of ['/sitemap.xml', '/sitemap_index.xml', '/wp-sitemap.xml']) {
-          if (found.length > 0) break;
+        // Ops 1753: declared sitemaps are authoritative — every
+        // same-site one is read (each may list pages the others do
+        // not); the fixed paths are fallback only. A foreign
+        // declaration is never fetched (a robots.txt must not make
+        // BurFlow GET third-party URLs, same rule as child
+        // sitemaps); a stale http:// declaration on an https site
+        // reads its https twin.
+        const declared: string[] = [];
+        for (const raw of robotsRules.sitemaps) {
+          let parsed: URL;
+          try {
+            parsed = new URL(raw, origin);
+          } catch { continue; }
+          parsed.hash = '';
+          parsed.username = '';
+          parsed.password = '';
+          const hostKey = (h: string) => h.toLowerCase().replace(/^www\./, '');
+          if (initialParsed.protocol === 'https:' && parsed.protocol === 'http:'
+            && !parsed.port && hostKey(parsed.hostname) === hostKey(targetDomain)) {
+            parsed.protocol = 'https:';
+          }
+          if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') continue;
+          if (initialParsed.protocol === 'https:' && parsed.protocol !== 'https:') continue;
+          if (parsed.port !== initialParsed.port) continue;
+          if (hostKey(parsed.hostname) !== hostKey(targetDomain)) continue;
+          const href = parsed.toString();
+          if (href.length > CRAWLER_MAX_URL_CHARS || declared.includes(href)) continue;
+          if (declared.length >= 8) break;
+          declared.push(href);
+        }
+        const candidates: Array<{ url: string; declared: boolean }> = [
+          ...declared.map((url) => ({ url, declared: true })),
+          ...['/sitemap.xml', '/sitemap_index.xml', '/wp-sitemap.xml']
+            .map((path) => `${origin}${path}`)
+            .filter((url) => !declared.includes(url))
+            .map((url) => ({ url, declared: false })),
+        ];
+        for (const candidate of candidates) {
+          if (!candidate.declared && found.length > 0) break;
+          if (budget.remaining <= 0) break;
           found.push(...await parseSitemapUrl(
-            `${origin}${path}`, 0, budget,
+            candidate.url, 0, budget,
             options?.fetchImpl,
             this.requestHeaders(),
             options?.allowPrivateHosts ?? false,
@@ -2031,6 +2084,8 @@ export class WebsiteCrawler implements WebCrawler {
 interface RobotsRules {
   disallowAll: boolean;
   rules: Array<{ path: string; allow: boolean }>;
+  /** Ops 1753: robots.txt `Sitemap:` declarations (group-independent). */
+  sitemaps: string[];
 }
 
 type PriorityQueue<T> = {

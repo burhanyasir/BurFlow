@@ -1,3 +1,4 @@
+import { isPrivateHostname } from '@conversation-engine/saas-core';
 import { isProductionLikeNodeEnv } from '../utils/env-config';
 
 /**
@@ -31,37 +32,39 @@ const NON_PUBLIC_SUFFIXES = [
  *  intranet names and private/loopback/link-local IPs cannot.
  *  Label-boundary suffix match: notexample.com and
  *  example.com.burflow.co stay public. Mirror in
- *  engine/scripts/validate-env.js — keep the two in sync. */
+ *  engine/scripts/validate-env.js — keep the two in sync.
+ *
+ *  security159: the private/intranet half delegates to the shared
+ *  isPrivateHostname instead of a hand-rolled copy — the copy never
+ *  received the security155/157/158 updates, so .lan/.home/.corp/
+ *  .localdomain names, trailing-dot spellings (localhost., nas.),
+ *  CGNAT/TEST-NET addresses and embedded-IPv4 IPv6 literals
+ *  ([::ffff:7f00:1]) classified public and carried reset/verify
+ *  links to hosts only the operator's network resolves. The
+ *  reserved/example suffix list above stays local: those names are
+ *  not private, they are simply never a real frontend. */
 export function isPublicFrontendHost(hostname: string): boolean {
-  const host = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
+  const host = String(hostname || '').toLowerCase()
+    .replace(/^\[|\]$/g, '').replace(/\.$/, '');
   if (!host) return false;
   if (NON_PUBLIC_SUFFIXES.some((s) => host === s || host.endsWith(`.${s}`))) {
     return false;
   }
-  const v4 = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
-  if (v4) {
-    const [a, b] = [Number(v4[1]), Number(v4[2])];
-    if ([a, b, Number(v4[3]), Number(v4[4])].some((n) => n > 255)) return false;
-    return !(a === 0 || a === 10 || a === 127
-      || (a === 169 && b === 254)
-      || (a === 172 && b >= 16 && b <= 31)
-      || (a === 192 && b === 168)
-      || (a === 198 && (b === 18 || b === 19))
-      || a >= 240);
-  }
-  if (host.includes(':')) {
-    // IPv6 literal: loopback, unspecified, link-local, unique-local.
-    return !(host === '::1' || host === '::'
-      || /^fe[89ab]/.test(host) || /^f[cd]/.test(host));
-  }
-  // Single-label names are intranet-only; a public frontend host
-  // always carries a dot.
-  return host.includes('.');
+  // A dotted all-numeric host that is not a valid IPv4 literal
+  // (999.1.1.1) is not a public name either; URL parsing normally
+  // rejects/normalises it before here, direct callers still fail
+  // closed like the old hand-rolled check did.
+  if (/^\d+(\.\d+)+$/.test(host)
+    && host.split('.').some((part) => Number(part) > 255)) return false;
+  return !isPrivateHostname(host);
 }
 
 function usableFrontendOrigin(url: URL): boolean {
   if (url.protocol !== 'http:' && url.protocol !== 'https:') return false;
-  if (url.hostname.endsWith('.onrender.com')) return false;
+  // security159: burflow.onrender.com. is the same API host — the
+  // root dot defeated the suffix check and live reset tokens landed
+  // in the API host's access logs.
+  if (url.hostname.toLowerCase().replace(/\.$/, '').endsWith('.onrender.com')) return false;
   if (isProductionLikeNodeEnv(process.env.NODE_ENV)
     && !isPublicFrontendHost(url.hostname)) return false;
   return true;
