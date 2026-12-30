@@ -923,12 +923,37 @@ export class WebsiteScannerService {
       this.fetchHtmlDetailed(fetchImpl, url, timeoutMs, false, true, deadlineAt);
     const isSitemapXml = (xml: string) => /<(urlset|sitemapindex)[\s>]/i.test(xml);
 
+    // Ops 1653: a <loc> value may be CDATA-wrapped — valid XML that
+    // real sitemap generators emit
+    // (<loc><![CDATA[https://shop.example/shipping]]></loc>). The
+    // old '<'-in-inner filter dropped every such loc, so a CDATA
+    // sitemap seeded nothing yet still read as a complete urlset:
+    // sitemap-only pages were absent on a first scan and swept as
+    // 'deleted' after a generator switch (silent-absence class).
+    // Unwrap CDATA sections (content is literal, no entity decode);
+    // any other markup inside <loc> still drops the loc.
+    const locText = (inner: string): string | null => {
+      const trimmed = inner.trim();
+      if (trimmed.startsWith('<![CDATA[')) {
+        let rest = trimmed;
+        let text = '';
+        while (rest.startsWith('<![CDATA[')) {
+          const end = rest.indexOf(']]>', 9);
+          if (end === -1) return null;
+          text += rest.slice(9, end);
+          rest = rest.slice(end + 3).trimStart();
+        }
+        return rest === '' ? text.trim() : null;
+      }
+      if (trimmed.includes('<')) return null;
+      return trimmed.replace(/&amp;/gi, '&');
+    };
     const parseLocs = (xml: string): string[] =>
       // Linear block scan, capped (old `<loc[^>]*>` regex quadratic
       // on unclosed-tag sitemaps up to the body cap).
       linearTagBlockInners(xml, 'loc', 1000)
-        .filter((inner) => inner.length > 0 && !inner.includes('<'))
-        .map((inner) => inner.trim().replace(/&amp;/gi, '&'))
+        .map(locText)
+        .filter((loc): loc is string => loc !== null && loc.length > 0)
         .filter((loc) => loc.length <= MAX_CRAWL_URL_CHARS);
 
     for (const path of ['/sitemap.xml', '/sitemap_index.xml', '/wp-sitemap.xml']) {

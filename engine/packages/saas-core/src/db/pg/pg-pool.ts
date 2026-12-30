@@ -201,11 +201,54 @@ export class PgPoolDatabase implements AsyncSqlDatabase {
     opts?: AsyncQueryOptions,
   ): Promise<{ rows: any[]; rowCount: number }> {
     const queryTimeout = this.resolveQueryTimeout(opts);
-    const result = await runner.query({
+    const pending = runner.query({
       text: this.rewrite(sql),
       values: normalizeParams(params),
       ...(queryTimeout ? { query_timeout: queryTimeout } : {}),
     });
+    // lat1653: query_timeout starts only once a pooled client starts
+    // executing; the pg-pool queue wait for a free client is bounded
+    // separately by connectionTimeoutMillis (4s), so an explicit
+    // 400/700ms knowledge-read bound could still block a chat turn
+    // ~4.7s under pool contention (cold wake, dashboard polls) —
+    // long after the turn's own budget abandoned it, and the queued
+    // query then still ran. An explicit positive timeoutMs is the
+    // caller's total bound (queue wait + execution), so race it
+    // here; query_timeout still destroys a wedged executing client.
+    // The pool DEFAULT bound is deliberately not raced: default
+    // callers include writes, and rejecting a write that later lands
+    // invites duplicate retries. Transaction-client statements are
+    // not raced either (pinned client, no queue; a statement that
+    // lands after a raced rejection would corrupt tx bookkeeping).
+    // A late settle after the deadline is absorbed, never unhandled.
+    const explicitBound =
+      runner === this.pool && opts?.timeoutMs && opts.timeoutMs > 0
+        ? Math.floor(opts.timeoutMs)
+        : undefined;
+    const result = explicitBound
+      ? await Promise.race([
+          pending,
+          new Promise<never>((_resolve, reject) => {
+            const timer = setTimeout(
+              () =>
+                reject(
+                  new Error(
+                    `async pool query timed out after ${explicitBound}ms (queue wait + execution)`,
+                  ),
+                ),
+              explicitBound,
+            );
+            if (typeof timer.unref === 'function') timer.unref();
+            pending.then(
+              () => clearTimeout(timer),
+              () => clearTimeout(timer),
+            );
+          }),
+        ]).catch((err) => {
+          pending.catch(() => {});
+          throw err;
+        })
+      : await pending;
     return {
       rows: normalizeRows(result.rows ?? [], result.fields),
       rowCount: result.rowCount ?? 0,

@@ -59,9 +59,11 @@ export function isPostgresDatabase(db: SqlDatabase): boolean {
  */
 export interface AsyncQueryOptions {
   /**
-   * Client-side bound for this one query. On PostgreSQL this maps to
-   * node-postgres `query_timeout` (the client is destroyed on expiry, so a
-   * wedged query cannot pin a pooled connection forever); it is NOT sent
+   * Client-side bound for this one query. On PostgreSQL an explicit
+   * positive value is the caller's TOTAL bound — pool queue wait plus
+   * execution (lat1653) — and also maps to node-postgres
+   * `query_timeout` (the client is destroyed on expiry, so a wedged
+   * query cannot pin a pooled connection forever); it is NOT sent
    * as a startup parameter, which transaction-mode poolers can reject.
    * The SQLite wrapper cannot preempt a running statement and ignores it.
    * Omitted: the pool's default bound applies (lat1432 — request-path

@@ -119,9 +119,10 @@ function isPrivateIpv6(ip: string): boolean {
 export function isPrivateHostname(hostname: string): boolean {
   const lower = hostname.toLowerCase().replace(/\.$/, '');
   if (!lower) return true;
+  // security158: bare home.arpa apex too (mirror of the API guard).
   if (lower === 'localhost' || lower.endsWith('.localhost') || lower.endsWith('.local')
     || lower.endsWith('.internal') || lower.endsWith('.intranet')
-    || lower.endsWith('.home.arpa')) return true;
+    || lower === 'home.arpa' || lower.endsWith('.home.arpa')) return true;
   // security157: mirror of the API guard — local-only suffixes
   // (.lan/.home/.corp/.localdomain) and dotless single-label names
   // resolve only on the viewer's LAN, never on the public internet.

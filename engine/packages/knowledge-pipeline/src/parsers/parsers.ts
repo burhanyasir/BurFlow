@@ -1087,6 +1087,34 @@ async function fetchSitemapText(
   return null;
 }
 
+/**
+ * Ops 1653: a <loc> value may be CDATA-wrapped — valid XML that
+ * real sitemap generators emit
+ * (<loc><![CDATA[https://shop.example/shipping]]></loc>). The old
+ * '<'-in-inner check skipped every such loc, so a CDATA sitemap
+ * seeded nothing and a CDATA child-sitemap loc was never fetched:
+ * sitemap-only pages silently absent from the crawl
+ * (silent-absence class, mirrors saas-core website-scanner).
+ * Unwrap CDATA sections (content is literal, no entity decode);
+ * any other markup inside <loc> still drops the loc.
+ */
+function sitemapLocText(inner: string): string | null {
+  const trimmed = inner.trim();
+  if (trimmed.startsWith('<![CDATA[')) {
+    let rest = trimmed;
+    let text = '';
+    while (rest.startsWith('<![CDATA[')) {
+      const end = rest.indexOf(']]>', 9);
+      if (end === -1) return null;
+      text += rest.slice(9, end);
+      rest = rest.slice(end + 3).trimStart();
+    }
+    return rest === '' ? text.trim() : null;
+  }
+  if (trimmed.includes('<')) return null;
+  return trimmed.replace(/&amp;/gi, '&');
+}
+
 /** Exported for SSRF regression tests. */
 export async function parseSitemapUrl(
   sitemapUrl: string,
@@ -1118,9 +1146,9 @@ export async function parseSitemapUrl(
     let sawSitemapIndex = false;
     for (const block of scanTagBlocks(xml, new Set(['sitemap']))) {
       const loc = scanTagBlocks(block.inner, new Set(['loc']), 1)[0];
-      if (!loc || loc.inner.includes('<')) continue;
+      const child = loc ? sitemapLocText(loc.inner) : null;
+      if (child === null) continue;
       sawSitemapIndex = true;
-      const child = loc.inner.trim().replace(/&amp;/gi, '&');
       if (child.length > CRAWLER_MAX_URL_CHARS) continue;
       try {
         const parsed = new URL(child);
@@ -1142,8 +1170,8 @@ export async function parseSitemapUrl(
     }
     for (const loc of scanTagBlocks(xml, new Set(['loc']))) {
       if (budget.remaining <= 0) break;
-      if (loc.inner.includes('<')) continue;
-      const href = loc.inner.trim().replace(/&amp;/gi, '&');
+      const href = sitemapLocText(loc.inner);
+      if (href === null) continue;
       if (href.length > CRAWLER_MAX_URL_CHARS) continue;
       if (href.startsWith('http')) {
         urls.push(href);

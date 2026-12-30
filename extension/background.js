@@ -119,9 +119,10 @@ function isPublicWebsiteUrl(rawUrl) {
   if (url.port && Number(url.port) !== standardPort) return false;
   const host = url.hostname.toLowerCase().replace(/\.$/, '');
   if (!host) return false;
+  // security158: bare home.arpa apex too (mirror of the API guard).
   if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local')
     || host.endsWith('.internal') || host.endsWith('.intranet')
-    || host.endsWith('.home.arpa')) return false;
+    || host === 'home.arpa' || host.endsWith('.home.arpa')) return false;
   // security157: mirror of the API guard — local-only suffixes
   // (.lan/.home/.corp/.localdomain) and dotless single-label names
   // resolve only on the operator's LAN, never on the public internet.

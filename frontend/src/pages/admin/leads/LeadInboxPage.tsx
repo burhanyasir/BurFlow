@@ -11,7 +11,7 @@ import type { LeadSummary } from '../../../types/conversation-intelligence';
 import { apiClient, fetchWithAuth } from '../../../lib/api-client';
 import { safeMailtoHref, safeTelHref } from '../../../lib/safe-url';
 import { useAuth } from '../../../lib/auth-context';
-import { canExportDashboardData, calendarResultMessage } from '../../../lib/owner-powers-core';
+import { canExportDashboardData, calendarResultMessage, leadScoreReasonsView } from '../../../lib/owner-powers-core';
 import { downloadDashboardExport } from '../../../lib/owner-export';
 import { useBusinessKind, shouldShowBookingRow, customersLabel, readyToActLabel, bookingRequestsLabel, intentLabel, shouldShowPartyColumn, customerStageShortLabel, recordedDealNoun, recordDealActionLabel, type BusinessKind } from '../../../lib/business-kind';
 import {
@@ -212,6 +212,19 @@ function RescheduleForm({ booking, busy, date, time, error, onDate, onTime, onSa
         <p role="alert" className="mt-2 text-sm font-medium text-error-500">{error}</p>
       )}
     </div>
+  );
+}
+
+/** All score reasons (dash1653): the first three are always
+ *  qualification/intent/contact, so a 3-row cut hid booking,
+ *  revenue, stage, overdue and decay signals entirely. */
+function ScoreReasons({ reasons, className }: { reasons?: string[] | null; className: string }) {
+  const rows = leadScoreReasonsView(reasons);
+  if (rows.length === 0) return null;
+  return (
+    <p className={className}>{rows.map((reason, i) => (
+      <span key={i}>{i > 0 ? ' · ' : ''}<bdi>{reason}</bdi></span>
+    ))}</p>
   );
 }
 
@@ -846,11 +859,7 @@ export default function LeadInboxPage() {
                         </dd>
                       </div>
                     </dl>
-                    {lead.scoring?.reasons?.length ? (
-                      <p className="mt-2 text-xs text-muted-foreground">{lead.scoring.reasons.slice(0, 3).map((reason, i) => (
-                        <span key={i}>{i > 0 ? ' · ' : ''}<bdi>{reason}</bdi></span>
-                      ))}</p>
-                    ) : null}
+                    <ScoreReasons reasons={lead.scoring?.reasons} className="mt-2 text-xs text-muted-foreground" />
                     <div className="mt-3">
                       <label className="sr-only" htmlFor={`stage-mobile-${lead.sessionId}`}>Stage for {lead.name || lead.company || 'lead'}</label>
                       <select
@@ -933,13 +942,7 @@ export default function LeadInboxPage() {
                               ? `${lead.scoring.value.currency} ${lead.scoring.value.amount} ${lead.scoring.value.basis === 'recorded_revenue' ? 'recorded' : 'expected'}`
                               : 'No value recorded'}
                           </div>
-                          {lead.scoring?.reasons?.length ? (
-                            <div className="text-xs text-muted-foreground max-w-[220px]">
-                              {lead.scoring.reasons.slice(0, 3).map((reason, i) => (
-                                <span key={i}>{i > 0 ? ' · ' : ''}<bdi>{reason}</bdi></span>
-                              ))}
-                            </div>
-                          ) : null}
+                          <ScoreReasons reasons={lead.scoring?.reasons} className="text-xs text-muted-foreground max-w-[220px]" />
                         </td>
                         <td className="py-3 text-foreground/80">
                           <div>{lead.crm?.assignedToEmail || lead.owner || 'Unassigned'}</div>
