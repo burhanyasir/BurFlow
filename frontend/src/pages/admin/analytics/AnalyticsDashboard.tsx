@@ -45,6 +45,23 @@ interface RevenueAttribution {
   bySource: { source: string; leads: number; recordedDeals: number }[];
 }
 
+interface ResolutionAnalytics {
+  totalConversations: number; resolvedConversations: number; openConversations: number;
+  resolutionRatePercentage: number; aiResolved: number; humanResolved: number;
+  aiResolutionRatePercentage: number;
+  medianResolutionMinutes: number | null; p90ResolutionMinutes: number | null;
+  medianFirstResponseMinutes: number | null;
+  backlog: { unassigned: number; snoozed: number; escalated: number; urgent: number };
+  sampled: boolean;
+}
+
+function minutesLabel(mins: number | null): string {
+  if (mins == null) return '—';
+  if (mins < 1) return '<1 min';
+  if (mins < 60) return `${Math.round(mins)} min`;
+  return `${(mins / 60).toFixed(1)} h`;
+}
+
 function Section({ title, sub, children }: { title: string; sub?: string; children: ReactNode }) {
   return (
     <Panel>
@@ -87,6 +104,18 @@ export default function AnalyticsDashboard() {
     }
   }, []);
   useEffect(() => { loadRevenue(); }, [loadRevenue]);
+
+  const [resolution, setResolution] = useState<ResolutionAnalytics | null>(null);
+  const [resolutionError, setResolutionError] = useState(false);
+  const loadResolution = useCallback(async () => {
+    setResolutionError(false);
+    try {
+      setResolution(await apiClient.get<ResolutionAnalytics>('/analytics/resolution'));
+    } catch {
+      setResolutionError(true);
+    }
+  }, []);
+  useEffect(() => { loadResolution(); }, [loadResolution]);
 
   const sessions = useMemo(() => sessionsData?.sessions || [], [sessionsData]);
   const totalChats = sessionsData?.total ?? sessions.length;
@@ -289,6 +318,38 @@ export default function AnalyticsDashboard() {
               )}
             </BigNumber>
           </div>
+
+          {/* Resolution analytics (Intercom-style): only chats with
+              an explicit resolve stamp count — quiet chats do not
+              inflate the rate. */}
+          <Section
+            title="Chats resolved"
+            sub={resolution?.sampled ? 'From the most recent 5,000 chats' : 'Closed by your agent or your team'}
+          >
+            {resolutionError ? (
+              <p className="text-sm text-muted-foreground">
+                Resolution numbers could not be loaded.{' '}
+                <button type="button" onClick={loadResolution} className="font-semibold underline underline-offset-2">Retry</button>
+              </p>
+            ) : !resolution ? (
+              <p className="text-sm text-muted-foreground">Loading…</p>
+            ) : (
+              <div className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
+                <BigNumber label="Resolution rate" value={`${resolution.resolutionRatePercentage}%`}>
+                  <Sub>{resolution.resolvedConversations} of {resolution.totalConversations} chats resolved · {resolution.openConversations} still open</Sub>
+                </BigNumber>
+                <BigNumber label="Resolved by agent" value={`${resolution.aiResolutionRatePercentage}%`}>
+                  <Sub>{resolution.aiResolved} by agent · {resolution.humanResolved} by your team</Sub>
+                </BigNumber>
+                <BigNumber label="Median time to resolve" value={minutesLabel(resolution.medianResolutionMinutes)}>
+                  <Sub>{resolution.p90ResolutionMinutes != null ? `90% within ${minutesLabel(resolution.p90ResolutionMinutes)}` : 'No resolved chats yet'}</Sub>
+                </BigNumber>
+                <BigNumber label="Median first reply" value={minutesLabel(resolution.medianFirstResponseMinutes)}>
+                  <Sub>{resolution.backlog.unassigned} unassigned · {resolution.backlog.urgent} urgent · {resolution.backlog.snoozed} snoozed</Sub>
+                </BigNumber>
+              </div>
+            )}
+          </Section>
 
           {/* Main chart */}
           <Section

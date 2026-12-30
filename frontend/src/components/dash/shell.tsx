@@ -42,6 +42,7 @@ const ACTION_KIND_LABELS: Record<Exclude<ActionKind, 'booking'>, string> = {
   handoff: 'Waiting for you',
   unanswered: 'Unanswered question',
   followup: 'Follow-up',
+  order: 'Order request',
 };
 
 function timeAgo(iso: string): string {
@@ -136,7 +137,7 @@ function ActionInboxBell({
   const total = inbox
     ? bookingVisible
       ? inbox.total
-      : inbox.counts.handoff + inbox.counts.unanswered + inbox.counts.followup
+      : inbox.counts.handoff + inbox.counts.unanswered + inbox.counts.followup + (inbox.counts.order ?? 0)
     : 0;
   // Past the server's bounded lead scan, booking/followup counts
   // cover the newest leads only (hunt0553): the API flags it, and

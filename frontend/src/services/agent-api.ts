@@ -21,6 +21,31 @@ export interface AgentSession {
   lastActivityAt: string;
   pendingHandoff: boolean;
   needsTakeover: boolean;
+  priority?: 'low' | 'normal' | 'high' | 'urgent';
+  tags?: string[];
+  snoozedUntil?: string;
+  snoozed?: boolean;
+  noteCount?: number;
+}
+
+export interface InboxTriagePatch {
+  priority?: 'low' | 'normal' | 'high' | 'urgent';
+  tags?: string[];
+  assignedAgentId?: string | null;
+  snoozedUntil?: string | null;
+}
+
+export interface ContactProfile {
+  contact: {
+    leadId: string; name?: string; email?: string; phone?: string; company?: string;
+    leadScore: number; qualificationStatus: string; buyingIntent: string;
+    source: string; createdAt: string;
+  } | null;
+  conversation: {
+    id: string; startedAt: string; messageCount: number; priority: string;
+    tags: string[]; assignedAgentId?: string; resolvedAt?: string; resolution?: string;
+  };
+  history: { conversations: number; resolved: number; firstSeenAt: string };
 }
 
 export interface SessionMessage {
@@ -117,4 +142,27 @@ export function openAgentEventStream(): AbortController {
     },
   }, controller.signal);
   return controller;
+}
+
+/** Shared-inbox triage: priority / tags / assign / snooze. */
+export async function updateInboxTriage(id: string, patch: InboxTriagePatch): Promise<unknown> {
+  return apiClient.patch(`/sessions/${id}/inbox`, patch);
+}
+
+/** Internal note — stored on the conversation, never sent to the visitor. */
+export async function addInternalNote(id: string, content: string): Promise<unknown> {
+  return apiClient.post(`/sessions/${id}/notes`, { content });
+}
+
+/** Resolve (stamps human resolution for analytics) / reopen. */
+export async function resolveSession(id: string): Promise<unknown> {
+  return apiClient.post(`/sessions/${id}/resolve`, {});
+}
+export async function reopenSession(id: string): Promise<unknown> {
+  return apiClient.post(`/sessions/${id}/reopen`, {});
+}
+
+/** CRM contact profile beside the thread. */
+export async function fetchContactProfile(id: string): Promise<ContactProfile> {
+  return apiClient.get<ContactProfile>(`/sessions/${id}/contact`, { timeoutMs: AGENT_POLL_TIMEOUT_MS });
 }

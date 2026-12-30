@@ -515,7 +515,7 @@ export function useVisitorFunnel(days = 30, compare = false, enabled = true) {
 }
 
 // ─── Unified Action Inbox (dashboard bell) ───────────────────
-export type ActionKind = 'handoff' | 'booking' | 'unanswered' | 'followup';
+export type ActionKind = 'handoff' | 'booking' | 'unanswered' | 'followup' | 'order';
 export interface ActionItem {
   id: string;
   kind: ActionKind;

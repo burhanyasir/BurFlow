@@ -253,6 +253,15 @@ export default function DashboardPage() {
               count: inbox.counts.booking,
             }]
           : []),
+        ...((inbox.counts.order ?? 0) > 0
+          ? [{
+              kind: 'order' as ActionKind,
+              label: 'Order requests waiting',
+              href: '/dashboard/leads',
+              icon: <Clock className="size-4" />,
+              count: inbox.counts.order,
+            }]
+          : []),
         ...(isAdmin(user)
           ? [
               { kind: 'unanswered' as ActionKind, label: "Questions it couldn't answer", href: '/dashboard/unanswered', icon: <HelpCircle className="size-4" />, count: inbox.counts.unanswered },
