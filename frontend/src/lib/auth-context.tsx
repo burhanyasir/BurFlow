@@ -206,7 +206,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (storage.getToken() !== token) {
       throw new Error('Google sign-in superseded by a newer session');
     }
-    const primaryTenant = data.tenants?.[0] || null;
+    // Fasttrack: same rule as refreshUser — the token decides the
+    // active workspace. tenants[0] could be an empty duplicate
+    // workspace, so every dashboard tab read empty under the wrong
+    // name while API calls hit the token's tenant.
+    const activeId = (data as any).currentTenantId || decodeTokenClaim(token, 'tenantId');
+    const primaryTenant = data.tenants?.find((t: any) => t.id === activeId) || data.tenants?.[0] || null;
     const user = { id: data.user.id, email: data.user.email, name: data.user.name, emailVerified: data.user.emailVerified ?? false, role: decodeTokenRole(token) };
     const tenant = primaryTenant ? { id: primaryTenant.id, name: primaryTenant.name, slug: primaryTenant.slug, plan: primaryTenant.plan, subscriptionStatus: primaryTenant.subscriptionStatus } : null;
     storage.setAuthSession(token, user, tenant);

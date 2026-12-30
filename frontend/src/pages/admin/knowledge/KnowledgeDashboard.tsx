@@ -14,6 +14,7 @@ import { AlertTriangle, BookPlus, CheckCircle2, ChevronLeft, ChevronRight, Clock
 import { WebsiteScannerModal } from '../../../components/dashboard/knowledge/WebsiteScannerModal';
 import { KbGapConvertModal } from '../../../components/dashboard/knowledge/KbGapConvertModal';
 import { KnowledgeTesterPanel } from '../../../components/dashboard/knowledge/KnowledgeTesterPanel';
+import { CatalogueConflictsPanel } from '../../../components/dashboard/knowledge/CatalogueConflictsPanel';
 import type { WebsiteScan, UnansweredGap } from '../../../components/dashboard/knowledge/types';
 
 // Scan-status poll bound (lat0432): the 5s interval below used to fire
@@ -418,7 +419,7 @@ export default function KnowledgeDashboard() {
         <PageHead
           title="Business info"
           sub={`The documents and website pages your agent uses to answer ${knowledgeQuestionsPhrase(kind)}.`}
-          actions={
+          actions={!canManage ? undefined : (
             <>
               <DashButton variant="ghost" onClick={handleRefresh}>
                 <RefreshCw className="size-4" /> Refresh
@@ -430,8 +431,23 @@ export default function KnowledgeDashboard() {
                 <Upload className="size-4" /> Continue setup
               </DashButton>
             </>
-          }
+          )}
         />
+
+        {/* Fasttrack: the comment above promised this panel but the
+            render never had it — viewer/staff members saw a false
+            "Add your business info" empty state plus scanner/setup
+            buttons that could only 403. */}
+        {!canManage && (
+          <Panel>
+            <p className="text-sm text-muted-foreground">
+              Business info is managed by a workspace owner or admin.
+              Your agent is answering from the documents and website
+              pages they have added — ask them if something needs to
+              change.
+            </p>
+          </Panel>
+        )}
 
         {monitoringError && !monitoring && (
           <SectionError message={monitoringError} onRetry={loadMonitoring} />
@@ -464,8 +480,11 @@ export default function KnowledgeDashboard() {
           </div>
         )}
 
+        {/* Price catalogue + owner conflict queue */}
+        <CatalogueConflictsPanel />
+
         {/* Empty state */}
-        {!loading && !docsError && docs.length === 0 && total === 0 && !searchQuery && activeFilter === 'all' && (!monitoring || monitoring.totalDocuments === 0) && (
+        {canManage && !loading && !docsError && docs.length === 0 && total === 0 && !searchQuery && activeFilter === 'all' && (!monitoring || monitoring.totalDocuments === 0) && (
           <EmptyState
             icon={<FileText className="size-6" />}
             title="Add your business info"

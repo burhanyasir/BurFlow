@@ -258,6 +258,7 @@ export default function LeadInboxPage() {
   // newest leads only, older reminders are absent (sup0632).
   const [remindersTruncated, setRemindersTruncated] = useState(false);
   const [reminderNote, setReminderNote] = useState<string | null>(null);
+  const [remindersError, setRemindersError] = useState(false);
   const [revenueLeadId, setRevenueLeadId] = useState('');
   const [revenueAmount, setRevenueAmount] = useState('');
   const [revenueCurrency, setRevenueCurrency] = useState('USD');
@@ -306,7 +307,13 @@ export default function LeadInboxPage() {
         setReminders(queue.reminders || []);
         setRemindersTruncated(queue.truncated === true);
         setReminderNote(queue.deliveryNote || null);
-      } catch { setReminders([]); setRemindersTruncated(false); }
+        setRemindersError(false);
+      } catch {
+        // Fasttrack: a failed reminders load read exactly like "no
+        // reminders scheduled" and a stale note outlived the list.
+        setReminders([]); setRemindersTruncated(false);
+        setReminderNote(null); setRemindersError(true);
+      }
     } catch (err: any) {
       setBookingsError(err?.message || 'Failed to load booking requests');
     } finally {
@@ -516,6 +523,12 @@ export default function LeadInboxPage() {
             {bookingsTruncated && (
               <div role="status" className="mb-3 rounded-2xl border border-hairline bg-ember-soft px-3 py-2 text-xs text-foreground">
                 Showing requests from your most recent leads only — older requests past the scan limit are not included in this list.
+              </div>
+            )}
+            {remindersError && (
+              <div role="alert" className="mb-3 flex flex-wrap items-center gap-3 rounded-2xl border border-hairline bg-ember-soft px-3 py-2 text-xs text-foreground">
+                <span>Reminders could not be loaded — this does not mean none are scheduled.</span>
+                <DashButton variant="ghost" size="sm" onClick={loadBookings}>Retry</DashButton>
               </div>
             )}
             {(reminders.length > 0 || remindersTruncated) && (
