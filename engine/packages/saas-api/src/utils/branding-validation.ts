@@ -9,6 +9,8 @@
  * legacy stored values must be dropped at public read time.
  */
 
+import { isPrivateHostname } from '@conversation-engine/saas-core';
+
 export const HEX_COLOR_RE = /^#([A-Fa-f0-9]{6}|[A-Fa-f0-9]{3})$/;
 
 export function isHexColor(value: unknown): value is string {
@@ -20,6 +22,16 @@ export function isHexColor(value: unknown): value is string {
  * credentials, root-relative paths, or inline raster data URIs.
  * SVG data URIs are excluded (scriptable when navigated to directly);
  * hosted SVG over https is fine in an <img> context.
+ *
+ * security132: the host must also be public. These URLs auto-load in
+ * other people's browsers (widget visitors, client staff previewing
+ * agency-set branding), so a private/loopback/link-local/local host
+ * (192.168.1.1, 169.254.169.254, printer.local) turned every page
+ * view into an intranet GET from the viewer's browser — the
+ * security131 screenshot class in the shared branding guard. A
+ * branding image is hosted publicly or visitors cannot see it
+ * anyway. Literal-host check only (isPrivateHostname); DNS names
+ * resolving private are not resolved here.
  */
 export function isSafeImageUrl(value: unknown): value is string {
   if (typeof value !== 'string') return false;
@@ -31,7 +43,8 @@ export function isSafeImageUrl(value: unknown): value is string {
   try { url = new URL(clean); } catch { return false; }
   if (url.protocol !== 'http:' && url.protocol !== 'https:') return false;
   if (url.username || url.password) return false;
-  return !!url.hostname;
+  if (!url.hostname || isPrivateHostname(url.hostname)) return false;
+  return true;
 }
 
 /** Returns the value when safe to serve publicly, else undefined. */
@@ -146,11 +159,8 @@ function splitTopLevel(text: string, sep: string): string[] {
 
 const WIDGET_SCOPED_RE = /[.#](?:cw|burflow)-[\w-]|\[data-(?:cw|burflow)-/i;
 
-function selectorError(selector: string, body: string): string | null {
-  const sel = selector.trim();
-  if (!sel) return 'empty selector';
-  if (/:has\s*\(/i.test(sel)) return ':has() can target host ancestors';
-  // Sibling combinators at top level escape the widget subtree.
+/** Sibling combinators at top level escape the widget subtree. */
+function hasTopLevelSibling(sel: string): boolean {
   let depth = 0;
   for (let i = 0; i < sel.length; i++) {
     const ch = sel[i];
@@ -161,20 +171,68 @@ function selectorError(selector: string, body: string): string | null {
     }
     if (ch === '(' || ch === '[') depth++;
     else if (ch === ')' || ch === ']') depth--;
-    else if (depth === 0 && (ch === '+' || ch === '~')) {
-      return 'sibling combinators can target host elements';
+    else if (depth === 0 && (ch === '+' || ch === '~')) return true;
+  }
+  return false;
+}
+
+function selectorError(selector: string, body: string): string | null {
+  const sel = selector.trim();
+  if (!sel) return 'empty selector';
+  if (/:has\s*\(/i.test(sel)) return ':has() can target host ancestors';
+  if (hasTopLevelSibling(sel)) {
+    return 'sibling combinators can target host elements';
+  }
+  // Compounds split on top-level combinators (descendant/child;
+  // sibling combinators were rejected above).
+  const compounds: string[] = [];
+  {
+    let d = 0;
+    let start = 0;
+    for (let i = 0; i < sel.length; i++) {
+      const ch = sel[i];
+      if (ch === '"' || ch === "'") {
+        i++;
+        while (i < sel.length && sel[i] !== ch) { if (sel[i] === '\\') i++; i++; }
+        continue;
+      }
+      if (ch === '(' || ch === '[') d++;
+      else if (ch === ')' || ch === ']') d--;
+      else if (d === 0 && (ch === '>' || /\s/.test(ch))) {
+        const part = sel.slice(start, i).trim();
+        if (part) compounds.push(part);
+        start = i + 1;
+      }
     }
+    const part = sel.slice(start).trim();
+    if (part) compounds.push(part);
   }
-  // First compound (up to first top-level combinator).
-  depth = 0;
-  let end = sel.length;
-  for (let i = 0; i < sel.length; i++) {
-    const ch = sel[i];
-    if (ch === '(' || ch === '[') depth++;
-    else if (ch === ')' || ch === ']') depth--;
-    else if (depth === 0 && (ch === '>' || /\s/.test(ch))) { end = i; break; }
+  const first = compounds[0] || '';
+  // security122: data-cw-theme is stamped on the HOST page's <html>
+  // element, so a [data-cw-theme] compound is a root selector, not
+  // widget scope — `[data-cw-theme] body{...}` redressed the whole
+  // host page while passing as scoped. It may only appear as the
+  // theme ancestor of a widget-scoped compound (the widget's own
+  // `html[data-cw-theme='dark'] .cw-container` shape), or alone as a
+  // root rule setting only --cw- / --burflow- properties.
+  if (/\[\s*data-cw-theme\b/i.test(first)) {
+    if (compounds.length === 1) {
+      for (const decl of splitTopLevel(body, ';')) {
+        const prop = decl.split(':')[0]?.trim() || '';
+        if (prop && !/^--(?:cw|burflow)-/i.test(prop)) {
+          return ':root rules may only set --cw- / --burflow- properties';
+        }
+      }
+      return null;
+    }
+    const second = compounds[1];
+    const scopedAt = second.search(/[.#](?:cw|burflow)-[\w-]/i);
+    const functionalAt = second.search(/:(?:not|is|where|matches)\s*\(/i);
+    if (scopedAt === -1 || (functionalAt !== -1 && functionalAt < scopedAt)) {
+      return `selector "${sel.slice(0, 60)}" is not widget-scoped (.cw-, #cw-, .burflow-)`;
+    }
+    return null;
   }
-  const first = sel.slice(0, end);
   if (/^(:root|html)$/i.test(first)) {
     // Only widget custom properties may be set on the host root.
     for (const decl of splitTopLevel(body, ';')) {
@@ -306,9 +364,22 @@ function nestedRulesError(body: string, depth: number): string | null {
         const sel = selector.trim();
         if (sel.startsWith('&')) {
           if (/:has\s*\(/i.test(sel)) return ':has() can target host ancestors';
+          // security123: `&` is the scoped parent, but `& ~ *` /
+          // `& + *` target host elements beside the widget — the
+          // same escape the top-level sibling ban stops.
+          if (hasTopLevelSibling(sel)) {
+            return 'sibling combinators can target host elements';
+          }
           continue;
         }
         const err = selectorError(selector, innerBody);
+        if (err) return err;
+      }
+      // security123: deeper nesting was never checked, so
+      // `.cw-x{ .cw-y{ & ~ *{...} } }` passed whole.
+      if (innerBody.includes('{')) {
+        if (depth > 8) return 'CSS nesting too deep';
+        const err = nestedRulesError(innerBody, depth + 1);
         if (err) return err;
       }
     }

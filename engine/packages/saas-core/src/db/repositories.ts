@@ -34,6 +34,22 @@ function tableExists(db: SqlDatabase, table: string): boolean {
   }
 }
 
+/**
+ * Tenant-scope guard (platform-dec30, problem 7): a tenant-scoped
+ * repository call with an empty/missing tenantId must throw at the
+ * data layer instead of inserting orphan rows (tenant_id='') or
+ * silently matching nothing while the caller believes it scoped.
+ * Access predicates (hasTenantAccess/roleForUser) are exempt: they
+ * already fail closed with false/null. Optional-tenantId legacy
+ * id-keyed reads are unchanged (security109 scoping stays opt-in
+ * there; callers on public paths pass tenantId).
+ */
+export function assertTenantId(tenantId: unknown): asserts tenantId is string {
+  if (typeof tenantId !== 'string' || tenantId.trim() === '') {
+    throw new Error('tenantId is required for tenant-scoped data access');
+  }
+}
+
 export class UserRepository {
   constructor(private db: SqlDatabase) {}
 
@@ -591,31 +607,53 @@ export class TenantRepository {
     ].filter(t => tableExists(this.db, t));
     const has = (t: string) => optional.includes(t);
     return this.db.transaction(() => {
-      if (has('support_messages') && has('support_tickets')) {
-        this.db.prepare(
-          'DELETE FROM support_messages WHERE ticket_id IN (SELECT id FROM support_tickets WHERE tenant_id = ?)'
-        ).run(id);
+      // security145: agency children cascade-delete with the parent
+      // (parent_tenant_id ON DELETE CASCADE), but the optional-table
+      // purge below only ran for the named id — a deleted client
+      // workspace's data-source credentials, synced records, quality
+      // turns, tickets and billing rows survived. Collect every
+      // descendant BEFORE the delete destroys the parent links
+      // (cycle-safe BFS, same shape as collectTenantDeletionIds).
+      const deletionIds = [id];
+      const seen = new Set(deletionIds);
+      for (let i = 0; i < deletionIds.length; i++) {
+        let children: Array<{ id: string }> = [];
+        try {
+          children = this.db.prepare(
+            'SELECT id FROM tenants WHERE parent_tenant_id = ?',
+          ).all(deletionIds[i]) as Array<{ id: string }>;
+        } catch { /* legacy schema without parent_tenant_id */ }
+        for (const child of children) {
+          if (!seen.has(child.id)) { seen.add(child.id); deletionIds.push(child.id); }
+        }
       }
-      if (has('support_tickets')) {
-        this.db.prepare('DELETE FROM support_tickets WHERE tenant_id = ?').run(id);
-      }
-      if (has('payment_confirmations')) {
-        this.db.prepare('DELETE FROM payment_confirmations WHERE tenant_id = ?').run(id);
-      }
-      if (has('subscription_requests')) {
-        this.db.prepare('DELETE FROM subscription_requests WHERE tenant_id = ?').run(id);
-      }
-      if (has('billing_events')) {
-        this.db.prepare('DELETE FROM billing_events WHERE tenant_id = ?').run(id);
-      }
-      if (has('tenant_synced_records')) {
-        this.db.prepare('DELETE FROM tenant_synced_records WHERE tenant_id = ?').run(id);
-      }
-      if (has('tenant_data_sources')) {
-        this.db.prepare('DELETE FROM tenant_data_sources WHERE tenant_id = ?').run(id);
-      }
-      if (has('conversation_quality_turns')) {
-        this.db.prepare('DELETE FROM conversation_quality_turns WHERE tenant_id = ?').run(id);
+      for (const tenantId of deletionIds) {
+        if (has('support_messages') && has('support_tickets')) {
+          this.db.prepare(
+            'DELETE FROM support_messages WHERE ticket_id IN (SELECT id FROM support_tickets WHERE tenant_id = ?)'
+          ).run(tenantId);
+        }
+        if (has('support_tickets')) {
+          this.db.prepare('DELETE FROM support_tickets WHERE tenant_id = ?').run(tenantId);
+        }
+        if (has('payment_confirmations')) {
+          this.db.prepare('DELETE FROM payment_confirmations WHERE tenant_id = ?').run(tenantId);
+        }
+        if (has('subscription_requests')) {
+          this.db.prepare('DELETE FROM subscription_requests WHERE tenant_id = ?').run(tenantId);
+        }
+        if (has('billing_events')) {
+          this.db.prepare('DELETE FROM billing_events WHERE tenant_id = ?').run(tenantId);
+        }
+        if (has('tenant_synced_records')) {
+          this.db.prepare('DELETE FROM tenant_synced_records WHERE tenant_id = ?').run(tenantId);
+        }
+        if (has('tenant_data_sources')) {
+          this.db.prepare('DELETE FROM tenant_data_sources WHERE tenant_id = ?').run(tenantId);
+        }
+        if (has('conversation_quality_turns')) {
+          this.db.prepare('DELETE FROM conversation_quality_turns WHERE tenant_id = ?').run(tenantId);
+        }
       }
       const result = this.db.prepare('DELETE FROM tenants WHERE id = ?').run(id);
       return result.changes > 0;
@@ -670,6 +708,7 @@ export class ApiKeyRepository {
   }
 
   findByTenant(tenantId: string): TenantApiKey[] {
+    assertTenantId(tenantId);
     const rows = this.db.prepare('SELECT * FROM tenant_api_keys WHERE tenant_id = ? AND revoked_at IS NULL ORDER BY created_at DESC').all(tenantId) as any[];
     return rows.map(r => this.mapRow(r));
   }
@@ -803,6 +842,7 @@ export class ConversationRepository {
   constructor(private db: SqlDatabase) {}
 
   create(tenantId: string, sessionId: string): Conversation {
+    assertTenantId(tenantId);
     const id = generateId();
     const now = new Date().toISOString();
     this.db.prepare(
@@ -814,6 +854,7 @@ export class ConversationRepository {
 
   /** Async-pool mirror of `create`: same INSERT, same no-requery return. */
   async createAsync(asyncDb: AsyncSqlDatabase, tenantId: string, sessionId: string): Promise<Conversation> {
+    assertTenantId(tenantId);
     const id = generateId();
     const now = new Date().toISOString();
     await asyncDb.run(
@@ -844,6 +885,7 @@ export class ConversationRepository {
   }
 
   findBySession(tenantId: string, sessionId: string): Conversation | null {
+    assertTenantId(tenantId);
     const row = this.db.prepare('SELECT * FROM conversations WHERE tenant_id = ? AND session_id = ?')
       .get(tenantId, sessionId) as any;
     return row ? this.mapRow(row) : null;
@@ -851,6 +893,7 @@ export class ConversationRepository {
 
   /** Async-pool mirror of `findBySession`: same SQL, same mapRow. */
   async findBySessionAsync(asyncDb: AsyncSqlDatabase, tenantId: string, sessionId: string): Promise<Conversation | null> {
+    assertTenantId(tenantId);
     const row = await asyncDb.get(
       'SELECT * FROM conversations WHERE tenant_id = ? AND session_id = ?',
       [tenantId, sessionId],
@@ -874,6 +917,7 @@ export class ConversationRepository {
 
   /** Batch findBySession within one tenant (one query, bounded). */
   findBySessions(tenantId: string, sessionIds: string[]): Map<string, Conversation> {
+    assertTenantId(tenantId);
     const out = new Map<string, Conversation>();
     const ids = [...new Set(sessionIds.filter(Boolean))].slice(0, 500);
     if (ids.length === 0) return out;
@@ -901,6 +945,7 @@ export class ConversationRepository {
   /** Async-pool mirror of `findBySessions` (hunt1353): same SQL,
    * same 500 cap, same first-row-per-session rule, same mapRow. */
   async findBySessionsAsync(asyncDb: AsyncSqlDatabase, tenantId: string, sessionIds: string[]): Promise<Map<string, Conversation>> {
+    assertTenantId(tenantId);
     const out = new Map<string, Conversation>();
     const ids = [...new Set(sessionIds.filter(Boolean))].slice(0, 500);
     if (ids.length === 0) return out;
@@ -1175,6 +1220,7 @@ export class ConversationRepository {
   }
 
   countTakeovers(tenantId: string): number {
+    assertTenantId(tenantId);
     return (this.db.prepare(
       "SELECT COUNT(*) as c FROM conversations WHERE tenant_id = ? AND session_state = 'human_takeover'"
     ).get(tenantId) as any)?.c || 0;
@@ -1185,15 +1231,26 @@ export class ConversationRepository {
    * 'human_takeover'). Used for seamless handback when the agent disconnects.
    */
   listTakeoversByAgent(tenantId: string, agentId: string): Conversation[] {
+    assertTenantId(tenantId);
     const rows = this.db.prepare(
       "SELECT * FROM conversations WHERE tenant_id = ? AND assigned_agent_id = ? AND session_state = 'human_takeover'"
     ).all(tenantId, agentId) as any[];
     return rows.map(r => this.mapRow(r));
   }
 
+  /**
+   * Distinct visitor sessions that have chatted with this tenant
+   * (dash0753). This counted DISTINCT user_id, but no writer ever
+   * sets conversations.user_id — create/createAsync record only
+   * session_id — so it was always 0 and the usage route's +1/floor
+   * turned it into an invented constant 1 for every tenant.
+   * session_id is NOT NULL on every conversation and is the visitor
+   * identity the system actually records.
+   */
   countActiveUsers(tenantId: string): number {
+    assertTenantId(tenantId);
     return (this.db.prepare(
-      'SELECT COUNT(DISTINCT user_id) as c FROM conversations WHERE tenant_id = ? AND user_id IS NOT NULL'
+      'SELECT COUNT(DISTINCT session_id) as c FROM conversations WHERE tenant_id = ?'
     ).get(tenantId) as any)?.c || 0;
   }
 
@@ -1213,6 +1270,7 @@ export class ConversationRepository {
    * records and are deleted separately (DELETE /leads/:id).
    */
   delete(id: string, tenantId: string): boolean {
+    assertTenantId(tenantId);
     const optional = ['handoff_requests', 'unanswered_questions']
       .filter(t => tableExists(this.db, t));
     // handoff_requests has no conversation_id column in the migrated
@@ -1253,6 +1311,7 @@ export class MessageRepository {
   constructor(private db: SqlDatabase) {}
 
   create(data: { conversationId: string; tenantId: string; role: Message['role']; content: string; sequenceNumber: number; tokenCount?: number; latencyMs?: number; safetyFlags?: string[]; sender?: 'agent' | 'bot'; idempotencyKey?: string }): Message {
+    assertTenantId(data.tenantId);
     const id = generateId();
     const now = new Date().toISOString();
     this.db.prepare(
@@ -1263,6 +1322,7 @@ export class MessageRepository {
 
   /** Async-pool mirror of `create`: same INSERT, same no-requery return. */
   async createAsync(asyncDb: AsyncSqlDatabase, data: { conversationId: string; tenantId: string; role: Message['role']; content: string; sequenceNumber: number; tokenCount?: number; latencyMs?: number; safetyFlags?: string[]; sender?: 'agent' | 'bot'; idempotencyKey?: string }): Promise<Message> {
+    assertTenantId(data.tenantId);
     const id = generateId();
     const now = new Date().toISOString();
     await asyncDb.run(
@@ -1277,6 +1337,20 @@ export class MessageRepository {
       ? this.db.prepare('SELECT * FROM messages WHERE id = ? AND tenant_id = ?').get(id, tenantId)
       : this.db.prepare('SELECT * FROM messages WHERE id = ?').get(id)) as any;
     return row ? this.mapRow(row) : null;
+  }
+
+  /**
+   * Stored AI replies in [sinceIso, untilIso) (dash0853). Human
+   * operator replies share role='assistant' but carry
+   * sender='agent'; AI writers leave sender null or 'bot'. This is
+   * the recorded-reply count — deliberately not the usage meter,
+   * which increments on turns where no reply was stored.
+   */
+  countAiResponses(tenantId: string, sinceIso: string, untilIso: string): number {
+    assertTenantId(tenantId);
+    return (this.db.prepare(
+      "SELECT COUNT(*) as c FROM messages WHERE tenant_id = ? AND role = 'assistant' AND (sender IS NULL OR sender <> 'agent') AND created_at >= ? AND created_at < ?"
+    ).get(tenantId, sinceIso, untilIso) as any)?.c || 0;
   }
 
   /**
@@ -1429,7 +1503,10 @@ export class MessageRepository {
              ROW_NUMBER() OVER (
                PARTITION BY conversation_id, (role = 'user')
                ORDER BY sequence_number DESC
-             ) AS role_rn_desc
+             ) AS role_rn_desc,
+             MAX(CASE WHEN role <> 'user' THEN sequence_number END) OVER (
+               PARTITION BY conversation_id
+             ) AS last_reply_seq
            FROM capped
          ),
          message_summary AS (
@@ -1440,9 +1517,19 @@ export class MessageRepository {
              MAX(CASE WHEN rn_desc = 1 THEN role END) AS last_role,
              MAX(CASE WHEN role = 'user' AND role_rn_desc = 1 THEN created_at END) AS last_visitor_at,
              MAX(CASE WHEN role = 'user' AND role_rn_desc = 1
-                      THEN substr(content, 1, 140) END) AS last_visitor_preview
+                      THEN substr(content, 1, 140) END) AS last_visitor_preview,
+             MIN(CASE WHEN role = 'user'
+                       AND (last_reply_seq IS NULL OR sequence_number > last_reply_seq)
+                      THEN sequence_number END) AS waiting_since_seq
            FROM ranked
            GROUP BY conversation_id
+         ),
+         waiting_since AS (
+           SELECT s.conversation_id, MIN(w.created_at) AS waiting_since_at
+           FROM message_summary s
+           JOIN capped w ON w.conversation_id = s.conversation_id
+             AND w.sequence_number = s.waiting_since_seq
+           GROUP BY s.conversation_id
          ),
          first_reply AS (
            SELECT w.conversation_id, w.created_at AS first_reply_at,
@@ -1457,10 +1544,12 @@ export class MessageRepository {
          )
          SELECT s.conversation_id, s.message_count, s.max_created_at,
            s.first_visitor_at, s.last_role, s.last_visitor_at,
-           s.last_visitor_preview, r.first_reply_at
+           s.last_visitor_preview, r.first_reply_at, ws.waiting_since_at
          FROM message_summary s
          LEFT JOIN first_reply r
-           ON r.conversation_id = s.conversation_id AND r.reply_rn = 1`;
+           ON r.conversation_id = s.conversation_id AND r.reply_rn = 1
+         LEFT JOIN waiting_since ws
+           ON ws.conversation_id = s.conversation_id`;
   }
 
   private shapeSummaries(
@@ -1475,6 +1564,7 @@ export class MessageRepository {
         lastVisitorAt: row.last_visitor_at || null,
         lastVisitorPreview: row.last_visitor_preview ?? null,
         maxCreatedAt: row.max_created_at || null,
+        waitingSinceAt: row.waiting_since_at || null,
       });
     }
   }
@@ -1519,6 +1609,7 @@ export class MessageRepository {
 
   /** Operator messages after a sequence, one query (widget polls this). */
   listOperatorAfter(tenantId: string, sessionId: string, after: number, limit = 50): Message[] {
+    assertTenantId(tenantId);
     const rows = this.db.prepare(
       `SELECT m.* FROM messages m JOIN conversations c ON c.id = m.conversation_id
        WHERE c.tenant_id = ? AND c.session_id = ? AND m.tenant_id = c.tenant_id AND m.sender = 'agent' AND m.sequence_number > ?
@@ -1529,6 +1620,7 @@ export class MessageRepository {
 
   /** Async-pool mirror of `listOperatorAfter`: same SQL, same mapRow. */
   async listOperatorAfterAsync(asyncDb: AsyncSqlDatabase, tenantId: string, sessionId: string, after: number, limit = 50): Promise<Message[]> {
+    assertTenantId(tenantId);
     const rows = await asyncDb.query(
       `SELECT m.* FROM messages m JOIN conversations c ON c.id = m.conversation_id
        WHERE c.tenant_id = ? AND c.session_id = ? AND m.tenant_id = c.tenant_id AND m.sender = 'agent' AND m.sequence_number > ?
@@ -1596,6 +1688,7 @@ export class UsageRepository {
   constructor(private db: SqlDatabase) {}
 
   getOrCreate(tenantId: string, period: string): UsageRecord {
+    assertTenantId(tenantId);
     const existing = this.db.prepare('SELECT * FROM usage_records WHERE tenant_id = ? AND period = ?')
       .get(tenantId, period) as any;
     if (existing) return this.mapRow(existing);
@@ -1610,6 +1703,7 @@ export class UsageRepository {
 
   /** Async-pool mirror of `getOrCreate`: same SELECT/INSERT/requery. */
   async getOrCreateAsync(asyncDb: AsyncSqlDatabase, tenantId: string, period: string): Promise<UsageRecord> {
+    assertTenantId(tenantId);
     const existing = await asyncDb.get(
       'SELECT * FROM usage_records WHERE tenant_id = ? AND period = ?',
       [tenantId, period],
@@ -1638,29 +1732,34 @@ export class UsageRepository {
   // FALSE POSITIVE: better-sqlite3 is synchronous; getOrCreate + increment is atomic
   // within a single call. TOCTOU race is theoretical only in multi-process scenarios.
   incrementMessages(tenantId: string, period: string, count = 1): void {
+    assertTenantId(tenantId);
     const r = this.db.prepare('UPDATE usage_records SET messages_used = messages_used + ? WHERE tenant_id = ? AND period = ?').run(count, tenantId, period);
     if (!r.changes) { this.getOrCreate(tenantId, period); this.db.prepare('UPDATE usage_records SET messages_used = messages_used + ? WHERE tenant_id = ? AND period = ?').run(count, tenantId, period); }
   }
 
   /** Async-pool mirror of `incrementMessages`: same UPDATE + create-on-miss. */
   async incrementMessagesAsync(asyncDb: AsyncSqlDatabase, tenantId: string, period: string, count = 1): Promise<void> {
+    assertTenantId(tenantId);
     const sql = 'UPDATE usage_records SET messages_used = messages_used + ? WHERE tenant_id = ? AND period = ?';
     const r = await asyncDb.run(sql, [count, tenantId, period]);
     if (!r.changes) { await this.getOrCreateAsync(asyncDb, tenantId, period); await asyncDb.run(sql, [count, tenantId, period]); }
   }
 
   incrementTokens(tenantId: string, period: string, count: number): void {
+    assertTenantId(tenantId);
     const r = this.db.prepare('UPDATE usage_records SET tokens_used = tokens_used + ? WHERE tenant_id = ? AND period = ?').run(count, tenantId, period);
     if (!r.changes) { this.getOrCreate(tenantId, period); this.db.prepare('UPDATE usage_records SET tokens_used = tokens_used + ? WHERE tenant_id = ? AND period = ?').run(count, tenantId, period); }
   }
 
   incrementCost(tenantId: string, period: string, costUsd: number): void {
+    assertTenantId(tenantId);
     const r = this.db.prepare('UPDATE usage_records SET cost_usd = cost_usd + ? WHERE tenant_id = ? AND period = ?').run(costUsd, tenantId, period);
     if (!r.changes) { this.getOrCreate(tenantId, period); this.db.prepare('UPDATE usage_records SET cost_usd = cost_usd + ? WHERE tenant_id = ? AND period = ?').run(costUsd, tenantId, period); }
   }
 
   /** Get total cost for a tenant in a given period. Returns 0 if no record exists. */
   getCostUsd(tenantId: string, period: string): number {
+    assertTenantId(tenantId);
     const row = this.db.prepare(
       'SELECT cost_usd FROM usage_records WHERE tenant_id = ? AND period = ?'
     ).get(tenantId, period) as any;
@@ -1669,6 +1768,7 @@ export class UsageRepository {
 
   /** One UPDATE for a whole chat turn instead of three bridge ops. */
   incrementUsage(tenantId: string, period: string, d: { messages?: number; tokens?: number; costUsd?: number }): void {
+    assertTenantId(tenantId);
     const sql = 'UPDATE usage_records SET messages_used = messages_used + ?, tokens_used = tokens_used + ?, cost_usd = cost_usd + ? WHERE tenant_id = ? AND period = ?';
     const args = [d.messages || 0, d.tokens || 0, d.costUsd || 0, tenantId, period];
     const r = this.db.prepare(sql).run(...args);
@@ -1677,6 +1777,7 @@ export class UsageRepository {
 
   /** Async-pool mirror of `incrementUsage`: same UPDATE + create-on-miss. */
   async incrementUsageAsync(asyncDb: AsyncSqlDatabase, tenantId: string, period: string, d: { messages?: number; tokens?: number; costUsd?: number }): Promise<void> {
+    assertTenantId(tenantId);
     const sql = 'UPDATE usage_records SET messages_used = messages_used + ?, tokens_used = tokens_used + ?, cost_usd = cost_usd + ? WHERE tenant_id = ? AND period = ?';
     const args = [d.messages || 0, d.tokens || 0, d.costUsd || 0, tenantId, period];
     const r = await asyncDb.run(sql, args);
@@ -1684,11 +1785,13 @@ export class UsageRepository {
   }
 
   incrementApiCalls(tenantId: string, period: string, count = 1): void {
+    assertTenantId(tenantId);
     const r = this.db.prepare('UPDATE usage_records SET api_calls_used = api_calls_used + ? WHERE tenant_id = ? AND period = ?').run(count, tenantId, period);
     if (!r.changes) { this.getOrCreate(tenantId, period); this.db.prepare('UPDATE usage_records SET api_calls_used = api_calls_used + ? WHERE tenant_id = ? AND period = ?').run(count, tenantId, period); }
   }
 
   getCurrentMonthConversations(tenantId: string): number {
+    assertTenantId(tenantId);
     const month = new Date().toISOString().slice(0, 7);
     return this.countByMonth(tenantId, month);
   }
@@ -1697,6 +1800,7 @@ export class UsageRepository {
    * The quota guard revalidates this count on cache miss / at-limit;
    * on the sync bridge that froze the event loop (Atomics.wait). */
   async getCurrentMonthConversationsAsync(asyncDb: AsyncSqlDatabase, tenantId: string): Promise<number> {
+    assertTenantId(tenantId);
     const month = new Date().toISOString().slice(0, 7);
     const row = await asyncDb.get(
       "SELECT COUNT(*) as c FROM conversations WHERE tenant_id = ? AND substr(started_at, 1, 7) = ?",
@@ -1707,10 +1811,42 @@ export class UsageRepository {
 
   /** Conversations started in a specific 'YYYY-MM' period. */
   countByMonth(tenantId: string, month: string): number {
+    assertTenantId(tenantId);
     const row = this.db.prepare(
       "SELECT COUNT(*) as c FROM conversations WHERE tenant_id = ? AND substr(started_at, 1, 7) = ?"
     ).get(tenantId, month) as any;
     return row?.c || 0;
+  }
+
+  /**
+   * One period's record, or null — a pure read. Unlike getOrCreate
+   * this never mints a row, so dashboard/overview reads can ask for
+   * the current month without writing usage state (dash2153).
+   */
+  findByPeriod(tenantId: string, period: string): UsageRecord | null {
+    assertTenantId(tenantId);
+    const row = this.db.prepare(
+      'SELECT * FROM usage_records WHERE tenant_id = ? AND period = ?'
+    ).get(tenantId, period) as any;
+    return row ? this.mapRow(row) : null;
+  }
+
+  /**
+   * Exact all-time message/token sums through `throughPeriod`
+   * ('YYYY-MM', inclusive). Periods after it are excluded: usage is
+   * only ever recorded for the then-current month, so a future row
+   * is anomalous and must not inflate the headline totals.
+   */
+  getTotals(tenantId: string, throughPeriod: string): { messagesUsed: number; tokensUsed: number } {
+    const row = this.db.prepare(
+      `SELECT COALESCE(SUM(messages_used), 0) as messages,
+              COALESCE(SUM(tokens_used), 0) as tokens
+       FROM usage_records WHERE tenant_id = ? AND period <= ?`
+    ).get(tenantId, throughPeriod) as any;
+    return {
+      messagesUsed: Number(row?.messages) || 0,
+      tokensUsed: Number(row?.tokens) || 0,
+    };
   }
 
   listByTenant(tenantId: string, page = 1, limit = 12): { records: UsageRecord[]; total: number } {
@@ -1737,6 +1873,7 @@ export class KnowledgeBaseRepository {
   constructor(private db: SqlDatabase) {}
 
   create(tenantId: string, name: string, description?: string): KnowledgeBase {
+    assertTenantId(tenantId);
     const id = generateId();
     const now = new Date().toISOString();
     this.db.prepare(
@@ -1756,6 +1893,7 @@ export class KnowledgeBaseRepository {
   }
 
   listByTenant(tenantId: string): KnowledgeBase[] {
+    assertTenantId(tenantId);
     const rows = this.db.prepare('SELECT * FROM knowledge_bases WHERE tenant_id = ? ORDER BY created_at DESC')
       .all(tenantId) as any[];
     return rows.map(r => this.mapRow(r));
@@ -1817,6 +1955,7 @@ export class KbDocumentRepository {
   constructor(private db: SqlDatabase) {}
 
   create(data: { knowledgeBaseId: string; tenantId: string; filename: string; sourceType: KbDocument['sourceType']; sourceUrl?: string }): KbDocument {
+    assertTenantId(data.tenantId);
     const id = generateId();
     const now = new Date().toISOString();
     // security111: linkage-create minting — refuse a knowledge base
@@ -1861,6 +2000,7 @@ export class KbDocumentRepository {
   }
 
   findBySourceUrl(tenantId: string, url: string): KbDocument | null {
+    assertTenantId(tenantId);
     const row = this.db.prepare(
       'SELECT * FROM kb_documents WHERE tenant_id = ? AND source_url = ? ORDER BY created_at DESC LIMIT 1'
     ).get(tenantId, url) as any;
@@ -1903,6 +2043,7 @@ export class KbDocumentRepository {
   }
 
   listByTenant(tenantId: string): KbDocument[] {
+    assertTenantId(tenantId);
     const rows = this.db.prepare(
       "SELECT * FROM kb_documents WHERE tenant_id = ? AND status != 'deleted' ORDER BY created_at DESC"
     ).all(tenantId) as any[];
@@ -1936,11 +2077,13 @@ export class OnboardingProgressRepository {
   constructor(private db: SqlDatabase) {}
 
   get(tenantId: string): OnboardingProgress | null {
+    assertTenantId(tenantId);
     const row = this.db.prepare('SELECT * FROM onboarding_progress WHERE tenant_id = ?').get(tenantId) as any;
     return row ? this.mapRow(row) : null;
   }
 
   init(tenantId: string): OnboardingProgress {
+    assertTenantId(tenantId);
     const now = new Date().toISOString();
     this.db.prepare(
       'INSERT INTO onboarding_progress (tenant_id, completed_steps, skipped_steps, completion_percentage, onboarding_status, started_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING'
@@ -1989,6 +2132,7 @@ export class OnboardingProgressRepository {
   }
 
   markStepComplete(tenantId: string, step: string): OnboardingProgress | null {
+    assertTenantId(tenantId);
     const progress = this.get(tenantId) || this.init(tenantId);
     const completed = progress.completedSteps.includes(step) ? progress.completedSteps : [...progress.completedSteps, step];
     const TOTAL_ONBOARDING_STEPS = 9;
@@ -1998,12 +2142,14 @@ export class OnboardingProgressRepository {
   }
 
   skipStep(tenantId: string, step: string): OnboardingProgress | null {
+    assertTenantId(tenantId);
     const progress = this.get(tenantId) || this.init(tenantId);
     const skipped = progress.skippedSteps.includes(step) ? progress.skippedSteps : [...progress.skippedSteps, step];
     return this.update(tenantId, { skippedSteps: skipped });
   }
 
   recordFirstConversation(tenantId: string, conversationId: string): OnboardingProgress | null {
+    assertTenantId(tenantId);
     return this.update(tenantId, { firstSuccessfulConversation: conversationId, onboardingStatus: 'completed', completionPercentage: 100 });
   }
 
@@ -2110,12 +2256,14 @@ export class WidgetConfigRepository {
    * webhook must not keep receiving the claimed workspace's leads).
    */
   clearNotificationTargets(tenantId: string): void {
+    assertTenantId(tenantId);
     this.db.prepare(
       'UPDATE widget_configs SET notification_email = NULL, slack_webhook_url = NULL, custom_webhook_url = NULL, alert_emails = NULL, updated_at = ? WHERE tenant_id = ?'
     ).run(new Date().toISOString(), tenantId);
   }
 
   get(tenantId: string): WidgetConfig | null {
+    assertTenantId(tenantId);
     const row = this.db.prepare('SELECT * FROM widget_configs WHERE tenant_id = ?').get(tenantId) as any;
     return row ? this.mapRow(row) : null;
   }
@@ -2125,11 +2273,13 @@ export class WidgetConfigRepository {
    * without blocking the event loop. Read-only; upsert stays sync.
    */
   async getAsync(asyncDb: AsyncSqlDatabase, tenantId: string): Promise<WidgetConfig | null> {
+    assertTenantId(tenantId);
     const row = await asyncDb.get('SELECT * FROM widget_configs WHERE tenant_id = ?', [tenantId]);
     return row ? this.mapRow(row) : null;
   }
 
   upsert(tenantId: string, data: Partial<Omit<WidgetConfig, 'id' | 'tenantId' | 'createdAt' | 'updatedAt'>>): WidgetConfig {
+    assertTenantId(tenantId);
     const existing = this.get(tenantId);
     const now = new Date().toISOString();
     if (existing) {
@@ -2333,6 +2483,7 @@ export class AnalyticsRepository {
   constructor(private db: SqlDatabase) {}
 
   record(tenantId: string, event: string, properties: Record<string, unknown> = {}): void {
+    assertTenantId(tenantId);
     const id = generateId();
     const now = new Date().toISOString();
     this.db.prepare('INSERT INTO analytics_events (id, tenant_id, event, properties, occurred_at) VALUES (?, ?, ?, ?, ?)')
@@ -2341,6 +2492,7 @@ export class AnalyticsRepository {
 
   /** Async-pool mirror of `record`: same INSERT. */
   async recordAsync(asyncDb: AsyncSqlDatabase, tenantId: string, event: string, properties: Record<string, unknown> = {}): Promise<void> {
+    assertTenantId(tenantId);
     const id = generateId();
     const now = new Date().toISOString();
     await asyncDb.run(
@@ -2374,6 +2526,7 @@ export class SubscriptionRepository {
   constructor(private db: SqlDatabase) {}
 
   init(tenantId: string, plan: SubscriptionPlan = 'free'): Subscription {
+    assertTenantId(tenantId);
     const existing = this.findByTenant(tenantId);
     if (existing) return existing;
     const id = generateId();
@@ -2395,6 +2548,7 @@ export class SubscriptionRepository {
   }
 
   findByTenant(tenantId: string): Subscription | null {
+    assertTenantId(tenantId);
     const row = this.db.prepare('SELECT * FROM subscriptions WHERE tenant_id = ?').get(tenantId) as any;
     return row ? this.mapRow(row) : null;
   }
@@ -2404,6 +2558,7 @@ export class SubscriptionRepository {
    * (plan changes apply immediately); freshness stays, the sync
    * bridge freeze (Atomics.wait) does not. */
   async findByTenantAsync(asyncDb: AsyncSqlDatabase, tenantId: string): Promise<Subscription | null> {
+    assertTenantId(tenantId);
     const row = await asyncDb.get(
       'SELECT * FROM subscriptions WHERE tenant_id = ?',
       [tenantId],
@@ -2432,6 +2587,7 @@ export class SubscriptionRepository {
   }
 
   update(tenantId: string, data: Partial<Subscription>): Subscription | null {
+    assertTenantId(tenantId);
     const sets: string[] = ['updated_at = ?'];
     const vals: any[] = [new Date().toISOString()];
     if (data.plan) { sets.push('plan = ?'); vals.push(data.plan); }
@@ -2487,6 +2643,7 @@ export class PaddleCustomerRepository {
   constructor(private db: SqlDatabase) {}
 
   upsert(data: { customerId: string; tenantId: string; email: string; name?: string }): PaddleCustomer {
+    assertTenantId(data.tenantId);
     const now = new Date().toISOString();
     // security117: customer_id is the PK and webhook tenant attribution
     // is buyer-influenced (checkout metadata), so an upsert naming a
@@ -2514,11 +2671,13 @@ export class PaddleCustomerRepository {
   }
 
   findByTenant(tenantId: string): PaddleCustomer | null {
+    assertTenantId(tenantId);
     const row = this.db.prepare('SELECT * FROM customers WHERE tenant_id = ? ORDER BY created_at DESC LIMIT 1').get(tenantId) as any;
     return row ? this.mapRow(row) : null;
   }
 
   listByTenant(tenantId: string): PaddleCustomer[] {
+    assertTenantId(tenantId);
     const rows = this.db.prepare('SELECT * FROM customers WHERE tenant_id = ? ORDER BY created_at DESC').all(tenantId) as any[];
     return rows.map(r => this.mapRow(r));
   }
@@ -2560,6 +2719,7 @@ export class InvoiceRepository {
   }
 
   upsert(data: { tenantId: string; paddleInvoiceId: string; subscriptionId: string; status: string; amount: number; currency: string; paidAt?: string; dueAt?: string; periodStart: string; periodEnd: string }): Invoice {
+    assertTenantId(data.tenantId);
     const existing = this.findByPaddleInvoiceId(data.paddleInvoiceId);
     const now = new Date().toISOString();
     if (existing) {
@@ -2619,6 +2779,7 @@ export class PaymentRepository {
   }
 
   create(data: { tenantId: string; paddlePaymentId: string; invoiceId: string; amount: number; currency: string; status: string; method?: string; paidAt?: string }): Payment {
+    assertTenantId(data.tenantId);
     const existing = this.findByPaddlePaymentId(data.paddlePaymentId);
     if (existing) return existing;
     const id = generateId();
@@ -2783,6 +2944,18 @@ function clampGapOffset(value: number | undefined): number {
   return Math.max(n, 0);
 }
 
+/** dash0153: the gap dashboard's period window start (UTC date,
+ *  same bounds listByTenant/getStats already used), or null for
+ *  all-time / unknown values — an unrecognised period never
+ *  invents a window. */
+function gapPeriodStart(period: 'today' | 'week' | 'month' | undefined): string | null {
+  const dayUtc = (daysAgo: number) => new Date(Date.now() - daysAgo * 86400000).toISOString().slice(0, 10);
+  if (period === 'today') return dayUtc(0);
+  if (period === 'week') return dayUtc(7);
+  if (period === 'month') return dayUtc(30);
+  return null;
+}
+
 /** SQL-level twin of the mapRow read caps below (knowledge-quality store
  *  precedent): explicit columns + substr so a pre-existing ~10MB stored
  *  title/description/topic/question_pattern never crosses into process
@@ -2888,6 +3061,7 @@ export class UnansweredQuestionRepository {
    *  previously never created in production (findOrCreate had no caller),
    *  so the clusters panel and suggestion generation stayed empty. */
   capture(data: { tenantId: string; conversationId: string; question: string; confidence: number; retrievalStatus?: string; escalationStatus?: string }): UnansweredQuestion {
+    assertTenantId(data.tenantId);
     const topic = deriveUnansweredTopic(data.question);
     const cluster = new UnansweredQuestionClusterRepository(this.db)
       .findOrCreate(data.tenantId, topic, data.question.slice(0, CLUSTER_QUESTION_PATTERN_MAX), data.confidence);
@@ -2901,6 +3075,7 @@ export class UnansweredQuestionRepository {
    * same INSERT + requery as `create`.
    */
   async captureAsync(asyncDb: AsyncSqlDatabase, data: { tenantId: string; conversationId: string; question: string; confidence: number; retrievalStatus?: string; escalationStatus?: string }): Promise<UnansweredQuestion> {
+    assertTenantId(data.tenantId);
     const topic = deriveUnansweredTopic(data.question);
     const existingCluster = await asyncDb.get(
       'SELECT id FROM unanswered_question_clusters WHERE tenant_id = ? AND topic = ?',
@@ -2932,6 +3107,7 @@ export class UnansweredQuestionRepository {
   }
 
   create(data: { tenantId: string; conversationId: string; question: string; confidence: number; retrievalStatus?: string; escalationStatus?: string; clusterId?: string }): UnansweredQuestion {
+    assertTenantId(data.tenantId);
     const id = generateId();
     const now = new Date().toISOString();
     this.db.prepare(
@@ -2951,6 +3127,7 @@ export class UnansweredQuestionRepository {
   }
 
   listByTenant(tenantId: string, filter?: { period?: 'today' | 'week' | 'month'; resolved?: boolean; limit?: number; offset?: number }): UnansweredQuestion[] {
+    assertTenantId(tenantId);
     const conditions = ['tenant_id = ?'];
     const params: any[] = [tenantId];
     if (filter?.resolved !== undefined) {
@@ -2991,6 +3168,7 @@ export class UnansweredQuestionRepository {
   }
 
   getStats(tenantId: string, period?: 'today' | 'week' | 'month'): UnansweredQuestionStats {
+    assertTenantId(tenantId);
     const dayUtc = (daysAgo: number) => new Date(Date.now() - daysAgo * 86400000).toISOString().slice(0, 10);
     const startParam = period === 'today' ? dayUtc(0) : period === 'week' ? dayUtc(7) : period === 'month' ? dayUtc(30) : null;
     const dateFilter = startParam ? 'AND q.created_at >= ?' : '';
@@ -3006,7 +3184,22 @@ export class UnansweredQuestionRepository {
          FROM unanswered_questions q WHERE tenant_id = ? ${dateFilter}`,
     ).get(tenantId, ...dateParams) as any;
 
-    const topTopic = this.db.prepare(`SELECT substr(c.topic, 1, ${CLUSTER_TOPIC_MAX}) AS topic, c.occurrence_count FROM unanswered_question_clusters c WHERE c.tenant_id = ? ORDER BY c.occurrence_count DESC LIMIT 1`).get(tenantId) as any;
+    // dash0153: in a period the most-requested topic is counted
+    // from the questions asked inside that window — the cluster's
+    // lifetime occurrence_count named a topic nobody asked in the
+    // selected period, beside totals that were period-filtered.
+    // All-time keeps the lifetime leader (legacy clusters may have
+    // occurrences with no surviving question row).
+    const topTopic = startParam
+      ? this.db.prepare(
+        `SELECT substr(c.topic, 1, ${CLUSTER_TOPIC_MAX}) AS topic, COUNT(*) AS occurrence_count
+           FROM unanswered_questions q
+           JOIN unanswered_question_clusters c ON c.id = q.cluster_id AND c.tenant_id = q.tenant_id
+          WHERE q.tenant_id = ? AND q.created_at >= ?
+          GROUP BY c.id, c.topic
+          ORDER BY occurrence_count DESC, c.id DESC LIMIT 1`,
+      ).get(tenantId, startParam) as any
+      : this.db.prepare(`SELECT substr(c.topic, 1, ${CLUSTER_TOPIC_MAX}) AS topic, c.occurrence_count FROM unanswered_question_clusters c WHERE c.tenant_id = ? ORDER BY c.occurrence_count DESC LIMIT 1`).get(tenantId) as any;
 
     // Newest 30 days, returned ascending: ORDER BY date ASC LIMIT 30
     // bound the OLDEST 30 days, freezing the trend on the tenant's
@@ -3048,6 +3241,7 @@ export class UnansweredQuestionClusterRepository {
   constructor(private db: SqlDatabase) {}
 
   findOrCreate(tenantId: string, topic: string, questionPattern: string, confidence: number): UnansweredQuestionCluster {
+    assertTenantId(tenantId);
     // Normalize before lookup AND insert, so a huge caller-supplied topic
     // is stored capped and repeat captures still find the same cluster.
     topic = String(topic || 'general').slice(0, CLUSTER_TOPIC_MAX);
@@ -3073,7 +3267,32 @@ export class UnansweredQuestionClusterRepository {
     return row ? this.mapRow(row) : null;
   }
 
-  listByTenant(tenantId: string, limit?: number, offset?: number): UnansweredQuestionCluster[] {
+  listByTenant(tenantId: string, limit?: number, offset?: number, period?: 'today' | 'week' | 'month'): UnansweredQuestionCluster[] {
+    assertTenantId(tenantId);
+    // dash0153: the dashboard sends ?period= with this list and its
+    // empty state promises "in this period", but the route/repo
+    // ignored it — under Today every all-time group rendered with
+    // lifetime asked/answered counts. In a period, groups and
+    // their counts come from the questions asked in that window
+    // (answered = those questions now resolved, the getStats
+    // definition); no period keeps the lifetime list unchanged.
+    const start = gapPeriodStart(period);
+    if (start) {
+      const rows = this.db.prepare(
+        `SELECT c.id, c.tenant_id, substr(c.topic, 1, ${CLUSTER_TOPIC_MAX}) AS topic,
+                substr(c.question_pattern, 1, ${CLUSTER_QUESTION_PATTERN_MAX}) AS question_pattern,
+                COUNT(*) AS occurrence_count, AVG(q.confidence) AS avg_confidence,
+                COALESCE(SUM(CASE WHEN q.resolved_at IS NOT NULL THEN 1 ELSE 0 END), 0) AS resolution_count,
+                substr(MAX(q.created_at), 1, ${GAP_TIMESTAMP_MAX}) AS last_occurrence_at,
+                substr(c.created_at, 1, ${GAP_TIMESTAMP_MAX}) AS created_at
+           FROM unanswered_question_clusters c
+           JOIN unanswered_questions q ON q.cluster_id = c.id AND q.tenant_id = c.tenant_id AND q.created_at >= ?
+          WHERE c.tenant_id = ?
+          GROUP BY c.id, c.tenant_id, c.topic, c.question_pattern, c.created_at
+          ORDER BY occurrence_count DESC, c.id DESC LIMIT ? OFFSET ?`,
+      ).all(start, tenantId, clampGapLimit(limit), clampGapOffset(offset)) as any[];
+      return rows.map(r => this.mapRow(r));
+    }
     const rows = this.db.prepare(`SELECT ${CLUSTER_READ_COLS} FROM unanswered_question_clusters WHERE tenant_id = ? ORDER BY occurrence_count DESC, id DESC LIMIT ? OFFSET ?`).all(tenantId, clampGapLimit(limit), clampGapOffset(offset)) as any[];
     return rows.map(r => this.mapRow(r));
   }
@@ -3094,6 +3313,7 @@ export class KnowledgeSuggestionRepository {
   constructor(private db: SqlDatabase) {}
 
   create(data: { tenantId: string; clusterId?: string; suggestionType: string; title: string; description?: string; impactScore: number }): KnowledgeSuggestion {
+    assertTenantId(data.tenantId);
     return this.insertSuggestion(
       data, tenantOwnedClusterId(this.db, data.tenantId, data.clusterId),
     );
@@ -3128,6 +3348,7 @@ export class KnowledgeSuggestionRepository {
   }
 
   listByTenant(tenantId: string, status?: string, limit?: number, offset?: number): KnowledgeSuggestion[] {
+    assertTenantId(tenantId);
     const conditions = ['tenant_id = ?'];
     const params: any[] = [tenantId];
     // The dashboard vocabulary is pending/applied/dismissed; stored rows
@@ -3144,6 +3365,7 @@ export class KnowledgeSuggestionRepository {
    *  gap re-draftable, applying a dismissed one fakes a KB fix that never
    *  happened. Returns whether the transition actually happened. */
   dismiss(id: string, tenantId: string): boolean {
+    assertTenantId(tenantId);
     const r: any = this.db.prepare(
       "UPDATE knowledge_suggestions SET status = 'dismissed' WHERE id = ? AND tenant_id = ? AND status = 'active'"
     ).run(id, tenantId);
@@ -3151,6 +3373,7 @@ export class KnowledgeSuggestionRepository {
   }
 
   apply(id: string, tenantId: string): boolean {
+    assertTenantId(tenantId);
     const r: any = this.db.prepare(
       "UPDATE knowledge_suggestions SET status = 'applied' WHERE id = ? AND tenant_id = ? AND status = 'active'"
     ).run(id, tenantId);
@@ -3158,6 +3381,7 @@ export class KnowledgeSuggestionRepository {
   }
 
   generateFromClusters(tenantId: string): KnowledgeSuggestion[] {
+    assertTenantId(tenantId);
     // Bounded batch: at most SUGGESTION_GENERATE_MAX creates per call.
     // Clusters already holding an active suggestion are excluded in SQL
     // (regenerating must not stack duplicate pending cards), so a repeat
@@ -3208,6 +3432,7 @@ export class CitationAnalyticsRepository {
   constructor(private db: SqlDatabase) {}
 
   recordCitation(tenantId: string, documentId: string, confidence: number): void {
+    assertTenantId(tenantId);
     // security106: a document that exists under another tenant must
     // never mint/increment a citation row here — getOverview joins
     // the filename, so a cross-tenant row leaks the other tenant's
@@ -3259,12 +3484,29 @@ export class CitationAnalyticsRepository {
     };
   }
 
-  getConfidenceDistribution(tenantId: string): { range: string; count: number }[] {
+  getConfidenceDistribution(tenantId: string): { range: string; count: number; documents: number }[] {
+    // dash1653-dec29: count answers quoted, not documents. The
+    // panel describes how closely quoted text matched each
+    // question, but COUNT(*) weighted a document quoted once the
+    // same as one quoted 1,000 times, so a mostly-weak answer
+    // stream could render half strong. Documents are bucketed by
+    // their lifetime average (the only per-answer signal stored),
+    // weighted by total_citations; `documents` ships beside so
+    // the panel can name both units. A NULL avg_confidence row
+    // was never measured — it used to fall into ELSE and read as
+    // a strong match; excluded, same null honesty as dash2353.
     const rows = this.db.prepare(`
-      SELECT CASE WHEN avg_confidence < 0.3 THEN 'low' WHEN avg_confidence < 0.7 THEN 'medium' ELSE 'high' END as range, COUNT(*) as count
-      FROM citation_analytics WHERE tenant_id = ? GROUP BY range
+      SELECT CASE WHEN avg_confidence < 0.3 THEN 'low' WHEN avg_confidence < 0.7 THEN 'medium' ELSE 'high' END as range,
+             COALESCE(SUM(total_citations), 0) as count, COUNT(*) as documents
+      FROM citation_analytics
+      WHERE tenant_id = ? AND avg_confidence IS NOT NULL
+      GROUP BY range
     `).all(tenantId) as any[];
-    return rows.map(r => ({ range: r.range, count: r.count }));
+    return rows.map(r => ({
+      range: r.range,
+      count: Number(r.count) || 0,
+      documents: Number(r.documents) || 0,
+    }));
   }
 }
 
@@ -3272,6 +3514,7 @@ export class ConversationInsightsRepository {
   constructor(private db: SqlDatabase) {}
 
   upsertDaily(tenantId: string, date: string, data: Partial<ConversationInsights>): void {
+    assertTenantId(tenantId);
     const existing = this.db.prepare('SELECT * FROM conversation_insights WHERE tenant_id = ? AND date = ?').get(tenantId, date) as any;
     const now = new Date().toISOString();
     if (existing) {
@@ -3320,6 +3563,7 @@ export class ConversationInsightsRepository {
   }
 
   getTrend(tenantId: string, days = 30): ConversationInsights[] {
+    assertTenantId(tenantId);
     const rows = this.db.prepare('SELECT * FROM conversation_insights WHERE tenant_id = ? ORDER BY date ASC LIMIT ?').all(tenantId, days) as any[];
     return rows.map(r => ({
       id: r.id, tenantId: r.tenant_id, date: r.date,
@@ -3336,6 +3580,7 @@ export class TeamMemberRepository {
   constructor(private db: SqlDatabase) {}
 
   add(tenantId: string, userId: string, email: string, name: string, role: TeamRole, invitedBy: string): TeamMember {
+    assertTenantId(tenantId);
     const id = generateId();
     const now = new Date().toISOString();
     this.db.prepare(
@@ -3355,12 +3600,14 @@ export class TeamMemberRepository {
   }
 
   findByTenant(tenantId: string): TeamMember[] {
+    assertTenantId(tenantId);
     const rows = this.db.prepare('SELECT * FROM team_members WHERE tenant_id = ? ORDER BY created_at ASC').all(tenantId) as any[];
     return rows.map(r => this.mapRow(r));
   }
 
   /** Async-pool read: same rows/order/mapRow as `findByTenant`, off the sync bridge. */
   async findByTenantAsync(asyncDb: AsyncSqlDatabase, tenantId: string): Promise<TeamMember[]> {
+    assertTenantId(tenantId);
     const rows = await asyncDb.query(
       'SELECT * FROM team_members WHERE tenant_id = ? ORDER BY created_at ASC', [tenantId],
     );
@@ -3373,6 +3620,7 @@ export class TeamMemberRepository {
   }
 
   findByTenantAndUser(tenantId: string, userId: string): TeamMember | null {
+    assertTenantId(tenantId);
     const row = this.db.prepare('SELECT * FROM team_members WHERE tenant_id = ? AND user_id = ?').get(tenantId, userId) as any;
     return row ? this.mapRow(row) : null;
   }
@@ -3392,6 +3640,7 @@ export class TeamMemberRepository {
   }
 
   remove(id: string, tenantId: string): boolean {
+    assertTenantId(tenantId);
     const result = this.db.prepare('DELETE FROM team_members WHERE id = ? AND tenant_id = ?').run(id, tenantId);
     return result.changes > 0;
   }
@@ -3402,12 +3651,14 @@ export class TeamMemberRepository {
    * access after the mailbox owner claims the account).
    */
   removeAllExcept(tenantId: string, keepUserId: string): number {
+    assertTenantId(tenantId);
     const result = this.db.prepare('DELETE FROM team_members WHERE tenant_id = ? AND user_id != ?')
       .run(tenantId, keepUserId);
     return result.changes;
   }
 
   transferOwnership(tenantId: string, newOwnerUserId: string, newOwnerEmail: string, newOwnerName: string): TeamMember | null {
+    assertTenantId(tenantId);
     const now = new Date().toISOString();
     const tenant = this.db.prepare('SELECT owner_id FROM tenants WHERE id = ?').get(tenantId) as any;
     if (!tenant) return null;
@@ -3445,6 +3696,7 @@ export class TeamMemberRepository {
   }
 
   countByTenant(tenantId: string): number {
+    assertTenantId(tenantId);
     const row = this.db.prepare('SELECT COUNT(*) as c FROM team_members WHERE tenant_id = ?').get(tenantId) as any;
     return row?.c || 0;
   }
@@ -3462,6 +3714,7 @@ export class InvitationRepository {
   constructor(private db: SqlDatabase) {}
 
   create(tenantId: string, email: string, role: TeamRole, invitedBy: string, invitedByName: string, token: string, expiresAt: string): Invitation {
+    assertTenantId(tenantId);
     const id = generateId();
     const now = new Date().toISOString();
     // Invite tokens are 7-day bearer credentials for joining a workspace,
@@ -3494,6 +3747,7 @@ export class InvitationRepository {
   }
 
   listByTenant(tenantId: string, status?: string): Invitation[] {
+    assertTenantId(tenantId);
     if (status) {
       const rows = this.db.prepare('SELECT * FROM invitations WHERE tenant_id = ? AND status = ? ORDER BY created_at DESC').all(tenantId, status) as any[];
       return rows.map(r => this.mapRow(r));
@@ -3516,12 +3770,14 @@ export class InvitationRepository {
   }
 
   cancel(id: string, tenantId: string): boolean {
+    assertTenantId(tenantId);
     const result = this.db.prepare("UPDATE invitations SET status = ?, updated_at = ? WHERE id = ? AND tenant_id = ? AND status = 'pending'").run('cancelled', new Date().toISOString(), id, tenantId);
     return result.changes > 0;
   }
 
   /** Cancel every pending invite of a tenant (pre-hijack claim purge). */
   cancelPendingForTenant(tenantId: string): number {
+    assertTenantId(tenantId);
     const result = this.db.prepare(
       "UPDATE invitations SET status = ?, updated_at = ? WHERE tenant_id = ? AND status = 'pending'"
     ).run('cancelled', new Date().toISOString(), tenantId);
@@ -3547,6 +3803,7 @@ export class ActivityRepository {
   constructor(private db: SqlDatabase) {}
 
   record(tenantId: string, userId: string, userName: string, action: string, entityType: string, entityId?: string, metadata: Record<string, unknown> = {}): ActivityEvent {
+    assertTenantId(tenantId);
     const id = generateId();
     const now = new Date().toISOString();
     this.db.prepare(
@@ -3585,6 +3842,7 @@ export class AuditLogRepository {
   constructor(private db: SqlDatabase) {}
 
   record(tenantId: string, data: { userId?: string; userName?: string; eventType: string; resourceType: string; resourceId?: string; details?: string; ipAddress?: string; userAgent?: string }): AuditLogEntry {
+    assertTenantId(tenantId);
     const id = generateId();
     const now = new Date().toISOString();
     this.db.prepare(
@@ -3617,6 +3875,7 @@ export class AuditLogRepository {
   }
 
   exportByTenant(tenantId: string, filter?: { eventType?: string; from?: string; to?: string }): AuditLogEntry[] {
+    assertTenantId(tenantId);
     const conditions = ['tenant_id = ?'];
     const params: any[] = [tenantId];
     if (filter?.eventType) { conditions.push('event_type = ?'); params.push(filter.eventType); }
@@ -3662,6 +3921,7 @@ export class EnhancedApiKeyRepository {
   constructor(private db: SqlDatabase) {}
 
   countActiveByTenant(tenantId: string): number {
+    assertTenantId(tenantId);
     const row = this.db.prepare(
       'SELECT COUNT(*) as c FROM tenant_api_keys WHERE tenant_id = ? AND revoked_at IS NULL',
     ).get(tenantId) as any;
@@ -3707,11 +3967,13 @@ export class EnhancedApiKeyRepository {
   }
 
   findByTenant(tenantId: string): EnhancedApiKey[] {
+    assertTenantId(tenantId);
     const rows = this.db.prepare('SELECT * FROM tenant_api_keys WHERE tenant_id = ? AND revoked_at IS NULL ORDER BY created_at DESC').all(tenantId) as any[];
     return rows.map(r => this.mapRow(r));
   }
 
   findAllByTenant(tenantId: string): EnhancedApiKey[] {
+    assertTenantId(tenantId);
     const rows = this.db.prepare('SELECT * FROM tenant_api_keys WHERE tenant_id = ? ORDER BY created_at DESC').all(tenantId) as any[];
     return rows.map(r => this.mapRow(r));
   }
@@ -3733,6 +3995,7 @@ export class EnhancedApiKeyRepository {
   }
 
   revoke(id: string, tenantId: string): boolean {
+    assertTenantId(tenantId);
     const result = this.db.prepare('UPDATE tenant_api_keys SET revoked_at = ?, updated_at = ? WHERE id = ? AND tenant_id = ? AND revoked_at IS NULL')
       .run(new Date().toISOString(), new Date().toISOString(), id, tenantId);
     return result.changes > 0;
@@ -3749,6 +4012,7 @@ export class EnhancedApiKeyRepository {
   }
 
   getUsageStats(tenantId: string): ApiKeyUsageStats {
+    assertTenantId(tenantId);
     const allKeys = this.db.prepare('SELECT * FROM tenant_api_keys WHERE tenant_id = ?').all(tenantId) as any[];
     const activeKeys = allKeys.filter(k => !k.revoked_at && !isApiKeyExpired(k.expires_at));
     const revokedKeys = allKeys.filter(k => k.revoked_at);
@@ -3787,6 +4051,7 @@ export class WebhookRepository {
   constructor(private db: SqlDatabase) {}
 
   countByTenant(tenantId: string): number {
+    assertTenantId(tenantId);
     const row = this.db.prepare(
       'SELECT COUNT(*) as c FROM webhooks WHERE tenant_id = ?',
     ).get(tenantId) as any;
@@ -3794,6 +4059,7 @@ export class WebhookRepository {
   }
 
   create(tenantId: string, url: string, events: WebhookEvent[], signingSecret: string): Webhook {
+    assertTenantId(tenantId);
     if (this.countByTenant(tenantId) >= MAX_WEBHOOKS_PER_TENANT) {
       throw new ResourceLimitError(
         `A workspace can have at most ${MAX_WEBHOOKS_PER_TENANT} webhooks. Delete one before creating another.`,
@@ -3819,6 +4085,7 @@ export class WebhookRepository {
   }
 
   listByTenant(tenantId: string): Webhook[] {
+    assertTenantId(tenantId);
     const rows = this.db.prepare('SELECT * FROM webhooks WHERE tenant_id = ? ORDER BY created_at DESC').all(tenantId) as any[];
     return rows.map(r => this.mapRow(r));
   }
@@ -3828,6 +4095,7 @@ export class WebhookRepository {
    * visitor turn (even for tenants with no webhooks), freezing the
    * event loop on the Atomics.wait bridge. */
   async listByTenantAsync(asyncDb: AsyncSqlDatabase, tenantId: string): Promise<Webhook[]> {
+    assertTenantId(tenantId);
     const rows = await asyncDb.query(
       'SELECT * FROM webhooks WHERE tenant_id = ? ORDER BY created_at DESC',
       [tenantId],
@@ -3836,6 +4104,7 @@ export class WebhookRepository {
   }
 
   update(id: string, tenantId: string, data: { url?: string; events?: WebhookEvent[]; isActive?: boolean; signingSecret?: string }): Webhook | null {
+    assertTenantId(tenantId);
     const sets: string[] = ['updated_at = ?'];
     const vals: any[] = [new Date().toISOString()];
     if (data.url !== undefined) { sets.push('url = ?'); vals.push(data.url); }
@@ -3852,6 +4121,7 @@ export class WebhookRepository {
   }
 
   delete(id: string, tenantId: string): boolean {
+    assertTenantId(tenantId);
     const result = this.db.prepare('DELETE FROM webhooks WHERE id = ? AND tenant_id = ?').run(id, tenantId);
     return result.changes > 0;
   }
@@ -3864,6 +4134,7 @@ export class WebhookRepository {
    * the account. The dispatcher only sends to is_active rows.
    */
   disableAllForTenant(tenantId: string): number {
+    assertTenantId(tenantId);
     const result = this.db.prepare(
       'UPDATE webhooks SET is_active = 0, updated_at = ? WHERE tenant_id = ? AND is_active != 0'
     ).run(new Date().toISOString(), tenantId);
@@ -3901,6 +4172,7 @@ export class WebhookDeliveryRepository {
   constructor(private db: SqlDatabase) {}
 
   create(webhookId: string, tenantId: string, eventType: WebhookEvent, payload: string, maxAttempts = 3): WebhookDelivery {
+    assertTenantId(tenantId);
     const id = generateId();
     const now = new Date().toISOString();
     this.db.prepare(
@@ -3913,6 +4185,7 @@ export class WebhookDeliveryRepository {
    * findById requery on the pool (schema defaults for status/attempt
    * stay whatever the DB stored — never guessed here). */
   async createAsync(asyncDb: AsyncSqlDatabase, webhookId: string, tenantId: string, eventType: WebhookEvent, payload: string, maxAttempts = 3): Promise<WebhookDelivery> {
+    assertTenantId(tenantId);
     const id = generateId();
     const now = new Date().toISOString();
     await asyncDb.run(
@@ -4086,6 +4359,7 @@ export class UptimeRepository {
   constructor(private db: SqlDatabase) {}
 
   record(tenantId: string, date: string, uptimePercentage: number, downtimeSeconds: number): UptimeHistory {
+    assertTenantId(tenantId);
     const id = generateId();
     const now = new Date().toISOString();
     this.db.prepare(
@@ -4104,6 +4378,7 @@ export class UptimeRepository {
   }
 
   listByTenant(tenantId: string, days = 90): UptimeHistory[] {
+    assertTenantId(tenantId);
     const rows = this.db.prepare('SELECT * FROM uptime_history WHERE tenant_id = ? ORDER BY date DESC LIMIT ?').all(tenantId, days) as any[];
     return rows.map(r => this.mapRow(r));
   }
@@ -4128,6 +4403,7 @@ export class SecurityStatusRepository {
   constructor(private db: SqlDatabase) {}
 
   upsert(tenantId: string, status: SecurityStatusType, findings: string[]): SecurityStatus {
+    assertTenantId(tenantId);
     const existing = this.db.prepare('SELECT * FROM security_status WHERE tenant_id = ?').get(tenantId) as any;
     const now = new Date().toISOString();
     if (existing) {
@@ -4143,6 +4419,7 @@ export class SecurityStatusRepository {
   }
 
   findByTenant(tenantId: string): SecurityStatus | null {
+    assertTenantId(tenantId);
     const row = this.db.prepare('SELECT * FROM security_status WHERE tenant_id = ?').get(tenantId) as any;
     return row ? this.mapRow(row) : null;
   }
@@ -4160,6 +4437,7 @@ export class IncidentRepository {
   constructor(private db: SqlDatabase) {}
 
   create(tenantId: string, title: string, description: string, severity: IncidentSeverity): Incident {
+    assertTenantId(tenantId);
     const id = generateId();
     const now = new Date().toISOString();
     this.db.prepare(
@@ -4178,6 +4456,7 @@ export class IncidentRepository {
   }
 
   listByTenant(tenantId: string, status?: string): Incident[] {
+    assertTenantId(tenantId);
     if (status) {
       const rows = this.db.prepare('SELECT * FROM incidents WHERE tenant_id = ? AND status = ? ORDER BY created_at DESC').all(tenantId, status) as any[];
       return rows.map(r => this.mapRow(r));
@@ -4187,6 +4466,7 @@ export class IncidentRepository {
   }
 
   updateStatus(id: string, tenantId: string, status: IncidentStatus): Incident | null {
+    assertTenantId(tenantId);
     const now = new Date().toISOString();
     const resolvedAt = status === 'resolved' ? now : null;
     const result = this.db.prepare(
@@ -4209,6 +4489,7 @@ export class ComplianceDocumentRepository {
   constructor(private db: SqlDatabase) {}
 
   create(tenantId: string, documentType: string, title: string, fileUrl: string, version: string, effectiveDate: string): ComplianceDocument {
+    assertTenantId(tenantId);
     const id = generateId();
     const now = new Date().toISOString();
     this.db.prepare(
@@ -4227,6 +4508,7 @@ export class ComplianceDocumentRepository {
   }
 
   listByTenant(tenantId: string): ComplianceDocument[] {
+    assertTenantId(tenantId);
     const rows = this.db.prepare('SELECT * FROM compliance_documents WHERE tenant_id = ? ORDER BY effective_date DESC').all(tenantId) as any[];
     return rows.map(r => this.mapRow(r));
   }
@@ -4244,6 +4526,7 @@ export class DpaRepository {
   constructor(private db: SqlDatabase) {}
 
   upsert(tenantId: string, version: string, fileUrl: string, signedAt?: string, expiresAt?: string): DpaDocument {
+    assertTenantId(tenantId);
     const existing = this.db.prepare('SELECT * FROM dpa_documents WHERE tenant_id = ?').get(tenantId) as any;
     const now = new Date().toISOString();
     if (existing) {
@@ -4259,6 +4542,7 @@ export class DpaRepository {
   }
 
   findByTenant(tenantId: string): DpaDocument | null {
+    assertTenantId(tenantId);
     const row = this.db.prepare('SELECT * FROM dpa_documents WHERE tenant_id = ?').get(tenantId) as any;
     return row ? this.mapRow(row) : null;
   }
@@ -4276,6 +4560,7 @@ export class SubprocessorRepository {
   constructor(private db: SqlDatabase) {}
 
   create(tenantId: string, name: string, purpose: string, location: string, dataProcessed: string): Subprocessor {
+    assertTenantId(tenantId);
     const id = generateId();
     const now = new Date().toISOString();
     this.db.prepare(
@@ -4294,11 +4579,13 @@ export class SubprocessorRepository {
   }
 
   listByTenant(tenantId: string): Subprocessor[] {
+    assertTenantId(tenantId);
     const rows = this.db.prepare('SELECT * FROM subprocessors WHERE tenant_id = ? ORDER BY name ASC').all(tenantId) as any[];
     return rows.map(r => this.mapRow(r));
   }
 
   update(id: string, tenantId: string, data: { name?: string; purpose?: string; location?: string; dataProcessed?: string; status?: 'active' | 'retired' }): Subprocessor | null {
+    assertTenantId(tenantId);
     const sets: string[] = ['updated_at = ?'];
     const vals: any[] = [new Date().toISOString()];
     if (data.name !== undefined) { sets.push('name = ?'); vals.push(data.name); }
@@ -4317,6 +4604,7 @@ export class SubprocessorRepository {
   }
 
   delete(id: string, tenantId: string): boolean {
+    assertTenantId(tenantId);
     const result = this.db.prepare('DELETE FROM subprocessors WHERE id = ? AND tenant_id = ?').run(id, tenantId);
     return result.changes > 0;
   }
@@ -4334,6 +4622,7 @@ export class TopicResponseTemplateRepository {
   constructor(private db: SqlDatabase) {}
 
   upsert(tenantId: string, topic: string, depth: number, answer: string, sources?: string[]): TopicResponseTemplate {
+    assertTenantId(tenantId);
     const id = generateId();
     const now = new Date().toISOString();
     this.db.prepare(`
@@ -4345,18 +4634,21 @@ export class TopicResponseTemplateRepository {
   }
 
   findByTenantTopic(tenantId: string, topic: string): TopicResponseTemplate[] {
+    assertTenantId(tenantId);
     const rows = this.db.prepare('SELECT * FROM topic_response_templates WHERE tenant_id = ? AND topic = ? ORDER BY depth ASC')
       .all(tenantId, topic) as any[];
     return rows.map(r => this.mapRow(r));
   }
 
   findByTenant(tenantId: string): TopicResponseTemplate[] {
+    assertTenantId(tenantId);
     const rows = this.db.prepare('SELECT * FROM topic_response_templates WHERE tenant_id = ? ORDER BY topic, depth')
       .all(tenantId) as any[];
     return rows.map(r => this.mapRow(r));
   }
 
   deleteByTenantTopic(tenantId: string, topic: string): void {
+    assertTenantId(tenantId);
     this.db.prepare('DELETE FROM topic_response_templates WHERE tenant_id = ? AND topic = ?').run(tenantId, topic);
   }
 
@@ -4385,6 +4677,7 @@ export class HandoffRequestRepository {
   constructor(private db: SqlDatabase) {}
 
   create(data: { tenantId: string; sessionId: string; visitorEmail?: string; conversationSummary?: string }): HandoffRequest {
+    assertTenantId(data.tenantId);
     const id = generateId();
     const now = new Date().toISOString();
     this.db.prepare(
@@ -4403,6 +4696,7 @@ export class HandoffRequestRepository {
   }
 
   findBySession(tenantId: string, sessionId: string): HandoffRequest | null {
+    assertTenantId(tenantId);
     const row = this.db.prepare('SELECT * FROM handoff_requests WHERE tenant_id = ? AND session_id = ? ORDER BY created_at DESC LIMIT 1').get(tenantId, sessionId) as any;
     return row ? this.mapRow(row) : null;
   }
@@ -4430,6 +4724,7 @@ export class HandoffRequestRepository {
   }
 
   listByTenant(tenantId: string, status?: string): HandoffRequest[] {
+    assertTenantId(tenantId);
     let sql = 'SELECT * FROM handoff_requests WHERE tenant_id = ?';
     const params: any[] = [tenantId];
     if (status) {
@@ -4442,6 +4737,7 @@ export class HandoffRequestRepository {
   }
 
   resolve(id: string, tenantId: string, resolvedBy: string): HandoffRequest | null {
+    assertTenantId(tenantId);
     const result = this.db.prepare(
       "UPDATE handoff_requests SET status = 'resolved', resolved_at = ?, resolved_by = ? WHERE id = ? AND tenant_id = ?"
     ).run(new Date().toISOString(), resolvedBy, id, tenantId) as { changes?: number };
@@ -4697,6 +4993,7 @@ export class LeadRepository {
    * in the id are escaped so `%`/`_` in an id stay literal.
    */
   findBookingCandidates(tenantId: string, bookingId: string, limit = 50): Lead[] {
+    assertTenantId(tenantId);
     const needle = `"id":${JSON.stringify(bookingId)}`
       .replace(/[\\%_]/g, (c) => '\\' + c);
     const rows = this.db.prepare(
@@ -4708,6 +5005,7 @@ export class LeadRepository {
   }
 
   findBySession(tenantId: string, sessionId: string): Lead | null {
+    assertTenantId(tenantId);
     const row = this.db.prepare('SELECT * FROM leads WHERE tenant_id = ? AND session_id = ? ORDER BY created_at DESC LIMIT 1')
       .get(tenantId, sessionId) as any;
     return row ? this.mapRow(row) : null;
@@ -4718,6 +5016,7 @@ export class LeadRepository {
    * turn (no in-memory draft), freezing the event loop on the
    * Atomics.wait bridge before the brain even started. */
   async findBySessionAsync(asyncDb: AsyncSqlDatabase, tenantId: string, sessionId: string): Promise<Lead | null> {
+    assertTenantId(tenantId);
     const row = await asyncDb.get(
       'SELECT * FROM leads WHERE tenant_id = ? AND session_id = ? ORDER BY created_at DESC LIMIT 1',
       [tenantId, sessionId],
@@ -4735,6 +5034,7 @@ export class LeadRepository {
 
   /** Async-pool mirror of `findByEmail` (lat0153 lead writes). */
   async findByEmailAsync(asyncDb: AsyncSqlDatabase, tenantId: string, email: string): Promise<Lead | null> {
+    assertTenantId(tenantId);
     const normalized = this.normalizeEmail(email);
     if (!normalized) return null;
     const row = await asyncDb.get(
@@ -4764,6 +5064,7 @@ export class LeadRepository {
 
   /** Batch variant of findBySession: latest lead per session, one query. */
   findBySessions(tenantId: string, sessionIds: string[]): Map<string, Lead> {
+    assertTenantId(tenantId);
     const out = new Map<string, Lead>();
     const ids = [...new Set(sessionIds.filter(Boolean))].slice(0, 500);
     if (ids.length === 0) return out;
@@ -4778,6 +5079,7 @@ export class LeadRepository {
   }
 
   findByEmail(tenantId: string, email: string): Lead | null {
+    assertTenantId(tenantId);
     const normalized = this.normalizeEmail(email);
     if (!normalized) return null;
     const row = this.db.prepare('SELECT * FROM leads WHERE tenant_id = ? AND LOWER(email) = ? ORDER BY created_at DESC LIMIT 1')
@@ -5185,6 +5487,7 @@ export class LeadRepository {
   }
 
   updateLead(id: string, tenantId: string, updates: Partial<Lead>): Lead | null {
+    assertTenantId(tenantId);
     const existing = this.findById(id, tenantId);
     if (!existing || existing.tenantId !== tenantId) return null;
     const { sets, vals } = this.buildUpdateLeadSets(updates);
@@ -5539,12 +5842,14 @@ export class LeadRepository {
   }
 
   delete(id: string, tenantId: string): boolean {
+    assertTenantId(tenantId);
     const result = this.db.prepare('DELETE FROM leads WHERE id = ? AND tenant_id = ?').run(id, tenantId);
     return result.changes > 0;
   }
 
   /** Async-pool mirror of `delete` (sup1032): same tenant guard. */
   async deleteAsync(asyncDb: AsyncSqlDatabase, id: string, tenantId: string): Promise<boolean> {
+    assertTenantId(tenantId);
     const result = await asyncDb.run('DELETE FROM leads WHERE id = ? AND tenant_id = ?', [id, tenantId]);
     return result.changes > 0;
   }
@@ -5595,6 +5900,7 @@ export class WebsiteScanRepository {
   }
 
   listByTenant(tenantId: string, limit = 50): WebsiteScan[] {
+    assertTenantId(tenantId);
     const rows = this.db.prepare(
       'SELECT * FROM website_scans WHERE tenant_id = ? ORDER BY created_at DESC LIMIT ?'
     ).all(tenantId, limit) as any[];
@@ -5602,6 +5908,7 @@ export class WebsiteScanRepository {
   }
 
   findLatestByTenant(tenantId: string): WebsiteScan | null {
+    assertTenantId(tenantId);
     const row = this.db.prepare(
       'SELECT * FROM website_scans WHERE tenant_id = ? ORDER BY created_at DESC LIMIT 1'
     ).get(tenantId) as any;
@@ -5609,6 +5916,7 @@ export class WebsiteScanRepository {
   }
 
   findLatestByTenantAndUrl(tenantId: string, rootUrl: string): WebsiteScan | null {
+    assertTenantId(tenantId);
     const row = this.db.prepare(
       'SELECT * FROM website_scans WHERE tenant_id = ? AND root_url = ? ORDER BY created_at DESC LIMIT 1'
     ).get(tenantId, rootUrl) as any;
@@ -5659,6 +5967,7 @@ export class WebsiteScanRepository {
   }
 
   cancelRunning(tenantId: string): number {
+    assertTenantId(tenantId);
     const now = new Date().toISOString();
     const result = this.db.prepare(
       `UPDATE website_scans SET status = 'cancelled', updated_at = ? WHERE tenant_id = ? AND status IN ('queued','crawling')`
@@ -5863,6 +6172,7 @@ export class ScannedPageRepository {
    * Returns rows whose content was dropped.
    */
   pruneSupersededContent(tenantId: string): number {
+    assertTenantId(tenantId);
     const result = this.db.prepare(
       `UPDATE scanned_pages SET content = NULL
        WHERE tenant_id = ? AND content IS NOT NULL
@@ -5913,6 +6223,7 @@ export class ScannedPageRepository {
   }
 
   listLatestByTenant(tenantId: string): ScannedPage[] {
+    assertTenantId(tenantId);
     // Exactly one row per URL: the old MAX(created_at) join returned
     // BOTH rows when fast rescans inserted two versions in the same
     // millisecond (baseline map then picked one arbitrarily).
@@ -5962,6 +6273,7 @@ export class KbChunkRepository {
   constructor(private db: SqlDatabase) {}
 
   insertMany(knowledgeBaseId: string, tenantId: string, documentId: string, chunks: KbChunkInsert[]): number {
+    assertTenantId(tenantId);
     // security111: linkage-create minting — both parents must be the
     // chunk tenant's own rows, or tenant-A chunks plant under
     // tenant B's KB/document. Same-tenant KB/document mismatch
@@ -6013,6 +6325,7 @@ export class KbChunkRepository {
    * lives in chunk metadata.
    */
   deleteBySourceUrl(tenantId: string, sourceUrl: string): number {
+    assertTenantId(tenantId);
     const byDocument = this.db.prepare(
       `DELETE FROM kb_chunks
        WHERE tenant_id = ?
@@ -6039,12 +6352,61 @@ export class KbChunkRepository {
   }
 
   countByTenant(tenantId: string): number {
+    assertTenantId(tenantId);
     const row = this.db.prepare('SELECT COUNT(*) as c FROM kb_chunks WHERE tenant_id = ?').get(tenantId) as any;
     return row?.c || 0;
   }
 
+  /**
+   * Strip superseded sale-end sentences (Claude D17): keepScores is
+   * the set of sale-end dates the fresh crawl evidences — ANY other
+   * stored sale end is superseded, including a LATER date when the
+   * sale was shortened (the old later-only purge kept it quotable).
+   * keepScores=null purges every sale record (complete crawl found
+   * no sale: it was removed/ended). Yearless stored dates match a
+   * yeared incoming date on month/day. Returns chunks changed.
+   */
+  purgeSupersededSaleChunks(tenantId: string, keepScores: number[] | null): number {
+    const MONTHS: Record<string, number> = { jan:1,feb:2,mar:3,apr:4,may:5,jun:6,jul:7,aug:8,sep:9,sept:9,oct:10,nov:11,dec:12 };
+    const scores = (text: string) => { const out: number[] = []; const re = /\bsale ends?\s+(?:on\s+)?(\d{1,2})\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*(?:\s+((?:19|20)\d{2}))?|\bsale ends?\s+(?:on\s+)?(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\s+(\d{1,2})(?:,?\s+((?:19|20)\d{2}))?/gi; let m: RegExpExecArray | null; while ((m = re.exec(text)) !== null) { const day=m[1]?+m[1]:+m[5]; const mon=MONTHS[(m[2]||m[4]).toLowerCase()]; const yr=m[3]?+m[3]:m[6]?+m[6]:0; if(day&&mon) out.push(yr*10000+mon*100+day); } for (const sm of text.matchAll(/Sale ends at:\s*(\d{4})-(\d{2})-(\d{2})/gi)) out.push(+sm[1]*10000+(+sm[2])*100+(+sm[3])); return out; };
+    const isKept = (score: number) => keepScores !== null && keepScores.some((k) =>
+      k === score || k % 10000 === score % 10000 && (k < 10000 || score < 10000));
+    let changed = 0;
+    try {
+      const rows = this.db.prepare(`SELECT id, content FROM kb_chunks WHERE tenant_id = ? AND (LOWER(content) LIKE '%sale end%' OR LOWER(content) LIKE '%sale ends at:%')`).all(tenantId) as Array<{id:string;content:string}>;
+      for (const row of rows) {
+        const rowScores = scores(row.content);
+        if (!rowScores.length || rowScores.every(isKept)) continue;
+        const keptSaleRemains = rowScores.some(isKept);
+        const cleaned = row.content.split(/(?<=[.!?])\s+|\n+/).filter((sent) => {
+          const sc = scores(sent);
+          if (sc.length && sc.every((x) => !isKept(x))) return false;
+          // Orphan structured fields of a fully superseded sale.
+          if (!keptSaleRemains && /^Sale (starts at|ends at|timezone):/i.test(sent.trim())) return false;
+          return true;
+        }).join('\n').trim();
+        if (cleaned === row.content.trim()) continue;
+        if (cleaned.length < 20) this.db.prepare('DELETE FROM kb_chunks WHERE id = ? AND tenant_id = ?').run(row.id, tenantId);
+        else this.db.prepare('UPDATE kb_chunks SET content = ? WHERE id = ? AND tenant_id = ?').run(cleaned, row.id, tenantId);
+        changed++;
+      }
+    } catch { /* best-effort */ }
+    return changed;
+  }
+
+  /** Labelled product-record chunks (price-conflict comparison). */
+  listProductRecordChunks(tenantId: string, limit = 200): string[] {
+    try {
+      const rows = this.db.prepare(
+        `SELECT content FROM kb_chunks WHERE tenant_id = ? AND content LIKE '%Product:%' LIMIT ?`,
+      ).all(tenantId, Math.max(1, Math.min(1000, limit))) as Array<{ content: string }>;
+      return rows.map((r) => r.content);
+    } catch { return []; }
+  }
+
   /** Strip older sale-end sentences when crawl evidences later end. */
   purgeStaleSaleChunks(tenantId: string, incomingMax: number): number {
+    assertTenantId(tenantId);
     if (!incomingMax) return 0;
     const MONTHS: Record<string, number> = { jan:1,feb:2,mar:3,apr:4,may:5,jun:6,jul:7,aug:8,sep:9,sept:9,oct:10,nov:11,dec:12 };
     const scores = (text: string) => { const out: number[] = []; const re = /\bsale ends?\s+(?:on\s+)?(\d{1,2})\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*(?:\s+((?:19|20)\d{2}))?|\bsale ends?\s+(?:on\s+)?(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\s+(\d{1,2})(?:,?\s+((?:19|20)\d{2}))?/gi; let m: RegExpExecArray | null; while ((m = re.exec(text)) !== null) { const day=m[1]?+m[1]:+m[5]; const mon=MONTHS[(m[2]||m[4]).toLowerCase()]; const yr=m[3]?+m[3]:m[6]?+m[6]:0; if(day&&mon) out.push(yr*10000+mon*100+day); } return out; };

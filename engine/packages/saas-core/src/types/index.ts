@@ -167,6 +167,13 @@ export interface ConversationMessageSummary {
   lastVisitorAt: string | null;
   lastVisitorPreview: string | null;
   maxCreatedAt: string | null;
+  /** dash0153: start of the current unanswered run — the first
+   *  visitor message since the last reply, null when the last
+   *  message is not the visitor's. The SLA wait runs from here,
+   *  never from the visitor's latest ping. Optional only so
+   *  structural fakes predating the field still typecheck;
+   *  summarizeByConversations always sets it. */
+  waitingSinceAt?: string | null;
 }
 
 export interface UsageRecord {
