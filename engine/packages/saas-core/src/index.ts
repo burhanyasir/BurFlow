@@ -96,6 +96,25 @@ export type {
   DedupedProductRow, ShrinkGuardVerdict,
   SaleAutoExtend, EffectiveSaleWindow, SaleWindowInput,
 } from './services/kb-data-integrity';
+// Typed catalogue (Phase 1 dec30): scan-time rows + server quote.
+// Phase 2 reads quotes from here, never from KB chunk text.
+export {
+  catalogueProductId, decimalToCents, formUnits, isCatalogueForm,
+  parseCatalogueRecords, parseCatalogueJsonLd, markCatalogueConflicts,
+  quoteFromCatalogue, formatCatalogueCents,
+} from './catalogue/catalogue';
+export type {
+  CatalogueForm, CatalogueStatus, CatalogueRow, ParsedCatalogueRow,
+  ParseCatalogueOptions, ParseCatalogueResult, CatalogueConflict,
+  CatalogueQuote, CatalogueQuotePart, QuoteOptions,
+} from './catalogue/catalogue';
+export {
+  ensureCatalogueSchema, writeCatalogueScan, getCatalogueRows,
+  quoteTenantProduct,
+} from './catalogue/catalogue-store';
+export type {
+  CatalogueScanResult, GetCatalogueRowsOptions,
+} from './catalogue/catalogue-store';
 export { assertPublicUrl, resolvePublicUrl, createPublicUrlResolver, isPrivateHostname, isPrivateIpAddress, isAllowedUrlPort, isAllowedRedirectTarget, SsrfBlockedError } from './services/ssrf-guard';
 export type { AssertPublicUrlOptions, DnsLookupAll, ResolvedPublicUrl, PublicUrlResolver } from './services/ssrf-guard';
 export { fetchPublicUrl } from './services/safe-fetch';

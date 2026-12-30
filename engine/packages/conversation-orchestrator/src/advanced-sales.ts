@@ -7933,6 +7933,16 @@ export function deliveryEstimateReply(
     || (/\b(free (shipping|delivery)|shipping free|delivery free|shiping free)\b/.test(m)
       && /\b(kab|when|kis|condition|shart|hoti hai|hota hai|milegi|milti hai)\b/.test(m)
       && !/\b(exchange|return|refund)\b/.test(m))
+    // Bare free-shipping yes/no ask (demo6 commerce 2026-12-30:
+    // "shipping free hai kya?" / "delivery free hai?" canned-
+    // declined on fashion+electronics+furniture while EN "Is
+    // shipping free?" and RU "shipping charges kya hain?"
+    // answered). Free beside shipping/delivery IS the listed
+    // charge+threshold ask in every language/word order; the
+    // price-compound guard below keeps product+shipping asks
+    // with the price path.
+    || (/\b(free (shipping|delivery|postage)|(shipping|delivery|postage) free|shiping free)\b/.test(m)
+      && !/\b(exchange|return|refund|gift)\b/.test(m))
     // Ship-to-place yes/no with no charges/days word (brain27:
     // "New Zealand bhej dete ho kya?" canned-declined while the
     // listed scope was Australia-only).
@@ -8160,9 +8170,9 @@ export function deliveryEstimateReply(
   // Brain186: a free-shipping condition ask ("shipping free kab
   // hoti hai?") is answered by the charge+threshold sentence
   // alone — no invented days-not-listed tail.
-  const freeConditionAsk186 = /\b(free (shipping|delivery)|shipping free|delivery free|shiping free)\b/.test(m)
-    && /\b(kab|when|kis|condition|shart|hoti hai|hota hai)\b/.test(m)
-    && !/\b(kitne din|how long|days|din lagegi|time lagega)\b/.test(m);
+  const freeConditionAsk186 = /\b(free (shipping|delivery|postage)|(shipping|delivery|postage) free|shiping free)\b/.test(m)
+    && /\b(kab|when|kis|condition|shart|hoti hai|hota hai|hai|hain|is|are)\b/.test(m)
+    && !/\b(kitne din|how long|days|din lagegi|time lagega|charges?|cost|fee|kitna|kitne)\b/.test(m);
   if (freeConditionAsk186 && shipSentence) {
     return `${cityBit}${shipBit}`.trim();
   }
@@ -8546,6 +8556,12 @@ export function paymentMethodReply(
     // Product/price lines merely mentioning checkout are not
     // payment-method facts.
     if (/^product:/i.test(line) || /\bprice:\s*(?:AUD|A\$|\$)?\s?\d/i.test(line)) continue;
+    // Demo6: an item's "Details:" description that merely says
+    // "billed monthly" is not a payment option — it dumped raw
+    // beside the listed invoice line. A Details line counts
+    // only when it names an actual payment method.
+    if (/^(details|service|dish|variant):/i.test(line)
+      && !/\b(visa|mastercard|paypal|apple pay|google pay|bank transfer|debit card|credit card|cash on delivery|invoice|whop|stripe|paddle|razorpay|adyen|square|payfast|easypaisa|jazzcash|gumroad)\b/i.test(line)) continue;
     // Cart/scrape artifacts are not payment facts either: the live
     // COD reply quoted "Cart subtotal $0.00 AUD — taxes, shipping
     // and payment calculated at checkout" as a listed payment
@@ -16096,7 +16112,8 @@ export function buildTotalsAnswer(
           }
         }
         for (const [size, cands] of segCands1853) {
-          const win = canonicalDuplicateCandidate(cands, size);
+          const win = canonicalDuplicateCandidate(
+            cands, size, segForms.get(1)?.value ?? null);
           if (win) segForms.set(size, { size, price: win.price, value: win.value, label: win.label });
         }
         const segFormList = [...segForms.values()].filter((f) => f.size <= qtySeg);
@@ -17495,16 +17512,27 @@ function bareHeadToken(text: string): string | null {
  *    a lone stale duplicate never outvotes it;
  *  - with no repetition the cheapest evidenced price stands
  *    (fix1547 stale-high duplicate / range-card rule), and a
- *    lone candidate always stands, even priced below its
- *    single (a pack-only offer with no competing record).
+ *    lone candidate stands when no single price is evidenced
+ *    (a pack-only offer with no competing record);
+ *  - phase0 fail-closed: when a single price IS evidenced, a
+ *    pack candidate priced below that single is the per-unit
+ *    duplicate record (live 2-pack card A$49.98 beside single
+ *    A$59.95 totalled as the 2-vest total) and never binds —
+ *    the pack form reads as unlisted, so the caller clarifies
+ *    or hands off instead of quoting it.
  */
 interface DuplicatePriceCandidate { price: string; value: number; label: string }
 function canonicalDuplicateCandidate(
   cands: DuplicatePriceCandidate[],
   size: number,
+  singleValue?: number | null,
 ): DuplicatePriceCandidate | null {
   if (!cands.length) return null;
   let pool = cands;
+  if (size >= 2 && singleValue !== null && singleValue !== undefined) {
+    pool = pool.filter((c) => c.value >= singleValue - 0.001);
+    if (!pool.length) return null;
+  }
   if (size >= 2) {
     const credible = pool.filter((c) => !pool.some((o) =>
       o.value > c.value
@@ -17617,6 +17645,35 @@ function dropStaleDuplicateRows1853<T extends { title: string; value: number }>(
   });
 }
 
+/** Phase0: cheapest evidenced single price across one product
+ *  family (base-equal or generic-word title variant), or null
+ *  when no single form is listed. A pack price below this is
+ *  the per-unit duplicate record, never a pack total. */
+function familySingleValuePhase0(
+  cards: ProductCard[], title: string,
+): number | null {
+  const base = baseProductTitle(title);
+  let best: number | null = null;
+  for (const card of cards) {
+    if (isComboBundle(card.title) || isBundleForm(card.title)) continue;
+    if (baseProductTitle(card.title) !== base
+      && !samePackFamilyTitle(card.title, title)) continue;
+    const price = singleVariantPrice(card);
+    const value = price ? moneyValue(price) : null;
+    if (value !== null && (best === null || value < best)) best = value;
+  }
+  return best;
+}
+
+function isPerUnitPackSuspectPhase0(
+  cards: ProductCard[], title: string, packPrice: string | null | undefined,
+): boolean {
+  if (!packPrice || packPrice.includes('–')) return false;
+  const value = moneyValue(packPrice);
+  const single = familySingleValuePhase0(cards, title);
+  return value !== null && single !== null && value < single - 0.001;
+}
+
 /** Hunt1853: canonical listed price for one pack size of a
  *  base product across its duplicate records — titled pack
  *  cards (range ends included) plus pack variants. */
@@ -17647,7 +17704,8 @@ function canonicalPackPrice1853(
       }
     }
   }
-  const win = canonicalDuplicateCandidate(cands, size);
+  const win = canonicalDuplicateCandidate(
+    cands, size, familySingleValuePhase0(cards, base));
   return win ? win.price : null;
 }
 
@@ -17704,7 +17762,8 @@ function offerOfBase(
     }
   }
   for (const [size, cands] of packCands1853) {
-    const win = canonicalDuplicateCandidate(cands, size);
+    const win = canonicalDuplicateCandidate(
+      cands, size, familySingleValuePhase0(cards, base));
     if (win) packs.set(size, win.price);
   }
   const singleCard = own.find((c) => !isBundleForm(c.title)
@@ -17790,7 +17849,7 @@ function cheapestFormCombo(
     }
   }
   for (const [size, cands] of formCands1853) {
-    const win = canonicalDuplicateCandidate(cands, size);
+    const win = canonicalDuplicateCandidate(cands, size, singleValue);
     if (win) forms.set(size, { size, price: win.price, value: win.value, label: win.label });
   }
   const formList = [...forms.values()]
@@ -18895,6 +18954,9 @@ export function buildMultiItemTotalReply(
         || null;
       const packValue = packPrice ? moneyValue(packPrice) : null;
       if (!packPrice || packValue === null) return null;
+      if (isPerUnitPackSuspectPhase0(priced, histCard.title, packPrice)) {
+        return null;
+      }
       items.push({
         qty: packSize, title: histCard.title,
         label: `${cleanDisplayTitle(histCard.title)} ${packSize}-Pack`,
@@ -19252,7 +19314,7 @@ export function buildMultiItemTotalReply(
       }
     }
     for (const [size, cands] of formCands1853) {
-      const win = canonicalDuplicateCandidate(cands, size);
+      const win = canonicalDuplicateCandidate(cands, size, singleValue);
       if (win) forms.set(size, { size, price: win.price, value: win.value, label: win.label });
     }
     const formList = [...forms.values()]
@@ -19282,6 +19344,7 @@ export function buildMultiItemTotalReply(
         });
         continue;
       }
+      if (singleContrast1753) return quantityTotalClarifyReply(language);
       packNotes.push(language === 'roman-urdu'
         ? `${packForm1753.size}-pack yahan listed nahi hai, is liye ${qty} units ka listed total liya hai.`
         : `A ${packForm1753.size}-pack is not listed here, so the listed total for ${qty} units is used.`);
@@ -19304,6 +19367,7 @@ export function buildMultiItemTotalReply(
         });
         continue;
       }
+      if (singleContrast1753) return quantityTotalClarifyReply(language);
       packNotes.push(language === 'roman-urdu'
         ? 'Pack form yahan listed nahi hai, is liye units ka listed total liya hai.'
         : 'A pack form is not listed here, so the listed unit total is used.');
@@ -19551,6 +19615,7 @@ export function buildQuantityAnswer(
     && /\bsingle\b/i.test(message)) return null;
   const answer = buildQuantityAnswerInner(message, cards, language, history, opts);
   if (!answer) return answer;
+  if (isQuantityTotalClarifyReply(answer)) return answer;
   // Bachat/saving ask beside a pack total ("do alag vest lun ya
   // 2-pack, kitni bachat hogi?" answered the pack total with no
   // saving figure, brain29): append the derived equation from
@@ -19741,7 +19806,8 @@ function buildQuantityAnswerInner(
             : null)
           || packCard171?.price || variantPack171?.price || null;
         const packValue171 = packPrice171 ? moneyValue(packPrice171) : null;
-        if (packPrice171 && packValue171 !== null) {
+        if (packPrice171 && packValue171 !== null
+          && !isPerUnitPackSuspectPhase0(priced171, anchor171.title, packPrice171)) {
           const cur171 = currencyOf(packPrice171);
           const total171 = `${cur171}${money2(packValue171 * count171)}`;
           const title171 = cleanDisplayTitle(anchor171.title);
@@ -19887,6 +19953,7 @@ function buildQuantityAnswerInner(
         const packValue = packPrice ? moneyValue(packPrice) : null;
         const singleValue = singlePrice ? moneyValue(singlePrice) : null;
         if (packPrice && singlePrice && packValue !== null && singleValue !== null
+          && packValue >= singleValue - 0.001
           && packCount >= 1 && packCount <= 20
           && singleCount >= 1 && singleCount <= 20
           && currencyOf(packPrice) === currencyOf(singlePrice)) {
@@ -19953,7 +20020,8 @@ function buildQuantityAnswerInner(
             .map((c) => packVariantPrice(c, packSize)?.price).find(Boolean)
           || null;
         const packValue = packPrice ? moneyValue(packPrice) : null;
-        if (packPrice && packValue !== null) {
+        if (packPrice && packValue !== null
+          && !isPerUnitPackSuspectPhase0(pricedAll, anchorAll.title, packPrice)) {
           const cur = currencyOf(packPrice);
           const totalText = `${cur}${money2(packValue * sets)}`;
           const title = cleanDisplayTitle(anchorAll.title);
@@ -20213,7 +20281,8 @@ function buildQuantityAnswerInner(
         priced, base, packSizeOf(packCard46?.title || '') || packForm46.size || 2)
         || packCard46?.price || variantPack46?.price || null;
       const packValue46 = packPrice46 ? moneyValue(packPrice46) : null;
-      if (packPrice46 && packValue46 !== null) {
+      if (packPrice46 && packValue46 !== null
+        && !isPerUnitPackSuspectPhase0(priced, anchor.title, packPrice46)) {
         const cur46 = currencyOf(packPrice46);
         const total46 = `${cur46}${money2(packValue46 * count46)}`;
         const title46 = cleanDisplayTitle((packCard46 || anchor).title);
@@ -20358,7 +20427,8 @@ function buildQuantityAnswerInner(
       }
     }
     for (const [size, cands] of formCands1853) {
-      const win = canonicalDuplicateCandidate(cands, size);
+      const win = canonicalDuplicateCandidate(
+        cands, size, forms.get(1)?.value ?? null);
       if (win) forms.set(size, { size, price: win.price, value: win.value, label: win.label });
     }
     const formList = [...forms.values()]
@@ -20442,7 +20512,11 @@ function buildQuantityAnswerInner(
     && currencyOf(packCandidatePrice1232) === currencyOf(knownSingle1232)
     && packCandidateValue1232 * (qty / ((pack && packSizeOf(pack.title)) || qty))
       > knownSingleValue1232 * qty + 0.001;
-  if ((pack?.price || variantPack?.vp) && !packPricierThanSingles1232) {
+  const packPerUnitSuspectPhase0 = packCandidateValue1232 !== null
+    && knownSingleValue1232 !== null
+    && packCandidateValue1232 < knownSingleValue1232 - 0.001;
+  if ((pack?.price || variantPack?.vp) && !packPricierThanSingles1232
+    && !packPerUnitSuspectPhase0) {
     const packPrice = pack?.price || variantPack!.vp!.price;
     const packTitle = pack
       ? cleanDisplayTitle(pack.title)
@@ -20606,6 +20680,7 @@ export function buildPackDisambiguationAnswer(
     // the old 4-option cap dropped the vest 2-pack from the live
     // clarification list entirely (2026-12-18).
     if (!price) continue;
+    if (isPerUnitPackSuspectPhase0(cards, card.title, price)) continue;
     seenBases.add(base);
     options.push({
       title: titled ? cleanDisplayTitle(card.title) : `${cleanDisplayTitle(card.title)} ${qty}-Pack`,
@@ -20698,10 +20773,44 @@ export function buildStatedFactsRecall(
 }
 
 /**
+ * Phase0 fail-closed clarify/handoff for a quantity/total ask
+ * whose deterministic total cannot be built from the listed
+ * forms reachable this turn (pack form fell out of retrieval /
+ * the budgeted dump, or only a per-unit duplicate record is
+ * evidenced). Generic for every business type — commerce form/
+ * size, service option/session, course seat: ask which option,
+ * take contact details for the team to confirm the exact total,
+ * and never quote a single-item price as the total or invent a
+ * figure. Carries no money amount by construction.
+ */
+export function quantityTotalClarifyReply(
+  language: VisitorLanguage = 'en',
+): string {
+  if (language === 'roman-urdu') {
+    return 'Is quantity ka exact total main yahan listed details se confirm nahi kar pa raha — aap konsa form/option aur size chahte hain, ye bata dein, aur apna naam aur contact bhi chhor dein taake team exact total confirm kar ke bata sake. Main ek single price ko total keh kar ghalat figure nahi dunga.';
+  }
+  if (language === 'urdu') {
+    return 'اس مقدار کا exact total میں یہاں درج تفصیلات سے confirm نہیں کر پا رہا — آپ کون سا form/option اور size چاہتے ہیں، یہ بتا دیں، اور اپنا نام اور contact بھی چھوڑ دیں تاکہ team exact total confirm کر کے بتا سکے۔ میں ایک single price کو total کہہ کر غلط figure نہیں دوں گا۔';
+  }
+  if (language === 'arabic') {
+    return 'لا أستطيع تأكيد المجموع الدقيق لهذه الكمية من التفاصيل المدرجة هنا — من فضلك أخبرني بالخيار والمقاس الذي تريده، واترك اسمك وبيانات التواصل حتى يتمكن الفريق من تأكيد المجموع الدقيق. لن أذكر سعر قطعة واحدة على أنه المجموع.';
+  }
+  return "I can't confirm the exact total for that quantity from the details listed here — please tell me which form/option and size you'd like, and leave your name and contact so the team can confirm the exact total. I won't quote a single-item price as the total.";
+}
+
+export function isQuantityTotalClarifyReply(text: string): boolean {
+  return /exact total confirm|confirm the exact total|المجموع الدقيق/i
+    .test(text || '');
+}
+
+/**
  * Post-guard for any quantity > 1 answer (e.g. a model reply) that
  * quotes a per-unit price or saving but never the total: prepend
  * the total — from the typed pack card when present, else computed
- * from the quoted per-unit (or saving + single) figures.
+ * from the quoted per-unit (or saving + single) figures. Phase0:
+ * when no deterministic total can be built, a single-price answer
+ * is blocked and replaced with the clarify/handoff wording above
+ * — a quantity ask never ends in a single price.
  */
 export function ensureQuantityTotal(
   answer: string,
@@ -20717,10 +20826,82 @@ export function ensureQuantityTotal(
   // the negated pack total to the switch answer.
   if (/\b(2[- ]?pack|two[- ]?pack|bundle|combo|pack)\b[^?]{0,30}\b(nahi|nahin)\b/i.test(message)
     && /\bsingle\b/i.test(message)) return answer;
+  const totalOf = (text: string): string | null => {
+    const t = text.match(/(A\$|US\$|NZ\$|CA\$|HK\$|PKR|INR|\$|€|£)\s?(\d[\d,]*(?:\.\d{1,2})?)\s*(?:in total|total)/i)
+      || text.match(/\btotal(?: is| of|:)?\s*(A\$|US\$|NZ\$|CA\$|HK\$|PKR|INR|\$|€|£)\s?(\d[\d,]*(?:\.\d{1,2})?)/i)
+      || text.match(/\btotal\s+((?:A\$|US\$|NZ\$|CA\$|HK\$|PKR|INR|\$|€|£)\s?)(\d[\d,]*(?:\.\d{1,2})?)\s+hoga/i);
+    return t ? parseFloat(t[2].replace(/,/g, '')).toFixed(2) : null;
+  };
+  // Phase0 fail-closed: amounts that can only be a single-item
+  // price (or a per-unit duplicate pack record, or a pack price
+  // for a different quantity) for the bound product family. An
+  // answer whose every amount is one of these — or whose stated
+  // total is one of these — is a single-price answer to a
+  // quantity ask and never ships; clarify/handoff replaces it.
+  const pricedCards = cards.filter((c) => c.price);
+  const boundCards = bindForQuantity(pricedCards, message, qty || 2);
+  const boundBases = new Set(boundCards.map((c) => baseProductTitle(c.title)));
+  const suspectValues: number[] = [];
+  for (const card of pricedCards) {
+    if (boundBases.size
+      && !boundBases.has(baseProductTitle(card.title))
+      && !boundCards.some((b) => samePackFamilyTitle(card.title, b.title))) {
+      continue;
+    }
+    if (!isBundleForm(card.title)) {
+      const sv = singleVariantPrice(card);
+      const v = sv ? moneyValue(sv) : null;
+      if (v !== null) suspectValues.push(v);
+    }
+    const titledSize = packSizeOf(card.title);
+    if (titledSize && card.price && !card.price.includes('–')) {
+      const v = moneyValue(card.price);
+      const single = familySingleValuePhase0(pricedCards, card.title);
+      if (v !== null && (titledSize !== qty
+        || (single !== null && v < single - 0.001))) {
+        suspectValues.push(v);
+      }
+    }
+    for (let sz = 2; sz <= 8; sz++) {
+      if (sz === qty) continue;
+      const vp = packVariantPrice(card, sz);
+      const v = vp ? moneyValue(vp.price) : null;
+      if (v !== null) suspectValues.push(v);
+    }
+  }
+  const isSuspectAmount = (v: number) =>
+    suspectValues.some((s) => Math.abs(s - v) < 0.005);
+  const answerAmounts = [...answer.matchAll(
+    /(?:A\$|US\$|NZ\$|CA\$|HK\$|PKR|INR|\$|€|£)\s?(\d[\d,]*(?:\.\d{1,2})?)/g,
+  )].map((m) => parseFloat(m[1].replace(/,/g, '')));
+  // Singular price-headline shape with no card evidence at all
+  // ("Shop the Cooling Vest ki price A$59.95 hai") is still a
+  // single-price answer to a quantity ask.
+  const singularHeadline = answerAmounts.length === 1
+    && suspectValues.length === 0
+    && /\b(ki price|price is|is priced at|costs?|qeemat|keemat)\b/i.test(answer)
+    && !/\btotal\b/i.test(answer);
+  const singlePriceOnlyAnswer = singularHeadline
+    || (answerAmounts.length > 0 && answerAmounts.every(isSuspectAmount));
+  // Compound halves with no money figure (a shipping-free
+  // sentence beside the single price) survive the clarify.
+  const clarifyWithKeptHalves = (): string => {
+    const kept = answer.split(/(?<=[.!?])\s+/)
+      .map((x) => x.trim()).filter(Boolean)
+      .filter((x) => !/(?:A\$|US\$|NZ\$|CA\$|HK\$|PKR|INR|\$|€|£)\s?\d/.test(x)
+        && !/\b(price|qeemat|keemat|total)\b/i.test(x)
+        && x.length >= 12);
+    return [quantityTotalClarifyReply(language), ...kept].join(' ');
+  };
   if (!qty || qty < 2) {
     // Multi-item total ("1 vest aur 1 mat ka total?") has no
     // scalar quantity > 1 but still needs its deterministic total.
     const multi = buildMultiItemTotalReply(message, cards, language, opts.knowledge, history);
+    if (multi && isQuantityTotalClarifyReply(multi)) {
+      const at = totalOf(answer);
+      if (at && !isSuspectAmount(parseFloat(at))) return answer;
+      return clarifyWithKeptHalves();
+    }
     if (multi && !answer.includes(multi.match(/\d+\.\d{2}/)?.[0] || '\0')) return multi;
     return answer;
   }
@@ -20738,14 +20919,23 @@ export function ensureQuantityTotal(
     && !new RegExp(`\\b${f}(?:e?s)?\\b`, 'i').test(message))) {
     deterministic = null;
   }
-  const totalOf = (text: string): string | null => {
-    const t = text.match(/(A\$|US\$|NZ\$|CA\$|HK\$|PKR|INR|\$|€|£)\s?(\d[\d,]*(?:\.\d{1,2})?)\s*(?:in total|total)/i)
-      || text.match(/\btotal(?: is| of|:)?\s*(A\$|US\$|NZ\$|CA\$|HK\$|PKR|INR|\$|€|£)\s?(\d[\d,]*(?:\.\d{1,2})?)/i)
-      || text.match(/\btotal\s+((?:A\$|US\$|NZ\$|CA\$|HK\$|PKR|INR|\$|€|£)\s?)(\d[\d,]*(?:\.\d{1,2})?)\s+hoga/i);
-    return t ? parseFloat(t[2].replace(/,/g, '')).toFixed(2) : null;
-  };
   const answerTotal = totalOf(answer);
+  // Phase0: the builder itself could only clarify (explicit
+  // pack+single basket, pack form unlisted) — a genuine stated
+  // total in the answer still stands, a single price does not.
+  if (deterministic && isQuantityTotalClarifyReply(deterministic)) {
+    if (answerTotal && !isSuspectAmount(parseFloat(answerTotal))) {
+      return answer;
+    }
+    return clarifyWithKeptHalves();
+  }
   if (answerTotal) {
+    // Phase0: a stated "total" equal to the single price (or the
+    // per-unit pack record) is a single-price answer wearing a
+    // total label — clarify/handoff, never ship it.
+    if (!deterministic && isSuspectAmount(parseFloat(answerTotal))) {
+      return clarifyWithKeptHalves();
+    }
     // A stated total for the WRONG product (bandana 2-pack total
     // answering a vest 2-pack ask, live) is not a correct total:
     // when the deterministic same-product total disagrees, it
@@ -20760,8 +20950,7 @@ export function ensureQuantityTotal(
   // exactly; a singles-only deterministic total would contradict it
   // when the pack card itself is missing from the pool.
   const saveEarly = answer.match(/\bsav(?:e|ing|ings)\b[^0-9]{0,16}(?:A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)?\s?(\d[\d,]*(?:\.\d{1,2})?)/i);
-  const boundSingle = bindForQuantity(cards.filter((c) => c.price), message, qty)
-    .find((c) => !isBundleForm(c.title));
+  const boundSingle = boundCards.find((c) => !isBundleForm(c.title));
   const boundSinglePrice = boundSingle ? singleVariantPrice(boundSingle) : null;
   const boundSingleValue = boundSinglePrice ? moneyValue(boundSinglePrice) : null;
   const hasPackCard = !!boundSingle && cards.some((c) =>
@@ -20790,13 +20979,31 @@ export function ensureQuantityTotal(
     return `${deterministic} ${answer}`;
   }
   const perUnit = answer.match(/(A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)\s?(\d[\d,]*(?:\.\d{1,2})?)\s*(?:per\b|each\b|\/\s*(?:vest|item|piece|unit|one)\b)/i);
-  if (!perUnit) return answer;
+  if (!perUnit) {
+    // Phase0 fail-closed core: deterministic total could not be
+    // built and the answer is a single price — clarify/handoff
+    // replaces it. Answers with no money figure (a decline, a
+    // question) and answers carrying a non-suspect figure keep
+    // their existing behaviour.
+    if (singlePriceOnlyAnswer) return clarifyWithKeptHalves();
+    return answer;
+  }
   const per = parseFloat(perUnit[2].replace(/,/g, ''));
   const save = answer.match(/\bsav(?:e|ing|ings)\b[^0-9]{0,16}(?:A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)?\s?(\d[\d,]*(?:\.\d{1,2})?)/i);
-  const singleCard = bindForQuantity(cards.filter((c) => c.price), message, qty)
-    .find((c) => !isBundleForm(c.title));
+  const singleCard = boundSingle;
   const singleCardPrice = singleCard ? singleVariantPrice(singleCard) : null;
   const singleValue = singleCardPrice ? moneyValue(singleCardPrice) : null;
+  // Phase0: the quoted per-unit figure IS the per-unit duplicate
+  // pack record (a pack card priced below the single) and no
+  // saving reconstructs the real pack total — multiplying it
+  // invents a rounding-artefact total, so clarify instead.
+  const perUnitIsPackRecord = pricedCards.some((c) =>
+    packSizeOf(c.title) === qty && c.price && !c.price.includes('–')
+    && Math.abs((moneyValue(c.price) ?? -1) - per) < 0.005
+    && isPerUnitPackSuspectPhase0(pricedCards, c.title, c.price));
+  if (perUnitIsPackRecord && !(save && singleValue !== null)) {
+    return clarifyWithKeptHalves();
+  }
   // Saving + known single reconstructs the exact pack total
   // (2×59.95 − 19.95 = 99.95); per-unit × qty is the fallback
   // (2×49.98 = 99.96, a rounding artefact of the per-unit figure).
@@ -22001,7 +22208,7 @@ function verticalTypedReplyInner(
     const hit = priced.find((x) => x.card.title === named[0].title);
     return hit || null;
   };
-  const priceBit = (b: { card: ProductCard; price: string } | null) => (b
+  const priceBit = (b: { card: ProductCard; price: string } | null) => (b && b.price
     ? (ru ? ` ${cleanDisplayTitle(b.card.title)} ki listed price ${b.price} hai.`
       : ` The ${cleanDisplayTitle(b.card.title)} is listed at ${b.price}.`)
     : '');
@@ -22031,6 +22238,39 @@ function verticalTypedReplyInner(
         : nounLabel[vertical]) as [string, string]
     : nounLabel[vertical];
   const hasOwnNoun = nounFor[vertical].test(m);
+
+  // Demo6 services (2026-12-30): shipping/postage is a commerce
+  // facet. On a clinic/services tenant whose KB lists no
+  // shipping/postage/delivery-charge record, a shipping ask got
+  // an irrelevant item-details dump ("delivered in 7 days") plus
+  // a shipping-charge tail — a type leak. Honest decline in
+  // own-vertical words; a tenant that DOES list shipping keeps
+  // its shipping paths, and a named-item compound keeps its
+  // item answer (bound card present).
+  if ((vertical === 'clinic' || vertical === 'services')
+    && /\b(shipping|postage)\b/.test(m)
+    && !/\b(shipping|postage)\b|delivery\s+(charge|fee|cost|is free)|free delivery/i.test(kb)
+    && !bound()) {
+    return ru
+      ? `Shipping yahan listed nahi hai, is liye main andaza nahi lagaunga. Yahan ${nounRu} ki request li jati hai — services, pricing ya ${nounRu} ke baray mein poochein, ya main team se connect kar dun?`
+      : `Shipping is not listed here, so I will not guess. This business takes ${nounEn} requests — ask me about services, pricing or ${nounEn}s, or I can connect you with the team.`;
+  }
+  // Demo6 services: a timezone ask on a booking tenant whose KB
+  // lists no timezone must not invent one; the listed
+  // confirm-by-email policy is the honest steer (the exact time
+  // is confirmed by the team). A listed timezone line quotes.
+  if (/\b(time ?zone|time-zone)\b/.test(m)
+    && !/\b(book|reserve|schedule)\b/.test(m)) {
+    const tzLine = kbLine(/\b(time ?zone|gmt|utc|est|pst|cet)\b/i);
+    if (tzLine) {
+      return ru ? `Timezone ke baray mein ye listed hai: ${tzLine}.`
+        : `On timezones, this is listed: ${tzLine}.`;
+    }
+    const confirmLine = kbLine(/\bconfirm(s|ed)?\b[^.]*\bby email\b/i);
+    return ru
+      ? `Timezone yahan listed nahi hai, is liye main andaza nahi lagaunga.${confirmLine ? ` Jo listed hai woh ye hai: ${confirmLine}.` : ''} Chahein to main team se confirm karwa dun?`
+      : `A timezone is not listed here, so I will not guess.${confirmLine ? ` What is listed is this: ${confirmLine}.` : ''} Shall I have the team confirm?`;
+  }
 
   // Brain1853b: a guarantee-head ask ("Do you guarantee results
   // from the SEO audit?") is claimed by generic service-noun
@@ -22925,8 +23165,19 @@ function verticalTypedReplyInner(
       return quote67('Bill split karna', 'splitting the bill',
         /\b(split bills?|bill splitting)\b/i);
     }
+    // Demo6: a plain party size ("table for 4 people, Friday
+    // 7pm, name Ali") is a reservation capture, not a
+    // large-group capacity ask. This block fires only for an
+    // explicit large-group/birthday/function ask, or a party
+    // size above the KB's listed group threshold.
+    const party67 = parseInt(m.match(/\b(\d{1,3})\s*(logon|people|guests|persons)\b/)?.[1] || '0', 10);
+    const groupThreshold67 = parseInt(
+      kb.match(/groups? of (?:more than )?(\d{1,3})/i)?.[1]
+      || kb.match(/more than (\d{1,3})\s*(people|guests|persons)/i)?.[1] || '0', 10);
+    const explicitGroup67 = /\b(group booking|large group|birthday|function|private dining)\b/.test(m);
     if (vertical === 'restaurant'
-      && /\b(group booking|large group|\d+\s*(logon|people|guests|persons)|birthday)\b/.test(m)
+      && (explicitGroup67 || (party67 > 0 && groupThreshold67 > 0 && party67 > groupThreshold67)
+        || (party67 >= 12 && groupThreshold67 === 0))
       && /\b(booking|book|table|birthday|group)\b/.test(m)) {
       const line = kbLine(/\b(group bookings?|large groups?|functions?|private dining)\b/i);
       if (line) return ru ? `Group booking ke baray mein ye listed hai: ${line}.`
@@ -24369,7 +24620,15 @@ function verticalTypedReplyInner(
       // Emergency / burst-pipe scope ("raat ko pipe phat jaye").
       if (/\b(pipe phat|burst pipe|emergency|raat ko|after hours|after-hours)\b/.test(m)
         && /\b(aa sakte|aa sakta|available|hoti|hota|hai|help)\b/.test(m)) {
-        const line59 = kbLine(/\b(emergency|24\/7|after-hours)\b/i);
+        // Demo6: quote the WHOLE listed emergency guidance —
+        // first-sentence-only dropped the A&E half of a clinic
+        // emergency record ("Emergency help" chip).
+        const emergLines59 = [...new Set(kbSentencesNoQ(kb)
+          .map((x) => x.replace(/^[\s\-*#>]+/, '').replace(/^\[[^\]]{1,80}\]\s*/, '')
+            .replace(/\s+/g, ' ').trim().replace(/[.:]+$/, ''))
+          .filter((x) => x.length >= 10 && x.length <= 320 && !/\?/.test(x)
+            && /\b(emergency|a&e|same-day|knocked-out|difficulty breathing|24\/7|after-hours)\b/i.test(x)))].slice(0, 3);
+        const line59 = emergLines59.length ? emergLines59.join('. ') : kbLine(/\b(emergency|24\/7|after-hours)\b/i);
         if (line59) {
           return ru ? `Emergency ke baray mein ye listed hai: ${line59}.`
             : `On emergency help, this is listed: ${line59}.`;
@@ -24902,6 +25161,22 @@ function verticalTypedReplyInner(
     // still captures.
     const capabilityQuestion = !!compatibilityComplementOf(m)
       && !/\b(kar dein|kardein|chahiye|please book|book kar dein|book kar do)\b/.test(m);
+    // Demo6: a strong book verb with a FOREIGN object ("book me
+    // a flight/hotel/taxi") is out of scope for this business —
+    // it captured an appointment/table request on every demo
+    // vertical. The object class is other-business booking
+    // nouns absent from this tenant's KB; an object the KB
+    // lists (travel/hotel tenant) keeps its capture, and an
+    // own-noun/bound-service ask is never foreign.
+    const foreignObject = m.match(/\b(flight|hotel|taxi|cab|train|movie|cinema|concert|holiday|vacation|cruise|ferry|car rental|rental car)\b/)?.[1];
+    if (!howTo && !negated && foreignObject && !hasOwnNoun && !b
+      && strongBookVerb
+      && !new RegExp(`\\b${foreignObject}\\b`, 'i').test(kb)) {
+      const capForeign = foreignObject.charAt(0).toUpperCase() + foreignObject.slice(1);
+      return ru
+        ? `${capForeign} booking yahan listed nahi hai, is liye main woh book nahi kar sakta. Yahan ${nounRu} ki request li jati hai — naam aur time bhej dein, main request note kar dunga; team confirm karegi.`
+        : `${capForeign} bookings are not taken here, so I cannot book that for you. This business takes ${nounEn} requests — send your name and preferred time and I will note the ${nounEn} request for the team to confirm.`;
+    }
     if (!howTo && !negated && !priceAsk && !capabilityQuestion
       && (hasOwnNoun || b || strongBookVerb)
       && (bookVerb || (hasOwnNoun && detail)
@@ -24910,9 +25185,21 @@ function verticalTypedReplyInner(
       const complete = !!(time && (vertical !== 'restaurant' || party));
       const label39 = vertical === 'services' && /\broom\b/.test(m) && /\broom\b/i.test(kb)
         ? 'room booking' : nounRu;
+      // Demo6: echo a named Service:/Dish: record even when it
+      // carries no bindable price (free Discovery Call USD 0 —
+      // capture summary dropped the service name).
+      const namedRecord = b || (() => {
+        const titles = [...kb.matchAll(/\[[^\]]{1,80}\]\s*(?:Service|Dish):\s*([^\n]{2,60})/gi)]
+          .map((x) => x[1].trim());
+        const hit = titles.find((t) => {
+          const toks = t.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length >= 3);
+          return toks.length >= 2 && toks.every((w) => new RegExp(`\\b${w}\\b`).test(m));
+        });
+        return hit ? { card: { title: hit } as ProductCard, price: '' } : null;
+      })();
       return complete
-        ? captureReply(slots, b, label39)
-        : askMissing(slots, b, label39);
+        ? captureReply(slots, namedRecord, label39)
+        : askMissing(slots, namedRecord, label39);
     }
   }
 
@@ -36134,6 +36421,16 @@ const specAttrRe = /\b(ram|storage|ssd|hdd|processor|cpu|gpu|graphics|display|re
       covered = true;
       shippingChargeAsk = false;
     }
+    // Demo6: this tenant lists NO shipping fact at all
+    // (clinic/consultant KB) and the answer already declines
+    // honestly — appending "exact delivery/shipping charge
+    // amount is not listed" is a commerce type leak beside the
+    // decline. A KB with a real shipping fact still completes.
+    if (analyzeFreeShipping(kb).kind === 'none'
+      && /not listed|listed nahi|don't have that|won't guess|will not guess|andaza nahi/i.test(answer)) {
+      covered = true;
+      shippingChargeAsk = false;
+    }
     let segment: string | null =
       quoted('Shipping ke baray mein', 'On shipping', /\bshipping is free\b|\bfree shipping\b|\bdelivery is free\b/i)
       || quoted('Shipping ke baray mein', 'On shipping',
@@ -41019,16 +41316,20 @@ export function comparisonCompletion(
     // SliceD: duplicate pack/single records resolve
     // canonically (repeated price, else cheapest credible),
     // never first-record-wins onto a stale A$119.90 pack.
-    const canonicalItemD = (pool: Item[], size: number) => {
+    const canonicalItemD = (
+      pool: Item[], size: number, singleVal?: number | null,
+    ) => {
       if (!pool.length) return undefined;
       const win = canonicalDuplicateCandidate(
-        pool.map((i) => ({ price: String(i.price), value: i.price, label: i.label })), size);
-      return pool.find((i) => i.price === win?.value) || pool[0];
+        pool.map((i) => ({ price: String(i.price), value: i.price, label: i.label })),
+        size, singleVal);
+      return win ? pool.find((i) => i.price === win.value) : undefined;
     };
-    const pack = canonicalItemD(
-      items.filter((i) => /2[-\s]?pack/i.test(i.label)), 2);
     const single = canonicalItemD(
       items.filter((i) => /\bsingle\b/i.test(i.label)), 1);
+    const pack = canonicalItemD(
+      items.filter((i) => /2[-\s]?pack/i.test(i.label)), 2,
+      single?.price ?? null);
     if (pack && single) {
       const twoSingles = single.price * 2;
       const saving = twoSingles - pack.price;
@@ -42895,6 +43196,14 @@ export function suitabilitySafetyCareCompletion(
     sentences.find((x) => re.test(x)) || null;
   const dot = (x: string) => (/[.!?]$/.test(x) ? x : `${x}.`);
   const ageNum = (msg.match(/\b(\d{1,2})\s*(saal|years? old|year old)\b/i) || [])[1] || '';
+  // Demo6: a named Dish:/Service: record in the message —
+  // allergen contain/safe asks about THAT item are safety
+  // class; a general catering/menu ask ("do you cater for nut
+  // allergies, which dishes are safe") is not (brain183 guard).
+  const namedRecordInMsg = [...kb.matchAll(/\[[^\]]{1,80}\]\s*(?:Dish|Service):\s*([^\n]{2,60})/gi)]
+    .some((rec) => rec[1].toLowerCase().split(/[^a-z0-9]+/)
+      .filter((w) => w.length >= 4)
+      .some((w) => new RegExp(`\\b${w}\\b`).test(msg.toLowerCase())));
   type Shape = {
     when: boolean; key: RegExp; kbRe: RegExp;
     labelRu: string; labelEn: string;
@@ -42904,7 +43213,11 @@ export function suitabilitySafetyCareCompletion(
     { when: /\bpregnan/i.test(msg), key: /pregnan/i, kbRe: /\bpregnan/i,
       labelRu: 'Pregnancy (pregnant) mein is ki safety', labelEn: 'Safety during pregnancy (pregnant)',
       related: /\b(colour|color|membership|consultation)\b[^.]*A\$|A\$[^.]*\b(colour|color|membership)\b/i, safety: true },
-    { when: /\b(nut allergy|peanut allergy|cross[-\s]?contamination|nut[-\s]?free|coeliac|celiac)\b/i.test(msg),
+    { when: /\b(nut allergy|peanut allergy|cross[-\s]?contamination|nut[-\s]?free|coeliac|celiac)\b/i.test(msg)
+        // Demo6: "does the caesar salad contain nuts? I have a
+        // severe allergy" is the same allergen-safety class.
+        || (namedRecordInMsg && /\ballerg/i.test(msg) && /\b(contain|safe|eat)\b/i.test(msg)
+          && /\b(nuts?|peanuts?|gluten|dairy|eggs?|soy|shellfish|sesame)\b/i.test(msg)),
       key: /allerg|cross/i, kbRe: /\ballerg|cross[-\s]?contamination|nut[-\s]?free|coeliac|celiac/i,
       labelRu: 'Nut allergy / cross contamination ka khayal', labelEn: 'Nut allergy / cross contamination care',
       safety: true },
@@ -43017,9 +43330,28 @@ export function suitabilitySafetyCareCompletion(
     return null;
   })();
   const safety = missing.some((x) => x.safety);
+  // Demo6 allergy: ingredients sirf listed — when the visitor
+  // names a Dish:/Service: record, its listed Details are the
+  // only ingredient facts quoted, beside the no-guarantee
+  // decline. Nothing is inferred from the dish name.
+  const namedDetails = (() => {
+    if (!safety) return null;
+    const msgLow = msg.toLowerCase();
+    for (const rec of kb.matchAll(/\[[^\]]{1,80}\]\s*(?:Dish|Service):\s*([^\n]{2,60})\n(?:Price:[^\n]*\n)?Details:\s*([^\n]{3,200})/gi)) {
+      const toks = rec[1].toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length >= 3);
+      if (toks.length && toks.some((w) => new RegExp(`\\b${w}\\b`).test(msgLow))) {
+        return { title: rec[1].trim(), details: rec[2].trim().replace(/[.:]+$/, '') };
+      }
+    }
+    return null;
+  })();
+  const detailsBit = namedDetails
+    ? (ru ? ` ${namedDetails.title} ke listed details sirf ye hain: ${namedDetails.details}.`
+      : ` The listed details for the ${namedDetails.title} are only this: ${namedDetails.details}.`)
+    : '';
   const suffix = ru
-    ? `${related ? ` Jo listed hai woh ye hai: ${dot(related)}` : priceNear ? ` Listed price ${curSym}${priceNear} hai.` : ''}${safety ? ' Safety ka dawa main nahi kar sakta — team se confirm kar dein, aur zaroorat ho to apne doctor/vet se bhi pooch lein.' : ' Team se confirm kar dein — main team se connect kar dunga.'}`
-    : `${related ? ` What is listed is this: ${dot(related)}` : priceNear ? ` The listed price is ${curSym}${priceNear}.` : ''}${safety ? ' I cannot claim it is safe — please confirm with the team, and with your doctor/vet if needed.' : ' Please confirm with the team — I can connect you.'}`;
+    ? `${related ? ` Jo listed hai woh ye hai: ${dot(related)}` : priceNear ? ` Listed price ${curSym}${priceNear} hai.` : ''}${detailsBit}${safety ? ' Safety ka dawa main nahi kar sakta — team se confirm kar dein, aur zaroorat ho to apne doctor/vet se bhi pooch lein.' : ' Team se confirm kar dein — main team se connect kar dunga.'}`
+    : `${related ? ` What is listed is this: ${dot(related)}` : priceNear ? ` The listed price is ${curSym}${priceNear}.` : ''}${detailsBit}${safety ? ' I cannot claim it is safe — please confirm with the team, and with your doctor/vet if needed.' : ' Please confirm with the team — I can connect you.'}`;
   const composed = `${parts.join(' ')}${suffix}`;
   const canned = /ye tafseel mere paas yahan listed nahi hai|temporarily unavailable/i.test(answer);
   const captureOrTotal = /request note|note kar liya|total[^.]{0,30}(A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)|(?:A\$|\$)[\d,.]+[^.]{0,20}total/i.test(answer);
