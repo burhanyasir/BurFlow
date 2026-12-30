@@ -1,4 +1,5 @@
 import { motion } from 'framer-motion';
+import { Link } from 'react-router-dom';
 import { PageSection } from '../../components/ui/PageSection';
 
 const features = [
@@ -24,6 +25,8 @@ export default function FeaturesPage() {
     <div>
       <PageSection
         title="AI Customer Assistance Grounded in Your Own Content."
+        titleAs="h1"
+        description="Scan your website, embed one snippet, and let your sales agent answer from your own content — with honest declines instead of invented answers."
         size="lg"
         className="pt-20 md:pt-28"
       >
@@ -44,6 +47,10 @@ export default function FeaturesPage() {
               <p className="text-sm text-[var(--color-neutral-500)] leading-relaxed">{f.description}</p>
             </motion.div>
           ))}
+        </div>
+        <div className="mt-12 flex flex-col items-center justify-center gap-3 sm:flex-row">
+          <Link to="/signup" className="inline-flex h-11 items-center rounded-full bg-[var(--color-accent-600)] px-6 text-sm font-semibold text-white">Start free</Link>
+          <Link to="/pricing" className="inline-flex h-11 items-center rounded-full border border-[var(--color-neutral-200)] px-6 text-sm font-semibold text-[var(--color-neutral-900)]">See pricing</Link>
         </div>
       </PageSection>
     </div>

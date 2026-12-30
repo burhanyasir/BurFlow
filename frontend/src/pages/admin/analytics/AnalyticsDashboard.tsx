@@ -10,7 +10,7 @@ import { rateOrNull } from '../dashboard/dashboardMetrics';
 import { apiClient } from '../../../lib/api-client';
 import { BarChart3, AlertTriangle, RefreshCw } from 'lucide-react';
 import VisitorInsights from '../../../components/dash/VisitorInsights';
-import { analyticsNothingYet, conversationScanCoverageNote, formatRecordedMoney, revenueScanCoverageNote, visitorListCoverageNote } from '../../../lib/visitor-insights-core';
+import { analyticsNothingYet, conversationScanCoverageNote, formatRecordedMoney, revenueScanCoverageNote, visitorListCoverageNote, type VisitorWindowDays } from '../../../lib/visitor-insights-core';
 import { useAuth } from '../../../lib/auth-context';
 import { canViewVisitorFunnel } from '../../../lib/owner-powers-core';
 
@@ -85,7 +85,10 @@ export default function AnalyticsDashboard() {
   const { data, loading, error, reload } = useAnalytics(15000);
   const { data: sessionsData } = useSessions(200, 0, 15000);
   const canViewVisitor = canViewVisitorFunnel(user?.role);
-  const visitor = useVisitorFunnel(30, true, canViewVisitor);
+  // One window for the visitor panel and the visits headline below,
+  // so the page never shows two windows' totals side by side.
+  const [visitorDays, setVisitorDays] = useState<VisitorWindowDays>(30);
+  const visitor = useVisitorFunnel(visitorDays, true, canViewVisitor);
 
   const [revenue, setRevenue] = useState<RevenueAttribution | null>(null);
   const [revenueError, setRevenueError] = useState(false);
@@ -270,7 +273,7 @@ export default function AnalyticsDashboard() {
             </div>
           )}
           {/* Visitors first — core product */}
-          <VisitorInsights kind={kind} />
+          <VisitorInsights kind={kind} days={visitorDays} onDaysChange={setVisitorDays} />
 
           {/* The four numbers that matter */}
           <div className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
@@ -282,7 +285,7 @@ export default function AnalyticsDashboard() {
               <Sub>{last7} in the last 7 days{capped ? ` · from the most recent ${sessions.length} loaded` : ''}</Sub>
             </BigNumber>
             <BigNumber
-              label="Website visits · 30 days"
+              label={`Website visits · ${visitor.data?.days ?? visitorDays} days`}
               value={visits != null ? visits.toLocaleString() : '—'}
               trend={visits != null ? <TrendChip current={visits} previous={prevVisits} /> : undefined}
             >

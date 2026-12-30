@@ -42,7 +42,7 @@ export function SiteHeader() {
         <Link to="/" aria-label="BurFlow home" className="shrink-0">
           <Logo />
         </Link>
-        <nav className="hidden items-center gap-8 md:flex">
+        <nav className="hidden items-center gap-8 lg:flex">
           {navLinks.map((n) => (
             <Link
               key={n.label}

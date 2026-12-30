@@ -27,7 +27,7 @@ const read = (p: string) => readFileSync(new URL(p, import.meta.url), 'utf8');
 test('VisitorInsights gates the fetch and shows no dead Retry to viewer', () => {
   const src = read('../src/components/dash/VisitorInsights.tsx');
   assert.match(src, /canViewVisitorFunnel\(user\?\.role\)/);
-  assert.match(src, /useVisitorFunnel\(30, true, canView\)/);
+  assert.match(src, /useVisitorFunnel\(windowDays, true, canView\)/);
   assert.match(src, /if \(!canView\)/);
 });
 
@@ -39,7 +39,7 @@ test('parent pages pass the same gate so visitor.error cannot stick', () => {
   ]) {
     const src = read(p);
     assert.match(src, /canViewVisitorFunnel\(user\?\.role\)/, p);
-    assert.match(src, /useVisitorFunnel\(30, true, canViewVisitor\)/, p);
+    assert.match(src, /useVisitorFunnel\((?:30|visitorDays), true, canViewVisitor\)/, p);
   }
 });
 

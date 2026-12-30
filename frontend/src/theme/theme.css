@@ -107,4 +107,27 @@
   --motion-stagger: 70ms;
   --motion-tilt: 150ms;
   --motion-reduced: 80ms;
+
+  /* Team19 alias layer (2026-12-30, Burhan: existing colors only).
+     19 vars were used-but-undefined (silent broken styles). Every alias
+     resolves onto the EXISTING palette above — no new hue introduced. */
+  --color-accent-50: var(--color-neutral-0);
+  --color-accent-100: var(--color-accent-200);
+  --color-accent-300: var(--color-accent-400);
+  --color-error-100: var(--color-neutral-100);
+  --color-error-600: var(--color-error-500);
+  --color-primary: var(--color-accent-600);
+  --color-primary-soft: var(--color-accent-200);
+  --color-slate-50: var(--color-neutral-50);
+  --color-slate-200: var(--color-neutral-200);
+  --color-slate-500: var(--color-neutral-500);
+  --color-slate-700: var(--color-neutral-700);
+  --color-subtle: var(--color-neutral-100);
+  --color-success-100: var(--color-accent-200);
+  --color-success-600: var(--color-success-500);
+  --gradient-wine: linear-gradient(135deg, var(--color-accent-500), var(--color-accent-700));
+  --motion-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --reveal-delay: 0ms;
+  --shadow-glass: var(--shadow-md);
+  --shadow-wine: var(--shadow-focus);
 }

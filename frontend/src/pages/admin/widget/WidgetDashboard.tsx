@@ -1,7 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { DashboardLayout } from '../../../components/dashboard';
-import type { NavItem } from '../../../components/dashboard';
 import { useAuth } from '../../../lib/auth-context';
 import { apiClient } from '../../../lib/api-client';
 import { useToast } from '../../../components/ui/Toast';
@@ -12,16 +11,6 @@ import { buildWidgetSnippet } from '../../../lib/widget-snippet';
 import { safeHexColor } from '../../../lib/branding-safe';
 import { canManageWidgetConfig } from '../../../lib/owner-powers-core';
 import { WIDGET_LOCALE_OPTIONS, isRtlWidgetLocale, widgetLocaleChoice, widgetLocaleLabel } from '../../../lib/widget-locale-core';
-
-const NAV_ITEMS: NavItem[] = [
-  { label: 'Dashboard', href: '/dashboard' },
-  { label: 'Conversations', href: '/dashboard/conversations' },
-  { label: 'Analytics', href: '/dashboard/analytics' },
-  { label: 'Knowledge', href: '/dashboard/knowledge' },
-  { label: 'Widget', href: '/dashboard/widget', active: true },
-  { label: 'Billing', href: '/dashboard/billing' },
-  { label: 'Onboarding', href: '/dashboard/onboarding' },
-];
 
 // Every preset must pass WCAG AA 4.5:1 for white text on it (widget
 // launcher/header/bubble are white-on-primary). #5DCAA5 (2.01:1) and
@@ -94,7 +83,6 @@ const INSTALL_STEPS: Record<string, { title: string; steps: string[] }> = {
     ],
   },
 };
-
 
 /**
  * Allowed-domains editor + pause kill-switch. Loads its own security
@@ -266,7 +254,7 @@ function AllowedDomainsPanel() {
 }
 
 export default function WidgetDashboard() {
-  const navigate = useNavigate(); const { user, tenant, logout, loading: authLoading } = useAuth(); const { addToast } = useToast();
+  const navigate = useNavigate(); const { user, tenant, loading: authLoading } = useAuth(); const { addToast } = useToast();
   // Every read and power on this page is owner/admin server-side
   // (widget token, owner-config, config save, domains, pause), but
   // the route opens for any role — mirror the gate so viewer/support
@@ -423,7 +411,7 @@ export default function WidgetDashboard() {
 
   if (!authLoading && !canManage) {
     return (
-      <DashboardLayout sidebarItems={NAV_ITEMS} onNavigate={(item) => item.href && navigate(item.href)} workspaceName={workspaceName} userName={user?.name} userEmail={user?.email} onLogout={logout} onSettings={() => navigate('/dashboard/settings')}>
+      <DashboardLayout>
         <div className="space-y-6">
           <PageHead
             title="Chat on your website"
@@ -444,7 +432,7 @@ export default function WidgetDashboard() {
   }
 
   return (
-    <DashboardLayout sidebarItems={NAV_ITEMS} onNavigate={(item) => item.href && navigate(item.href)} workspaceName={workspaceName} userName={user?.name} userEmail={user?.email} onLogout={logout} onSettings={() => navigate('/dashboard/settings')}>
+    <DashboardLayout>
       {loadFailed && configLoaded ? (
         <div className="space-y-6">
         <AllowedDomainsPanel />
@@ -769,7 +757,6 @@ export default function WidgetDashboard() {
               </div>
             </Panel>
           </div>
-
 
           <Panel>
             <h2 className="text-lg font-bold tracking-tight">Greeting and starter questions</h2>

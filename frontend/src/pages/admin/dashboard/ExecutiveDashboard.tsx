@@ -21,7 +21,7 @@ import { useAuth } from '../../../lib/auth-context';
 import { useBusinessKind } from '../../../lib/business-kind';
 import { fetchWithAuth } from '../../../lib/api-client';
 import VisitorInsights from '../../../components/dash/VisitorInsights';
-import { visitorHasRecordedActivity, conversationScanCoverageNote } from '../../../lib/visitor-insights-core';
+import { visitorHasRecordedActivity, conversationScanCoverageNote, type VisitorWindowDays } from '../../../lib/visitor-insights-core';
 import { canViewVisitorFunnel } from '../../../lib/owner-powers-core';
 import { scoreToMetricVariant } from '../../../types/conversation-intelligence';
 import { rateOrNull, coverageOrNull, healthScoreOrNull, countOrNull, stuckDocumentsOrNull, knowledgeSourceStatusOrNull, planNameOrNull, billingPeriodOrNull, billingNoticeOrNull } from './dashboardMetrics';
@@ -48,7 +48,8 @@ export default function ExecutiveDashboard() {
   // VisitorInsights panel fetches the same summary; the short
   // server cache absorbs the double fetch (same as Home/Results).
   const canViewVisitor = canViewVisitorFunnel(user?.role);
-  const visitor = useVisitorFunnel(30, true, canViewVisitor);
+  const [visitorDays, setVisitorDays] = useState<VisitorWindowDays>(30);
+  const visitor = useVisitorFunnel(visitorDays, true, canViewVisitor);
   // Bumped on Refresh so the self-fetching panel remounts and its
   // visitor/bought figures reload with the rest of the page.
   const [visitorRefresh, setVisitorRefresh] = useState(0);
@@ -221,7 +222,7 @@ export default function ExecutiveDashboard() {
 
   const pageHead = (
     <PageHead
-      title="Executive overview"
+      title="Overview"
       sub={workspaceName}
       actions={
         <>
@@ -290,7 +291,7 @@ export default function ExecutiveDashboard() {
           // failed: the panel shows its loading/error + retry, never
           // a welcome screen claiming nothing has happened yet.
           <DashboardSection>
-            <VisitorInsights key={visitorRefresh} kind={kind} compact />
+            <VisitorInsights key={visitorRefresh} kind={kind} compact days={visitorDays} onDaysChange={setVisitorDays} />
           </DashboardSection>
         ) : (
           <>
@@ -299,7 +300,7 @@ export default function ExecutiveDashboard() {
                 service, never cross-type) are gated inside the
                 panel, same as Home/Results. */}
             <DashboardSection>
-              <VisitorInsights key={visitorRefresh} kind={kind} compact />
+              <VisitorInsights key={visitorRefresh} kind={kind} compact days={visitorDays} onDaysChange={setVisitorDays} />
             </DashboardSection>
 
             {/* Section 1: KPI / Metric Cards */}

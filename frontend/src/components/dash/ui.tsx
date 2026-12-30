@@ -47,6 +47,7 @@ export function DashButton({
   type = 'button',
   title,
   ariaLabel,
+  ariaPressed,
 }: {
   children: ReactNode;
   variant?: DashButtonVariant;
@@ -57,6 +58,7 @@ export function DashButton({
   type?: 'button' | 'submit';
   title?: string;
   ariaLabel?: string;
+  ariaPressed?: boolean;
 }) {
   const sizing =
     size === 'sm'
@@ -69,6 +71,7 @@ export function DashButton({
       disabled={disabled}
       title={title}
       aria-label={ariaLabel}
+      aria-pressed={ariaPressed}
       aria-disabled={disabled || undefined}
       className={`inline-flex items-center justify-center rounded-full font-semibold transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background ${sizing} ${BUTTON_VARIANTS[variant]} ${
         disabled ? 'pointer-events-none cursor-not-allowed opacity-60' : ''

@@ -8,6 +8,7 @@ import {
   ChevronDown,
   ChevronLeft,
   Clock,
+  Crown,
   CreditCard,
   Database,
   HelpCircle,
@@ -37,6 +38,7 @@ import { useFocusTrap } from '../../hooks/useFocusTrap';
 import { useBodyScrollLock } from '../../hooks/useBodyScrollLock';
 import { nextMenuIndex, menuOpenFocusIndex, menuRehomeIndex } from '../../hooks/menuKeyboardCore';
 import { progressAttrs } from '../../hooks/progressCore';
+import { readOwnerSession } from '../../lib/owner-session-core';
 
 const ACTION_KIND_LABELS: Record<Exclude<ActionKind, 'booking'>, string> = {
   handoff: 'Waiting for you',
@@ -376,7 +378,7 @@ interface DashNavGroup {
 // moved, so nobody gains or loses access to a page. Labels and the
 // Customers badge follow the business kind: a store sees customers
 // waiting for a person, never a booking count or booking wording.
-function navForKind(kind: BusinessKind, bookingVisible = showsBooking(kind)): { primary: DashNavItem[]; more: DashNavItem[] } {
+function navForKind(kind: BusinessKind, bookingVisible = showsBooking(kind), ownerSession = false): { primary: DashNavItem[]; more: DashNavItem[] } {
   // Recorded-data rule, same as the bell: unknown kind with waiting
   // booking requests gets the booking label/badge (they are real and
   // actionable in the inbox); a store never does.
@@ -404,6 +406,7 @@ function navForKind(kind: BusinessKind, bookingVisible = showsBooking(kind)): { 
       { to: '/dashboard/settings', label: 'Settings', icon: Settings, admin: true },
     ],
     more: [
+      { to: '/dashboard/executive', label: 'Overview', icon: LayoutDashboard },
       {
         to: '/agent', label: 'Chats needing you', icon: Bot,
         // For non-booking kinds the waiting-customers count already
@@ -429,6 +432,15 @@ function navForKind(kind: BusinessKind, bookingVisible = showsBooking(kind)): { 
       { to: '/dashboard/data-sources', label: 'Connect your records', icon: Database },
       { to: '/dashboard/autopilot', label: 'Automatic follow-ups', icon: Workflow, admin: true },
       { to: '/dashboard/billing', label: 'Billing', icon: CreditCard },
+      // Platform-owner surfaces: only for a live owner session
+      // (owner_token from /owner). Ordinary workspace users —
+      // including a tenant's own owner/admin — never see these;
+      // the pages and APIs re-verify server-side regardless.
+      ...(ownerSession ? [
+        { to: '/owner', label: 'Owner panel', icon: Crown, exact: true },
+        { to: '/owner/signups', label: 'New signups (owner)', icon: Users },
+        { to: '/dashboard/billing/manual', label: 'Manual billing (owner)', icon: CreditCard },
+      ] : []),
     ],
   };
 }
@@ -439,7 +451,6 @@ function isActive(item: DashNavItem, pathname: string) {
 
 // Header title for routes that are not sidebar destinations.
 const EXTRA_ROUTE_TITLES: Array<[string, string]> = [
-  ['/dashboard/executive', 'Executive overview'],
   ['/dashboard/conversations/', 'Conversation'],
   ['/agent', 'Chats needing you'],
 ];
@@ -495,6 +506,11 @@ export function DashShell({
   // the current page lives inside it so the active item is never hidden.
   const [moreExpanded, setMoreExpanded] = useState(false);
   const { user, logout } = useAuth();
+  // Re-read per navigation: signing in/out at /owner happens
+  // outside this shell, so a mount-only read would strand the
+  // owner links hidden (or shown after logout) until a reload.
+  const [ownerSession, setOwnerSession] = useState<boolean>(() => readOwnerSession());
+  useEffect(() => { setOwnerSession(readOwnerSession()); }, [pathname]);
   const { kind } = useBusinessKind();
 
   const [billingLoaded, setBillingLoaded] = useState(false);
@@ -549,7 +565,7 @@ export function DashShell({
   // Landing on a More page (deep link, bell, home tile) opens the
   // section; the owner can still collapse it afterwards.
   useEffect(() => {
-    if (navForKind(kind).more.some((n) => isActive(n, pathname))) setMoreExpanded(true);
+    if (navForKind(kind, undefined, readOwnerSession()).more.some((n) => isActive(n, pathname))) setMoreExpanded(true);
   }, [pathname, kind]);
 
   // One action-inbox fetch feeds the bell and every nav badge, so the
@@ -589,7 +605,7 @@ export function DashShell({
     return badgeCapped(item) ? `at least ${item.badgeText(badge)}` : item.badgeText(badge);
   };
 
-  const nav = navForKind(kind, bookingVisible);
+  const nav = navForKind(kind, bookingVisible, ownerSession);
   const canSee = (n: DashNavItem) => !n.admin || isAdmin(user);
   const primaryItems = nav.primary.filter(canSee);
   const moreItems = nav.more.filter(canSee);

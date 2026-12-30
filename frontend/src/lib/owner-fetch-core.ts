@@ -56,7 +56,12 @@ export async function ownerFetchJson<T>(
       throw new Error(`Request failed (${res.status})`);
     }
     if (!res.ok) {
-      throw new Error(body?.error || body?.message || `Request failed (${res.status})`);
+      // Carry the status so owner pages can tell a dead session
+      // (401/403 — back to the /owner login) from a transient
+      // failure worth retrying in place.
+      const httpErr = new Error(body?.error || body?.message || `Request failed (${res.status})`);
+      (httpErr as any).status = res.status;
+      throw httpErr;
     }
     return body as T;
   } catch (err: any) {

@@ -17,7 +17,7 @@ import { useSessions, useAnalytics, useVisitorFunnel, fetchActionInbox, type Act
 import { isAdmin } from '../../../lib/rbac';
 import { funnelLabel } from '../../../types/conversation-intelligence';
 import { useOnboarding } from '../../../hooks/useOnboarding';
-import { useBusinessKind, shouldShowBookingRow, customersLabel, readyToActLabel, customerStageLabel, peopleNoun, personNoun, waitingPeopleLabel, type BusinessKind } from '../../../lib/business-kind';
+import { useBusinessKind, shouldShowBookingRow, customersLabel, readyToActLabel, customerStageLabel, peopleNoun, personNoun, waitingPeopleLabel, inboxTruncatedOlderPhrase, type BusinessKind } from '../../../lib/business-kind';
 import { fetchWithAuth } from '../../../lib/api-client';
 import { rateOrNull, coverageOrNull, countOrNull, loadedWindowCoversSince, floorCountLabel } from './dashboardMetrics';
 import VisitorInsights from '../../../components/dash/VisitorInsights';
@@ -349,7 +349,7 @@ export default function DashboardPage() {
       </div>
       {inboxTruncated && (
         <p role="status" className="mt-3 text-xs text-muted-foreground">
-          Booking and follow-up counts cover your newest leads only — older requests past the scan limit may not be included.
+          Counts cover your newest leads only — {inboxTruncatedOlderPhrase(kind, bookingVisible)} past the scan limit may not be included.
         </p>
       )}
     </section>

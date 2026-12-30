@@ -8,7 +8,7 @@ import { ownerTranscriptCoverageNote } from '../../../lib/owner-powers-core';
 import { HBar } from '../../../components/dash/charts';
 import {
   Inbox, MessageSquare, CreditCard, Send, CheckCircle, XCircle,
-  Mail, Loader2, ArrowLeft, AlertTriangle, RefreshCw,
+  Mail, Loader2, ArrowLeft, AlertTriangle, RefreshCw, Search, X,
 } from 'lucide-react';
 
 type InboxTab = 'tickets' | 'conversations' | 'payments';
@@ -87,6 +87,7 @@ const timeOf = (value: string | null | undefined) => {
 
 export default function OwnerInbox() {
   const [tab, setTab] = useState<InboxTab>('tickets');
+  const [listSearch, setListSearch] = useState('');
   const [tickets, setTickets] = useState<SupportTicket[]>([]);
   const [chatConvs, setChatConvs] = useState<AgentConversation[]>([]);
   const [payments, setPayments] = useState<PaymentConfirmation[]>([]);
@@ -268,6 +269,12 @@ export default function OwnerInbox() {
     (a.status === 'pending' ? 0 : 1) - (b.status === 'pending' ? 0 : 1) ||
     (a.status === 'pending' ? timeOf(a.created_at) - timeOf(b.created_at) : timeOf(b.created_at) - timeOf(a.created_at)));
   const sortedConvs = [...chatConvs].sort((a, b) => timeOf(b.last_message_at) - timeOf(a.last_message_at));
+  const needle = listSearch.trim().toLowerCase();
+  const matches = (...fields: (string | null | undefined)[]) =>
+    !needle || fields.some((f) => (f || '').toLowerCase().includes(needle));
+  const visibleTickets = sortedTickets.filter((t) => matches(t.user_email, t.user_name, t.subject));
+  const visibleConvs = sortedConvs.filter((c) => matches(c.tenant_name, c.last_message, c.status));
+  const visiblePayments = sortedPayments.filter((pay) => matches(pay.user_email, pay.requested_plan, pay.status));
   const hasSelection = !!(selectedTicket || selectedConv || selectedPayment);
   const clearSelection = () => { setSelectedTicket(null); setSelectedConv(null); setSelectedPayment(null); };
   const backButton = (
@@ -277,7 +284,7 @@ export default function OwnerInbox() {
   );
 
   return (
-    <div className="flex h-[calc(100vh-4rem)] flex-col overflow-hidden rounded-2xl border border-hairline bg-surface">
+    <div className="flex h-[calc(100dvh-11rem)] min-h-[28rem] flex-col overflow-hidden rounded-2xl border border-hairline bg-surface sm:h-[calc(100dvh-9rem)]">
       {error && (
         <div role="alert" className="flex flex-wrap items-center gap-3 border-b border-error-500/30 bg-error-300/20 px-4 py-3">
           <AlertTriangle className="size-5 shrink-0 text-error-500" />
@@ -330,14 +337,38 @@ export default function OwnerInbox() {
           </div>
         </div>
 
+        <div className="px-4 pb-4">
+          <div className="relative">
+            <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
+            <label htmlFor="owner-inbox-search" className="sr-only">Search this list by email, business, or words</label>
+            <input
+              id="owner-inbox-search"
+              dir="auto"
+              type="search"
+              value={listSearch}
+              onChange={(e) => setListSearch(e.target.value)}
+              placeholder="Search this list…"
+              className="min-h-11 w-full rounded-full border border-hairline bg-surface pl-9 pr-11 text-sm text-foreground outline-none placeholder:text-muted-foreground focus:border-primary/40"
+            />
+            {listSearch && (
+              <button type="button" aria-label="Clear inbox search" onClick={() => setListSearch('')} className="absolute right-1 top-1/2 grid size-9 -translate-y-1/2 place-items-center rounded-full text-muted-foreground hover:text-foreground">
+                <X className="size-4" />
+              </button>
+            )}
+          </div>
+          {needle && (
+            <p className="mt-2 text-xs text-muted-foreground">Searching the items loaded here — older items past the list limit are not searched.</p>
+          )}
+        </div>
+
         {/* List */}
         <div className="border-t border-hairline">
           {loading ? (
             <div className="flex items-center justify-center py-8"><Loader2 className="size-4 animate-spin text-muted-foreground" /></div>
           ) : tab === 'tickets' ? (
-            sortedTickets.length === 0 ? (
+            visibleTickets.length === 0 ? (
               <div className="p-4 text-center">
-                <p className="text-sm font-medium text-foreground">{failedLists.includes('tickets') ? 'Support messages could not be loaded — this is not an empty list.' : 'No support messages.'}</p>
+                <p className="text-sm font-medium text-foreground">{failedLists.includes('tickets') ? 'Support messages could not be loaded — this is not an empty list.' : needle && sortedTickets.length > 0 ? 'No loaded support messages match your search.' : 'No support messages.'}</p>
                 <p className="mt-1 text-xs leading-relaxed text-muted-foreground">{failedLists.includes('tickets') ? 'Retry above before assuming nobody is waiting.' : 'When a customer asks BurFlow for help, their message appears here, waiting ones first.'}</p>
                 {pendingPayments > 0
                   ? <button type="button" onClick={() => setTab('payments')} className="mt-3 inline-flex min-h-11 items-center rounded-full border border-primary/30 bg-primary/10 px-4 text-sm font-semibold text-primary">Check {pendingPayments} waiting payment {pendingPayments === 1 ? 'proof' : 'proofs'}</button>
@@ -348,7 +379,7 @@ export default function OwnerInbox() {
             {ticketsTotal !== null && ticketsTotal > sortedTickets.length && (
               <p className="border-b border-hairline px-4 py-2 text-xs text-muted-foreground">Showing {sortedTickets.length} of {ticketsTotal} support messages — waiting ones first, then the most recent. Older closed messages are not listed here.</p>
             )}
-            {sortedTickets.map(t => (
+            {visibleTickets.map(t => (
               <button key={t.id} aria-current={selectedTicket?.id === t.id || undefined} onClick={() => openTicket(t)} className={cn('w-full border-b border-hairline px-4 py-3 text-left transition hover:bg-surface-2', selectedTicket?.id === t.id && 'bg-surface-2')}>
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-sm font-medium min-w-0 flex-1 truncate">{t.user_email}</span>
@@ -360,9 +391,9 @@ export default function OwnerInbox() {
             ))}
             </>
           ) : tab === 'conversations' ? (
-            sortedConvs.length === 0 ? (
+            visibleConvs.length === 0 ? (
               <div className="p-4 text-center">
-                <p className="text-sm font-medium text-foreground">{failedLists.includes('conversations') ? 'Visitor chats could not be loaded — this is not an empty list.' : 'No visitor chats yet.'}</p>
+                <p className="text-sm font-medium text-foreground">{failedLists.includes('conversations') ? 'Visitor chats could not be loaded — this is not an empty list.' : needle && sortedConvs.length > 0 ? 'No loaded visitor chats match your search.' : 'No visitor chats yet.'}</p>
                 <p className="mt-1 text-xs leading-relaxed text-muted-foreground">When a visitor talks to a business agent on its website, the chat appears here so you can read it or reply yourself.</p>
                 <button type="button" onClick={loadInbox} className="mt-3 inline-flex min-h-11 items-center gap-1.5 rounded-full border border-hairline bg-surface px-4 text-sm font-semibold"><RefreshCw className="size-4" /> Refresh</button>
               </div>
@@ -371,7 +402,7 @@ export default function OwnerInbox() {
             {convsTotal !== null && convsTotal > sortedConvs.length && (
               <p className="border-b border-hairline px-4 py-2 text-xs text-muted-foreground">Showing {sortedConvs.length} of {convsTotal} visitor chats — the most recent first. Older chats are not listed here.</p>
             )}
-            {sortedConvs.map(c => (
+            {visibleConvs.map(c => (
               <button key={c.id} aria-current={selectedConv?.id === c.id || undefined} onClick={() => openConversation(c)} className={cn('w-full border-b border-hairline px-4 py-3 text-left transition hover:bg-surface-2', selectedConv?.id === c.id && 'bg-surface-2')}>
                 <div className="flex items-center justify-between gap-2">
                   <span dir="auto" className="text-sm font-medium min-w-0 flex-1 truncate">{c.tenant_name || 'Visitor chat'}</span>
@@ -383,9 +414,9 @@ export default function OwnerInbox() {
             ))}
             </>
           ) : (
-            sortedPayments.length === 0 ? (
+            visiblePayments.length === 0 ? (
               <div className="p-4 text-center">
-                <p className="text-sm font-medium text-foreground">{failedLists.includes('payments') ? 'Payment proofs could not be loaded — this is not an empty list.' : 'No payment proofs.'}</p>
+                <p className="text-sm font-medium text-foreground">{failedLists.includes('payments') ? 'Payment proofs could not be loaded — this is not an empty list.' : needle && sortedPayments.length > 0 ? 'No loaded payment proofs match your search.' : 'No payment proofs.'}</p>
                 <p className="mt-1 text-xs leading-relaxed text-muted-foreground">When someone pays outside the normal checkout and sends proof, it appears here for you to approve or reject.</p>
                 {openTickets > 0
                   ? <button type="button" onClick={() => setTab('tickets')} className="mt-3 inline-flex min-h-11 items-center rounded-full border border-primary/30 bg-primary/10 px-4 text-sm font-semibold text-primary">Read {openTickets} waiting support {openTickets === 1 ? 'message' : 'messages'}</button>
@@ -396,7 +427,7 @@ export default function OwnerInbox() {
             {paymentsTotal !== null && paymentsTotal > sortedPayments.length && (
               <p className="border-b border-hairline px-4 py-2 text-xs text-muted-foreground">Showing {sortedPayments.length} of {paymentsTotal} payment proofs — waiting ones first, then the most recent. Older decided proofs are not listed here.</p>
             )}
-            {sortedPayments.map(p => (
+            {visiblePayments.map(p => (
               <button key={p.id} aria-current={selectedPayment?.id === p.id || undefined} onClick={() => { setSelectedPayment(p); setSelectedTicket(null); setSelectedConv(null); }} className={cn('w-full border-b border-hairline px-4 py-3 text-left transition hover:bg-surface-2', selectedPayment?.id === p.id && 'bg-surface-2')}>
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-sm font-medium min-w-0 flex-1 truncate">{p.user_email}</span>
@@ -496,10 +527,14 @@ export default function OwnerInbox() {
                   <a href={safeMailtoHref(selectedTicket.user_email)} className="inline-flex min-h-11 items-center gap-1.5 rounded-lg border border-hairline bg-surface-2 px-3 py-1.5 text-sm text-muted-foreground transition hover:bg-surface">
                     <Mail className="size-4" /> Email
                   </a>
-                  <button type="button" onClick={() => closeTicket(selectedTicket)} disabled={actionBusy !== null} aria-busy={actionBusy === 'close'} className="inline-flex min-h-11 items-center gap-1.5 rounded-lg border border-hairline bg-surface-2 px-3 py-1.5 text-sm text-muted-foreground transition hover:bg-surface disabled:cursor-not-allowed disabled:opacity-60">
-                    {actionBusy === 'close' ? <Loader2 className="size-4 animate-spin" /> : <XCircle className="size-4" />}
-                    {actionBusy === 'close' ? 'Closing…' : 'Close conversation'}
-                  </button>
+                  {selectedTicket.status !== 'closed' ? (
+                    <button type="button" onClick={() => closeTicket(selectedTicket)} disabled={actionBusy !== null} aria-busy={actionBusy === 'close'} className="inline-flex min-h-11 items-center gap-1.5 rounded-lg border border-hairline bg-surface-2 px-3 py-1.5 text-sm text-muted-foreground transition hover:bg-surface disabled:cursor-not-allowed disabled:opacity-60">
+                      {actionBusy === 'close' ? <Loader2 className="size-4 animate-spin" /> : <XCircle className="size-4" />}
+                      {actionBusy === 'close' ? 'Closing…' : 'Close conversation'}
+                    </button>
+                  ) : (
+                    <span className="inline-flex min-h-11 items-center rounded-lg bg-surface-2 px-3 py-1.5 text-sm text-muted-foreground">Closed</span>
+                  )}
                 </div>
               </div>
             </div>
@@ -519,12 +554,15 @@ export default function OwnerInbox() {
                 <div key={m.id} className={cn('max-w-[92%] sm:max-w-[80%] rounded-2xl px-4 py-3', m.sender_type === 'owner' ? 'ml-auto bg-primary/10 border border-primary/20' : 'bg-surface-2 border border-hairline')}>
                   <p className="text-xs font-medium mb-1">{m.sender_type === 'owner' ? 'You' : m.sender_email}</p>
                   <p dir="auto" className="text-sm whitespace-pre-wrap">{m.content}</p>
+                  {safeImageUrl(m.attachment_url) && (
+                    <img src={safeImageUrl(m.attachment_url)} referrerPolicy="no-referrer" alt="Attachment sent with this message" className="mt-2 max-h-64 w-full rounded-xl object-contain" />
+                  )}
                   <p className="text-xs text-muted-foreground/60 mt-1">{fmtDate(m.created_at)}</p>
                 </div>
               ))}
             </div>
             <div className="border-t border-hairline px-4 py-3 sm:px-6">
-              <label htmlFor="owner-ticket-reply" className="mb-1.5 block text-sm font-medium text-foreground">Reply to {selectedTicket.user_email}</label>
+              <label htmlFor="owner-ticket-reply" className="mb-1.5 block text-sm font-medium text-foreground">{selectedTicket.status === 'closed' ? `Reply to ${selectedTicket.user_email} — this reopens the conversation` : `Reply to ${selectedTicket.user_email}`}</label>
               <div className="flex items-end gap-2">
                 <textarea
                   id="owner-ticket-reply"

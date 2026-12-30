@@ -19,7 +19,7 @@
   --hairline: oklch(0.9 0.018 168);
   --ember: oklch(0.44 0.09 167);
   --ember-soft: oklch(0.955 0.03 167);
-  --success: oklch(0.72 0.11 165);
+  --success: oklch(0.46 0.1 165);
   --card: oklch(1 0 0);
   --card-foreground: oklch(0.24 0.045 168);
   --popover: oklch(1 0 0);
@@ -44,10 +44,10 @@
      onto the current green/amber palette so nothing renders unstyled. */
   --wine: var(--primary);
   --wine-foreground: var(--primary-foreground);
-  --gold: oklch(0.58 0.11 78);
-  --warning: oklch(0.58 0.11 78);
-  --error: oklch(0.55 0.19 27);
-  --info: oklch(0.52 0.1 245);
+  --gold: oklch(0.5 0.11 78);
+  --warning: oklch(0.5 0.11 78);
+  --error: oklch(0.5 0.19 27);
+  --info: oklch(0.48 0.1 245);
 
   --shadow-soft:
     0 1px 2px oklch(0.24 0.05 168 / 0.05),

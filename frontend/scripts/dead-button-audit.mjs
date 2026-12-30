@@ -1,8 +1,10 @@
 #!/usr/bin/env node
 /**
- * Dead-button audit (dashqa-dec30): every <button>/<Button> in
- * frontend/src must carry onClick/onPress, type="submit", a spread,
- * a disabled state, or sit directly inside a <Link>/<a>; every <a>
+ * Dead-button audit (dashqa-dec30, extended dash-customer-dec30):
+ * every <button>/<Button>/<DashButton> in frontend/src must carry
+ * onClick/onPress, type="submit", a spread, a disabled state, or
+ * sit directly inside a <Link>/<a> — DashButton is the dashboard's
+ * main button and was invisible to this audit (142 usages); every <a>
  * must carry href/onClick/spread and never href="#"/"". Comments
  * mentioning <button> are stripped first. The dev design-system
  * showcase page is excluded by name (inert specimens, noIndex).
@@ -47,7 +49,7 @@ for (const f of files) {
     const lineStart = src.lastIndexOf('\n', idx) + 1;
     return src.slice(lineStart, idx).includes('//');
   };
-  for (const m of src.matchAll(/<(button|Button)\b/g)) {
+  for (const m of src.matchAll(/<(button|Button|DashButton)\b/g)) {
     if (inLineComment(m.index)) continue;
     total += 1;
     const attrs = src.slice(m.index, tagEnd(src, m.index));
