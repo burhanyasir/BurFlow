@@ -55,6 +55,7 @@ import {
 import { buttonTelemetry } from './button-telemetry';
 import { detectCrisis, CrisisDetection } from './crisis-intercept';
 import { brain164Reply } from './brain164-intercept';
+import { guardrailCandidate, explicitGuardrailReply } from './guardrails';
 import { guardModelOutput, wrapVisitorMessage, stripInstructionSentences } from './prompt-guard';
 import { guardEmergencyFinalAnswer } from './emergency-intercept';
 import { KnowledgeBaseProvider } from './knowledge-base-provider';
@@ -2808,6 +2809,66 @@ async function processConversationBrainInner(input: BrainInput): Promise<BrainOu
       extractedLead: {},
       crisis,
     };
+  }
+
+  // Explicit guardrails (slice A): invented discount/code, maths on
+  // an invented price, and out-of-scope tasks refuse deterministically
+  // BEFORE the LLM-first route (which classified them as general
+  // questions), before brain164's partial declines (no chips) and
+  // before the facet chain. Tenant knowledge is only
+  // fetched for candidate shapes; a listed offer/task exempts itself
+  // inside explicitGuardrailReply. Reply + chips share the visitor's
+  // current-turn language, Roman Urdu included.
+  if (guardrailCandidate(message)) {
+    let guardrailKb = '';
+    try { guardrailKb = kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''; }
+    catch { guardrailKb = ''; }
+    const guardLang = chipLanguageFor(message,
+      (legacyMemory.turns || []).map((t) => t.message || ''));
+    const guardrail = explicitGuardrailReply(message, guardrailKb, guardLang);
+    if (guardrail) {
+      const memoryGr = fromLegacyMemory(legacyMemory);
+      const ciGr = buildMinimalCIResult(memoryGr, message);
+      memoryGr.turnCount++;
+      const chipsGr = localizeChips(
+        guardrail.chipLabels.map((label, i) => ({
+          id: `guardrail-${i}`, label, payload: label, topic: 'guardrail',
+          action: 'send_text' as const,
+        })), guardLang);
+      return {
+        responseText: guardrail.reply,
+        cta: { primaryCTA: 'none' as CTAType, label: '', link: '' },
+        quickReplies: chipsGr as any,
+        uiState: { buttons: [], suggestedActions: chipsGr.map((qr: any) => ({ id: qr.id, label: qr.label, action: qr.action, payload: qr.payload })) } as any,
+        suggestedOptions: chipsGr.map((c) => c.label),
+        productCards: [],
+        citations: [],
+        memory: memoryGr,
+        legacyMemory: {
+          ...legacyMemory,
+          turns: [...legacyMemory.turns, { message, response: guardrail.reply, polarity: 0, frustration: 0.1, urgency: 0.1, timestamp: Date.now() }],
+          topics: memoryGr.topicsExplained.map(t => t.topic),
+          qualificationState: { ...memoryGr.qualificationCollected },
+          objections: memoryGr.objectionsHandled,
+          persona: ciGr.persona?.persona ?? 'unknown',
+          lastGoal: memoryGr.lastGoal,
+          lastGoalStreak: memoryGr.lastGoalStreak,
+        },
+        plan: {
+          customerIntent: 'learning' as CustomerIntent,
+          funnelStage: memoryGr.funnelStage,
+          conversationStage: memoryGr.currentStage || 'greeting',
+          buyerRole: memoryGr.buyerRole || 'unknown',
+          goal: 'answer_question' as ConversationGoal,
+          topicsToDiscuss: [],
+          missingQualification: [],
+        },
+        validation: { valid: true, issues: [] },
+        ciResult: ciGr,
+        orchestratorResult: ciGr as any,
+        extractedLead: extractLeadDetails(message),
+      };
+    }
   }
 
   // Brain164 class intercepts (pet heat emergency, greeting/filler

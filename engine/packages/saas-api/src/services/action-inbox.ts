@@ -31,7 +31,7 @@ import {
   type BusinessKind,
 } from './order-feed';
 
-export type ActionKind = 'handoff' | 'booking' | 'unanswered' | 'followup';
+export type ActionKind = 'handoff' | 'booking' | 'unanswered' | 'followup' | 'order';
 
 export interface ActionItem {
   id: string;
@@ -140,7 +140,7 @@ const TRUNCATED_COUNT_SQL =
 // sits on a lead — and that stray booking must not swallow the
 // lead's hot follow-up. Booking/SaaS/unknown (recorded-data
 // rescue) keep the booking item.
-function candidateLeadsSql(bookingAllowed: boolean): string {
+function candidateLeadsSql(bookingAllowed: boolean, orderAllowed = false): string {
   // Candidate narrowing (security83): this read used to select the
   // newest 50,001 leads WITH metadata and JSON-parse every row in
   // JS on every 30s dashboard poll, although only two shapes can
@@ -169,14 +169,15 @@ function candidateLeadsSql(bookingAllowed: boolean): string {
   //     filtered exactly in JS below, unchanged. The booking arm
   //     has no disqualified/CRM exclusion: a pending booking on a
   //     closed lead still counts (dash1653/sup0032).
-  const candidatePredicate = bookingAllowed
-    ? `((buying_intent = 'high' OR lead_score >= 60
+  const hotPredicate = `((buying_intent = 'high' OR lead_score >= 60
           OR qualification_status = 'sales_qualified')
-         AND COALESCE(qualification_status, '') <> 'disqualified')
-       OR metadata LIKE '%requested%'`
-    : `(buying_intent = 'high' OR lead_score >= 60
-         OR qualification_status = 'sales_qualified')
-       AND COALESCE(qualification_status, '') <> 'disqualified'`;
+         AND COALESCE(qualification_status, '') <> 'disqualified')`;
+  // Order-action requests (status/cancel/refund) are a store signal:
+  // the metadata arm only runs for store/unknown kinds, mirroring the
+  // booking arm's per-type gate in the opposite direction.
+  const candidatePredicate = hotPredicate
+    + (bookingAllowed ? ` OR metadata LIKE '%requested%'` : '')
+    + (orderAllowed ? ` OR metadata LIKE '%orderRequests%'` : '');
   return `SELECT l.id, l.name, l.email, l.qualification_status, l.lead_score,
             l.buying_intent, l.metadata, l.created_at
      FROM leads l
@@ -207,7 +208,7 @@ function shapeActionInbox(
   const now = options.now || new Date();
   const limit = Math.max(1, Math.min(50, Math.floor(options.limit ?? 20) || 20));
   const items: ActionItem[] = [];
-  const counts: Record<ActionKind, number> = { handoff: 0, booking: 0, unanswered: 0, followup: 0 };
+  const counts: Record<ActionKind, number> = { handoff: 0, booking: 0, unanswered: 0, followup: 0, order: 0 };
 
   // ── Pending handoffs ──────────────────────────────────────
   // Counts are exact (COUNT), row fetches bounded: items is sliced to
@@ -278,6 +279,28 @@ function shapeActionInbox(
       });
       continue; // one action per lead; the booking is the urgent one
     }
+    // Pending order-action requests (store/unknown only): a customer
+    // waiting on a status check or cancel/refund decision, whatever
+    // the lead's CRM state — same rule as pending bookings.
+    const orderAllowed = rows.businessKind === 'store' || rows.businessKind === 'unknown';
+    const pendingOrders: any[] = orderAllowed && Array.isArray(metadata.orderRequests)
+      ? metadata.orderRequests.filter((r: any) => r && r.status === 'requested') : [];
+    if (pendingOrders.length > 0) {
+      counts.order += pendingOrders.length;
+      const request = pendingOrders[0];
+      const label = request.action === 'cancel_request' ? 'Cancellation request'
+        : request.action === 'refund_request' ? 'Refund request' : 'Order status check';
+      items.push({
+        id: `order:${lead.id}:${request.id || 'request'}`,
+        kind: 'order',
+        priority: 'high',
+        title: `${label} — ${who}`,
+        detail: `Order ${request.orderId || ''}`.trim(),
+        href: '/dashboard/leads',
+        createdAt: String(request.requestedAt || lead.created_at),
+      });
+      continue;
+    }
     if (lead.qualification_status === 'disqualified') continue;
     if (followUpExcluded(metadata, now)) continue;
     // A lead the team closed in the CRM pipeline (won/lost) is not
@@ -313,7 +336,7 @@ function shapeActionInbox(
     || (a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : 0));
 
   return {
-    total: counts.handoff + counts.booking + counts.unanswered + counts.followup,
+    total: counts.handoff + counts.booking + counts.unanswered + counts.followup + counts.order,
     counts,
     items: items.slice(0, limit),
     generatedAt: now.toISOString(),
@@ -333,7 +356,7 @@ export function getActionInbox(
     unansweredCount: Number((db.prepare(UNANSWERED_COUNT_SQL).get(tenantId) as any)?.c || 0),
     unanswered: db.prepare(UNANSWERED_ROWS_SQL).all(tenantId) as any[],
     businessKind,
-    leads: db.prepare(candidateLeadsSql(businessKind !== 'store'))
+    leads: db.prepare(candidateLeadsSql(businessKind !== 'store', businessKind === 'store' || businessKind === 'unknown'))
       .all(tenantId, tenantId) as any[],
     truncatedCount: Number((db.prepare(TRUNCATED_COUNT_SQL).get(tenantId) as any)?.c || 0),
   }, options);
@@ -359,7 +382,7 @@ export async function getActionInboxAsync(
       asyncDb.query(HANDOFF_ROWS_SQL, [tenantId]),
       asyncDb.get<any>(UNANSWERED_COUNT_SQL, [tenantId]),
       asyncDb.query(UNANSWERED_ROWS_SQL, [tenantId]),
-      asyncDb.query(candidateLeadsSql(businessKind !== 'store'), [tenantId, tenantId]),
+      asyncDb.query(candidateLeadsSql(businessKind !== 'store', businessKind === 'store' || businessKind === 'unknown'), [tenantId, tenantId]),
       asyncDb.get<any>(TRUNCATED_COUNT_SQL, [tenantId]),
     ]);
   return shapeActionInbox({

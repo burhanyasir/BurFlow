@@ -76,9 +76,13 @@ describe('keyboard tab order (0832)', () => {
     expect(seq[cardIdx + 1]).toBe('cw-action-button');
     const handoffIdx = seq.indexOf('cw-handoff-close');
     expect(handoffIdx).toBeGreaterThan(cardIdx);
-    expect(seq.slice(handoffIdx, handoffIdx + 6)).toEqual([
-      'cw-handoff-close', 'cw-handoff-email', 'cw-handoff-submit',
-      'cw-handoff-phone', 'cw-handoff-message', 'cw-handoff-dismiss',
+    // Lead/booking form (slice A): name/email/phone/preferred
+    // date/time/message, then submit + dismiss — fields before the
+    // submit stop, no positive tabindex.
+    expect(seq.slice(handoffIdx, handoffIdx + 9)).toEqual([
+      'cw-handoff-close', 'cw-handoff-name', 'cw-handoff-email',
+      'cw-handoff-phone', 'cw-handoff-date', 'cw-handoff-time',
+      'cw-handoff-message', 'cw-handoff-submit', 'cw-handoff-dismiss',
     ]);
     expect(seq.slice(-2)).toEqual(['cw-input', 'cw-send']);
     // no positive tabindex anywhere in the widget (would break host order)

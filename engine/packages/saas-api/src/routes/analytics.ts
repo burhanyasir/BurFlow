@@ -62,6 +62,22 @@ export function createAnalyticsRoutes(analyticsService: AnalyticsService, db?: a
   // this surface bypassed (security7).
   if (db) router.get('/visitor-funnel', staffOrAbove(), visitorFunnelHandler(db));
 
+  // Intercom-style resolution analytics: rate, AI-vs-human split,
+  // median/p90 resolution + first response, backlog, per-assignee.
+  // Assignee ids ride this payload: staff-or-above like visitor-funnel.
+  router.get('/resolution', staffOrAbove(), (req: Request, res: Response) => {
+    try {
+      const tenantId = req.tenantId!;
+      const timeframe = timeframeFromQuery(req);
+      const invalid = validateDateRange(timeframe.startDate, timeframe.endDate);
+      if (invalid) return res.status(400).json(invalid);
+      res.json(analyticsService.getResolutionAnalytics(tenantId, timeframe));
+    } catch (err: any) {
+      createContextLogger(logger).error({ err }, 'Analytics resolution failed');
+      res.status(500).json({ error: 'Failed to load resolution analytics' });
+    }
+  });
+
   router.get('/topics', (req: Request, res: Response) => {
     try {
       const tenantId = req.tenantId!;

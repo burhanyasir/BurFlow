@@ -14,18 +14,21 @@ import { SingleFlight } from '../../../lib/poll-guard-core';
 import { Inbox, MessageSquare } from 'lucide-react';
 import {
   fetchSessions, fetchMessages, initiateTakeover, releaseTakeover, sendAgentMessage, openAgentEventStream,
-  type AgentSession, type SessionMessage,
+  updateInboxTriage, addInternalNote, resolveSession, fetchContactProfile,
+  type AgentSession, type SessionMessage, type ContactProfile,
 } from '../../../services/agent-api';
 
 const POLL_INTERVAL_MS = 3000;
 const LEAD_SCORE_HIGH = 60;
 
-type FilterTab = 'all' | 'needs' | 'active';
+type FilterTab = 'all' | 'needs' | 'active' | 'unassigned' | 'urgent';
 
 const FILTERS: { id: FilterTab; label: string; short: string }[] = [
   { id: 'all', label: 'All chats', short: 'All' },
   { id: 'needs', label: 'Waiting for you', short: 'Waiting' },
   { id: 'active', label: 'You are replying', short: 'Yours' },
+  { id: 'unassigned', label: 'Unassigned', short: 'Open' },
+  { id: 'urgent', label: 'High priority', short: 'Urgent' },
 ];
 
 function relativeTime(iso: string): string {
@@ -63,6 +66,8 @@ export default function AgentInboxPage() {
   const [busy, setBusy] = useState(false);
   const [sending, setSending] = useState(false);
   const [draft, setDraft] = useState('');
+  const [noteDraft, setNoteDraft] = useState('');
+  const [contact, setContact] = useState<{ conversationId: string; profile: ContactProfile } | null>(null);
   const [pollError, setPollError] = useState<string | null>(null);
   const threadEndRef = useRef<HTMLDivElement | null>(null);
   // Poll pile-up guard (lat0232): ticks join the in-flight attempt
@@ -70,6 +75,7 @@ export default function AgentInboxPage() {
   // requested thread load win over a slow earlier one.
   const pollGuardRef = useRef(new SingleFlight());
   const threadLatestRef = useRef<string | null>(null);
+  const selectedIdRef = useRef<string | null>(null);
 
   // Resolve tenant context: owner JWTs have no tenantId in the JWT payload,
   // so we use the auth context (which stores it from login/refreshUser).
@@ -167,6 +173,12 @@ export default function AgentInboxPage() {
       setDraft('');
     }
     setSelectedId(session.id);
+    selectedIdRef.current = session.id;
+    setNoteDraft('');
+    setContact(null);
+    fetchContactProfile(session.id)
+      .then(profile => setContact(prev => (prev && prev.conversationId !== session.id && selectedIdRef.current !== session.id ? prev : { conversationId: session.id, profile })))
+      .catch(() => {});
     setThreadLoading(true);
     try {
       await refreshThread(session.id);
@@ -235,14 +247,55 @@ export default function AgentInboxPage() {
     }
   };
 
+  const triage = async (patch: Parameters<typeof updateInboxTriage>[1], done: string) => {
+    if (!selectedId) return;
+    setBusy(true);
+    try {
+      await updateInboxTriage(selectedId, patch);
+      addToast(done, 'success');
+      await refreshSessions();
+    } catch (err: any) {
+      addToast(err.message || 'Could not update this chat', 'error');
+    } finally { setBusy(false); }
+  };
+
+  const handleResolve = async () => {
+    if (!selectedId) return;
+    setBusy(true);
+    try {
+      await resolveSession(selectedId);
+      addToast('Chat resolved', 'success');
+      setSelectedId(null); setThread(null);
+      await refreshSessions();
+    } catch (err: any) {
+      addToast(err.message || 'Could not resolve this chat', 'error');
+    } finally { setBusy(false); }
+  };
+
+  const handleNote = async () => {
+    const content = noteDraft.trim();
+    if (!selectedId || !content) return;
+    setBusy(true);
+    try {
+      await addInternalNote(selectedId, content);
+      setNoteDraft('');
+      addToast('Internal note saved — the visitor cannot see it', 'success');
+      await refreshSessions();
+    } catch (err: any) {
+      addToast(err.message || 'Could not save the note', 'error');
+    } finally { setBusy(false); }
+  };
+
   const selected = sessions.find(s => s.id === selectedId) || null;
   const visibleMessages = messagesForConversation(thread?.messages ?? [], selectedId);
   const threadLoadedForSelected = thread?.conversationId === selectedId;
   const visibleThreadError = threadError?.conversationId === selectedId ? threadError : null;
 
   const visibleSessions = sessions.filter(s => {
-    if (filter === 'needs') return s.needsTakeover;
+    if (filter === 'needs') return s.needsTakeover && !s.snoozed;
     if (filter === 'active') return isSessionMine(s, myId);
+    if (filter === 'unassigned') return !s.assignedAgentId && !s.snoozed;
+    if (filter === 'urgent') return s.priority === 'urgent' || s.priority === 'high';
     return true;
   });
 
@@ -273,7 +326,10 @@ export default function AgentInboxPage() {
             <p className="text-xs text-muted-foreground mt-0.5">Live chats · updates every few seconds</p>
             <div className="mt-3 flex gap-1 rounded-full bg-surface-2/70 p-1" role="group" aria-label="Filter chats">
               {FILTERS.map(f => {
-                const count = f.id === 'all' ? sessions.length : f.id === 'needs' ? needsCount : activeCount;
+                const count = f.id === 'all' ? sessions.length : f.id === 'needs' ? needsCount
+                  : f.id === 'active' ? activeCount
+                  : f.id === 'unassigned' ? sessions.filter(s => !s.assignedAgentId && !s.snoozed).length
+                  : sessions.filter(s => s.priority === 'urgent' || s.priority === 'high').length;
                 const active = filter === f.id;
                 return (
                   <button
@@ -346,6 +402,13 @@ export default function AgentInboxPage() {
                             Interest {session.leadScore}
                           </Badge>
                         ) : null}
+                        {(session.priority === 'urgent' || session.priority === 'high') && (
+                          <Badge variant="danger" size="sm">{session.priority === 'urgent' ? 'Urgent' : 'High'}</Badge>
+                        )}
+                        {session.snoozed && <Badge variant="neutral" size="sm">Snoozed</Badge>}
+                        {(session.tags || []).slice(0, 2).map(tag => (
+                          <Badge key={tag} variant="neutral" size="sm">{tag}</Badge>
+                        ))}
                       </div>
                       {session.lastMessage && (
                         <p dir="auto" className="mt-1.5 text-xs text-muted-foreground truncate">{session.lastMessage}</p>
@@ -406,6 +469,56 @@ export default function AgentInboxPage() {
                       {busy ? 'Starting…' : 'Reply yourself'}
                     </DashButton>
                   )}
+                </div>
+              </div>
+
+              {/* Shared-inbox triage + CRM contact strip */}
+              <div className="border-b border-hairline bg-surface-2/40 px-4 py-2.5 sm:px-5">
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <label className="font-semibold text-muted-foreground" htmlFor="inbox-priority">Priority</label>
+                  <select
+                    id="inbox-priority"
+                    className="min-h-11 rounded-lg border border-hairline bg-surface px-2 text-xs font-semibold text-foreground"
+                    value={selected.priority || 'normal'}
+                    disabled={busy}
+                    onChange={e => triage({ priority: e.target.value as any }, 'Priority updated')}
+                  >
+                    <option value="low">Low</option>
+                    <option value="normal">Normal</option>
+                    <option value="high">High</option>
+                    <option value="urgent">Urgent</option>
+                  </select>
+                  {selected.assignedAgentId === myId ? (
+                    <DashButton variant="ghost" disabled={busy} onClick={() => triage({ assignedAgentId: null }, 'Unassigned')}>Unassign me</DashButton>
+                  ) : (
+                    <DashButton variant="ghost" disabled={busy || !myId} onClick={() => triage({ assignedAgentId: myId || null }, 'Assigned to you')}>Assign to me</DashButton>
+                  )}
+                  {selected.snoozed ? (
+                    <DashButton variant="ghost" disabled={busy} onClick={() => triage({ snoozedUntil: null }, 'Chat is back in the queue')}>Wake now</DashButton>
+                  ) : (
+                    <DashButton variant="ghost" disabled={busy} onClick={() => triage({ snoozedUntil: new Date(Date.now() + 3600_000).toISOString() }, 'Snoozed for 1 hour')}>Snooze 1h</DashButton>
+                  )}
+                  <DashButton variant="ghost" disabled={busy} onClick={handleResolve}>Resolve chat</DashButton>
+                  {contact?.conversationId === selected.id && contact.profile.contact && (
+                    <span className="text-muted-foreground">
+                      {contact.profile.contact.company ? `${contact.profile.contact.company} · ` : ''}
+                      {contact.profile.history.conversations} chat{contact.profile.history.conversations === 1 ? '' : 's'}
+                      {contact.profile.history.resolved ? ` · ${contact.profile.history.resolved} resolved` : ''}
+                    </span>
+                  )}
+                </div>
+                <div className="mt-2 flex gap-2">
+                  <label htmlFor="inbox-note" className="sr-only">Internal note</label>
+                  <input
+                    id="inbox-note"
+                    dir="auto"
+                    className="min-h-11 min-w-0 flex-1 rounded-lg border border-hairline bg-surface px-3 text-xs text-foreground placeholder:text-muted-foreground/60"
+                    placeholder="Internal note (visitor cannot see this)…"
+                    value={noteDraft}
+                    onChange={e => setNoteDraft(e.target.value)}
+                    onKeyDown={e => { if (e.key === 'Enter') handleNote(); }}
+                  />
+                  <DashButton variant="ghost" disabled={busy || !noteDraft.trim()} onClick={handleNote}>Add note</DashButton>
                 </div>
               </div>
 

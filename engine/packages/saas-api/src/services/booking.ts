@@ -71,6 +71,8 @@ export interface BookingDraft {
   timezone?: string;
   status: 'collecting' | 'requested';
   awaiting?: BookingField;
+  /** Drift-style round-robin owner assigned at completion (chat route). */
+  assignedTo?: { userId: string; name: string; role: string };
   createdAt: string;
   updatedAt: string;
   requestedAt?: string;

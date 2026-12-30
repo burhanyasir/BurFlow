@@ -33,6 +33,11 @@ export type TranslationKey =
   | 'handoff.email_label'
   | 'handoff.phone_label'
   | 'handoff.message_label'
+  | 'handoff.name_label'
+  | 'handoff.name_placeholder'
+  | 'handoff.date_label'
+  | 'handoff.time_label'
+  | 'handoff.contact_error'
   | 'handoff.email_error'
   | 'input.footer'
   | 'preopen.status'
@@ -223,6 +228,11 @@ const en: Record<string, string> = {
   'handoff.email_label': 'Email',
   'handoff.phone_label': 'Phone (optional)',
   'handoff.message_label': 'Message (optional)',
+  'handoff.name_label': 'Name (optional)',
+  'handoff.name_placeholder': 'Your name',
+  'handoff.date_label': 'Preferred date (optional)',
+  'handoff.time_label': 'Preferred time (optional)',
+  'handoff.contact_error': 'Please leave a valid email address or a phone number so the team can reply.',
   'handoff.email_error': 'Please enter a valid email address.',
   'input.footer': 'Your digital sales employee · Powered by <b>BurFlow</b>',
   'preopen.status': 'Online now',
@@ -5040,8 +5050,38 @@ const ur: Record<string, string> = {
   'product.was': 'پہلے',
 };
 
+/**
+ * Roman Urdu (Urdu in Latin script) chrome for the lead/booking form.
+ * A visitor who typed "demo book karna hai" got an English form —
+ * reply and chips matched their language, the form did not. Partial
+ * catalog: handoff keys only, everything else falls back to English
+ * via t(). LTR, unlike Urdu script.
+ */
+const urLatn: Record<string, string> = {
+  'handoff.instruction': 'Team aap se follow up kare? Apna naam, email ya phone chhor dein — aur agar booking chahiye to pasandeeda date/time bhi. Details seedha team ko jayengi, booking team confirm karegi.',
+  'handoff.name_label': 'Naam (optional)',
+  'handoff.name_placeholder': 'Aap ka naam',
+  'handoff.email_label': 'Email',
+  'handoff.email_placeholder': 'you@company.com',
+  'handoff.phone_label': 'Phone (optional)',
+  'handoff.phone_placeholder': 'Phone number',
+  'handoff.date_label': 'Pasandeeda date (optional)',
+  'handoff.time_label': 'Pasandeeda time (optional)',
+  'handoff.message_label': 'Message (optional)',
+  'handoff.message_placeholder': 'Aur tafseel',
+  'handoff.submit': 'Follow-up request bhejein',
+  'handoff.success': 'Request bhej di gayi hai. Team ke paas aap ki details hain, woh jald rabta karegi.',
+  'handoff.error': 'Kuch ghalat ho gaya. Dobara koshish karein.',
+  'handoff.network_error': 'Network error. Dobara koshish karein.',
+  'handoff.close': 'Follow-up form band karein',
+  'handoff.dismiss': 'Nahi shukriya, chat jaari rakhein',
+  'handoff.contact_error': 'Baraye meherbani sahi email ya phone number dein taake team jawab de sake.',
+  'handoff.email_error': 'Baraye meherbani sahi email address dein.',
+};
+
 const translations: Record<string, Record<string, string>> = {
   en, es, nl, fr, de, it, pt, pl, cs, sv, da, fi, el, hu, ro, bg, hr, sk, sl, et, lv, lt, ga, mt, ar, ur,
+  'ur-latn': urLatn,
 };
 
 export function t(key: string, locale?: string): string {
@@ -5051,6 +5091,9 @@ export function t(key: string, locale?: string): string {
 }
 
 export function detectLocale(configLocale?: string): string {
+  // Roman Urdu is its own form locale (Latin script, LTR) — it must
+  // not collapse to Urdu script via the 2-letter slice below.
+  if (configLocale?.trim().toLowerCase() === 'ur-latn') return 'ur-latn';
   // Region-tagged values (data-lang="ar-EG", Settings "ur-PK", "es-ES")
   // resolve to their base language instead of falling back to English.
   const configured = configLocale?.trim().toLowerCase().slice(0, 2);
@@ -5118,5 +5161,39 @@ export function langForText(text?: string | null): string | undefined {
     if (ARABIC_SCRIPT.test(ch)) return URDU_SPECIFIC.test(text) ? 'ur' : 'ar';
     return undefined;
   }
+  return undefined;
+}
+
+/**
+ * Form locale from the visitor's own last message, so the lead /
+ * booking form matches the language they are chatting in — not only
+ * the site-configured locale. Roman Urdu (Latin script) is the case
+ * config locales cannot express. Returns undefined when the message
+ * carries no clear signal (bare email/number/acknowledgement), so
+ * callers keep the configured locale. Deliberately small: this picks
+ * form labels, it is not the brain's language detector.
+ */
+const FORM_ROMAN_URDU = /\b(kya|hai|hain|mujhe|mera|meri|aap|kitna|kitne|chahiye|chaiye|batao|karna|karni|karo|kar do|milega|milegi|booking|appointment|demo|kal|aaj|baje|naam|rabta|shukriya|nahi|theek|acha)\b/gi;
+const FORM_ES = /\b(hola|gracias|quiero|quisiera|reservar|precio|cuanto|cuesta|demostracion|cita)\b/i;
+const FORM_FR = /\b(bonjour|merci|combien|coute|prix|reserver|rendez-vous|demonstration)\b/i;
+const FORM_DE = /\b(hallo|danke|wie viel|kostet|preis|termin buchen|buchen|vereinbaren)\b/i;
+
+export function formLocaleForVisitorMessage(
+  text?: string | null,
+): string | undefined {
+  const msg = (text || '').trim();
+  if (!msg || /@/.test(msg)) return undefined;
+  const scriptLang = langForText(msg);
+  if (scriptLang === 'ur' || scriptLang === 'ar') return scriptLang;
+  const folded = msg.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  const ruHits = (folded.match(FORM_ROMAN_URDU) || []).length;
+  const words = folded.replace(/[^a-z\s]/g, ' ').split(/\s+/).filter(Boolean);
+  if (ruHits >= 2 || (ruHits >= 1 && words.length <= 5
+    && /\b(chahiye|chaiye|karna|karni|batao|milega|milegi)\b/.test(folded))) {
+    return 'ur-latn';
+  }
+  if (FORM_ES.test(folded)) return 'es';
+  if (FORM_FR.test(folded)) return 'fr';
+  if (FORM_DE.test(folded)) return 'de';
   return undefined;
 }

@@ -39,6 +39,10 @@ export interface HandoffRequestInput {
   phone?: string;
   name?: string;
   message?: string;
+  /** Preferred booking slot from the lead/booking form. A request
+   *  for the team to confirm — never a confirmed booking. */
+  preferredDate?: string;
+  preferredTime?: string;
 }
 
 export interface HandoffRequestResult {
@@ -92,6 +96,15 @@ export function requestHandoff(
         handoff: true,
         handoffId: handoff.id,
         ...(input.message ? { message: input.message } : {}),
+        ...((input.preferredDate || input.preferredTime)
+          ? {
+            bookingRequest: {
+              ...(input.preferredDate ? { preferredDate: input.preferredDate } : {}),
+              ...(input.preferredTime ? { preferredTime: input.preferredTime } : {}),
+              status: 'requested',
+            },
+          }
+          : {}),
       },
     });
     leadId = lead.id;
@@ -103,7 +116,11 @@ export function requestHandoff(
     // and isNew=false).
     if (isNew || created) {
       try {
-        deps.onLeadCaptured?.(lead, input.message || 'Visitor requested a handoff from the widget.');
+        const slot = [input.preferredDate, input.preferredTime].filter(Boolean).join(' ');
+        deps.onLeadCaptured?.(lead,
+          [input.message, slot ? `Preferred booking slot (to confirm): ${slot}` : '']
+            .filter(Boolean).join(' — ')
+          || 'Visitor requested a handoff from the widget.');
       } catch { /* alert failure must not lose the handoff */ }
     }
   }

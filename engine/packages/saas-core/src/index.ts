@@ -126,7 +126,7 @@ export type { FetchPublicUrlOptions } from './services/safe-fetch';
 export type { BrandExtractorOptions } from './services/brand-extractor';
 export type {
   AnalyticsTimeframe, SummaryMetrics, TopicBreakdown, TopicCount,
-  StarterOptionStats, StarterOptionStat, VisitorIntentCategory,
+  StarterOptionStats, StarterOptionStat, VisitorIntentCategory, ResolutionAnalytics,
 } from './services/analytics';
 export { classifyMessageIntent, VISITOR_INTENT_CATEGORIES } from './services/analytics';
 export {
@@ -175,12 +175,13 @@ export type {
   ComplianceDocument, DpaDocument, Subprocessor,
   TopicResponseTemplate,
   Lead, LeadSource, QualificationStatus, BuyingIntentLevel,
-  SessionState, SessionNote,
+  SessionState, SessionNote, InboxPriority, ResolutionKind,
   ScanStatus, ScanSchedule, ScanCrawlMode, ScannedPageStatus,
   WebsiteScan, ScannedPage, PaddleCustomer,
   WhiteLabelBranding,
 } from './types';
 export type { BrandIntelligence } from './types';
+export { INBOX_PRIORITIES } from './types';
 export type { HandoffRequest } from './db/repositories';
 export {
   WHOP_TIERS, WHOP_TIERS_BY_ID, WHOP_TRIAL_DAYS,
