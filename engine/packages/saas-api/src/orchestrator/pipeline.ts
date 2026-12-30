@@ -18,6 +18,8 @@ export interface PipelineInput {
   knowledgeBaseProvider?: KnowledgeBaseProvider;
   /** Tenant CTA/business profile from the widget config (business_profile JSON). */
   businessProfile?: Record<string, unknown>;
+  /** Tenant's explicit currency (tenants.currency); null/absent = KB detection. */
+  tenantCurrency?: string | null;
   /**
    * When a human agent has taken over this session, the pipeline skips the
    * LLM brain entirely and returns the takeover acknowledgement instead.
@@ -120,7 +122,7 @@ async function acquireSessionLock(tenantId: string, sessionId: string): Promise<
 
 export async function executePipeline(input: PipelineInput): Promise<PipelineResult> {
   const startTime = Date.now();
-  const { message, sessionId, tenantId, brainFunction, policy, knowledgeBaseProvider: kbProvider, businessProfile } = input;
+  const { message, sessionId, tenantId, brainFunction, policy, knowledgeBaseProvider: kbProvider, businessProfile, tenantCurrency } = input;
 
   // Acquire per-session lock to prevent concurrent state corruption
   const releaseLock = await acquireSessionLock(tenantId, sessionId);
@@ -265,6 +267,7 @@ export async function executePipeline(input: PipelineInput): Promise<PipelineRes
         useCase: state.knownFacts.useCase || undefined,
       },
       tenantId,
+      tenantCurrency,
       knowledgeBaseProvider: kbProvider,
       businessProfile,
     };
@@ -335,7 +338,7 @@ export async function executePipeline(input: PipelineInput): Promise<PipelineRes
   }
 
   // Step 5: Build brain input with full conversation context
-  const brainInput = buildBrainInput(message, state, policyDecision, tenantId, kbProvider, businessProfile);
+  const brainInput = buildBrainInput(message, state, policyDecision, tenantId, kbProvider, businessProfile, tenantCurrency);
 
   // Step 6: Call frozen Conversation Engine
   let brainOutput: any;
@@ -468,7 +471,7 @@ function mapStrategyToStage(strategy: Strategy): ConversationStage {
   return map[strategy] || 'discovery';
 }
 
-function buildBrainInput(message: string, state: OrchestratorState, policy: PolicyDecision, tenantId?: string, kbProvider?: KnowledgeBaseProvider, businessProfile?: Record<string, unknown>): any {
+function buildBrainInput(message: string, state: OrchestratorState, policy: PolicyDecision, tenantId?: string, kbProvider?: KnowledgeBaseProvider, businessProfile?: Record<string, unknown>, tenantCurrency?: string | null): any {
   // Multi-turn memory: hand the brain the bounded last-N turns for
   // THIS tenant+visitor (state is keyed tenant+session), not just the
   // previous turn. Fall back to lastUser/lastBot for state objects
@@ -483,6 +486,7 @@ function buildBrainInput(message: string, state: OrchestratorState, policy: Poli
     message,
     responseText: '',
     tenantId,
+    tenantCurrency,
     knowledgeBaseProvider: kbProvider,
     businessProfile,
     legacyMemory: {

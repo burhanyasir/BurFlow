@@ -1,6 +1,17 @@
 import { Chunk, EmbeddingChunk, EmbeddingConfig, DEFAULT_EMBEDDING_CONFIG } from '../types';
 import { EmbeddingProvider } from '../interfaces';
 
+// lat1453: longest single retry wait this provider will sleep. A
+// provider Retry-After beyond this (rate windows are routinely quoted
+// in minutes/hours) must fail fast instead of sleeping: sleeping it
+// fully holds the knowledge queue worker — and every later tenant
+// document behind it — or a retrieval turn for up to retryCount x the
+// quoted wait with no error surfaced, while sleeping it partially
+// only retries inside the still-closed window. Failing fast lets
+// callers degrade (BM25-only retrieval) or mark the document failed
+// visibly for a later rescan.
+const MAX_RETRY_WAIT_MS = 30_000;
+
 export class OpenAIEmbeddingProvider implements EmbeddingProvider {
   readonly model: string;
   readonly embeddingVersion = '1.0.0';
@@ -50,6 +61,7 @@ export class OpenAIEmbeddingProvider implements EmbeddingProvider {
         if (attempt < config.retryCount && this.isRetryable(err)) {
           const retryAfter = this.getRetryAfter(err);
           const delay = retryAfter ?? config.retryDelayMs * Math.pow(2, attempt);
+          if (delay > MAX_RETRY_WAIT_MS) throw err;
           await new Promise(r => setTimeout(r, delay));
         } else if (!this.isRetryable(err)) {
           throw err;

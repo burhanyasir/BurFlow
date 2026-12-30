@@ -125,6 +125,49 @@ export function usageHistoryCoverageNote(
 }
 
 /**
+ * dash1453: the limit in force in a past month is recorded nowhere
+ * (no per-period plan is stored), so a usage-history row may only
+ * show quota / percent / status when it IS the current period the
+ * payload names — a quota stamped on any other month is today's
+ * plan re-judging history after an upgrade or downgrade. Legacy
+ * payloads without currentPeriod prove no basis, so they show
+ * conversations only; corrupt quota/percent render nothing rather
+ * than NaN%. Status thresholds preserve the page's existing
+ * labels/tones for the current month.
+ */
+export interface UsageHistoryQuotaView {
+  quotaLabel: string | null;
+  percentLabel: string | null;
+  statusLabel: string | null;
+  statusTone: 'success' | 'warning' | 'error' | null;
+}
+
+export function usageHistoryQuotaView(
+  item: {
+    month?: unknown;
+    quota?: number | null;
+    percent?: number | null;
+  } | null | undefined,
+  currentPeriod: string | null | undefined,
+): UsageHistoryQuotaView {
+  const none: UsageHistoryQuotaView = {
+    quotaLabel: null, percentLabel: null, statusLabel: null, statusTone: null,
+  };
+  if (!item || typeof currentPeriod !== 'string' || item.month !== currentPeriod) {
+    return none;
+  }
+  const { quota, percent } = item;
+  if (typeof quota !== 'number' || !Number.isFinite(quota) || quota <= 0) return none;
+  if (typeof percent !== 'number' || !Number.isFinite(percent) || percent < 0) return none;
+  return {
+    quotaLabel: quota.toLocaleString('en-US'),
+    percentLabel: `${percent.toFixed(1)}%`,
+    statusLabel: percent >= 100 ? 'Over limit' : percent >= 80 ? 'Near limit' : 'Within limit',
+    statusTone: percent >= 90 ? 'error' : percent >= 80 ? 'warning' : 'success',
+  };
+}
+
+/**
  * dash0653-dec29: payment history is capped at the newest 20
  * invoices + 20 payments server-side (findByTenant limit 20,
  * created_at DESC). The route now ships both full totals beside the
@@ -182,6 +225,35 @@ export function revenueScanCoverageNote(
     return 'Lead and recorded-revenue numbers below cover your newest leads only — older leads are not included, so they may be lower than the real totals.';
   }
   return null;
+}
+
+/**
+ * Recorded-deal money for the Results tiles (dash1153). The owner
+ * records an exact amount and the API sums it to the cent, so the
+ * tile must reconcile with the deals recorded: whole-unit rounding
+ * read A$59.95 as "A$60", A$159.90 as "A$160" (breaking the capped
+ * floor '+' — rounding up claims more loaded than was), and a
+ * sub-0.50 deal as "A$0" beside "1 recorded deal". Cents show when
+ * present, whole amounts stay clean (no invented ".00"), and
+ * zero-decimal currencies keep Intl's own fraction digits.
+ * Non-finite amounts read unavailable, never a made-up number.
+ */
+export function formatRecordedMoney(amount: number, currency: string): string {
+  if (!Number.isFinite(amount)) return '—';
+  try {
+    // Pad cents to the currency's own digits when present
+    // (159.90, 0.40 — never a bare 159.9 beside recorded deals);
+    // whole amounts and zero-decimal currencies stay whole.
+    const digits = new Intl.NumberFormat(undefined, { style: 'currency', currency })
+      .resolvedOptions().maximumFractionDigits ?? 2;
+    return new Intl.NumberFormat(undefined, {
+      style: 'currency', currency,
+      minimumFractionDigits: Number.isInteger(amount) ? 0 : digits,
+      maximumFractionDigits: digits,
+    }).format(amount);
+  } catch {
+    return `${currency} ${amount.toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 2 })}`;
+  }
 }
 
 /** Scan-coverage fields the analytics/insights APIs ship beside
@@ -864,4 +936,45 @@ export function visitorTruncationNote(
     }
   }
   return parts.length > 0 ? parts.join(' ') : null;
+}
+
+/**
+ * Insight trend-table labelling (dash1353). Each compared period
+ * is half the requested window (15d vs 15d at the default 30),
+ * but the table said only "this period / previous" beside 30-day
+ * notes its counts could never reconcile with; the intent-rate
+ * row is a percent rendered as a bare count; and every increase
+ * rendered green, so more human handoffs read as good news. The
+ * API now ships the window lengths and each row's unit/polarity;
+ * these helpers label from that payload only — a legacy payload
+ * without them invents no window and keeps the bare value.
+ */
+export function insightTrendPeriodLabel(
+  currentDays: number | null | undefined,
+  previousDays: number | null | undefined,
+): string | null {
+  const usable = (d: number | null | undefined): d is number =>
+    typeof d === 'number' && Number.isInteger(d) && d > 0;
+  if (!usable(currentDays) || !usable(previousDays)) return null;
+  const days = (d: number) => `${d} day${d === 1 ? '' : 's'}`;
+  return `Last ${days(currentDays)} compared with the ${days(previousDays)} before.`;
+}
+
+export function insightTrendValueLabel(
+  value: number,
+  unit: 'count' | 'percent' | 'average' | null | undefined,
+): string {
+  const text = value.toLocaleString('en-US');
+  return unit === 'percent' ? `${text}%` : text;
+}
+
+/** Change-cell tone: null is the refused zero-base percent,
+ *  rendered "New" — good news only when up is good. */
+export function insightTrendChangeTone(
+  change: number | null,
+  lowerIsBetter: boolean | null | undefined,
+): 'success' | 'error' | 'muted' {
+  if (change === 0) return 'muted';
+  const up = change === null || change > 0;
+  return up !== (lowerIsBetter === true) ? 'success' : 'error';
 }

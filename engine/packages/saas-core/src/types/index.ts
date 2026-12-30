@@ -53,6 +53,13 @@ export interface Tenant {
   customDomain?: string;
   whiteLabelBranding?: WhiteLabelBranding;
   notificationEmail?: string;
+  /**
+   * ISO 4217 code the tenant's prices are denominated in (slice A
+   * dec30), owner-set. Null/absent = unset: answer templates fall
+   * back to the dominant currency detected in the tenant's own
+   * knowledge, never a hardcoded symbol.
+   */
+  currency?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -130,6 +137,10 @@ export interface Conversation {
   sessionState: SessionState;
   assignedAgentId?: string;
   takeoverAt?: string;
+  /** Last time a human took over, kept after release (dash1253) so
+   *  historical handoff counts do not drop when a chat is handed
+   *  back. takeoverAt above is current-held only. */
+  lastTakeoverAt?: string;
   flagged?: boolean;
   archived?: boolean;
   tags?: string[];

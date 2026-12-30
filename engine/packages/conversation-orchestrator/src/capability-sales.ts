@@ -1,5 +1,6 @@
 import { filterToolPageKnowledge } from './tool-chunks';
 import { kbLines } from './advanced-sales';
+import { currencySymbolForToken } from '@conversation-engine/core-types';
 
 /**
  * Typed capability records + sales-flow answers for SaaS tenants
@@ -661,8 +662,8 @@ export function buildStorePackSavingFallback(
     .map((l) => l.replace(/^\[[^\]]{1,120}\]\s*/, '').trim())
     .filter((l) => l.length > 0 && l.length <= 400);
   const money = (l: string) => {
-    const m = l.match(/(A\$|AUD\s*|\$)\s?(\d[\d,]*(?:\.\d{1,2})?)/i);
-    return m ? { symbol: /a/i.test(m[1]) ? 'A$' : '$', value: num(m[2]) } : null;
+    const m = l.match(/(A\$|US\$|NZ\$|CA\$|HK\$|AUD|USD|EUR|GBP|NZD|CAD|\$|€|£)\s?(\d[\d,]*(?:\.\d{1,2})?)/i);
+    return m ? { symbol: currencySymbolForToken(m[1]), value: num(m[2]) } : null;
   };
   const termHits = (l: string) => terms.filter((t) => new RegExp(`\\b${t}`, 'i').test(l)).length;
   let single: { symbol: string; value: number; title: string } | null = null;

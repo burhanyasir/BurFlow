@@ -229,6 +229,7 @@ function migrate(db: Database.Database): void {
       custom_domain TEXT,
       white_label_branding TEXT DEFAULT '{}',
       notification_email TEXT,
+      currency TEXT,
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
@@ -259,6 +260,7 @@ function migrate(db: Database.Database): void {
       session_state TEXT DEFAULT 'ai_managed' CHECK (session_state IN ('ai_managed','human_takeover','closed')),
       assigned_agent_id TEXT,
       takeover_at TEXT,
+      last_takeover_at TEXT,
       updated_at TEXT,
       flagged INTEGER DEFAULT 0,
       archived INTEGER DEFAULT 0,
@@ -472,13 +474,14 @@ function migrate(db: Database.Database): void {
         session_state TEXT DEFAULT 'ai_managed' CHECK (session_state IN ('ai_managed','human_takeover','closed')),
         assigned_agent_id TEXT,
         takeover_at TEXT,
+        last_takeover_at TEXT,
         updated_at TEXT,
         flagged INTEGER DEFAULT 0,
         archived INTEGER DEFAULT 0,
         tags TEXT DEFAULT '[]',
         notes TEXT DEFAULT '[]'
       );
-      INSERT INTO conversations_migrated SELECT id, tenant_id, session_id, user_id, started_at, ended_at, message_count, status, session_state, assigned_agent_id, takeover_at, updated_at, flagged, archived, tags, notes FROM conversations;
+      INSERT INTO conversations_migrated SELECT id, tenant_id, session_id, user_id, started_at, ended_at, message_count, status, session_state, assigned_agent_id, takeover_at, takeover_at, updated_at, flagged, archived, tags, notes FROM conversations;
       DROP TABLE conversations;
       ALTER TABLE conversations_migrated RENAME TO conversations;
       CREATE INDEX IF NOT EXISTS idx_conversations_tenant ON conversations(tenant_id);
@@ -1058,6 +1061,10 @@ function migrate(db: Database.Database): void {
   try { db.exec(`ALTER TABLE conversations ADD COLUMN session_state TEXT DEFAULT 'ai_managed' CHECK (session_state IN ('ai_managed','human_takeover','closed'));`); } catch {}
   try { db.exec(`ALTER TABLE conversations ADD COLUMN assigned_agent_id TEXT;`); } catch {}
   try { db.exec(`ALTER TABLE conversations ADD COLUMN takeover_at TEXT;`); } catch {}
+  // dash1253: last takeover kept after release for honest handoff
+  // history; backfill from the current takeover where one is held.
+  try { db.exec(`ALTER TABLE conversations ADD COLUMN last_takeover_at TEXT;`); } catch {}
+  try { db.exec(`UPDATE conversations SET last_takeover_at = takeover_at WHERE last_takeover_at IS NULL AND takeover_at IS NOT NULL;`); } catch {}
   try { db.exec(`CREATE INDEX IF NOT EXISTS idx_conversations_tenant_session_state ON conversations(tenant_id, session_state);`); } catch {}
 
   // Website scanner tables (additive, safe to re-run)
@@ -1119,6 +1126,10 @@ function migrate(db: Database.Database): void {
   try { db.exec(`ALTER TABLE tenants ADD COLUMN custom_domain TEXT;`); } catch {}
   try { db.exec(`ALTER TABLE tenants ADD COLUMN white_label_branding TEXT DEFAULT '{}';`); } catch {}
   try { db.exec(`ALTER TABLE tenants ADD COLUMN notification_email TEXT;`); } catch {}
+  // Tenant currency (migration 026 on PG; slice A dec30). Nullable,
+  // no default: unset tenants resolve from KB detection at answer
+  // time, so this column alone changes nothing for existing rows.
+  try { db.exec(`ALTER TABLE tenants ADD COLUMN currency TEXT;`); } catch {}
   try { db.exec(`CREATE INDEX IF NOT EXISTS idx_tenants_parent_tenant ON tenants(parent_tenant_id);`); } catch {}
   try { db.exec(`CREATE INDEX IF NOT EXISTS idx_tenants_custom_domain ON tenants(custom_domain);`); } catch {}
 

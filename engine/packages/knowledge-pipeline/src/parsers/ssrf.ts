@@ -160,8 +160,14 @@ export function isPrivateHostname(hostname: string): boolean {
   if (!lower) return true;
   if (lower === 'localhost' || lower.endsWith('.localhost') || lower.endsWith('.local')) return true;
   if (lower.endsWith('.internal') || lower.endsWith('.intranet') || lower.endsWith('.home.arpa')) return true;
+  // security157: mirror of saas-core — local-only suffixes
+  // (.lan/.home/.corp/.localdomain) and dotless single-label names
+  // resolve only on a LAN, never on the public internet.
+  if (lower.endsWith('.lan') || lower.endsWith('.home')
+    || lower.endsWith('.corp') || lower.endsWith('.localdomain')) return true;
   const bare = lower.replace(/^\[|\]$/g, '');
   if (isIP(bare)) return isPrivateIpAddress(bare);
+  if (!bare.includes('.')) return true;
   return false;
 }
 

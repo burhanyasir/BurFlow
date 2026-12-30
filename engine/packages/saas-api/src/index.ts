@@ -1070,6 +1070,14 @@ app.use('/api/webhooks/whatsapp', createWhatsAppRoutes({
   // default tenants with no WhatsApp lead alert at all.
   leadOptions: { leadService, leadRepo, webhookRepo, webhookDeliveryRepo, notifyLeadCaptured, getNotificationConfig: (tenantId) => widgetConfigRepo.get(tenantId) },
   widgetConfigRepo,
+  // Tenant currency (slice A dec30): explicit tenants.currency for
+  // answer-template formatting; null = KB detection in the brain.
+  getTenantCurrency: async (tenantId: string) => {
+    const tenant = asyncDb && typeof tenantRepo.findByIdAsync === 'function'
+      ? await tenantRepo.findByIdAsync(asyncDb, tenantId)
+      : tenantRepo.findById(tenantId);
+    return tenant?.currency ?? null;
+  },
   // lat0253: WhatsApp lead reads/writes ride the async pool (chat
   // got this in lat0153; the WhatsApp mount never received the pool).
   asyncDb,

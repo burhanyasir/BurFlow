@@ -544,7 +544,12 @@ export function createLeadRoutes(
   function sendIcs(res: Response, bookings: any[], filename: string) {
     const { ics, included, skipped } = buildIcsCalendar(bookings, { calendarName: 'BurFlow bookings' });
     res.setHeader('Content-Type', 'text/calendar; charset=utf-8');
-    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    // security154: the single-booking filename embeds the stored
+    // booking id — a quote/CRLF in a legacy/imported id broke the
+    // Content-Disposition header (or 500'd setHeader). Keep only
+    // filename-safe characters; ordinary ids are unchanged.
+    const safeFilename = filename.replace(/[^A-Za-z0-9._-]/g, '-').slice(0, 120);
+    res.setHeader('Content-Disposition', `attachment; filename="${safeFilename}"`);
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Cache-Control', 'private, no-store');
     res.setHeader('X-Calendar-Events', String(included));
