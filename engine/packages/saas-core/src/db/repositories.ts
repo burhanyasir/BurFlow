@@ -1,5 +1,5 @@
 import type { AsyncSqlDatabase, SqlDatabase } from './types';
-import { User, Tenant, TenantApiKey, Conversation, Message, ConversationMessageSummary, UsageRecord, TenantSettings, KnowledgeBase, KbDocument, OnboardingProgress, OnboardingStatus, WidgetConfig, RefreshToken, AnalyticsEvent, Subscription, SubscriptionPlan, Invoice, Payment, BillingEvent, PaddleCustomer, UnansweredQuestion, UnansweredQuestionCluster, KnowledgeSuggestion, CitationAnalytics, ConversationInsights, UnansweredQuestionStats, UsageAlert, TeamMember, Invitation, ActivityEvent, AuditLogEntry, EnhancedApiKey, ApiKeyPermission, ApiKeyUsageStats, Webhook, WebhookDelivery, UptimeHistory, SecurityStatus, Incident, ComplianceDocument, DpaDocument, Subprocessor, TopicResponseTemplate, TeamRole, WebhookEvent, SecurityStatusType, IncidentSeverity, IncidentStatus, Lead, QualificationStatus, BuyingIntentLevel, LeadSource, SessionState, SessionNote, WebsiteScan, ScannedPage, ScanStatus, ScanCrawlMode, ScanSchedule, ScannedPageStatus } from '../types';
+import { User, Tenant, TenantApiKey, Conversation, Message, ConversationMessageSummary, UsageRecord, TenantSettings, KnowledgeBase, KbDocument, OnboardingProgress, OnboardingStatus, WidgetConfig, RefreshToken, AnalyticsEvent, Subscription, SubscriptionPlan, Invoice, Payment, BillingEvent, PaddleCustomer, UnansweredQuestion, UnansweredQuestionCluster, KnowledgeSuggestion, CitationAnalytics, ConversationInsights, UnansweredQuestionStats, UsageAlert, TeamMember, Invitation, ActivityEvent, AuditLogEntry, EnhancedApiKey, ApiKeyPermission, ApiKeyUsageStats, Webhook, WebhookDelivery, UptimeHistory, SecurityStatus, Incident, ComplianceDocument, DpaDocument, Subprocessor, TopicResponseTemplate, TeamRole, WebhookEvent, SecurityStatusType, IncidentSeverity, IncidentStatus, Lead, QualificationStatus, BuyingIntentLevel, LeadSource, SessionState, SessionNote, InboxPriority, ResolutionKind, INBOX_PRIORITIES, WebsiteScan, ScannedPage, ScanStatus, ScanCrawlMode, ScanSchedule, ScannedPageStatus } from '../types';
 import { generateId, hashPassword, generateApiKey, generateApiKeyAsync, isValidBcryptHash, slugify, hashToken, isApiKeyExpired, normalizeApiKeyExpiry } from '../auth';
 import { randomBytes } from 'crypto';
 
@@ -1220,7 +1220,7 @@ export class ConversationRepository {
    */
   updateSessionMeta(
     id: string,
-    data: { status?: Conversation['status']; assignedAgentId?: string | null; flagged?: boolean; archived?: boolean; tags?: string[]; notes?: SessionNote[] },
+    data: { status?: Conversation['status']; assignedAgentId?: string | null; flagged?: boolean; archived?: boolean; tags?: string[]; notes?: SessionNote[]; priority?: InboxPriority; snoozedUntil?: string | null; resolvedAt?: string | null; resolution?: ResolutionKind | null; resolvedBy?: string | null },
     tenantId?: string,
   ): Conversation | null {
     const sets: string[] = ['updated_at = ?'];
@@ -1235,6 +1235,11 @@ export class ConversationRepository {
     if (data.archived !== undefined) { sets.push('archived = ?'); vals.push(data.archived ? 1 : 0); }
     if (data.tags !== undefined) { sets.push('tags = ?'); vals.push(JSON.stringify(capConversationTags(data.tags))); }
     if (data.notes !== undefined) { sets.push('notes = ?'); vals.push(JSON.stringify(capConversationNotes(data.notes))); }
+    if (data.priority !== undefined) { sets.push('priority = ?'); vals.push(INBOX_PRIORITIES.includes(data.priority) ? data.priority : 'normal'); }
+    if (data.snoozedUntil !== undefined) { sets.push('snoozed_until = ?'); vals.push(data.snoozedUntil); }
+    if (data.resolvedAt !== undefined) { sets.push('resolved_at = ?'); vals.push(data.resolvedAt); }
+    if (data.resolution !== undefined) { sets.push('resolution = ?'); vals.push(data.resolution); }
+    if (data.resolvedBy !== undefined) { sets.push('resolved_by = ?'); vals.push(data.resolvedBy); }
     if (sets.length === 1) return this.findByIdScoped(id, tenantId);
     vals.push(id);
     const scope = tenantId ? ' AND tenant_id = ?' : '';
@@ -1328,6 +1333,11 @@ export class ConversationRepository {
       archived: !!row.archived,
       tags: row.tags ? JSON.parse(row.tags) : [],
       notes: row.notes ? JSON.parse(row.notes) : [],
+      priority: INBOX_PRIORITIES.includes(row.priority) ? row.priority : 'normal',
+      snoozedUntil: row.snoozed_until || undefined,
+      resolvedAt: row.resolved_at || undefined,
+      resolution: row.resolution === 'ai' || row.resolution === 'human' ? row.resolution : undefined,
+      resolvedBy: row.resolved_by || undefined,
     };
   }
 }

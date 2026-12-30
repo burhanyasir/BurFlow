@@ -34,6 +34,26 @@ export interface StarterOptionStat {
   percentage: number;
 }
 
+export interface ResolutionAnalytics {
+  totalConversations: number;
+  resolvedConversations: number;
+  openConversations: number;
+  /** resolved / total, one decimal. 0 when there is nothing yet. */
+  resolutionRatePercentage: number;
+  aiResolved: number;
+  humanResolved: number;
+  /** Share of resolved chats the AI closed without a human stamp. */
+  aiResolutionRatePercentage: number;
+  medianResolutionMinutes: number | null;
+  p90ResolutionMinutes: number | null;
+  medianFirstResponseMinutes: number | null;
+  backlog: { unassigned: number; snoozed: number; escalated: number; urgent: number };
+  byPriority: Array<{ priority: string; open: number; resolved: number }>;
+  byAssignee: Array<{ agentId: string; open: number; resolved: number }>;
+  /** True when only the newest window was scanned (bounded). */
+  sampled: boolean;
+}
+
 export interface StarterOptionStats {
   totalClicks: number;
   options: StarterOptionStat[];
@@ -215,6 +235,111 @@ export class AnalyticsService {
         clicks: Number(r.clicks || 0),
         percentage: totalClicks > 0 ? Math.round((r.clicks / totalClicks) * 1000) / 10 : 0,
       })),
+    };
+  }
+  /**
+   * Intercom-style resolution analytics over conversations started in
+   * the timeframe. A chat counts resolved only with an explicit
+   * resolved_at stamp (inbox resolve / workflow), never merely
+   * because it went quiet — ended-without-stamp stays unresolved so
+   * the rate cannot inflate itself. Durations are computed in JS
+   * over a bounded newest-first window (sampled=true past the cap),
+   * same honesty pattern as getTopicBreakdown. First response =
+   * first assistant message after the first visitor message.
+   */
+  getResolutionAnalytics(tenantId: string, timeframe: AnalyticsTimeframe = {}): ResolutionAnalytics {
+    const start = normalizeStartDate(timeframe.startDate);
+    const end = normalizeEndDate(timeframe.endDate);
+    const where = ['tenant_id = ?'];
+    const params: any[] = [tenantId];
+    if (start) { where.push('started_at >= ?'); params.push(start); }
+    if (end) { where.push('started_at <= ?'); params.push(end); }
+    const SCAN_LIMIT = 5000;
+    const fetched = this.db.prepare(
+      `SELECT id, started_at, status, session_state, assigned_agent_id,
+              priority, snoozed_until, resolved_at, resolution
+       FROM conversations WHERE ${where.join(' AND ')}
+       ORDER BY started_at DESC LIMIT ${SCAN_LIMIT + 1}`,
+    ).all(...params) as any[];
+    const sampled = fetched.length > SCAN_LIMIT;
+    const rows = sampled ? fetched.slice(0, SCAN_LIMIT) : fetched;
+    const now = Date.now();
+    const resolutionMinutes: number[] = [];
+    let resolved = 0, aiResolved = 0, humanResolved = 0;
+    const backlog = { unassigned: 0, snoozed: 0, escalated: 0, urgent: 0 };
+    const priorityMap = new Map<string, { priority: string; open: number; resolved: number }>();
+    const assigneeMap = new Map<string, { agentId: string; open: number; resolved: number }>();
+    for (const r of rows) {
+      const priority = ['low', 'normal', 'high', 'urgent'].includes(r.priority) ? r.priority : 'normal';
+      const p = priorityMap.get(priority) || { priority, open: 0, resolved: 0 };
+      priorityMap.set(priority, p);
+      const isResolved = !!r.resolved_at;
+      if (isResolved) {
+        resolved += 1; p.resolved += 1;
+        if (r.resolution === 'human') humanResolved += 1; else aiResolved += 1;
+        const mins = (Date.parse(r.resolved_at) - Date.parse(r.started_at)) / 60000;
+        if (Number.isFinite(mins) && mins >= 0) resolutionMinutes.push(mins);
+      } else {
+        p.open += 1;
+        if (!r.assigned_agent_id) backlog.unassigned += 1;
+        if (r.snoozed_until && Date.parse(r.snoozed_until) > now) backlog.snoozed += 1;
+        if (r.status === 'escalated') backlog.escalated += 1;
+        if (priority === 'urgent') backlog.urgent += 1;
+      }
+      if (r.assigned_agent_id) {
+        const a = assigneeMap.get(r.assigned_agent_id)
+          || { agentId: r.assigned_agent_id, open: 0, resolved: 0 };
+        if (isResolved) a.resolved += 1; else a.open += 1;
+        assigneeMap.set(r.assigned_agent_id, a);
+      }
+    }
+    // First-response durations for the same window, one bounded query.
+    const firstResponseMinutes: number[] = [];
+    if (rows.length > 0) {
+      const ids = rows.map((r) => r.id);
+      const msgRows = this.db.prepare(
+        `SELECT conversation_id, role, MIN(created_at) AS first_at
+         FROM messages
+         WHERE tenant_id = ? AND conversation_id IN (${ids.map(() => '?').join(', ')})
+           AND role IN ('user', 'assistant')
+         GROUP BY conversation_id, role`,
+      ).all(tenantId, ...ids) as any[];
+      const first = new Map<string, { user?: string; assistant?: string }>();
+      for (const m of msgRows) {
+        const entry = first.get(m.conversation_id) || {};
+        if (m.role === 'user') entry.user = m.first_at; else entry.assistant = m.first_at;
+        first.set(m.conversation_id, entry);
+      }
+      for (const entry of first.values()) {
+        if (!entry.user || !entry.assistant) continue;
+        const mins = (Date.parse(entry.assistant) - Date.parse(entry.user)) / 60000;
+        if (Number.isFinite(mins) && mins >= 0) firstResponseMinutes.push(mins);
+      }
+    }
+    const percentile = (values: number[], q: number): number | null => {
+      if (values.length === 0) return null;
+      const sorted = [...values].sort((a, b) => a - b);
+      const idx = Math.min(sorted.length - 1, Math.floor(q * sorted.length));
+      return Math.round(sorted[idx] * 10) / 10;
+    };
+    const total = rows.length;
+    return {
+      totalConversations: total,
+      resolvedConversations: resolved,
+      openConversations: total - resolved,
+      resolutionRatePercentage: total > 0 ? Math.round((resolved / total) * 1000) / 10 : 0,
+      aiResolved,
+      humanResolved,
+      aiResolutionRatePercentage: resolved > 0 ? Math.round((aiResolved / resolved) * 1000) / 10 : 0,
+      medianResolutionMinutes: percentile(resolutionMinutes, 0.5),
+      p90ResolutionMinutes: percentile(resolutionMinutes, 0.9),
+      medianFirstResponseMinutes: percentile(firstResponseMinutes, 0.5),
+      backlog,
+      byPriority: ['urgent', 'high', 'normal', 'low']
+        .map((priority) => priorityMap.get(priority) || { priority, open: 0, resolved: 0 }),
+      byAssignee: [...assigneeMap.values()]
+        .sort((a, b) => (b.open + b.resolved) - (a.open + a.resolved)).slice(0, 20),
+      sampled,
     };
   }
 }

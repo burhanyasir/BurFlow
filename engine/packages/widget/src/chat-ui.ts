@@ -1,6 +1,6 @@
 import { WidgetConfig, ChatMessage, ConversationUIState, SmartButton } from './types';
 import { streamChat, CHAT_BUSY_MESSAGE, CONVERSATION_QUOTA_MESSAGE, MONTHLY_SPEND_LIMIT_MESSAGE, WIDGET_GATE_MESSAGE, RATE_LIMITED_MESSAGE, CHAT_FALLBACK_RESPONSE, UNAVAILABLE_WARMING_UP_MESSAGE, UNAVAILABLE_TIMEOUT_MESSAGE, UNAVAILABLE_GENERIC_MESSAGE } from './stream-client';
-import { t, detectLocale, dirForLocale, dirForText, langForText, LOCALES } from './i18n';
+import { t, detectLocale, dirForLocale, dirForText, langForText, formLocaleForVisitorMessage, LOCALES } from './i18n';
 import { BehaviorTracker, ProactivePrompt } from './behavior';
 import { nextHistoryPollDelayMs, nextConfigPollDelayMs, nextSseReconnectDelayMs } from './poll-schedule';
 import { isSafeCustomCss } from './custom-css';
@@ -408,7 +408,7 @@ function capImageReferrer(img: HTMLImageElement): void {
  * that says it), the widget surfaces the handoff form so the sales agent
  * captures email + phone instead of letting the buying signal evaporate.
  */
-const HIGH_INTENT_LEAD_RE = /\b(talk|speak|connect|chat|contact|reach|call|email|message)\b[^.!?]{0,40}\b(sales|human|agent|person|team|representative|rep|someone|expert|specialist)\b|\b(book|schedule|arrange|set up|request|get|want|need)\b[^.!?]{0,30}\b(demo|call|meeting|consultation|quote|callback|call back|trial)\b|\b(leave|send) (a |my )?message\b|\bcall me\b|\bget in touch\b|\bsales (team|rep|representative)\b|\bhuman (agent|support)\b/i;
+const HIGH_INTENT_LEAD_RE = /\b(talk|speak|connect|chat|contact|reach|call|email|message)\b[^.!?]{0,40}\b(sales|human|agent|person|team|representative|rep|someone|expert|specialist)\b|\b(book|schedule|arrange|set up|request|get|want|need)\b[^.!?]{0,30}\b(demo|call|meeting|consultation|quote|callback|call back|trial)\b|\b(leave|send) (a |my )?message\b|\bcall me\b|\bget in touch\b|\bsales (team|rep|representative)\b|\bhuman (agent|support)\b|\b(demo|appointment|booking|table|consultation|call)\b[^.!?]{0,25}\b(book karna|book karni|book karo|chahiye|chaiye|karna hai|karni hai|kar dein|kar do)\b|\b(team|insan|bande|sales)\s+se\s+(baat|rabta)\b|\b(mujhe\s+)?call\s+(kar dein|kar do|karein)\b|\b(reservar|quiero|quisiera)\b[^.!?]{0,25}\b(demo|cita|demostracion)\b|\b(reserver|je veux)\b[^.!?]{0,25}\b(demo|rendez-vous|demonstration)\b|\b(termin|demo)\s+(buchen|vereinbaren)\b/i;
 
 export function isHighIntentLeadMessage(text: string | undefined | null): boolean {
   return !!text && HIGH_INTENT_LEAD_RE.test(text.trim());
@@ -3086,14 +3086,33 @@ export class ChatWidget {
   }
   /** Keep whatever the visitor typed so closing / a failed submit /
    *  reopening never loses the lead details (P1-6). */
+  /** Form labels follow the visitor's chat language (Roman Urdu
+   *  included) when their last message carries a clear signal;
+   *  otherwise the site-configured locale. */
+  private handoffLocale(): string {
+    for (let i = this.messages.length - 1; i >= 0; i--) {
+      if (this.messages[i].role !== 'user') continue;
+      const loc = formLocaleForVisitorMessage(this.messages[i].content);
+      if (loc) return loc;
+      break;
+    }
+    return this.config.locale || 'en';
+  }
+
   private saveHandoffDraft(): void {
     if (!this.handoffEl) return;
-    const email = (this.handoffEl.querySelector('.cw-handoff-email') as HTMLInputElement | null)?.value || '';
-    const phone = (this.handoffEl.querySelector('.cw-handoff-phone') as HTMLInputElement | null)?.value || '';
-    const message = (this.handoffEl.querySelector('.cw-handoff-message') as HTMLTextAreaElement | null)?.value || '';
+    const val = (sel: string) =>
+      (this.handoffEl!.querySelector(sel) as HTMLInputElement | null)?.value || '';
+    const email = val('.cw-handoff-email');
+    const phone = val('.cw-handoff-phone');
+    const message = val('.cw-handoff-message');
+    const name = val('.cw-handoff-name');
+    const date = val('.cw-handoff-date');
+    const time = val('.cw-handoff-time');
     try {
-      if (email || phone || message) {
-        window.sessionStorage.setItem(this.handoffDraftKey(), JSON.stringify({ email, phone, message }));
+      if (email || phone || message || name || date || time) {
+        window.sessionStorage.setItem(this.handoffDraftKey(),
+          JSON.stringify({ email, phone, message, name, date, time }));
       } else {
         // fe1153: clearing every field must delete the stored draft —
         // otherwise the cleared personal details resurrect on the
@@ -3108,12 +3127,16 @@ export class ChatWidget {
       const raw = window.sessionStorage.getItem(this.handoffDraftKey());
       if (!raw) return;
       const draft = JSON.parse(raw);
-      const email = this.handoffEl.querySelector('.cw-handoff-email') as HTMLInputElement | null;
-      const phone = this.handoffEl.querySelector('.cw-handoff-phone') as HTMLInputElement | null;
-      const message = this.handoffEl.querySelector('.cw-handoff-message') as HTMLTextAreaElement | null;
-      if (email && typeof draft.email === 'string') email.value = draft.email;
-      if (phone && typeof draft.phone === 'string') phone.value = draft.phone;
-      if (message && typeof draft.message === 'string') message.value = draft.message;
+      const set = (sel: string, v: unknown) => {
+        const el = this.handoffEl!.querySelector(sel) as HTMLInputElement | null;
+        if (el && typeof v === 'string') el.value = v;
+      };
+      set('.cw-handoff-email', draft.email);
+      set('.cw-handoff-phone', draft.phone);
+      set('.cw-handoff-message', draft.message);
+      set('.cw-handoff-name', draft.name);
+      set('.cw-handoff-date', draft.date);
+      set('.cw-handoff-time', draft.time);
     } catch { /* private mode / corrupt draft */ }
   }
   /** Dismiss the follow-up form and return to chat. Auto triggers stay
@@ -3154,45 +3177,59 @@ export class ChatWidget {
     const inputStyle = 'border:1.5px solid #E0E4EB;border-radius:10px;padding:8px 12px;font-size:13px;font-family:inherit;background:#F8F9FB;width:100%;box-sizing:border-box;min-height:44px;';
     const labelStyle = 'display:block;font-size:11px;color:#4B5563;margin:0 0 4px;font-weight:500;';
     const uid = `cw-handoff-${++messageIdCounter}`;
+    const loc = this.handoffLocale();
+    const today = new Date().toISOString().slice(0, 10);
     this.handoffEl.innerHTML = `
       <div style="padding:8px 0;">
         <div style="display:flex;align-items:flex-start;gap:8px;margin:0 0 8px;">
-          <p style="flex:1;min-width:0;font-size:12px;color:#4B5563;margin:4px 0 0;">${t('handoff.instruction', this.config.locale)}</p>
-          <button type="button" class="cw-handoff-close" aria-label="${t('handoff.close', this.config.locale)}" title="${t('handoff.close', this.config.locale)}">&times;</button>
+          <p style="flex:1;min-width:0;font-size:12px;color:#4B5563;margin:4px 0 0;">${t('handoff.instruction', loc)}</p>
+          <button type="button" class="cw-handoff-close" aria-label="${t('handoff.close', loc)}" title="${t('handoff.close', loc)}">&times;</button>
         </div>
-        <label for="${uid}-email" style="${labelStyle}">${t('handoff.email_label', this.config.locale)}</label>
-        <div style="display:flex;gap:8px;margin-bottom:8px;">
-          <input type="email" id="${uid}-email" name="email" autocomplete="email" inputmode="email" class="cw-handoff-email cw-handoff-input" placeholder="${t('handoff.email_placeholder', this.config.locale)}" aria-describedby="${uid}-error" style="flex:1;min-width:0;${inputStyle}" />
-          <button type="button" class="cw-handoff-submit" style="background:linear-gradient(135deg,${this.sanitizeColor(this.config.primaryColor)} 0%,${this.darkenHex(this.sanitizeColor(this.config.primaryColor), 0.2)} 100%);color:#fff;border:none;border-radius:10px;padding:8px 16px;min-height:44px;font-size:13px;font-weight:500;cursor:pointer;font-family:inherit;">${t('handoff.submit', this.config.locale)}</button>
+        <div style="margin-bottom:8px;">
+          <label for="${uid}-name" style="${labelStyle}">${t('handoff.name_label', loc)}</label>
+          <input type="text" id="${uid}-name" name="name" autocomplete="name" class="cw-handoff-name cw-handoff-input" placeholder="${t('handoff.name_placeholder', loc)}" style="${inputStyle}" />
+        </div>
+        <label for="${uid}-email" style="${labelStyle}">${t('handoff.email_label', loc)}</label>
+        <div style="margin-bottom:8px;">
+          <input type="email" id="${uid}-email" name="email" autocomplete="email" inputmode="email" class="cw-handoff-email cw-handoff-input" placeholder="${t('handoff.email_placeholder', loc)}" aria-describedby="${uid}-error" style="${inputStyle}" />
         </div>
         <p id="${uid}-error" class="cw-handoff-error" role="alert" style="display:none;font-size:12px;color:#B91C1C;margin:0 0 8px;"></p>
         <div style="margin-bottom:8px;">
-          <label for="${uid}-phone" style="${labelStyle}">${t('handoff.phone_label', this.config.locale)}</label>
-          <input type="tel" id="${uid}-phone" name="phone" autocomplete="tel" inputmode="tel" class="cw-handoff-phone cw-handoff-input" placeholder="${t('handoff.phone_placeholder', this.config.locale) || 'Phone number'}" style="${inputStyle}" />
+          <label for="${uid}-phone" style="${labelStyle}">${t('handoff.phone_label', loc)}</label>
+          <input type="tel" id="${uid}-phone" name="phone" autocomplete="tel" inputmode="tel" class="cw-handoff-phone cw-handoff-input" placeholder="${t('handoff.phone_placeholder', loc) || 'Phone number'}" aria-describedby="${uid}-error" style="${inputStyle}" />
         </div>
-        <div>
-          <label for="${uid}-message" style="${labelStyle}">${t('handoff.message_label', this.config.locale)}</label>
-          <textarea id="${uid}-message" name="message" class="cw-handoff-message cw-handoff-input" placeholder="${t('handoff.message_placeholder', this.config.locale) || 'Additional notes'}" rows="2" style="${inputStyle}resize:vertical;min-height:48px;"></textarea>
+        <div style="display:flex;gap:8px;margin-bottom:8px;">
+          <div style="flex:1;min-width:0;">
+            <label for="${uid}-date" style="${labelStyle}">${t('handoff.date_label', loc)}</label>
+            <input type="date" id="${uid}-date" name="preferredDate" min="${today}" class="cw-handoff-date cw-handoff-input" style="${inputStyle}" />
+          </div>
+          <div style="flex:1;min-width:0;">
+            <label for="${uid}-time" style="${labelStyle}">${t('handoff.time_label', loc)}</label>
+            <input type="time" id="${uid}-time" name="preferredTime" class="cw-handoff-time cw-handoff-input" style="${inputStyle}" />
+          </div>
         </div>
-        <button type="button" class="cw-handoff-dismiss">${t('handoff.dismiss', this.config.locale)}</button>
+        <div style="margin-bottom:8px;">
+          <label for="${uid}-message" style="${labelStyle}">${t('handoff.message_label', loc)}</label>
+          <textarea id="${uid}-message" name="message" class="cw-handoff-message cw-handoff-input" placeholder="${t('handoff.message_placeholder', loc) || 'Additional notes'}" rows="2" style="${inputStyle}resize:vertical;min-height:48px;"></textarea>
+        </div>
+        <button type="button" class="cw-handoff-submit" style="background:linear-gradient(135deg,${this.sanitizeColor(this.config.primaryColor)} 0%,${this.darkenHex(this.sanitizeColor(this.config.primaryColor), 0.2)} 100%);color:#fff;border:none;border-radius:10px;padding:8px 16px;min-height:44px;font-size:13px;font-weight:500;cursor:pointer;font-family:inherit;">${t('handoff.submit', loc)}</button>
+        <button type="button" class="cw-handoff-dismiss">${t('handoff.dismiss', loc)}</button>
       </div>`;
     // fe1153: persist on every keystroke, like the composer draft
     // (fe1053) — saving only on dismiss/submit meant a reload or
     // mobile tab discard with the form open ate the typed lead
     // details P1-6 promised to keep.
-    this.handoffEl.querySelectorAll('.cw-handoff-email,.cw-handoff-phone,.cw-handoff-message')
+    this.handoffEl.querySelectorAll('.cw-handoff-name,.cw-handoff-email,.cw-handoff-phone,.cw-handoff-date,.cw-handoff-time,.cw-handoff-message')
       .forEach((el) => el.addEventListener('input', () => this.saveHandoffDraft()));
     this.handoffEl.querySelector('.cw-handoff-submit')?.addEventListener('click', () => this.submitHandoff());
     this.handoffEl.querySelector('.cw-handoff-close')?.addEventListener('click', () => this.dismissHandoffForm());
     this.handoffEl.querySelector('.cw-handoff-dismiss')?.addEventListener('click', () => this.dismissHandoffForm());
-    this.handoffEl.querySelector('.cw-handoff-email')?.addEventListener('keydown', (e) => {
-      const ke = e as KeyboardEvent;
-      if (ke.key === 'Enter' && !isCompositionEnter(ke)) this.submitHandoff();
-    });
-    this.handoffEl.querySelector('.cw-handoff-phone')?.addEventListener('keydown', (e) => {
-      const ke = e as KeyboardEvent;
-      if (ke.key === 'Enter' && !isCompositionEnter(ke)) this.submitHandoff();
-    });
+    for (const sel of ['.cw-handoff-name', '.cw-handoff-email', '.cw-handoff-phone']) {
+      this.handoffEl.querySelector(sel)?.addEventListener('keydown', (e) => {
+        const ke = e as KeyboardEvent;
+        if (ke.key === 'Enter' && !isCompositionEnter(ke)) this.submitHandoff();
+      });
+    }
     this.handoffEl.querySelector('.cw-handoff-message')?.addEventListener('keydown', (e) => {
       const ke = e as KeyboardEvent;
       if (ke.key === 'Enter' && !ke.shiftKey && !isCompositionEnter(ke)) { e.preventDefault(); this.submitHandoff(); }
@@ -3205,29 +3242,39 @@ export class ChatWidget {
     const emailInput = this.handoffEl.querySelector('.cw-handoff-email') as HTMLInputElement | null;
     const phoneInput = this.handoffEl.querySelector('.cw-handoff-phone') as HTMLInputElement | null;
     const messageInput = this.handoffEl.querySelector('.cw-handoff-message') as HTMLTextAreaElement | null;
+    const nameInput = this.handoffEl.querySelector('.cw-handoff-name') as HTMLInputElement | null;
+    const dateInput = this.handoffEl.querySelector('.cw-handoff-date') as HTMLInputElement | null;
+    const timeInput = this.handoffEl.querySelector('.cw-handoff-time') as HTMLInputElement | null;
     const submitBtn = this.handoffEl.querySelector('.cw-handoff-submit') as HTMLButtonElement | null;
-    const email = emailInput?.value.trim();
-    // No form blocking (fast-track 2026-12-30): human handoff is
-    // never gated on an email. Phone-only or message-only submits;
-    // only a malformed email, or a completely empty form, errors.
-    // The API already treats email as optional.
-    const hasPhone = Boolean(phoneInput?.value.trim());
-    const hasMessage = Boolean(messageInput?.value.trim());
-    if ((email && !email.includes('@')) || (!email && !hasPhone && !hasMessage)) {
-      // Colour alone is not an error message: announce it, mark the field
-      // invalid and put focus back on it.
-      if (emailInput) {
-        emailInput.style.borderColor = '#EF4444';
-        emailInput.setAttribute('aria-invalid', 'true');
-        emailInput.focus();
+    const loc = this.handoffLocale();
+    const email = emailInput?.value.trim() || '';
+    const phoneRaw = phoneInput?.value.trim() || '';
+    const emailOk = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email);
+    const phoneOk = (phoneRaw.match(/\d/g) || []).length >= 7;
+    // Email OR phone: a phone-only visitor (common on WhatsApp-first
+    // markets) previously could not submit the form at all, though
+    // the server lead path always accepted phone-only.
+    if (!emailOk && !phoneOk) {
+      const bad = email && !emailOk ? emailInput : (phoneRaw && !phoneOk ? phoneInput : emailInput);
+      if (bad) {
+        bad.style.borderColor = '#EF4444';
+        bad.setAttribute('aria-invalid', 'true');
+        bad.focus();
       }
       const errEl = this.handoffEl.querySelector('.cw-handoff-error') as HTMLElement | null;
-      if (errEl) { errEl.textContent = t('handoff.email_error', this.config.locale); errEl.style.display = 'block'; }
+      if (errEl) {
+        errEl.textContent = t(email && !emailOk ? 'handoff.email_error' : 'handoff.contact_error', loc);
+        errEl.style.display = 'block';
+      }
       return;
     }
     emailInput?.removeAttribute('aria-invalid');
-    const phone = phoneInput?.value.trim() || undefined;
+    phoneInput?.removeAttribute('aria-invalid');
+    const phone = phoneOk ? phoneRaw : undefined;
     const message = messageInput?.value.trim() || undefined;
+    const name = nameInput?.value.trim() || undefined;
+    const preferredDate = dateInput?.value || undefined;
+    const preferredTime = timeInput?.value || undefined;
     // Persist the draft before the request: even a tab close mid-submit
     // keeps the typed details for the next explicit reopen.
     this.saveHandoffDraft();
@@ -3257,7 +3304,7 @@ export class ChatWidget {
     const showInlineError = (key: string) => {
       if (!formStillCurrent()) return;
       const errEl = this.handoffEl?.querySelector('.cw-handoff-error') as HTMLElement | null;
-      if (errEl) { errEl.textContent = t(key, this.config.locale); errEl.style.display = 'block'; }
+      if (errEl) { errEl.textContent = t(key, loc); errEl.style.display = 'block'; }
     };
     const controller = typeof AbortController !== 'undefined'
       ? new AbortController()
@@ -3273,7 +3320,7 @@ export class ChatWidget {
       const res = await fetch(`${this.config.apiUrl}/api/widget/handoff`, {
         method: 'POST',
         headers,
-        body: JSON.stringify({ sessionId, ...(email ? { visitorEmail: email } : {}), phone, message }),
+        body: JSON.stringify({ sessionId, visitorEmail: emailOk ? email : undefined, phone, name, message, preferredDate, preferredTime }),
         signal: controller?.signal,
       });
       // fe1832: success only on the endpoint's JSON answer — a 200
@@ -3289,7 +3336,7 @@ export class ChatWidget {
           window.sessionStorage.removeItem(this.handoffDraftKey(sessionId));
         } catch { /* private mode */ }
         if (formStillCurrent() && this.handoffEl) {
-          this.handoffEl.innerHTML = `<div style="display:flex;align-items:center;gap:8px;padding:8px 0;"><p role="status" tabindex="-1" style="flex:1;font-size:12px;color:#047857;margin:0;"><span aria-hidden="true" style="display:inline-flex;vertical-align:-2px;margin-inline-end:5px;">${chromeIconSvg('check', 13)}</span>${t('handoff.success', this.config.locale)}</p><button type="button" class="cw-handoff-close" aria-label="${t('handoff.close', this.config.locale)}">&times;</button></div>`;
+          this.handoffEl.innerHTML = `<div style="display:flex;align-items:center;gap:8px;padding:8px 0;"><p role="status" tabindex="-1" style="flex:1;font-size:12px;color:#047857;margin:0;"><span aria-hidden="true" style="display:inline-flex;vertical-align:-2px;margin-inline-end:5px;">${chromeIconSvg('check', 13)}</span>${t('handoff.success', loc)}</p><button type="button" class="cw-handoff-close" aria-label="${t('handoff.close', loc)}">&times;</button></div>`;
           this.handoffEl.querySelector('.cw-handoff-close')?.addEventListener('click', () => this.dismissHandoffForm());
           // Replacing the form would otherwise drop focus to <body>.
           (this.handoffEl.querySelector('p[tabindex]') as HTMLElement | null)?.focus();
@@ -3412,7 +3459,7 @@ export class ChatWidget {
     if (opts?.focusInput !== false) this.inputEl?.focus();
     const isFirstOpen = this.messages.length === 0;
     if (isFirstOpen) {
-      this.welcomeMessageId = this.addMessage({ role: 'assistant', content: this.getWelcomeMessage(), welcome: true }, { countUnread: false }).id;
+      this.welcomeMessageId = this.addMessage({ role: 'assistant', content: this.getWelcomeMessage() }, { countUnread: false }).id;
       this.renderInitialActions();
     } else if (!this.messages.some((m) => m.role === 'user')) {
       // Returning visitor with only the restored welcome bubble:
@@ -3595,9 +3642,7 @@ export class ChatWidget {
       const sent = (await readOkJson(res)).kind === 'json';
       if (isCurrentConversation()) {
         assistantMsg.content = sent ? t('human.sent', this.config.locale) : t('human.failure', this.config.locale);
-        // Lead capture either way: a failed handoff must still
-        // leave a complete contact path, never a dead end.
-        this.maybeShowHandoffForm({ explicit: true });
+        if (sent) this.maybeShowHandoffForm({ explicit: true });
       }
       if (!sent) console.warn(`[BurFlow Widget] Talk to Human failed: HTTP ${res.status}`);
     } catch (err: any) {
@@ -3606,7 +3651,6 @@ export class ChatWidget {
       console.warn('[BurFlow Widget] Talk to Human error: request failed.');
       if (isCurrentConversation()) {
         assistantMsg.content = t('human.network_error', this.config.locale);
-        this.maybeShowHandoffForm({ explicit: true });
       }
     } finally {
       // lat2232: cleared only once the request settles, so a fast
@@ -4159,7 +4203,7 @@ export class ChatWidget {
     this.rebindTakeoverChannel();
     if (opts.adoptStoredTranscript) this.loadMessages();
     if (this.messages.length === 0) {
-      this.welcomeMessageId = this.addMessage({ role: 'assistant', content: this.getWelcomeMessage(), welcome: true }, { countUnread: false }).id;
+      this.welcomeMessageId = this.addMessage({ role: 'assistant', content: this.getWelcomeMessage() }, { countUnread: false }).id;
     }
     // Starter actions belong to a conversation that has not started;
     // an adopted transcript with visitor turns must not regain them.
@@ -4436,18 +4480,34 @@ export class ChatWidget {
       cite.appendChild(label);
       for (const c of citations.slice(0, 3)) {
         const safeUrl = sanitizeWidgetUrl(c.url);
+        // One source per answer line: label (link when the source is
+        // a page) plus the grounding snippet when the server sent
+        // one — a knowledge-base section has no URL to click, so the
+        // snippet is what lets the visitor verify the answer.
+        const item = document.createElement('span');
+        item.className = 'cw-citation';
+        item.style.cssText = 'display:inline-flex;flex-direction:column;gap:1px;max-width:100%;';
         if (!safeUrl) {
           // Unsafe/missing URL: show the label as plain text, never a
           // clickable javascript:/data: link, and never echo the raw URL.
-          if (c.label) { const span = document.createElement('span'); span.textContent = c.label; cite.appendChild(span); }
-          continue;
+          if (c.label) { const span = document.createElement('span'); span.textContent = c.label; item.appendChild(span); }
+        } else {
+          const a = document.createElement('a');
+          a.href = safeUrl; a.target = '_blank'; a.rel = 'noopener noreferrer';
+          a.textContent = c.label || safeUrl;
+          this.appendNewTabWarning(a);
+          a.style.cssText = 'color:var(--cw-primary-color,#006248);text-decoration:underline;';
+          item.appendChild(a);
         }
-        const a = document.createElement('a');
-        a.href = safeUrl; a.target = '_blank'; a.rel = 'noopener noreferrer';
-        a.textContent = c.label || safeUrl;
-        this.appendNewTabWarning(a);
-        a.style.cssText = 'color:var(--cw-primary-color,#006248);text-decoration:underline;';
-        cite.appendChild(a);
+        if (typeof c.snippet === 'string' && c.snippet.trim()) {
+          const snip = document.createElement('span');
+          snip.className = 'cw-citation-snippet';
+          snip.setAttribute('dir', 'auto');
+          snip.textContent = c.snippet.trim().slice(0, 160);
+          snip.style.cssText = 'font-size:10.5px;color:#9CA3AF;overflow-wrap:anywhere;';
+          item.appendChild(snip);
+        }
+        if (item.childNodes.length > 0) cite.appendChild(item);
       }
       msgEl.appendChild(cite);
     }
@@ -5696,39 +5756,6 @@ export class ChatWidget {
     return keys;
   }
 
-  /**
-   * Keep exactly one greeting in a transcript. Every tab/session that
-   * opens before the stored transcript is adopted mints its own
-   * welcome bubble under a fresh id, and the merge-before-write union
-   * (saveMessages) plus cross-tab sync kept both copies — history
-   * restore then showed the greeting again after the answer. The
-   * kept greeting is the EARLIEST greeting candidate — the leading
-   * assistant bubble of a legacy transcript (pre-flag) or the first
-   * welcome-flagged bubble, whichever comes first. Preferring the
-   * flagged copy kept a newer greeting (changed copy/locale, minted
-   * on restart or by another tab) beside the legacy leading one,
-   * because the legacy text no longer matched it. Later bubbles are
-   * dropped when welcome-flagged or when they exactly repeat the
-   * kept greeting's text (legacy copies carry no flag). A genuine
-   * answer never equals the greeting verbatim, and a welcome bubble
-   * is only ever minted into an empty conversation, so a flagged
-   * greeting after the first visitor turn is always a stray restart
-   * copy — dropped even when no earlier greeting survives.
-   */
-  private static dedupeGreetings(list: ChatMessage[]): ChatMessage[] {
-    const isGreetingShape = (m: ChatMessage) => m.role === 'assistant' && !m.sender;
-    const firstUser = list.findIndex((m) => m.role === 'user');
-    const kept = list.find((m, i) => isGreetingShape(m)
-      && (m.welcome || i === 0)
-      && (firstUser === -1 || i < firstUser));
-    return list.filter((m, i) => {
-      if (m === kept) return true;
-      if (!isGreetingShape(m)) return true;
-      if (m.welcome && firstUser !== -1 && i > firstUser) return false;
-      return !(kept && (m.welcome || m.content === kept.content));
-    });
-  }
-
   private parseStoredMessages(raw: string | null): ChatMessage[] {
     if (!raw) return [];
     try {
@@ -5746,8 +5773,6 @@ export class ChatWidget {
           sender: m.sender === 'agent' ? 'agent' : undefined,
           sequenceNumber: typeof m.sequenceNumber === 'number' ? m.sequenceNumber : undefined,
           serverId: typeof m.serverId === 'string' ? m.serverId : undefined,
-          welcome: m.welcome === true && m.role === 'assistant' && m.sender !== 'agent'
-            ? true : undefined,
           // fe0053: restore the failed-turn retry context (validated
           // shape only — stored JSON is visitor-controlled).
           retry: m.retry && typeof m.retry.userMessage === 'string' && m.retry.userMessage.trim()
@@ -5782,9 +5807,7 @@ export class ChatWidget {
           msg.retry = { userMessage: out[i - 1].content };
         }
       }
-      // Heal transcripts that already accumulated a second greeting
-      // (another tab's / ephemeral session's welcome unioned in).
-      return ChatWidget.dedupeGreetings(out);
+      return out;
     } catch { return []; }
   }
 
@@ -5812,15 +5835,11 @@ export class ChatWidget {
       const mine = this.messages.filter((m) => !m.streaming && m.content && m.content.trim()
         && !this.removedMessageIds.has(m.id));
       const myKeys = new Set(mine.flatMap((m) => ChatWidget.messageKeys(m)));
-      // Union, then greeting dedupe: this tab's welcome and a stored
-      // welcome from another tab/session have different ids, so the
-      // id union alone persisted both and restore replayed the
-      // greeting after the answer.
-      const merged = ChatWidget.dedupeGreetings([
+      const merged = [
         ...stored.filter((m) => !this.removedMessageIds.has(m.id)
           && !ChatWidget.messageKeys(m).some((k) => myKeys.has(k))),
         ...mine,
-      ].sort((a, b) => a.timestamp - b.timestamp)).slice(-50);
+      ].sort((a, b) => a.timestamp - b.timestamp).slice(-50);
       const toSave = merged.map((m) => ({
         id: m.id,
         role: m.role,
@@ -5830,7 +5849,6 @@ export class ChatWidget {
         sequenceNumber: m.sequenceNumber,
         serverId: m.serverId,
         retry: m.retry,
-        welcome: m.welcome,
       }));
       window.localStorage.setItem(key, JSON.stringify(toSave));
     } catch { /* ignore quota errors */ }
@@ -5859,16 +5877,11 @@ export class ChatWidget {
         }
       }
       if (restored.length === 0) return;
-      // The restored greeting (welcome-flagged, or the leading
-      // assistant bubble of a legacy transcript) is this session's
-      // welcome even when turns follow it: config refresh of a lone
-      // greeting, cross-tab greeting adoption and the no-announce
-      // guard all key off welcomeMessageId, and leaving it unset for
-      // a restored conversation let a second greeting in.
-      const restoredWelcome = this.messages.find((m) => m.welcome)
-        || (this.messages[0]?.role === 'assistant' && !this.messages[0].sender
-          ? this.messages[0] : undefined);
-      if (restoredWelcome) this.welcomeMessageId = restoredWelcome.id;
+      // A lone restored assistant message is the earlier welcome greeting:
+      // let fresh config refresh it instead of pinning stale copy forever.
+      if (this.messages.length === 1 && this.messages[0].role === 'assistant' && !this.messages[0].sender) {
+        this.welcomeMessageId = this.messages[0].id;
+      }
       this.scrollToBottom(true);
     } catch { /* ignore parse errors */ }
   }
@@ -5936,22 +5949,6 @@ export class ChatWidget {
     for (const msg of incoming) {
       if (this.removedMessageIds.has(msg.id)) continue;
       if (ChatWidget.messageKeys(msg).some((k) => known.has(k))) continue;
-      // A second greeting (other tab's welcome, fresh id) must never
-      // append to a conversation that already has its greeting —
-      // it landed after the latest answer. The lone-local-welcome
-      // adoption below still swaps in the stored copy; anything
-      // beyond that is a duplicate. Legacy copies carry no flag, so
-      // an exact repeat of the local greeting text counts too.
-      const localWelcome = this.welcomeMessageId
-        ? this.messages.find((m) => m.id === this.welcomeMessageId) : undefined;
-      if (localWelcome && this.messages.length > 1
-        && msg.role === 'assistant' && !msg.sender
-        && (msg.welcome || msg.content === localWelcome.content)) continue;
-      // Fasttrack: a flagged greeting syncing into a conversation
-      // that already has visitor turns is a stray restart copy even
-      // when this tab never kept its own greeting (trimmed/legacy).
-      if (msg.welcome && msg.role === 'assistant' && !msg.sender
-        && this.messages.some((m) => m.role === 'user')) continue;
       // fe0253: this tab minted its own lone welcome before the
       // other tab's stored welcome arrived (reset adoption race, or
       // two tabs mounting together) — adopt the stored bubble in
@@ -6806,7 +6803,7 @@ export class ChatWidget {
 
     const hasUserMessage = this.messages.some((m) => m.role === 'user');
     if (this.isOpen && this.messages.length === 0) {
-      this.welcomeMessageId = this.addMessage({ role: 'assistant', content: this.getWelcomeMessage(), welcome: true }, { countUnread: false }).id;
+      this.welcomeMessageId = this.addMessage({ role: 'assistant', content: this.getWelcomeMessage() }, { countUnread: false }).id;
       this.renderInitialActions();
     } else if (!hasUserMessage && this.welcomeMessageId) {
       // The visitor opened the widget before config landed and is still

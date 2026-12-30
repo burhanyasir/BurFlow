@@ -117,6 +117,13 @@ export interface TenantApiKey {
 
 export type SessionState = 'ai_managed' | 'human_takeover' | 'closed';
 
+/** Shared-inbox priority (Crisp-style triage), generic per tenant. */
+export type InboxPriority = 'low' | 'normal' | 'high' | 'urgent';
+export const INBOX_PRIORITIES: InboxPriority[] = ['low', 'normal', 'high', 'urgent'];
+
+/** Who closed a conversation — drives Intercom-style resolution analytics. */
+export type ResolutionKind = 'ai' | 'human';
+
 export interface SessionNote {
   id: string;
   authorId: string;
@@ -145,6 +152,12 @@ export interface Conversation {
   archived?: boolean;
   tags?: string[];
   notes?: SessionNote[];
+  /** Shared-inbox triage: priority, snooze, resolution stamp. */
+  priority?: InboxPriority;
+  snoozedUntil?: string;
+  resolvedAt?: string;
+  resolution?: ResolutionKind;
+  resolvedBy?: string;
 }
 
 export interface Message {

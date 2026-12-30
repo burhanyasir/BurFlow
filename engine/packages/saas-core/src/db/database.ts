@@ -490,6 +490,36 @@ function migrate(db: Database.Database): void {
     `);
   }
 
+  // Shared-inbox / resolution columns (comp-d, additive, safe to
+  // re-run; after the status-CHECK rebuild above so a rebuilt table
+  // cannot drop them). priority = Crisp-style triage, snoozed_until
+  // hides a chat from the waiting queue until it wakes, resolved_*
+  // stamps who closed it (ai|human) for resolution analytics.
+  try { db.exec(`ALTER TABLE conversations ADD COLUMN priority TEXT DEFAULT 'normal';`); } catch {}
+  try { db.exec(`ALTER TABLE conversations ADD COLUMN snoozed_until TEXT;`); } catch {}
+  try { db.exec(`ALTER TABLE conversations ADD COLUMN resolved_at TEXT;`); } catch {}
+  try { db.exec(`ALTER TABLE conversations ADD COLUMN resolution TEXT;`); } catch {}
+  try { db.exec(`ALTER TABLE conversations ADD COLUMN resolved_by TEXT;`); } catch {}
+  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_conversations_tenant_priority ON conversations(tenant_id, priority);`); } catch {}
+  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_conversations_tenant_resolved ON conversations(tenant_id, resolved_at);`); } catch {}
+
+  // Inbox workflow rules (Intercom-style automation): tenant-scoped
+  // condition -> action rules evaluated over open conversations.
+  // conditions/actions are JSON-as-TEXT on both backends.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS inbox_workflow_rules (
+      id TEXT PRIMARY KEY,
+      tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+      name TEXT NOT NULL,
+      enabled INTEGER DEFAULT 1,
+      conditions TEXT NOT NULL DEFAULT '{}',
+      actions TEXT NOT NULL DEFAULT '{}',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_inbox_workflows_tenant ON inbox_workflow_rules(tenant_id);
+  `);
+
   // Paddle billing tables
   db.exec(`
     CREATE TABLE IF NOT EXISTS invoices (
