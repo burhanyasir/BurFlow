@@ -55,6 +55,11 @@ export interface ChatMessage {
    *  persistence — without it a reload restored the partial as the
    *  complete answer and the unavailable copy as a dead instruction. */
   retry?: { userMessage: string; idempotencyKey?: string };
+  /** The welcome/greeting bubble. Persisted so history restore and
+   *  cross-tab merge can tell a second tab's (or an ephemeral-session)
+   *  greeting apart from a real answer and keep exactly one — id-only
+   *  dedupe kept both, so the greeting reappeared after the answer. */
+  welcome?: boolean;
 }
 
 export interface SmartButton {

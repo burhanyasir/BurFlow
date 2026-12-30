@@ -3389,7 +3389,7 @@ export class ChatWidget {
     if (opts?.focusInput !== false) this.inputEl?.focus();
     const isFirstOpen = this.messages.length === 0;
     if (isFirstOpen) {
-      this.welcomeMessageId = this.addMessage({ role: 'assistant', content: this.getWelcomeMessage() }, { countUnread: false }).id;
+      this.welcomeMessageId = this.addMessage({ role: 'assistant', content: this.getWelcomeMessage(), welcome: true }, { countUnread: false }).id;
       this.renderInitialActions();
     } else if (!this.messages.some((m) => m.role === 'user')) {
       // Returning visitor with only the restored welcome bubble:
@@ -4133,7 +4133,7 @@ export class ChatWidget {
     this.rebindTakeoverChannel();
     if (opts.adoptStoredTranscript) this.loadMessages();
     if (this.messages.length === 0) {
-      this.welcomeMessageId = this.addMessage({ role: 'assistant', content: this.getWelcomeMessage() }, { countUnread: false }).id;
+      this.welcomeMessageId = this.addMessage({ role: 'assistant', content: this.getWelcomeMessage(), welcome: true }, { countUnread: false }).id;
     }
     // Starter actions belong to a conversation that has not started;
     // an adopted transcript with visitor turns must not regain them.
@@ -5658,6 +5658,27 @@ export class ChatWidget {
     return keys;
   }
 
+  /**
+   * Keep exactly one greeting in a transcript. Every tab/session that
+   * opens before the stored transcript is adopted mints its own
+   * welcome bubble under a fresh id, and the merge-before-write union
+   * (saveMessages) plus cross-tab sync kept both copies — history
+   * restore then showed the greeting again after the answer. The
+   * kept greeting is the first welcome-flagged bubble, or the leading
+   * assistant bubble of a legacy transcript (pre-flag); later bubbles
+   * are dropped when welcome-flagged or when they exactly repeat the
+   * kept greeting's text (legacy copies carry no flag). A genuine
+   * answer never equals the greeting verbatim.
+   */
+  private static dedupeGreetings(list: ChatMessage[]): ChatMessage[] {
+    const isGreetingShape = (m: ChatMessage) => m.role === 'assistant' && !m.sender;
+    const kept = list.find((m) => m.welcome && isGreetingShape(m))
+      || (list[0] && isGreetingShape(list[0]) ? list[0] : undefined);
+    if (!kept) return list;
+    return list.filter((m) => m === kept
+      || !(isGreetingShape(m) && (m.welcome || m.content === kept.content)));
+  }
+
   private parseStoredMessages(raw: string | null): ChatMessage[] {
     if (!raw) return [];
     try {
@@ -5675,6 +5696,8 @@ export class ChatWidget {
           sender: m.sender === 'agent' ? 'agent' : undefined,
           sequenceNumber: typeof m.sequenceNumber === 'number' ? m.sequenceNumber : undefined,
           serverId: typeof m.serverId === 'string' ? m.serverId : undefined,
+          welcome: m.welcome === true && m.role === 'assistant' && m.sender !== 'agent'
+            ? true : undefined,
           // fe0053: restore the failed-turn retry context (validated
           // shape only — stored JSON is visitor-controlled).
           retry: m.retry && typeof m.retry.userMessage === 'string' && m.retry.userMessage.trim()
@@ -5709,7 +5732,9 @@ export class ChatWidget {
           msg.retry = { userMessage: out[i - 1].content };
         }
       }
-      return out;
+      // Heal transcripts that already accumulated a second greeting
+      // (another tab's / ephemeral session's welcome unioned in).
+      return ChatWidget.dedupeGreetings(out);
     } catch { return []; }
   }
 
@@ -5737,11 +5762,15 @@ export class ChatWidget {
       const mine = this.messages.filter((m) => !m.streaming && m.content && m.content.trim()
         && !this.removedMessageIds.has(m.id));
       const myKeys = new Set(mine.flatMap((m) => ChatWidget.messageKeys(m)));
-      const merged = [
+      // Union, then greeting dedupe: this tab's welcome and a stored
+      // welcome from another tab/session have different ids, so the
+      // id union alone persisted both and restore replayed the
+      // greeting after the answer.
+      const merged = ChatWidget.dedupeGreetings([
         ...stored.filter((m) => !this.removedMessageIds.has(m.id)
           && !ChatWidget.messageKeys(m).some((k) => myKeys.has(k))),
         ...mine,
-      ].sort((a, b) => a.timestamp - b.timestamp).slice(-50);
+      ].sort((a, b) => a.timestamp - b.timestamp)).slice(-50);
       const toSave = merged.map((m) => ({
         id: m.id,
         role: m.role,
@@ -5751,6 +5780,7 @@ export class ChatWidget {
         sequenceNumber: m.sequenceNumber,
         serverId: m.serverId,
         retry: m.retry,
+        welcome: m.welcome,
       }));
       window.localStorage.setItem(key, JSON.stringify(toSave));
     } catch { /* ignore quota errors */ }
@@ -5779,11 +5809,16 @@ export class ChatWidget {
         }
       }
       if (restored.length === 0) return;
-      // A lone restored assistant message is the earlier welcome greeting:
-      // let fresh config refresh it instead of pinning stale copy forever.
-      if (this.messages.length === 1 && this.messages[0].role === 'assistant' && !this.messages[0].sender) {
-        this.welcomeMessageId = this.messages[0].id;
-      }
+      // The restored greeting (welcome-flagged, or the leading
+      // assistant bubble of a legacy transcript) is this session's
+      // welcome even when turns follow it: config refresh of a lone
+      // greeting, cross-tab greeting adoption and the no-announce
+      // guard all key off welcomeMessageId, and leaving it unset for
+      // a restored conversation let a second greeting in.
+      const restoredWelcome = this.messages.find((m) => m.welcome)
+        || (this.messages[0]?.role === 'assistant' && !this.messages[0].sender
+          ? this.messages[0] : undefined);
+      if (restoredWelcome) this.welcomeMessageId = restoredWelcome.id;
       this.scrollToBottom(true);
     } catch { /* ignore parse errors */ }
   }
@@ -5851,6 +5886,17 @@ export class ChatWidget {
     for (const msg of incoming) {
       if (this.removedMessageIds.has(msg.id)) continue;
       if (ChatWidget.messageKeys(msg).some((k) => known.has(k))) continue;
+      // A second greeting (other tab's welcome, fresh id) must never
+      // append to a conversation that already has its greeting —
+      // it landed after the latest answer. The lone-local-welcome
+      // adoption below still swaps in the stored copy; anything
+      // beyond that is a duplicate. Legacy copies carry no flag, so
+      // an exact repeat of the local greeting text counts too.
+      const localWelcome = this.welcomeMessageId
+        ? this.messages.find((m) => m.id === this.welcomeMessageId) : undefined;
+      if (localWelcome && this.messages.length > 1
+        && msg.role === 'assistant' && !msg.sender
+        && (msg.welcome || msg.content === localWelcome.content)) continue;
       // fe0253: this tab minted its own lone welcome before the
       // other tab's stored welcome arrived (reset adoption race, or
       // two tabs mounting together) — adopt the stored bubble in
@@ -6700,7 +6746,7 @@ export class ChatWidget {
 
     const hasUserMessage = this.messages.some((m) => m.role === 'user');
     if (this.isOpen && this.messages.length === 0) {
-      this.welcomeMessageId = this.addMessage({ role: 'assistant', content: this.getWelcomeMessage() }, { countUnread: false }).id;
+      this.welcomeMessageId = this.addMessage({ role: 'assistant', content: this.getWelcomeMessage(), welcome: true }, { countUnread: false }).id;
       this.renderInitialActions();
     } else if (!hasUserMessage && this.welcomeMessageId) {
       // The visitor opened the widget before config landed and is still

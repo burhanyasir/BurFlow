@@ -190,7 +190,7 @@ export function createTenantRoutes(tenantRepo: TenantRepository, userRepo: UserR
     }
   });
 
-  router.get('/:id', (req: Request, res: Response) => {
+  router.get('/:id', async (req: Request, res: Response) => {
     try {
       if (!req.user) return res.status(401).json({ error: 'Not authenticated' });
 
@@ -199,7 +199,11 @@ export function createTenantRoutes(tenantRepo: TenantRepository, userRepo: UserR
 
       const tenant = tenantRepo.findById(req.params.id);
       if (!tenant) return res.status(404).json({ error: 'Tenant not found' });
-      if (tenant.ownerId !== req.user.sub) return res.status(403).json({ error: 'Access denied' });
+      // Same owner/admin DB-role gate as PUT: Settings is admin-accessible,
+      // ownerId-only here meant admin/member accounts always 403'd on load
+      // (dashboard settings blank, 2026-12-30).
+      const dbRole = await roleForUser(tenant.id, req.user.sub);
+      if (dbRole !== 'owner' && dbRole !== 'admin') return res.status(403).json({ error: 'Access denied' });
       res.json({ tenant: { id: tenant.id, name: tenant.name, slug: tenant.slug, plan: tenant.plan, subscriptionStatus: tenant.subscriptionStatus, currency: tenant.currency ?? null, settings: tenant.settings, createdAt: tenant.createdAt, ...tenantBusiness(tenant) } });
     } catch (err: any) {
       createContextLogger(baseLogger).error({ err }, 'Get tenant failed');
