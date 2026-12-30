@@ -5430,7 +5430,20 @@ buyingIntentDetected: memory.buyingIntentDetected,
   // Quantity ask with no pack card in pool (ranked + dump both
   // missed it live, Q2/Q27): one targeted retrieval for the pack
   // record, then rebuild the total-first answer.
-  if (tenantOwnKnowledge && quantityAsk && !advancedAnswer
+  // Hunt1753 (live PR #247 pack+single): an explicit pack basket
+  // whose pack segment was substituted with singles ("2-pack
+  // yahan listed nahi hai, is liye 2 units ka listed total liya
+  // hai", A$179.85) is a non-null answer, so it closed this gate
+  // and the pack record ranked retrieval holds — missing only
+  // from the dump pool — was never sought; the plain quantity
+  // ask rescued fine because requirePack left it null. A
+  // substitution answer reopens the gate: the honest singles
+  // total stands only when retrieval also finds no pack form.
+  const packSubstitution1753 = !!advancedAnswer && /\bpack\b/i.test(message)
+    && /(?:\d+[- ]?pack|pack form)[^.]{0,30}(?:listed nahi|not listed)|units ka listed total|listed total for \d+ units|listed unit total/i
+      .test(advancedAnswer);
+  if (tenantOwnKnowledge && (quantityAsk || multiItemAsk)
+    && (!advancedAnswer || packSubstitution1753)
     && kbProvider?.getRelevantKnowledge) {
     try {
       // Brain1953 (live 19:48 PKT): Roman-Urdu function words in
@@ -5459,11 +5472,16 @@ buyingIntentDetected: memory.buyingIntentDetected,
           if (existing) mergeProductCard(existing, card);
           else allCards.push(card);
         }
+        const priorAnswer1753 = advancedAnswer;
         advancedAnswer = buildQuantityAnswer(routingMessage, allCards, visitorLanguage, anchorHistoryTexts, { requirePack: true, knowledge: quantityKnowledge(packKnowledge) })
           // Pack record missing live ("two cooling vests" declined
           // while "vest 2-pack" answered): quantity x listed single
           // is grounded and beats a decline.
-          || buildQuantityAnswer(routingMessage, allCards, visitorLanguage, anchorHistoryTexts, { knowledge: quantityKnowledge(packKnowledge) });
+          || buildQuantityAnswer(routingMessage, allCards, visitorLanguage, anchorHistoryTexts, { knowledge: quantityKnowledge(packKnowledge) })
+          // Hunt1753: retrieval found no pack form either — the
+          // prior honest singles substitution stands, never a
+          // decline in its place.
+          || priorAnswer1753;
         if (!advancedAnswer) {
           // Pack variant may live only as a prose/variant unit, not
           // a parsed card (live vest: card carried XS/Single only).

@@ -956,14 +956,81 @@ export class WebsiteScannerService {
         .filter((loc): loc is string => loc !== null && loc.length > 0)
         .filter((loc) => loc.length <= MAX_CRAWL_URL_CHARS);
 
-    for (const path of ['/sitemap.xml', '/sitemap_index.xml', '/wp-sitemap.xml']) {
-      if (collected.length > 0 || isCancelled?.()) break;
-      const { text: xml, status, bodyTruncated } = await fetchText(`${root.origin}${path}`);
+    // Ops 1753: robots.txt `Sitemap:` directives are the standard
+    // sitemaps.org discovery mechanism and the ONLY place many sites
+    // declare their sitemap (custom paths, per-locale files, several
+    // at once). Discovery tried three fixed paths only, so a
+    // declared-only sitemap seeded nothing: first scans silently
+    // missed sitemap-only pages, and a site that moved its sitemap
+    // to a declared path answered 404 on every fixed path — read as
+    // "genuinely no sitemap" (complete) — so its sitemap-only pages
+    // diffed 'deleted' and were swept (silent-absence class).
+    // Declared sitemaps are authoritative: every same-site one is
+    // read (bounded), fixed paths remain the fallback when nothing
+    // is declared or readable. A declared sitemap we cannot read
+    // (non-404 failure, non-XML body, foreign host we must not GET)
+    // is incomplete like an unreadable child sitemap (ops0653): its
+    // pages are unknown, so absence proves nothing. An unreadable
+    // robots.txt likewise cannot prove no sitemap is declared.
+    const declared: string[] = [];
+    if (!isCancelled?.()) {
+      const robots = await fetchText(`${root.origin}/robots.txt`);
+      if (!robots.text) {
+        if (robots.status !== 404 && robots.status !== 410) rootUnreadable = true;
+      } else {
+        if (robots.bodyTruncated) incomplete = true;
+        for (const line of robots.text.split('\n')) {
+          const m = line.match(/^\s*sitemap\s*:\s*(\S+)/i);
+          if (!m) continue;
+          let parsed: URL;
+          try {
+            parsed = new URL(m[1], root.origin);
+          } catch { continue; }
+          parsed.hash = '';
+          parsed.username = '';
+          parsed.password = '';
+          // A stale http:// declaration on an https site names the
+          // same sitemap; read its https twin instead of dropping
+          // the seeds (never the reverse downgrade).
+          if (root.protocol === 'https:' && parsed.protocol === 'http:'
+            && !parsed.port && isSameSiteHost(parsed, root)) {
+            parsed.protocol = 'https:';
+          }
+          const href = parsed.toString();
+          if (href.length > MAX_CRAWL_URL_CHARS || declared.includes(href)) continue;
+          if (!isSameSiteUrl(parsed, root)) { incomplete = true; continue; }
+          if (declared.length >= 8) { capped = true; continue; }
+          declared.push(href);
+        }
+      }
+    }
+    const candidates: Array<{ url: string; declared: boolean }> = [
+      ...declared.map((url) => ({ url, declared: true })),
+      ...['/sitemap.xml', '/sitemap_index.xml', '/wp-sitemap.xml']
+        .map((path) => `${root.origin}${path}`)
+        .filter((url) => !declared.includes(url))
+        .map((url) => ({ url, declared: false })),
+    ];
+
+    for (const candidate of candidates) {
+      if (isCancelled?.()) break;
+      // Fixed paths are fallback only; declared sitemaps are all
+      // read, each may list pages the others do not.
+      if (!candidate.declared && collected.length > 0) break;
+      if (candidate.declared && collected.length >= 1000) { capped = true; break; }
+      const { text: xml, status, bodyTruncated } = await fetchText(candidate.url);
       if (!xml) {
-        if (status !== 404 && status !== 410) rootUnreadable = true;
+        if (status !== 404 && status !== 410) {
+          if (candidate.declared) incomplete = true;
+          else rootUnreadable = true;
+        }
         continue;
       }
-      if (!isSitemapXml(xml)) { rootUnreadable = true; continue; }
+      if (!isSitemapXml(xml)) {
+        if (candidate.declared) incomplete = true;
+        else rootUnreadable = true;
+        continue;
+      }
       // Ops 0753: a size-capped sitemap body may have cut locs (or
       // child sitemaps) off the tail — same incomplete verdict as a
       // failed read, or sitemap-only pages beyond the cap get swept.

@@ -237,7 +237,7 @@ export default function SignupDashboard() {
           <BigNumber label="All signups ever" value={statsLoading || statsError || !stats ? '—' : stats.total.toLocaleString()} />
           <BigNumber label="Signed up today" value={statsLoading || statsError || !stats ? '—' : stats.today.toLocaleString()} />
           <BigNumber label="Brand colour found" value={statsLoading || statsError || !stats ? '—' : stats.scannedWebsites.toLocaleString()}>
-            <p className="mt-1.5 text-xs text-muted-foreground">{statsLoading || statsError || !stats ? 'Could not load — retry above.' : `${stats.conversionRate}% of all signups (rough guide, not sales)`}</p>
+            <p className="mt-1.5 text-xs text-muted-foreground">{statsLoading || statsError || !stats ? 'Could not load — retry above.' : `${stats.conversionRate}% of signups had a brand colour found (rough guide, not sales)`}</p>
           </BigNumber>
         </div>
 

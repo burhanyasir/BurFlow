@@ -187,14 +187,21 @@ const LLM_PROVIDER_PINS = ['groq', 'grok', 'xai', 'openrouter', 'anthropic', 'ge
 /** Mirror of isPublicFrontendHost in saas-api services/frontend-url.ts:
  *  reserved/example names, intranet suffixes, single-label names and
  *  private/loopback/link-local IPs cannot carry customer email
- *  links. Keep in sync. */
+ *  links. Keep in sync. security159: the runtime now delegates the
+ *  private/intranet half to the shared isPrivateHostname
+ *  (security155/157/158); this copy carries the same classes —
+ *  local-only suffixes (.lan/.home/.corp/.localdomain), trailing-dot
+ *  spellings, CGNAT/TEST-NET ranges and embedded-IPv4 IPv6 literals
+ *  — so preflight and runtime judge the same host. */
 const NON_PUBLIC_SUFFIXES = [
-  'localhost', 'local', 'internal', 'home.arpa', 'arpa', 'onion',
+  'localhost', 'local', 'internal', 'intranet', 'home.arpa', 'arpa', 'onion',
   'alt', 'example', 'invalid', 'test',
+  'lan', 'home', 'corp', 'localdomain',
   'example.com', 'example.org', 'example.net', 'example.co.uk',
 ];
 function isPublicFrontendHost(hostname) {
-  const host = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
+  const host = String(hostname || '').toLowerCase()
+    .replace(/^\[|\]$/g, '').replace(/\.$/, '');
   if (!host) return false;
   if (NON_PUBLIC_SUFFIXES.some((sfx) => host === sfx || host.endsWith(`.${sfx}`))) {
     return false;
@@ -203,17 +210,26 @@ function isPublicFrontendHost(hostname) {
   if (v4) {
     const parts = v4.slice(1).map(Number);
     if (parts.some((n) => n > 255)) return false;
-    const [a, b] = parts;
+    const [a, b, c] = parts;
     return !(a === 0 || a === 10 || a === 127
+      || (a === 100 && b >= 64 && b <= 127)
       || (a === 169 && b === 254)
       || (a === 172 && b >= 16 && b <= 31)
+      || (a === 192 && b === 0 && c === 0)
+      || (a === 192 && b === 0 && c === 2)
       || (a === 192 && b === 168)
       || (a === 198 && (b === 18 || b === 19))
-      || a >= 240);
+      || (a === 198 && b === 51 && c === 100)
+      || (a === 203 && b === 0 && c === 113)
+      || a >= 224);
   }
+  if (/^\d+(\.\d+)+$/.test(host)) return false;
   if (host.includes(':')) {
     return !(host === '::1' || host === '::'
-      || /^fe[89ab]/.test(host) || /^f[cd]/.test(host));
+      || host.startsWith('::ffff:') || host.startsWith('64:ff9b:')
+      || host.startsWith('2001:db8:') || host.startsWith('100::')
+      || /^fe[89ab]/.test(host) || /^f[cd]/.test(host)
+      || /^ff/.test(host));
   }
   return host.includes('.');
 }
@@ -1115,7 +1131,7 @@ function validateEnv(env = process.env) {
     try {
       const url = new URL(get('APP_URL'));
       if (url.protocol === 'https:' && url.hostname) {
-        if (url.hostname.endsWith('.onrender.com')) {
+        if (url.hostname.replace(/\.$/, '').endsWith('.onrender.com')) {
           warnings.push('APP_URL: points at an .onrender.com API host — the runtime ignores it for email/redirect links and falls back to the default frontend; set it to the public frontend origin');
         } else if ((env.APP_URL || '') !== get('APP_URL')
           || (get('APP_URL') !== url.origin && get('APP_URL') !== `${url.origin}/`)) {
@@ -1146,7 +1162,7 @@ function validateEnv(env = process.env) {
         try {
           const u = new URL(rawRedirect);
           ok = u.protocol === 'https:'
-            && !u.hostname.endsWith('.onrender.com')
+            && !u.hostname.replace(/\.$/, '').endsWith('.onrender.com')
             && u.pathname === '/api/auth/google/callback'
             && !u.search && !u.hash && !u.username && !u.password;
         } catch { ok = false; }
@@ -1156,7 +1172,7 @@ function validateEnv(env = process.env) {
       }
     } else if (get('GOOGLE_CLIENT_ID') && !/\s/.test(get('GOOGLE_CLIENT_ID')) && get('GOOGLE_CLIENT_SECRET') && !/\s/.test(get('GOOGLE_CLIENT_SECRET')) && get('APP_URL')) {
       try {
-        if (new URL(get('APP_URL')).hostname.endsWith('.onrender.com')) {
+        if (new URL(get('APP_URL')).hostname.replace(/\.$/, '').endsWith('.onrender.com')) {
           warnings.push('GOOGLE_REDIRECT_URI: not set while APP_URL is an .onrender.com API host — the derived Google callback points at the API host, which is almost never the URI registered with Google; set GOOGLE_REDIRECT_URI to the frontend callback URL');
         }
       } catch { /* unparseable APP_URL: the required-check already errors */ }
