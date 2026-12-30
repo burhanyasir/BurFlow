@@ -75,6 +75,64 @@ function partLabel(row: CatalogueRow): string {
   return row.size > 1 ? `${row.size}-pack` : row.form || 'single';
 }
 
+// ─── Currency identity (hunt-1853 H3/H5) ─────────────────────────
+//
+// Claim/row identity is (currency, cents), never cents alone.
+// Symbols and ISO codes canonicalise to one ISO code so an A$ row
+// binds an "AUD 59.95" claim and rejects "US$59.95" at the same
+// cents. A bare '$' canonicalises to itself: it proves no
+// currency, so it binds only a bare-$ row, never an A$/US$ row.
+// Unknown 3-letter tokens (WAS/PER-style inventions) canonicalise
+// to null and never bind or quote. Keep the ISO list identical
+// to saas-core catalogue.ts.
+const ISO_4217_CODES: ReadonlySet<string> = new Set((
+  'AED AFN ALL AMD ANG AOA ARS AUD AWG AZN BAM BBD BDT BGN BHD BIF BMD BND '
+  + 'BOB BRL BSD BTN BWP BYN BZD CAD CDF CHF CLP CNY COP CRC CUP CVE CZK '
+  + 'DJF DKK DOP DZD EGP ERN ETB EUR FJD FKP GBP GEL GHS GIP GMD GNF GTQ '
+  + 'GYD HKD HNL HTG HUF IDR ILS INR IQD IRR ISK JMD JOD JPY KES KGS KHR '
+  + 'KMF KPW KRW KWD KYD KZT LAK LBP LKR LRD LSL LYD MAD MDL MGA MKD MMK '
+  + 'MNT MOP MRU MUR MVR MWK MXN MYR MZN NAD NGN NIO NOK NPR NZD OMR PAB '
+  + 'PEN PGK PHP PKR PLN PYG QAR RON RSD RUB RWF SAR SBD SCR SDG SEK SGD '
+  + 'SHP SLE SOS SRD SSP STN SYP SZL THB TJS TMT TND TOP TRY TTD TWD TZS '
+  + 'UAH UGX USD UYU UZS VES VND VUV WST XAF XCD XOF XPF YER ZAR ZMW ZWG'
+).split(' '));
+
+const SYMBOL_TO_CODE: Record<string, string> = {
+  'A$': 'AUD', 'US$': 'USD', 'NZ$': 'NZD', 'CA$': 'CAD', 'HK$': 'HKD',
+  'S$': 'SGD', '€': 'EUR', '£': 'GBP', '₹': 'INR', '¥': 'JPY',
+  'RS': 'INR', 'RS.': 'INR',
+};
+
+/** Canonical currency for a symbol/ISO token; null = unrecognised. */
+export function canonicalMoneyCurrency(
+  token: string | null | undefined,
+): string | null {
+  if (!token) return null;
+  const raw = String(token).trim();
+  if (raw === '$') return '$';
+  const symbol = SYMBOL_TO_CODE[raw.toUpperCase()];
+  if (symbol) return symbol;
+  const upper = raw.toUpperCase();
+  return ISO_4217_CODES.has(upper) ? upper : null;
+}
+
+/**
+ * Mixed-row ambiguity over the rows a quote could actually use:
+ * more than one product, tenant (defined vs missing counts as
+ * mixed — ownership of the missing one is unproven), or canonical
+ * currency, or an unrecognised currency. Returns a detail tag or
+ * null when the rows are one product/tenant/currency.
+ */
+function mixedRowsDetail(rows: CatalogueRow[]): string | null {
+  if (new Set(rows.map((r) => r.productId)).size > 1) return 'mixed-product';
+  const tenants = new Set(rows.map((r) => r.tenantId ?? null));
+  if (tenants.size > 1) return 'mixed-tenant';
+  const currencies = new Set(rows.map((r) => canonicalMoneyCurrency(r.currency)));
+  if (currencies.has(null)) return 'unknown-currency';
+  if (currencies.size > 1) return 'mixed-currency';
+  return null;
+}
+
 /**
  * Default adapter until Phase 1 lands: active rows only, cheapest
  * exact combination via answer-core quoteCheapest (integer cents).
@@ -83,8 +141,13 @@ function partLabel(row: CatalogueRow): string {
 export const quoteFromCatalogueAdapter: QuoteFromCatalogue = (rows, qty) => {
   const active = rows.filter((r) => r.status === 'active'
     && Number.isInteger(r.priceCents) && r.priceCents >= 0
-    && Number.isInteger(r.size) && r.size >= 1);
+    && Number.isInteger(r.size) && r.size >= 1 && r.size <= qty);
   if (!active.length) return null;
+  // H5: mixed tenant/product/currency rows null the quote in any
+  // row order — quoteCheapest would otherwise take the first
+  // row's currency and silently drop the other forms, and a
+  // cross-tenant pack would quote as this tenant's price.
+  if (mixedRowsDetail(active)) return null;
   const quote = quoteCheapest(
     active.map((r) => ({
       size: r.size, priceCents: r.priceCents, currency: r.currency, label: r.title,
@@ -124,7 +187,7 @@ export type QuantityTurnOutcome =
   | {
       kind: 'clarify';
       qty: number;
-      reason: 'conflict' | 'ambiguous-product';
+      reason: 'conflict' | 'ambiguous-product' | 'ambiguous-tenant' | 'ambiguous-currency';
       /** Forms/products in conflict, for the owner card / log. */
       detail: string[];
       answer: string;
@@ -144,6 +207,10 @@ export interface ComposeQuantityTurnInput {
   rows: CatalogueRow[];
   /** Planned product; rows for other products are ignored. */
   productId?: string;
+  /** Planned tenant; rows not proven to be this tenant's are ignored. */
+  tenantId?: string;
+  /** Planned currency (symbol or ISO); rows in other currencies are ignored. */
+  currency?: string;
   productTitle?: string;
   language?: 'en' | 'roman-urdu' | string;
   quoteFn?: QuoteFromCatalogue;
@@ -167,9 +234,14 @@ export function composeQuantityTurn(
   const { qty } = input;
   const language = input.language || 'en';
   const quoteFn = input.quoteFn || quoteFromCatalogueAdapter;
-  const rows = input.productId
-    ? input.rows.filter((r) => r.productId === input.productId)
-    : input.rows;
+  const plannedCurrency = input.currency
+    ? canonicalMoneyCurrency(input.currency) : null;
+  const rows = input.rows.filter((r) =>
+    (!input.productId || r.productId === input.productId)
+    && (!input.tenantId || r.tenantId === input.tenantId)
+    && (!input.currency
+      || (plannedCurrency !== null
+        && canonicalMoneyCurrency(r.currency) === plannedCurrency)));
   const title = input.productTitle || rows[0]?.title || 'this item';
 
   if (!Number.isInteger(qty) || qty < 1) {
@@ -192,17 +264,42 @@ export function composeQuantityTurn(
     };
   }
 
+  const usable = rows.filter((r) => r.size >= 1 && r.size <= qty);
+
+  // H5: mixed tenant/currency among the rows this qty could use
+  // clarifies in any row order — never an order-dependent quote,
+  // never another tenant's row, never a silently dropped form.
+  // (Product mixing is handled above; the adapter re-checks all
+  // three as defence in depth for direct callers.)
+  const tenantIds = [...new Set(usable.map((r) => r.tenantId ?? null))];
+  if (tenantIds.length > 1) {
+    return {
+      kind: 'clarify', qty, reason: 'ambiguous-tenant',
+      detail: tenantIds.map((t) => t ?? 'unknown-tenant'),
+      answer: clarifyAnswer(language, title),
+    };
+  }
+  const currencies = [...new Set(
+    usable.filter((r) => r.status === 'active')
+      .map((r) => canonicalMoneyCurrency(r.currency)))];
+  if (currencies.length > 1 || currencies.includes(null)) {
+    return {
+      kind: 'clarify', qty, reason: 'ambiguous-currency',
+      detail: currencies.map((c) => c ?? 'unknown-currency'),
+      answer: clarifyAnswer(language, title),
+    };
+  }
+
   // Duplicate/conflict: two active prices for the same form+size,
   // or a row already marked conflict that this qty would need.
   // That form is out of the quote and the turn clarifies — a
   // canonical guess is exactly the 84.95/49.98 defect class.
-  const usable = rows.filter((r) => r.size >= 1 && r.size <= qty);
   const conflictDetail: string[] = [];
   const priceByForm = new Map<string, Set<number>>();
   for (const r of usable) {
     if (r.status === 'conflict') conflictDetail.push(`${partLabel(r)}:${r.priceCents}`);
     if (r.status !== 'active') continue;
-    const key = `${r.form}|${r.size}|${r.variant || ''}|${r.currency}`;
+    const key = `${r.form}|${r.size}|${r.variant || ''}|${canonicalMoneyCurrency(r.currency)}`;
     const set = priceByForm.get(key) || new Set<number>();
     set.add(r.priceCents);
     priceByForm.set(key, set);
@@ -218,6 +315,14 @@ export function composeQuantityTurn(
   }
 
   const quote = quoteFn(rows, qty);
+  // A quoteFn (Phase 1 drop-in included) must not smuggle mixed
+  // tenant/product/currency parts past the checks above.
+  if (quote && mixedRowsDetail(quote.parts.map((p) => p.row))) {
+    return {
+      kind: 'clarify', qty, reason: 'conflict',
+      detail: ['quote-mixed-rows'], answer: clarifyAnswer(language, title),
+    };
+  }
   if (!quote) {
     return {
       kind: 'handoff', qty, reason: 'no-exact-combination',
@@ -263,45 +368,187 @@ export interface ClaimBindingResult {
   action: 'pass' | 'strip' | 'block';
   claims: MoneyClaim[];
   unbound: MoneyClaim[];
+  /** Sentences whose stated equation arithmetic does not hold. */
+  equationFailures: string[];
   /** Answer after stripping unbound sentences; null when blocked. */
   answer: string | null;
 }
 
-const MONEY_RE = /(A\$|US\$|NZ\$|CA\$|HK\$|PKR|INR|Rs\.?|\$|€|£)\s?(\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?|\d+\.\d{1,2}|\d+)/g;
+// One money grammar (H3): symbol prefix, validated ISO-code
+// prefix ("AUD 999.95") and suffix ("59.95 AUD"), symbol suffix
+// ("59,95 €"), and a range's bare upper end ("A$59.95 to 184.95"
+// — the 184.95 inherits the range currency and is a claim).
+// ISO tokens must be uppercase in the answer: lowercase 3-letter
+// prose ("was", "per") is not a currency claim. Amounts include
+// thousands separators and the European decimal comma.
+const AMOUNT = String.raw`\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?|\d+,\d{2}(?!\d)|\d+\.\d{1,2}|\d+`;
+const SYMBOL_PREFIX_RE = new RegExp(
+  String.raw`(A\$|US\$|NZ\$|CA\$|HK\$|S\$|Rs\.?|\$|€|£|₹|¥)\s?(${AMOUNT})`, 'gi');
+const ISO_PREFIX_RE = new RegExp(
+  String.raw`(?<![A-Za-z])([A-Z]{3})(?![A-Za-z])\s?(${AMOUNT})`, 'g');
+const SUFFIX_RE = new RegExp(
+  String.raw`(${AMOUNT})\s?([A-Z]{3}(?![A-Za-z])|€|£|₹|¥)`, 'g');
+const RANGE_UPPER_RE = new RegExp(
+  String.raw`^\s*(?:to|–|—|-)\s*(${AMOUNT})(?![\d.,])`, 'i');
+
+function amountToCents(raw: string): number | null {
+  const s = /^\d+,\d{2}$/.test(raw) ? raw.replace(',', '.') : raw.replace(/,/g, '');
+  const n = Number(s);
+  if (!Number.isFinite(n)) return null;
+  const cents = Math.round(n * 100);
+  return Number.isSafeInteger(cents) ? cents : null;
+}
+
+interface ClaimSpan { text: string; cents: number; currency: string; start: number; end: number }
+
+function claimSpansIn(text: string): ClaimSpan[] {
+  const src = String(text || '');
+  const spans: ClaimSpan[] = [];
+  const push = (m: RegExpMatchArray, token: string, amount: string) => {
+    const currency = canonicalMoneyCurrency(token);
+    const cents = amountToCents(amount);
+    if (!currency || cents === null || m.index === undefined) return;
+    spans.push({ text: m[0], cents, currency, start: m.index, end: m.index + m[0].length });
+  };
+  for (const m of src.matchAll(SYMBOL_PREFIX_RE)) push(m, m[1], m[2]);
+  for (const m of src.matchAll(ISO_PREFIX_RE)) {
+    if (ISO_4217_CODES.has(m[1])) push(m, m[1], m[2]);
+  }
+  for (const m of src.matchAll(SUFFIX_RE)) {
+    if (/^[A-Z]{3}$/.test(m[2]) && !ISO_4217_CODES.has(m[2])) continue;
+    push(m, m[2], m[1]);
+  }
+  // Drop overlaps (e.g. an amount matched as both suffix claim and
+  // part of a prefix claim), keeping the earliest/longest span.
+  spans.sort((a, b) => a.start - b.start || b.end - a.end);
+  const claims: ClaimSpan[] = [];
+  for (const s of spans) {
+    if (claims.some((c) => s.start < c.end && c.start < s.end)) continue;
+    claims.push(s);
+  }
+  // Range upper ends: a bare amount after to/–/—/- following a
+  // claim is a second claim in the range's currency, unless it
+  // already carries its own currency token (then it is claimed).
+  const ranged: ClaimSpan[] = [];
+  for (const c of [...claims]) {
+    const m = RANGE_UPPER_RE.exec(src.slice(c.end));
+    if (!m) continue;
+    const start = c.end + m[0].indexOf(m[1]);
+    const end = start + m[1].length;
+    if (claims.some((o) => start < o.end && o.start < end)) continue;
+    const cents = amountToCents(m[1]);
+    if (cents === null) continue;
+    ranged.push({ text: m[1], cents, currency: c.currency, start, end });
+  }
+  return [...claims, ...ranged].sort((a, b) => a.start - b.start);
+}
 
 export function moneyClaimsIn(text: string): Array<{ text: string; cents: number; currency: string }> {
-  const out: Array<{ text: string; cents: number; currency: string }> = [];
-  for (const m of String(text || '').matchAll(MONEY_RE)) {
-    const cents = Math.round(Number(m[2].replace(/,/g, '')) * 100);
-    if (Number.isFinite(cents)) out.push({ text: m[0], cents, currency: m[1] });
+  return claimSpansIn(text).map(({ text: t, cents, currency }) => ({ text: t, cents, currency }));
+}
+
+/**
+ * Value of one side of a stated equation in cents, or null when
+ * the side is not a verifiable money expression. Terms split on
+ * spaced +/- (so "2-pack" is not an operator); each term must
+ * carry exactly one claim, optionally multiplied ("2 × A$59.95",
+ * "1 × 2-pack A$99.95", "A$59.95 × 3"). All claims must share
+ * one currency.
+ */
+function equationSideCents(side: string): { cents: number; currency: string } | null {
+  const terms = side.split(/\s+([+-])\s+/);
+  let total = 0;
+  let currency: string | null = null;
+  let sign = 1;
+  for (const term of terms) {
+    if (term === '+' || term === '-') { sign = term === '-' ? -1 : 1; continue; }
+    const claims = claimSpansIn(term);
+    if (claims.length !== 1) return null;
+    const claim = claims[0];
+    if (currency && claim.currency !== currency) return null;
+    currency = claim.currency;
+    const before = term.slice(0, claim.start);
+    const after = term.slice(claim.end);
+    const mult = /(\d+(?:\.\d+)?)\s*[×x*]\s*$/.exec(before.trimEnd())
+      || /(\d+(?:\.\d+)?)\s*[×x*][^=]*$/.exec(before)
+      || /^[×x*]\s*(\d+(?:\.\d+)?)/.exec(after.trimStart());
+    const count = mult ? Number(mult[1]) : 1;
+    if (!Number.isFinite(count) || count <= 0) return null;
+    const termCents = count * claim.cents;
+    if (!Number.isInteger(termCents)) return null;
+    total += sign * termCents;
+    sign = 1;
   }
-  return out;
+  return currency ? { cents: total, currency } : null;
+}
+
+/**
+ * A sentence stating an equation ("A$99.95 + A$59.95 = A$99.95")
+ * must arithmetically hold — operands binding to rows is not
+ * enough when the stated total is wrong. Only checked when both
+ * sides carry money claims; a side with an operator that cannot
+ * be verified fails closed.
+ */
+function equationHolds(sentence: string): boolean {
+  const eq = sentence.indexOf('=');
+  if (eq < 0) return true;
+  // The equation proper starts after the last clause boundary
+  // before '=' — composed answers state the total first, then
+  // the equation after a colon ("...is A$159.90: 1 × 2-pack
+  // A$99.95 + 1 × single A$59.95 = A$159.90").
+  const lhsRaw = sentence.slice(0, eq);
+  const cut = Math.max(
+    lhsRaw.lastIndexOf(':'), lhsRaw.lastIndexOf(';'), lhsRaw.lastIndexOf('('));
+  const lhs = cut >= 0 ? lhsRaw.slice(cut + 1) : lhsRaw;
+  const rhsRaw = sentence.slice(eq + 1);
+  const rhsCut = [rhsRaw.indexOf(')'), rhsRaw.indexOf(';')]
+    .filter((i) => i > 0).sort((a, b) => a - b)[0];
+  const rhs = rhsCut !== undefined ? rhsRaw.slice(0, rhsCut) : rhsRaw;
+  if (!claimSpansIn(lhs).length || !claimSpansIn(rhs).length) return true;
+  const left = equationSideCents(lhs);
+  const right = equationSideCents(rhs);
+  if (!left || !right) return false;
+  return left.currency === right.currency && left.cents === right.cents;
 }
 
 export function bindMoneyClaims(
   answer: string,
   binding: { rows: CatalogueRow[]; quote?: CatalogueQuote | null },
 ): ClaimBindingResult {
-  const rowCents = new Set(
-    binding.rows.filter((r) => r.status === 'active').map((r) => r.priceCents),
+  // Binding identity is (canonical currency, cents): a US$ claim
+  // never binds an A$ row or quote total at the same cents.
+  const rowKeys = new Set(
+    binding.rows.filter((r) => r.status === 'active')
+      .map((r) => {
+        const c = canonicalMoneyCurrency(r.currency);
+        return c ? `${c}|${r.priceCents}` : null;
+      })
+      .filter((k): k is string => k !== null),
   );
+  const quoteCurrency = binding.quote
+    ? canonicalMoneyCurrency(binding.quote.currency) : null;
+  const quoteKey = binding.quote && quoteCurrency
+    ? `${quoteCurrency}|${binding.quote.totalCents}` : null;
   const sentences = String(answer || '')
     .split(/(?<=[.!?])\s+/)
     .map((s) => s.trim())
     .filter(Boolean);
   const claims: MoneyClaim[] = [];
   const kept: string[] = [];
+  const equationFailures: string[] = [];
   let strippedTotalSentence = false;
   for (const sentence of sentences) {
     const sentenceClaims = moneyClaimsIn(sentence).map((c): MoneyClaim => ({
       ...c,
       sentence,
-      boundTo: binding.quote && c.cents === binding.quote.totalCents
+      boundTo: quoteKey && `${c.currency}|${c.cents}` === quoteKey
         ? 'quote-total'
-        : rowCents.has(c.cents) ? 'catalogue-row' : null,
+        : rowKeys.has(`${c.currency}|${c.cents}`) ? 'catalogue-row' : null,
     }));
     claims.push(...sentenceClaims);
-    if (sentenceClaims.some((c) => !c.boundTo)) {
+    const equationOk = equationHolds(sentence);
+    if (!equationOk) equationFailures.push(sentence);
+    if (!equationOk || sentenceClaims.some((c) => !c.boundTo)) {
       if (binding.quote && sentence.includes(binding.quote.totalText)) {
         strippedTotalSentence = true;
       }
@@ -310,11 +557,13 @@ export function bindMoneyClaims(
     kept.push(sentence);
   }
   const unbound = claims.filter((c) => !c.boundTo);
-  if (!unbound.length) return { action: 'pass', claims, unbound, answer };
-  if (!kept.length || strippedTotalSentence) {
-    return { action: 'block', claims, unbound, answer: null };
+  if (!unbound.length && !equationFailures.length) {
+    return { action: 'pass', claims, unbound, equationFailures, answer };
   }
-  return { action: 'strip', claims, unbound, answer: kept.join(' ') };
+  if (!kept.length || strippedTotalSentence) {
+    return { action: 'block', claims, unbound, equationFailures, answer: null };
+  }
+  return { action: 'strip', claims, unbound, equationFailures, answer: kept.join(' ') };
 }
 
 // ─── Shadow compare (observe only; legacy answer still sends) ───
@@ -339,10 +588,11 @@ export interface ShadowCompareResult {
 }
 
 function legacyTotalCents(answer: string): number | null {
+  const money = String.raw`(?:(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|₹|¥)\s?\d[\d,]*(?:\.\d{1,2})?|[A-Z]{3}\s?\d[\d,]*(?:\.\d{1,2})?|\d[\d,]*(?:\.\d{1,2})?\s[A-Z]{3}(?![A-Za-z]))`;
   const m = String(answer || '').match(
-    /(?:total(?: is| of|:)?\s*|total\s+)((?:A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)\s?\d[\d,]*(?:\.\d{1,2})?)/i,
+    new RegExp(String.raw`(?:total(?: is| of|:)?\s*|total\s+)(${money})`, 'i'),
   ) || String(answer || '').match(
-    /((?:A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)\s?\d[\d,]*(?:\.\d{1,2})?)\s*(?:in total|total)/i,
+    new RegExp(String.raw`(${money})\s*(?:in total|total)`, 'i'),
   );
   if (!m) return null;
   const claims = moneyClaimsIn(m[1]);

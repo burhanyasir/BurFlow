@@ -205,7 +205,15 @@ const LIVENESS_PATHS = new Set([
 ]);
 
 export function isGlobalRateLimitExempt(req: Request): boolean {
-  if (req.path.startsWith('/api/admin')) return true;
+  // Segment-boundary, case-insensitive (hunt1953 H3): Express mounts
+  // are segment-boundary, so a bare '/api/admin' prefix exempted
+  // /api/administrator and /api/adminXYZ — paths matching NO admin
+  // mount (1MB parser, 300/min limiter, routes) — leaving them with
+  // the global 10MB JSON parser and no rate limit at all. Express
+  // routing is case-insensitive, so /API/ADMIN/... reaches the admin
+  // mounts and stays exempt; lookalikes in any case do not.
+  const lowerPath = req.path.toLowerCase();
+  if (lowerPath === '/api/admin' || lowerPath.startsWith('/api/admin/')) return true;
   if (req.method !== 'GET' && req.method !== 'HEAD') return false;
   // Express routing is case-insensitive and trailing-slash tolerant,
   // so /health/, /HEALTH and /api/Live reach the same liveness
@@ -438,6 +446,69 @@ export const signupGlobalRateLimit = (_req: Request, res: Response, next: NextFu
     res.setHeader('Retry-After', String(retryAfterSeconds));
     return res.status(429).json({
       error: 'Too many signups right now. Please try again later.',
+      code: 'RATE_LIMITED',
+      retryAfterSeconds,
+    });
+  }
+  next();
+};
+
+/**
+ * Shared ceiling for unauthenticated login attempts (hunt1953 H2,
+ * mirroring the signup bucket above): login was bounded per
+ * IP+email (20/15min) and per email (50/15min) only, so rotating
+ * IP+email pairs drove unbounded attempts, each burning one sync
+ * bcrypt-12 compare (~0.3-0.6s) on the event loop — a few dozen
+ * concurrent distinct logins freeze chat/health for everyone.
+ * One constant bucket shared across BOTH login surfaces
+ * (/api/auth/login + /api/owner/auth/login, the latter comparing
+ * up to twice) so alternating surfaces cannot double the ceiling.
+ * 60/min bounds sustained compare burn to ~1/s while staying far
+ * above legitimate login cadence for a pre-scale SaaS; the short
+ * window means an exhausted bucket recovers within a minute
+ * instead of locking every user out for a quarter hour. Only
+ * credential-shaped POSTs consume: junk without email+password
+ * never reaches bcrypt, so it must not burn the bucket either.
+ */
+export const LOGIN_GLOBAL_MAX_PER_MIN = 60;
+
+const loginBucket = (() => {
+  let entry: RateLimitEntry | null = null;
+  return {
+    tryConsume(): { allowed: boolean; remaining: number; resetInMs: number } {
+      const now = Date.now();
+      if (!entry || entry.resetAt <= now) {
+        entry = { count: 0, resetAt: now + 60000 };
+      }
+      const resetInMs = entry.resetAt - now;
+      if (entry.count >= LOGIN_GLOBAL_MAX_PER_MIN) {
+        return { allowed: false, remaining: 0, resetInMs };
+      }
+      entry.count++;
+      return {
+        allowed: true,
+        remaining: Math.max(0, LOGIN_GLOBAL_MAX_PER_MIN - entry.count),
+        resetInMs,
+      };
+    },
+  };
+})();
+
+export const loginGlobalRateLimit = (req: Request, res: Response, next: NextFunction) => {
+  const password = (req.body as any)?.password;
+  if (req.method !== 'POST' || !hasEmailBody(req)
+    || typeof password !== 'string' || password.length === 0) {
+    return next();
+  }
+  const { allowed, remaining, resetInMs } = loginBucket.tryConsume();
+  res.setHeader('RateLimit-Limit', String(LOGIN_GLOBAL_MAX_PER_MIN));
+  res.setHeader('RateLimit-Remaining', String(remaining));
+  res.setHeader('RateLimit-Reset', String(Math.ceil(resetInMs / 1000)));
+  if (!allowed) {
+    const retryAfterSeconds = Math.ceil(resetInMs / 1000);
+    res.setHeader('Retry-After', String(retryAfterSeconds));
+    return res.status(429).json({
+      error: 'Too many login attempts right now. Please try again later.',
       code: 'RATE_LIMITED',
       retryAfterSeconds,
     });
