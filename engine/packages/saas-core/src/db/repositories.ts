@@ -2643,6 +2643,9 @@ export class SubscriptionRepository {
     // passed undefined intending to clear, so stale dates survived.
     if (data.trialEnd !== undefined) { sets.push('trial_end = ?'); vals.push(data.trialEnd ?? null); }
     if (data.cancelledAt !== undefined) { sets.push('cancelled_at = ?'); vals.push(data.cancelledAt ?? null); }
+    // chatLimitOverride: null explicitly clears back to the plan
+    // limit, a number sets the owner cap, undefined leaves it.
+    if (data.chatLimitOverride !== undefined) { sets.push('chat_limit_override = ?'); vals.push(data.chatLimitOverride ?? null); }
     vals.push(tenantId);
     this.db.prepare(`UPDATE subscriptions SET ${sets.join(', ')} WHERE tenant_id = ?`).run(...vals);
     return this.findByTenant(tenantId);
@@ -2662,6 +2665,8 @@ export class SubscriptionRepository {
       paddleCustomerId: row.paddle_customer_id, paddleSubscriptionId: row.paddle_subscription_id,
       paddlePriceId: row.paddle_price_id, paddleProductId: row.paddle_product_id,
       scheduledChangeAction: row.scheduled_change_action, scheduledChangeAt: row.scheduled_change_at,
+      chatLimitOverride: row.chat_limit_override === null || row.chat_limit_override === undefined
+        ? null : Number(row.chat_limit_override),
       stripePriceId: row.stripe_price_id,
       currentPeriodStart: row.current_period_start, currentPeriodEnd: row.current_period_end,
       trialStart: row.trial_start, trialEnd: row.trial_end, cancelledAt: row.cancelled_at,

@@ -4,6 +4,7 @@ import { nextMenuIndex, menuOpenFocusIndex } from '../../../hooks/menuKeyboardCo
 import { useTheme } from '../../../theme/ThemeProvider';
 import OwnerInbox from './OwnerInbox';
 import OwnerPowers from './OwnerPowers';
+import AdminCommandCentre from './AdminCommandCentre';
 import { BigNumber, DayBars, Donut, HBar, UsageBar } from '../../../components/dash/charts';
 import { API_BASE } from '../../../lib/api-client';
 import { ownerFetchJson } from '../../../lib/owner-fetch-core';
@@ -1352,6 +1353,12 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
         })()}
 
         {!loading && <OwnerPowers notify={addToast} initialTenants={chartOk ? { tenants: chartTenants, total: chartTotal } : null} onShowPastDue={() => { setStatusFilter('past_due'); scrollToId('owner-businesses'); }} />}
+
+        {/* Admin Command Centre A+B: Table/Grid over every business
+            owner with per-tenant powers (kill switch, read-only
+            snapshot, rescan, quota/plan override), announcement,
+            feature flags, audit log and CSV export. */}
+        {!loading && <AdminCommandCentre notify={addToast} initialTenants={chartOk ? { tenants: chartTenants, total: chartTotal } : null} onChanged={() => { void loadData(); }} />}
 
         {/* Subscription Requests */}
         {!loading && (

@@ -1240,4 +1240,48 @@ function migrate(db: Database.Database): void {
   } catch (err: any) {
     console.warn(`[db] kb_jobs table creation skipped: ${err?.message || err}`);
   }
+
+  // Owner power admin (migration 029 on PG): chat-limit override
+  // column + announcements / per-tenant flag overrides / platform
+  // owner audit. NULL override = plan limit, so existing rows keep
+  // today's behaviour.
+  try { db.exec(`ALTER TABLE subscriptions ADD COLUMN chat_limit_override INTEGER;`); } catch {}
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS owner_announcements (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        body TEXT NOT NULL,
+        audience TEXT NOT NULL DEFAULT 'all',
+        created_by TEXT,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_owner_announcements_created
+        ON owner_announcements(created_at DESC);
+      CREATE TABLE IF NOT EXISTS tenant_feature_flag_overrides (
+        tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+        flag_key TEXT NOT NULL,
+        enabled INTEGER NOT NULL DEFAULT 0,
+        updated_by TEXT,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (tenant_id, flag_key)
+      );
+      CREATE TABLE IF NOT EXISTS owner_audit_logs (
+        id TEXT PRIMARY KEY,
+        actor_email TEXT,
+        action TEXT NOT NULL,
+        tenant_id TEXT,
+        tenant_name TEXT,
+        before_summary TEXT,
+        after_summary TEXT,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_owner_audit_logs_created
+        ON owner_audit_logs(created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_owner_audit_logs_tenant
+        ON owner_audit_logs(tenant_id);
+    `);
+  } catch (err: any) {
+    console.warn(`[db] owner power admin tables creation skipped: ${err?.message || err}`);
+  }
 }

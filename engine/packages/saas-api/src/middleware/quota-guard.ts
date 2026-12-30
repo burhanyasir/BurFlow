@@ -149,8 +149,13 @@ export function createQuotaGuard(opts: QuotaGuardOptions): QuotaGuardHandler {
       return next();
     };
 
-    const withPlan = (plan: string) => {
-      const limit = getLimit(plan);
+    const withPlan = (plan: string, chatLimitOverride?: number | null) => {
+      // Owner-set cap (migration 029) replaces the plan limit; the
+      // subscription row is already read fresh per POST, so an
+      // override applies on the next chat with no cache to bust.
+      const limit = typeof chatLimitOverride === 'number' && Number.isFinite(chatLimitOverride)
+        ? chatLimitOverride
+        : getLimit(plan);
       if (isUnlimited(limit)) return next();
       const cached = countCacheTtlMs > 0 ? countCache.get(tenantId) : undefined;
       if (cached && Date.now() - cached.ts < countCacheTtlMs && cached.used < limit) {
@@ -186,10 +191,10 @@ export function createQuotaGuard(opts: QuotaGuardOptions): QuotaGuardHandler {
         : opts.getSubscription(tenantId);
       return isPromise(subOrPromise)
         ? subOrPromise.then(
-            (sub) => { try { return withPlan(effectivePlanId(sub)); } catch (err) { return failClosed(err); } },
+            (sub) => { try { return withPlan(effectivePlanId(sub), sub?.chatLimitOverride); } catch (err) { return failClosed(err); } },
             failClosed,
           )
-        : withPlan(effectivePlanId(subOrPromise));
+        : withPlan(effectivePlanId(subOrPromise), subOrPromise?.chatLimitOverride);
     } catch (err) {
       return failClosed(err);
     }
