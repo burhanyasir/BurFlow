@@ -1,5 +1,5 @@
 import Database from 'better-sqlite3';
-import type { StoreHealth } from '@conversation-engine/core-types';
+import { StoreHealth, configureSqliteWalConnection, startSqliteWalCheckpointing, SqliteWalCheckpointHandle } from '@conversation-engine/core-types';
 
 export interface ConversationMeta {
   tenantId: string;
@@ -32,11 +32,14 @@ export interface TimelineEvent {
 
 export class AdminStore {
   private db: Database.Database;
+  private walCheckpoint: SqliteWalCheckpointHandle;
 
   constructor(dbPath: string) {
     this.db = new Database(dbPath);
-    this.db.pragma('journal_mode = WAL');
-    this.db.pragma('busy_timeout = 5000');
+    // Ops 2053: shared WAL config (journal_size_limit, FK, sync/temp)
+    // + periodic PASSIVE checkpoint; see core-types sqlite-connection.
+    configureSqliteWalConnection(this.db);
+    this.walCheckpoint = startSqliteWalCheckpointing(this.db);
     this.migrate();
   }
 
@@ -293,6 +296,7 @@ export class AdminStore {
   }
 
   close(): void {
+    this.walCheckpoint.stop();
     this.db.close();
   }
 }

@@ -66,7 +66,7 @@ describe('P1-2 knowledge worker claim', () => {
     await (worker as any).poll();
     expect(processDocument).toHaveBeenCalledTimes(1);
     // Claimed mode is passed so the pipeline fences on our claim.
-    expect(processDocument.mock.calls[0][4]).toEqual({ claimed: true });
+    expect(processDocument.mock.calls[0][4]).toEqual({ claimed: true, tenantId: 'tenant-1' });
 
     release();
     for (let i = 0; i < 50 && (worker as any).activeJobs > 0; i++) {

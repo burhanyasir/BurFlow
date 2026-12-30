@@ -105,16 +105,22 @@ export class KnowledgePipeline {
    * already-published knowledge version when there is nothing to do,
    * or null when the claim was acquired.
    */
-  private acquireDocument(documentId: string, claimed?: boolean): number | null {
+  private acquireDocument(documentId: string, claimed?: boolean, tenantId?: string): number | null {
+    // security120: when the caller knows its tenant, fence the claim
+    // (and the status read below) so a foreign document id is
+    // indistinguishable from missing — never acquired, never
+    // published under the owning tenant with caller content.
+    const fence = tenantId ? ' AND tenant_id = ?' : '';
+    const fenceParams = tenantId ? [tenantId] : [];
     const acquired = claimed
       ? this.db.prepare(
-          "UPDATE knowledge_queue SET updated_at = ? WHERE document_id = ? AND status = 'processing'"
-        ).run(new Date().toISOString(), documentId)
+          `UPDATE knowledge_queue SET updated_at = ? WHERE document_id = ? AND status = 'processing'${fence}`
+        ).run(new Date().toISOString(), documentId, ...fenceParams)
       : this.db.prepare(
-          "UPDATE knowledge_queue SET status = 'processing', updated_at = ? WHERE document_id = ? AND status IN ('queued', 'failed')"
-        ).run(new Date().toISOString(), documentId);
+          `UPDATE knowledge_queue SET status = 'processing', updated_at = ? WHERE document_id = ? AND status IN ('queued', 'failed')${fence}`
+        ).run(new Date().toISOString(), documentId, ...fenceParams);
     if (acquired.changes > 0) return null;
-    const row = this.db.prepare('SELECT status FROM knowledge_queue WHERE document_id = ?').get(documentId) as any;
+    const row = this.db.prepare(`SELECT status FROM knowledge_queue WHERE document_id = ?${fence}`).get(documentId, ...fenceParams) as any;
     if (!row) throw new Error(`Document ${documentId} not found in queue`);
     if (row.status === 'published') {
       const published = this.db.prepare('SELECT knowledge_version FROM knowledge_snapshots WHERE tenant_id = (SELECT tenant_id FROM knowledge_queue WHERE document_id = ?) ORDER BY knowledge_version DESC LIMIT 1').get(documentId) as any;
@@ -123,8 +129,8 @@ export class KnowledgePipeline {
     throw new Error(`Document ${documentId} is already being processed (status: ${row.status})`);
   }
 
-  async processDocument(documentId: string, content: Buffer | string, chunkingConfig?: Partial<ChunkingConfig>, embeddingConfig?: Partial<EmbeddingConfig>, opts?: { claimed?: boolean }): Promise<{ chunks: Chunk[]; knowledgeVersion: number }> {
-    const alreadyPublished = this.acquireDocument(documentId, opts?.claimed);
+  async processDocument(documentId: string, content: Buffer | string, chunkingConfig?: Partial<ChunkingConfig>, embeddingConfig?: Partial<EmbeddingConfig>, opts?: { claimed?: boolean; tenantId?: string }): Promise<{ chunks: Chunk[]; knowledgeVersion: number }> {
+    const alreadyPublished = this.acquireDocument(documentId, opts?.claimed, opts?.tenantId);
     if (alreadyPublished !== null) return { chunks: [], knowledgeVersion: alreadyPublished };
 
     try {
@@ -204,8 +210,8 @@ export class KnowledgePipeline {
     }
   }
 
-  async processParsedDocument(documentId: string, parsed: ParsedDocument, chunkingConfig?: Partial<ChunkingConfig>, embeddingConfig?: Partial<EmbeddingConfig>, opts?: { claimed?: boolean }): Promise<{ chunks: Chunk[]; knowledgeVersion: number }> {
-    const alreadyPublished = this.acquireDocument(documentId, opts?.claimed);
+  async processParsedDocument(documentId: string, parsed: ParsedDocument, chunkingConfig?: Partial<ChunkingConfig>, embeddingConfig?: Partial<EmbeddingConfig>, opts?: { claimed?: boolean; tenantId?: string }): Promise<{ chunks: Chunk[]; knowledgeVersion: number }> {
+    const alreadyPublished = this.acquireDocument(documentId, opts?.claimed, opts?.tenantId);
     if (alreadyPublished !== null) return { chunks: [], knowledgeVersion: alreadyPublished };
 
     try {
@@ -293,10 +299,11 @@ export class KnowledgePipeline {
    * clobber a document that is still processing or already failed.
    * Returns true when the row was transitioned.
    */
-  failPublishedDocument(documentId: string, error: string): boolean {
+  failPublishedDocument(documentId: string, error: string, tenantId?: string): boolean {
+    const fence = tenantId ? ' AND tenant_id = ?' : '';
     const result = this.db.prepare(
-      "UPDATE knowledge_queue SET status = 'failed', error = ?, updated_at = ? WHERE document_id = ? AND status = 'published'"
-    ).run(error, new Date().toISOString(), documentId);
+      `UPDATE knowledge_queue SET status = 'failed', error = ?, updated_at = ? WHERE document_id = ? AND status = 'published'${fence}`
+    ).run(error, new Date().toISOString(), documentId, ...(tenantId ? [tenantId] : []));
     return result.changes > 0;
   }
 
@@ -306,8 +313,9 @@ export class KnowledgePipeline {
     ).run(status, error || null, new Date().toISOString(), documentId);
   }
 
-  getQueueStatus(documentId: string): QueueItem | undefined {
-    const row = this.db.prepare('SELECT * FROM knowledge_queue WHERE document_id = ?').get(documentId) as any;
+  getQueueStatus(documentId: string, tenantId?: string): QueueItem | undefined {
+    const fence = tenantId ? ' AND tenant_id = ?' : '';
+    const row = this.db.prepare(`SELECT * FROM knowledge_queue WHERE document_id = ?${fence}`).get(documentId, ...(tenantId ? [tenantId] : [])) as any;
     return row ? this.mapQueueItem(row) : undefined;
   }
 

@@ -117,7 +117,7 @@ export function createKnowledgeAdminRouter(
       if (!content) return res.status(400).json({ error: 'content is required' });
       if (!ownDocument(req, res)) return;
 
-      const result = await pipeline.processDocument(pid, content);
+      const result = await pipeline.processDocument(pid, content, undefined, undefined, { tenantId: getTenantId(req) });
       adminStore.upsertDocument({
         documentId: pid,
         tenantId: getTenantId(req),
@@ -169,7 +169,7 @@ export function createKnowledgeAdminRouter(
       if (!ownDocument(req, res)) return;
 
       await vectorStore.deleteByDocument(pid, tenantId);
-      const result = await pipeline.processDocument(pid, content);
+      const result = await pipeline.processDocument(pid, content, undefined, undefined, { tenantId: getTenantId(req) });
       adminStore.upsertDocument({
         documentId: pid,
         tenantId: getTenantId(req),

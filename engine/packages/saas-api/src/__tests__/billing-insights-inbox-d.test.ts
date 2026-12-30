@@ -295,7 +295,7 @@ describe('insights usage in conversation units with canonical limits', () => {
 
     const history = await request('GET', '/api/admin/usage/history', undefined, t.token);
     expect(history.status).toBe(200);
-    const current = history.body.find((h: any) => h.month === month);
+    const current = history.body.history.find((h: any) => h.month === month);
     expect(current.conversations).toBe(50);
     expect(current.quota).toBe(10000);
     expect(current.percent).toBe(0.5);

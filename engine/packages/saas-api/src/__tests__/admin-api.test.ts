@@ -443,9 +443,10 @@ describe('Admin usage metrics', () => {
 
     const res = await request('GET', '/api/admin/usage/current', undefined, tenantAToken);
     expect(res.status).toBe(200);
-    expect(res.body.conversations).toBeGreaterThanOrEqual(4);
-    expect(res.body.humanEscalations).toBe(1);
-    expect(res.body.activeUsers).toBeGreaterThanOrEqual(1);
+    expect(res.body.allTimeConversations).toBeGreaterThanOrEqual(4);
+    expect(res.body.currentHumanTakeovers).toBe(1);
+    expect(res.body.humanEscalations).toBeUndefined();
+    expect(res.body.allTimeVisitorSessions).toBeGreaterThanOrEqual(1);
   });
 });
 
