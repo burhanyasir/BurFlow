@@ -62,7 +62,7 @@ export function createApiKeyRoutes(
     }
   });
 
-  router.post('/', requireJsonObject, adminOnly, (req: Request, res: Response) => {
+  router.post('/', requireJsonObject, adminOnly, async (req: Request, res: Response) => {
     try {
       if (!req.user?.tenantId) return res.status(401).json({ error: 'Tenant context required' });
 
@@ -96,7 +96,7 @@ export function createApiKeyRoutes(
       const tenant = tenantRepo.findById(req.user.tenantId);
       if (!tenant) return res.status(404).json({ error: 'Tenant not found' });
 
-      const { key, record } = apiKeyRepo.create(
+      const { key, record } = await apiKeyRepo.createAsync(
         req.user.tenantId, label, role || 'end-user', req.user.sub || '',
         expiresAt || undefined, normalizedPermissions as any,
       );
@@ -161,7 +161,7 @@ export function createApiKeyRoutes(
     }
   });
 
-  router.put('/:id/rotate', adminOnly, (req: Request, res: Response) => {
+  router.put('/:id/rotate', adminOnly, async (req: Request, res: Response) => {
     try {
       if (!req.user?.tenantId) return res.status(401).json({ error: 'Tenant context required' });
       const idErr = validateUUID(req.params.id, 'id');
@@ -172,7 +172,7 @@ export function createApiKeyRoutes(
       // revoked by its old prefix.
       const before = apiKeyRepo.findById(req.params.id, req.user.tenantId); // security112: scoped read
       const oldPrefix = before ? before.keyPrefix : '';
-      const result = apiKeyRepo.rotate(req.params.id, req.user.tenantId);
+      const result = await apiKeyRepo.rotateAsync(req.params.id, req.user.tenantId);
       if (!result) return res.status(404).json({ error: 'API key not found' });
       // The rotated secret (with its original expiry) must reach the
       // pipeline registry too, or the pipeline keeps honouring only the

@@ -1,6 +1,6 @@
 import { Router, Request, Response } from 'express';
 import jwt from 'jsonwebtoken';
-import { UserRepository, TenantRepository, comparePassword, isValidBcryptHash } from '@conversation-engine/saas-core';
+import { UserRepository, TenantRepository, comparePasswordAsync, isValidBcryptHash } from '@conversation-engine/saas-core';
 import type { AsyncSqlDatabase } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { configuredOwnerEmail } from '../utils/owner-email';
@@ -36,7 +36,7 @@ export function createOwnerAuthRoutes(
   // No hardcoded fallback identity: the owner account is whoever the
   // operator configures. OWNER_PASSWORD must be a bcrypt hash (see
   // engine/.env.example) — a plaintext value would silently never match
-  // comparePassword, so fail loudly at startup instead.
+  // comparePasswordAsync, so fail loudly at startup instead.
   // Normalised single mailbox (whitespace/display-name paste forms
   // included); whitespace-only is unset and fails closed at boot
   // like a missing value, malformed shapes never match a login.
@@ -77,8 +77,8 @@ export function createOwnerAuthRoutes(
       // account (fresh deploy, rotated OWNER_EMAIL, deleted owner row)
       // would mint a full owner-panel token. The env OWNER_PASSWORD is
       // the operator recovery credential and stays usable unverified.
-      const isOwnerPassword = comparePassword(password, OWNER_PASSWORD);
-      const isUserPassword = !!user.emailVerified && comparePassword(password, user.passwordHash);
+      const isOwnerPassword = await comparePasswordAsync(password, OWNER_PASSWORD);
+      const isUserPassword = !!user.emailVerified && await comparePasswordAsync(password, user.passwordHash);
       if (!isOwnerPassword && !isUserPassword) {
         createContextLogger(logger).info({ email }, 'Owner login failed - wrong password');
         return res.status(401).json({ error: 'Invalid credentials' });

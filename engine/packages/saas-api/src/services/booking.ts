@@ -232,7 +232,11 @@ export function detectBookingIntent(
   message: string,
   businessType?: string,
 ): { kind?: BookingKind } | null {
-  const raw = message.trim().toLowerCase();
+  // Live 2026-12-30 "set a appoinment for me": booking-noun typos
+  // normalize at this choke point; bare "set" is a weak verb only
+  // with a booking object (added below).
+  const raw = message.trim().toLowerCase()
+    .replace(/\b(appoinment|apointment|appointmnt|appointement|appoitment)\b/g, 'appointment');
   const text = ` ${raw} `;
   if (!raw) return null;
   const mappedKind = bookingKindForBusinessType(businessType);
@@ -335,7 +339,7 @@ export function detectBookingIntent(
   // appointment flow and the actual facet was never declined —
   // the verb alone carries no booking intent, its object does.
   const weakVerbBookingObject =
-    /\b(arrange|set up|make|request)\b[^.?!]{0,40}\b(demo class|trial class|demo|appointment|booking|reservation|table|viewing|counselling|counseling|consultation|call|meeting|visit|check-?up|walkthrough|callback)\b/.test(text);
+    /\b(arrange|set up|set|make|request)\b[^.?!]{0,40}\b(demo class|trial class|demo|appointment|booking|reservation|table|viewing|counselling|counseling|consultation|call|meeting|visit|check-?up|walkthrough|callback)\b/.test(text);
   const action = watchDemoAction || romanUrduKindAction || romanUrduBareAction || howToBookAction ||
     weakVerbBookingObject ||
     /\b(i want|i'd like|i would like|i need|can i|could i|please|let me|help me)\b[^.?!]*\b(book|reserve|schedule)\b/.test(text) ||

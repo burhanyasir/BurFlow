@@ -443,7 +443,7 @@ export function createTenantRoutes(tenantRepo: TenantRepository, userRepo: UserR
       // Irreversible wipe: re-authenticate like account deletion so a
       // stolen owner JWT alone cannot delete the workspace.
       const owner = userRepo.findById(req.user.sub);
-      if (!owner || !verifyDestructiveConfirmation(owner, req.body)) {
+      if (!owner || !(await verifyDestructiveConfirmation(owner, req.body))) {
         return res.status(400).json({ error: DESTRUCTIVE_CONFIRMATION_ERROR });
       }
       // security143/144: capture live keys before the cascade destroys

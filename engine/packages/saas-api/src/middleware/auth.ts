@@ -1,6 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
 import jwt from 'jsonwebtoken';
-import { JwtPayload, verifyApiKey, isApiKeyExpired, apiKeyCan, TenantRepository, WidgetConfigRepository, PAST_DUE_GRACE_DAYS } from '@conversation-engine/saas-core';
+import { JwtPayload, verifyApiKeyAsync, isApiKeyExpired, apiKeyCan, TenantRepository, WidgetConfigRepository, PAST_DUE_GRACE_DAYS } from '@conversation-engine/saas-core';
 import type { ApiKeyRepository, AsyncSqlDatabase } from '@conversation-engine/saas-core';
 import { DEMO_TENANT_IDS } from './tenant';
 import { isExplicitDevOrTestEnv } from '../utils/env-config';
@@ -137,6 +137,23 @@ const TENANT_CACHE_STALE_MS = 15 * 60_000;
 // Cross-instance invalidation still needs shared infra (residual):
 // invalidation is process-local, bounded by the 60s TTL.
 const AUTH_CACHE_MAX_ENTRIES = 5_000;
+// freeze-dec30 stampede guard: cold-cache bursts (deploy/cold-wake,
+// TTL expiry under load) fired N identical pool queries at a pool
+// of max 5. Concurrent misses for one key share a single query;
+// each caller still races its own chat-mount budget over the
+// shared promise and keeps its own stale-on-error decision. The
+// entry clears on settle, so a failure never poisons retries.
+const tenantResolveInflight = new Map<string, Promise<TenantLike | null>>();
+const widgetConfigInflight = new Map<string, Promise<WidgetGateConfig | null>>();
+function dedupeInflight<V>(map: Map<string, Promise<V>>, key: string, fn: () => Promise<V>): Promise<V> {
+  const existing = map.get(key);
+  if (existing) return existing;
+  const p = Promise.resolve().then(fn);
+  map.set(key, p);
+  const clear = () => { if (map.get(key) === p) map.delete(key); };
+  p.then(clear, clear);
+  return p;
+}
 function setBounded<V>(cache: Map<string, V>, key: string, value: V): void {
   if (!cache.has(key)) {
     while (cache.size >= AUTH_CACHE_MAX_ENTRIES) {
@@ -159,7 +176,7 @@ export function invalidateWidgetAuthCache(tenantId?: string): void {
         || entry.tenant.slug === tenantId) tenantCache.delete(key);
     }
     widgetConfigCache.delete(tenantId);
-  } else { tenantCache.clear(); widgetConfigCache.clear(); }
+  } else { tenantCache.clear(); widgetConfigCache.clear(); tenantResolveInflight.clear(); widgetConfigInflight.clear(); }
 }
 
 function resolveTenant(tenantRepo: TenantRepository, idOrSlug: string): TenantLike | null {
@@ -200,7 +217,8 @@ async function resolveTenantAsync(
     // fallback keeps its exact semantics and only a cache-less
     // wedge surfaces as the coded busy terminal at the caller.
     const tenant = (await raceChatMountStage(req as Request, 'tenant resolve',
-      () => tenantRepo.findByIdOrSlugAsync(asyncDb, idOrSlug))) as TenantLike | null;
+      () => dedupeInflight(tenantResolveInflight, idOrSlug,
+        () => tenantRepo.findByIdOrSlugAsync(asyncDb, idOrSlug) as Promise<TenantLike | null>))) as TenantLike | null;
     if (tenant) setBounded(tenantCache, idOrSlug, { tenant, ts: Date.now() });
     else tenantCache.delete(idOrSlug);
     return tenant;
@@ -434,7 +452,8 @@ async function checkAllowedOriginAsync(
     // Lat2153: races the shared mount budget on the chat mount;
     // expiry takes the stale-allowlist path below, never allow-all.
     config = (await raceChatMountStage(req, 'widget config',
-      () => widgetConfigRepo.getAsync(asyncDb, tenantId))) as WidgetGateConfig | null;
+      () => dedupeInflight(widgetConfigInflight, tenantId,
+        () => widgetConfigRepo.getAsync(asyncDb, tenantId) as Promise<WidgetGateConfig | null>))) as WidgetGateConfig | null;
     if (config) setBounded(widgetConfigCache, tenantId, { config, ts: Date.now() });
   } catch (err) {
     const cached = widgetConfigCache.get(tenantId);
@@ -695,7 +714,7 @@ export function publicChatAuth(secret: string, apiKeyRepo?: ApiKeyRepository, te
         // findByPrefix already excludes revoked/expired keys; the explicit
         // fail-closed expiry check keeps this path correct even if a
         // different repository implementation returns a dead record.
-        if (record && !isApiKeyExpired(record.expiresAt) && verifyApiKey(apiKey, record.keyHash)) {
+        if (record && !isApiKeyExpired(record.expiresAt) && await verifyApiKeyAsync(apiKey, record.keyHash)) {
           if (tenantRepo) {
             const tenant = asyncDb
               ? await resolveTenantAsync(asyncDb, tenantRepo, record.tenantId, req)
@@ -796,7 +815,7 @@ export function serverToServerAuth(secret: string, apiKeyRepo?: ApiKeyRepository
         const record = asyncDb && typeof apiKeyRepo.findByPrefixAsync === 'function'
           ? await apiKeyRepo.findByPrefixAsync(asyncDb, prefix)
           : apiKeyRepo.findByPrefix(prefix);
-        if (record && !isApiKeyExpired(record.expiresAt) && verifyApiKey(apiKey, record.keyHash)) {
+        if (record && !isApiKeyExpired(record.expiresAt) && await verifyApiKeyAsync(apiKey, record.keyHash)) {
           if (tenantRepo) {
             const tenant = asyncDb
               ? await resolveTenantAsync(asyncDb, tenantRepo, record.tenantId)

@@ -48,6 +48,8 @@ export interface CatalogueRow {
   currency: string;
   variant?: string;
   status: CatalogueRowStatus;
+  /** Owner-approved price: resolves a conflict group (Phase 3). */
+  approvedByOwner?: boolean;
 }
 
 export interface CatalogueQuotePart {
@@ -139,7 +141,24 @@ function mixedRowsDetail(rows: CatalogueRow[]): string | null {
  * Conflict/stale rows never reach the quote.
  */
 export const quoteFromCatalogueAdapter: QuoteFromCatalogue = (rows, qty) => {
+  // Owner approval resolves a form: when one price for a
+  // form+size+currency is approved, unapproved rows at other
+  // prices for that form never quote (cheapest-wins would
+  // resurrect the wrong duplicate the owner just rejected).
+  const approvedPriceByForm = new Map<string, number>();
+  for (const r of rows) {
+    if (r.status === 'active' && r.approvedByOwner) {
+      approvedPriceByForm.set(
+        `${r.form}|${r.size}|${canonicalMoneyCurrency(r.currency)}`,
+        r.priceCents);
+    }
+  }
   const active = rows.filter((r) => r.status === 'active'
+    && (!approvedPriceByForm.has(
+        `${r.form}|${r.size}|${canonicalMoneyCurrency(r.currency)}`)
+      || approvedPriceByForm.get(
+        `${r.form}|${r.size}|${canonicalMoneyCurrency(r.currency)}`)
+        === r.priceCents)
     && Number.isInteger(r.priceCents) && r.priceCents >= 0
     && Number.isInteger(r.size) && r.size >= 1 && r.size <= qty);
   if (!active.length) return null;
@@ -166,10 +185,24 @@ export const quoteFromCatalogueAdapter: QuoteFromCatalogue = (rows, qty) => {
     grouped.set(key, g);
   }
   const parts = [...grouped.values()].sort((a, b) => b.row.size - a.row.size);
-  const equation = `${parts.map((p) => `${p.count} × ${partLabel(p.row)} ${formatCents(p.row.currency, p.row.priceCents)}`).join(' + ')} = ${quote.totalText}`;
+  // Display currency: catalogue rows carry ISO codes (AUD),
+  // visitors read symbols (A$159.90, never AUD159.90). Unknown
+  // codes keep "CODE amount" with a space.
+  const SYMBOL: Record<string, string> = {
+    AUD: 'A$', USD: 'US$', NZD: 'NZ$', CAD: 'CA$', HKD: 'HK$',
+    SGD: 'S$', EUR: '€', GBP: '£', INR: '₹', JPY: '¥',
+  };
+  const display = (currency: string, cents: number) => {
+    const code = canonicalMoneyCurrency(currency);
+    const symbol = code ? SYMBOL[code] : undefined;
+    return symbol ? formatCents(symbol, cents)
+      : `${currency} ${(cents / 100).toFixed(2)}`;
+  };
+  const totalText = display(quote.currency, quote.totalCents);
+  const equation = `${parts.map((p) => `${p.count} × ${partLabel(p.row)} ${display(p.row.currency, p.row.priceCents)}`).join(' + ')} = ${totalText}`;
   return {
     qty, totalCents: quote.totalCents, currency: quote.currency,
-    totalText: quote.totalText, equation, parts,
+    totalText, equation, parts,
   };
 };
 
@@ -296,16 +329,40 @@ export function composeQuantityTurn(
   // canonical guess is exactly the 84.95/49.98 defect class.
   const conflictDetail: string[] = [];
   const priceByForm = new Map<string, Set<number>>();
+  const formKeyOfPriceKey = new Map<string, string>();
+  const approvedByForm = new Map<string, Set<number>>();
   for (const r of usable) {
-    if (r.status === 'conflict') conflictDetail.push(`${partLabel(r)}:${r.priceCents}`);
+    const formKey = `${r.form}|${r.size}|${canonicalMoneyCurrency(r.currency)}`;
+    if (r.status === 'active' && r.approvedByOwner) {
+      const set = approvedByForm.get(formKey) || new Set<number>();
+      set.add(r.priceCents);
+      approvedByForm.set(formKey, set);
+    }
+  }
+  for (const r of usable) {
+    const formKey = `${r.form}|${r.size}|${canonicalMoneyCurrency(r.currency)}`;
+    // A conflict row beside exactly one owner-approved price
+    // for its form is resolved truth, not a clarify: Phase 1
+    // keeps the disagreeing row conflict-status for audit, and
+    // clarifying forever would make owner approval useless.
+    if (r.status === 'conflict'
+      && approvedByForm.get(formKey)?.size !== 1) {
+      conflictDetail.push(`${partLabel(r)}:${r.priceCents}`);
+    }
     if (r.status !== 'active') continue;
     const key = `${r.form}|${r.size}|${r.variant || ''}|${canonicalMoneyCurrency(r.currency)}`;
     const set = priceByForm.get(key) || new Set<number>();
     set.add(r.priceCents);
     priceByForm.set(key, set);
+    formKeyOfPriceKey.set(key, formKey);
   }
   for (const [key, prices] of priceByForm) {
-    if (prices.size > 1) conflictDetail.push(`${key}:${[...prices].sort((a, b) => a - b).join('/')}`);
+    if (prices.size <= 1) continue;
+    const formKey = formKeyOfPriceKey.get(key) || key;
+    // Duplicate active prices with one approved price resolve
+    // to the approved one (adapter filters the rest out).
+    if (approvedByForm.get(formKey)?.size === 1) continue;
+    conflictDetail.push(`${key}:${[...prices].sort((a, b) => a - b).join('/')}`);
   }
   if (conflictDetail.length) {
     return {

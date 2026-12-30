@@ -42,6 +42,7 @@ import { advanceBooking, bookingSummary, bookingKindForBusinessType, bookingCtaL
 import { consentRecord, isStopMessage, STOP_REPLY } from '../services/booking-lifecycle';
 import { seedBookingCrm } from '../services/lead-crm';
 import { isValidTimezone } from '../services/booking-calendar';
+import { checkSlot, requestsFromLeads } from '../services/booking-slots';
 import { randomUUID } from 'crypto';
 import { recordTurnQualityFireAndForget } from '../services/knowledge-quality/wiring';
 import { registerTenantDeletionCacheClearer } from '../utils/tenant-deletion-caches';
@@ -51,6 +52,9 @@ import { shouldAlertSpend } from '../utils/spend-alert';
 import { isQuotaExemptDemoTenant } from '../middleware/auth';
 import { detectDbQuestion, answerFromSyncedRecords } from '../services/db-connector';
 import type { DataSourceStore } from '../services/db-connector';
+import {
+  decideCatalogueLiveAnswer, type CatalogueLiveRow,
+} from '../services/catalogue-live';
 
 const logger = createLogger('saas-api:chat');
 
@@ -427,6 +431,16 @@ export interface LeadCaptureOptions {
    * synced records before the normal answer pipeline. Optional and
    * backwards compatible: absent (or any failure) falls through.
    */
+  /**
+   * Typed catalogue rows for the quote gate (fasttrack dec30).
+   * When present, a quantity/price turn naming one product is
+   * checked against the catalogue: a quote replaces a
+   * missing/wrong/single-price legacy total, a conflict
+   * clarifies over legacy money, everything else sends the
+   * legacy answer. Absent/failing = legacy, unchanged.
+   */
+  catalogueRows?: (tenantId: string) =>
+    Promise<CatalogueLiveRow[]> | CatalogueLiveRow[];
   dataSourceStore?: InstanceType<typeof DataSourceStore> | {
     listSyncedRecords: (tenantId: string, limit?: number) => Promise<any> | any;
     listSyncedRecordsAsync?: (
@@ -610,7 +624,7 @@ export function createChatRoutes(
   // pool the old sync dispatch runs in the same tick, unchanged.
   const dispatchLeadWebhookTurn = (
     tenantId: string,
-    eventType: 'lead.captured' | 'lead.qualified',
+    eventType: 'lead.captured' | 'lead.qualified' | 'booking.requested',
     payload: Record<string, unknown>,
   ) => {
     if (!leadOptions?.webhookRepo || !leadOptions?.webhookDeliveryRepo) return;
@@ -1491,6 +1505,34 @@ export function createChatRoutes(
           } catch { /* in-memory draft already cleared */ }
         } else if (turn) {
           let reply = turn.reply;
+          // Slot inventory (fast-track 2026-12-30): a completed
+          // request for a full slot is never stored as requested —
+          // the visitor is offered real same-day alternatives
+          // in-chat instead of a promise the business cannot keep.
+          if (turn.complete && leadOptions?.leadRepo && turn.draft.kind && turn.draft.date && turn.draft.time) {
+            try {
+              const page = asyncDb
+                ? await leadOptions.leadRepo.findByTenantAsync(asyncDb, tenantId!, 1, 200)
+                : leadOptions.leadRepo.findByTenant(tenantId!, 1, 200);
+              const existing = requestsFromLeads(page.leads as any).filter((r: any) =>
+                !(r.contact && r.contact === turn.draft.contact && r.kind === turn.draft.kind
+                  && r.date === turn.draft.date && r.time === turn.draft.time));
+              const verdict = checkSlot(existing, turn.draft);
+              if (!verdict.available) {
+                const taken = turn.draft.time;
+                turn.complete = false;
+                turn.draft.status = 'collecting';
+                turn.draft.requestedAt = undefined;
+                turn.draft.time = undefined;
+                turn.draft.awaiting = 'time';
+                turn.suggestedOptions = verdict.alternatives;
+                reply = verdict.alternatives.length
+                  ? `Sorry, ${taken} on ${turn.draft.date} is already fully booked. These times that day are still open: ${verdict.alternatives.join(', ')}. Which one suits you?`
+                  : `Sorry, ${taken} on ${turn.draft.date} is already fully booked and no other times are open that day. What other date suits you?`;
+                if (!verdict.alternatives.length) { turn.draft.date = undefined; turn.draft.awaiting = 'date'; }
+              }
+            } catch { /* slot check best-effort: owner confirm still gates */ }
+          }
           let savedLead: Lead | null = null;
           let duplicateRequest = false;
           const draft = turn.draft;
@@ -1579,6 +1621,7 @@ export function createChatRoutes(
               const payload = { ...savedLead, booking: draft };
               if (leadOptions?.webhookRepo && leadOptions?.webhookDeliveryRepo) {
                 dispatchLeadWebhookTurn(tenantId!, 'lead.captured', payload as any);
+                dispatchLeadWebhookTurn(tenantId!, 'booking.requested', payload as any);
               }
               if (leadOptions?.notifyLeadCaptured) {
                 leadOptions.notifyLeadCaptured(savedLead, { message: bookingSummary(draft) });
@@ -1827,7 +1870,10 @@ export function createChatRoutes(
           conversationId: conversation.id,
           strategy: 'deadline_fallback',
           latencyMs: Date.now() - startTime,
-          reason: 'provider-timeout',
+          // freeze-dec30: budget died BEFORE the pipeline (auth/DB/
+          // cache), not in the provider — label it so the ring
+          // points at pre-brain latency, not the LLM.
+          reason: 'turn-budget-spent',
           traceId,
           tenantId: tenantId!,
         });
@@ -1897,7 +1943,7 @@ export function createChatRoutes(
           conversationId: conversation.id,
           strategy: 'deadline_fallback',
           latencyMs: Date.now() - startTime,
-          reason: pipelineError ? classifyUnavailable(pipelineError) : 'unknown',
+          reason: pipelineError ? classifyUnavailable(pipelineError) : 'empty-answer',
           traceId,
           tenantId: tenantId!,
         });
@@ -1950,6 +1996,34 @@ export function createChatRoutes(
           }
         }
       } catch { /* bundle gate is best-effort, never fails the turn */ }
+
+      // Catalogue/quote live gate (fasttrack dec30): typed rows
+      // are the price truth; the legacy pipeline answer stands
+      // unless it states a missing/wrong/single total for a
+      // quotable product or money for a conflicted one.
+      // Fail-open: any catalogue error sends the legacy answer.
+      if (leadOptions?.catalogueRows) {
+        try {
+          const rows = await leadOptions.catalogueRows(tenantId!);
+          const decision = decideCatalogueLiveAnswer({
+            message: normalizedText,
+            legacyAnswer: String((pipelineResult as any).response || ''),
+            tenantId: tenantId!,
+            rows,
+            log: (record) => createContextLogger(logger).info(
+              { ...record, traceId, tenantId }, 'Catalogue quote gate'),
+          });
+          if (decision.applied) {
+            (pipelineResult as any).response = decision.answer;
+            if (decision.outcomeKind === 'clarify') {
+              (pipelineResult as any).suggestedOptions = [];
+              (pipelineResult as any).quickReplies = [];
+              (pipelineResult as any).productCards = [];
+              (pipelineResult as any).cta = null;
+            }
+          }
+        } catch { /* catalogue gate is best-effort, never fails the turn */ }
+      }
 
       const {
         response: finalResponse,

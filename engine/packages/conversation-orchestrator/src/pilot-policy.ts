@@ -49,7 +49,12 @@ export function onFactChange(source: FactSource): ChangeAction {
 
 export type UnavailableReason =
   | 'cold-start' | 'provider-429' | 'provider-timeout' | 'provider-down'
-  | 'database' | 'quota' | 'restart' | 'unknown';
+  | 'database' | 'quota' | 'restart' | 'unknown'
+  // Freeze fast-track 2026-12-30: distinct freeze mechanisms that
+  // used to collapse into 'database'/'provider-timeout'/'unknown',
+  // making intermittent unavailable un-diagnosable from the ring.
+  | 'sync-bridge-circuit' | 'sync-bridge-stall' | 'pool-queue-timeout'
+  | 'turn-budget-spent' | 'empty-answer';
 export interface UnavailableEvent { reason: UnavailableReason; requestId: string; tenantId: string; at: number }
 const unavailableLog: UnavailableEvent[] = [];
 export function logUnavailable(e: Omit<UnavailableEvent, 'at'>): UnavailableEvent {
@@ -63,6 +68,14 @@ export function classifyUnavailable(err: unknown): UnavailableReason {
   const s = String((err as any)?.message || err || '').toLowerCase();
   const status = Number((err as any)?.status || (err as any)?.statusCode || 0);
   if (status === 429 || /rate limit|quota|too many/.test(s)) return /quota/.test(s) ? 'quota' : 'provider-429';
+  // Freeze mechanisms first (freeze-dec30): each has a different
+  // fix — bridge circuit/stall = sync-bridge conversion or DB
+  // health, pool queue = pool size/contention — so they must not
+  // collapse into generic 'database'. Message shapes are the
+  // exact strings pg-database.ts / pg-pool.ts throw.
+  if (/circuit open/.test(s)) return 'sync-bridge-circuit';
+  if (/queue wait/.test(s)) return 'pool-queue-timeout';
+  if (/database (operation|initialization) timed out/.test(s)) return 'sync-bridge-stall';
   // Database before timeout: a pool-acquire timeout is a DB failure,
   // not a provider timeout, and the fix differs.
   if (/database|postgres|sqlite|pool|db /.test(s)) return 'database';
@@ -88,6 +101,7 @@ export function safeUnavailableClientCode(reason: UnavailableReason): Unavailabl
     case 'quota':
       return 'rate_limited';
     case 'provider-timeout':
+    case 'turn-budget-spent':
       return 'timeout';
     case 'cold-start':
     case 'restart':

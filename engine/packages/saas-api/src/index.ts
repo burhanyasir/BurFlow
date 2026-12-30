@@ -30,7 +30,7 @@ import {
   AnalyticsService,
   SessionHandoffService,
   WebsiteScanRepository, ScannedPageRepository, KbChunkRepository,
-  WebsiteScannerService, BrandExtractor,
+  WebsiteScannerService, BrandExtractor, getCatalogueRows, syncCatalogueFromTexts,
   MailerService,
   SignupEventRepository, effectivePlanId, getPlanConfig, isUnlimited,
 } from '@conversation-engine/saas-core';
@@ -94,6 +94,7 @@ import { createHealthRoutes } from './routes/health';
 import { createSitemapRoutes } from './routes/sitemap';
 import { createAgentChatRoutes } from './routes/agent-chat';
 import { createWebsiteScannerRoutes, createRescanTriggerRoutes } from './routes/website-scanner';
+import { createCatalogueRoutes } from './routes/catalogue';
 import { createAgencyRoutes } from './routes/agency';
 import { createLeadCapturedNotifier } from './services/lead-notifier';
 import { assertStrongProductionSecret, parseTrustProxy, parseCorsOrigin, assertNoDangerousProductionFlags, requiresProductionHardening, parseStrictEnvInt, resolveMaxBodySize, resolveEmbeddingDimension, resolveEnvPath, resolveDatabasePath, OPTIONAL_WARN_ENV_VARS, isEnvValueConfigured } from './utils/env-config';
@@ -457,6 +458,13 @@ const websiteScanner = new WebsiteScannerService({
   brandExtractor: new BrandExtractor(),
   embedTexts: embeddingProviderFromEnv(),
   onKnowledgeChanged: (tenantId: string) => clearTenantKnowledgeCache(tenantId),
+  // Typed catalogue rows from every scan (fasttrack dec30):
+  // chat quotes + owner conflict queue read these, never chunk
+  // text. Best-effort inside the scanner; failure keeps KB.
+  onCatalogueScan: (tenantId: string, pages: Array<{ url: string; text: string }>) => {
+    syncCatalogueFromTexts(db, tenantId,
+      pages.map((pg) => ({ text: pg.text, sourceUrl: pg.url })));
+  },
 });
 
 // ─── Background KB Index Worker ───────────────────────────────────
@@ -936,6 +944,8 @@ app.use('/api/chat', createChatMountBudget(), createChatMountIpLimiter(), create
     ? async (tenantId) => (await widgetConfigRepo.getAsync(asyncDb, tenantId))?.starterOptions
     : undefined,
   dataSourceStore,
+  catalogueRows: (tenantId: string) =>
+    getCatalogueRows(db, tenantId, { limit: 1000 }),
 }, sessionHandoff, unansweredRepo, widgetConfigRepo, subRepo, asyncDb));
 // Whop is the sole billing provider.
 app.use('/api/webhooks/whop', createWhopWebhookRoutes({ subRepo, tenantRepo, userRepo, invoiceRepo, paymentRepo, eventRepo, customerRepo }));
@@ -978,6 +988,12 @@ app.use('/api/knowledge', createRescanTriggerRoutes({
   scanRepo,
   pageRepo: scannedPageRepo,
   chunkRepo: kbChunkRepo,
+}));
+// Owner catalogue conflict queue (approve/dismiss/backfill).
+app.use('/api/knowledge', auth, tenantGuard, createCatalogueRoutes({
+  db,
+  listProductRecordChunks: (tenantId: string, limit?: number) =>
+    kbChunkRepo.listProductRecordChunks(tenantId, limit),
 }));
 // Website Scanner routes
 app.use('/api/knowledge', auth, tenantGuard, createWebsiteScannerRoutes({

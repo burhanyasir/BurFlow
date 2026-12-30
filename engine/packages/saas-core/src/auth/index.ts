@@ -12,6 +12,85 @@ export function hashPassword(password: string): string {
   return bcrypt.hashSync(password, SALT_ROUNDS);
 }
 
+// ── Async bcrypt twins (freeze fast-track 2026-12-30) ─────────────
+// Sync cost-12 hash/compare froze the whole event loop ~0.65s per
+// op (measured on the VM): owner login paid it twice in a row,
+// every API-key request paid it once, and a login burst stacked
+// freezes behind chat turns. bcryptjs async yields between ~100ms
+// CPU slices, but unbounded concurrency re-freezes the loop by
+// queueing slices (4 concurrent compares = ~0.79s timer drift
+// measured), so async ops run under a small semaphore: at most
+// ASYNC_BCRYPT_MAX_CONCURRENT at once, the rest queue FIFO. Queue
+// is capped; overflow rejects with a coded error instead of
+// growing memory under a credential-stuffing flood (login/signup/
+// reauth rate limiters bound the normal paths well below the cap).
+// Sync functions stay for repository-internal creation paths that
+// cannot await without a wider refactor (documented residual).
+export const ASYNC_BCRYPT_MAX_CONCURRENT = 2;
+const ASYNC_BCRYPT_QUEUE_CAP = 256;
+let asyncBcryptActive = 0;
+let asyncBcryptMaxActiveObserved = 0;
+const asyncBcryptWaiters: Array<() => void> = [];
+
+export function asyncBcryptStats(): {
+  active: number; queued: number; maxActiveObserved: number;
+} {
+  return {
+    active: asyncBcryptActive,
+    queued: asyncBcryptWaiters.length,
+    maxActiveObserved: asyncBcryptMaxActiveObserved,
+  };
+}
+
+async function runAsyncBcrypt<T>(op: () => Promise<T>): Promise<T> {
+  if (asyncBcryptActive >= ASYNC_BCRYPT_MAX_CONCURRENT) {
+    if (asyncBcryptWaiters.length >= ASYNC_BCRYPT_QUEUE_CAP) {
+      throw new Error('async bcrypt queue full (credential flood guard)');
+    }
+    await new Promise<void>((resolve) => asyncBcryptWaiters.push(resolve));
+  }
+  asyncBcryptActive++;
+  if (asyncBcryptActive > asyncBcryptMaxActiveObserved) {
+    asyncBcryptMaxActiveObserved = asyncBcryptActive;
+  }
+  try {
+    return await op();
+  } finally {
+    asyncBcryptActive--;
+    const next = asyncBcryptWaiters.shift();
+    if (next) next();
+  }
+}
+
+export function hashPasswordAsync(password: string): Promise<string> {
+  return runAsyncBcrypt(() => new Promise<string>((resolve, reject) => {
+    bcrypt.hash(password, SALT_ROUNDS, (err, hash) => (err ? reject(err) : resolve(hash)));
+  }));
+}
+
+export function comparePasswordAsync(password: string, hash: string): Promise<boolean> {
+  // Same malformed-hash guard as the sync twin: false, never throw.
+  if (!isValidBcryptHash(hash)) return Promise.resolve(false);
+  return runAsyncBcrypt(() => new Promise<boolean>((resolve, reject) => {
+    bcrypt.compare(password, hash, (err, ok) => (err ? reject(err) : resolve(!!ok)));
+  }));
+}
+
+export async function generateApiKeyAsync(): Promise<{ raw: string; prefix: string; hash: string; salt: string }> {
+  const raw = `sk_${randomBytes(API_KEY_LENGTH).toString('base64url')}`;
+  const prefix = raw.slice(0, API_KEY_PREFIX_LENGTH + 3);
+  const salt = randomBytes(16).toString('hex');
+  const hash = await hashPasswordAsync(raw);
+  return { raw, prefix, hash, salt };
+}
+
+export function verifyApiKeyAsync(rawKey: string, storedHash: string): Promise<boolean> {
+  if (!isValidBcryptHash(storedHash)) return Promise.resolve(false);
+  return runAsyncBcrypt(() => new Promise<boolean>((resolve, reject) => {
+    bcrypt.compare(rawKey, storedHash, (err, ok) => (err ? reject(err) : resolve(!!ok)));
+  }));
+}
+
 /**
  * Explicit "this account has no usable password" marker stored in
  * users.password_hash (NOT NULL, so a sentinel is used instead of NULL).

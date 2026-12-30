@@ -85,10 +85,18 @@ export function classifyRoute(rawMessage: string): RouteDecision {
   // the chat deterministically. "How does booking work?" is a general
   // question and stays LLM.
   if (/\b(book|schedule|reserve)\s+(a|an|the|my)\b/.test(m)
-    || /\b(i want|i'd like|mujhe|chahiye)\b[^.?!]{0,40}\b(book|appointment|demo|order)\b/.test(m)
-    || /\b(appointment|demo|booking)\s+(book|chahiye|karna|karo|kar do)\b/.test(m)
+    || /\b(i want|i'd like|mujhe|chahiye)\b[^.?!]{0,40}\b(book|appointment|appoinment|demo|order)\b/.test(m)
+    || /\b(appointment|appoinment|demo|booking)\s+(book|chahiye|karna|karo|kar do)\b/.test(m)
     || /\border\s+(karna|karo|kar do|now|place)\b/.test(m)
-    || /\b(place|confirm)\s+(an?\s+)?order\b/.test(m)) {
+    || /\b(place|confirm)\s+(an?\s+)?order\b/.test(m)
+    // Live 2026-12-30: buy/appointment-typo/human imperatives routed
+    // LLM and bypassed deterministic order/booking/handoff (bundle
+    // price, sizing nonsense, decline+cards, incomplete handoff).
+    || /\b(buy|purchase|order|get|grab|take)\s+(it\s+|this\s+|that\s+|one\s+)?for\s+(me|us)\b/.test(m)
+    || /^\s*(please\s+)?(buy|purchase|order|get me|grab)\s+(?!for\b|now\b)(?:a\s+|an\s+|the\s+|some\s+)?[a-z]/.test(m.trim())
+    || /\b(set|set up|make|arrange|book|schedule)\s+(a\s+|an\s+|the\s+|up\s+an?\s+)?(appointment|appoinment|apointment|appointmnt|appt|demo|booking)\b/.test(m)
+    || /\b(talk|speak|connect)\b[^.?!]{0,30}\b(human|person|agent|someone|representative)\b/.test(m)
+    || /\bhuman agent\b/.test(m)) {
     return { route: 'exact', reason: 'capture-flow' };
   }
 
@@ -107,8 +115,13 @@ export function classifyRoute(rawMessage: string): RouteDecision {
     return { route: 'exact', reason: 'plan-pricing' };
   }
 
-  // Named price asks.
+  // Named price asks. English-pilot slang ("what's the damage",
+  // "what does that come to") is still a price ask: a model must
+  // never freehand it (llm-routing golden, 2026-12-30).
   if (/\b(how much|price|cost|qeemat|keemat|rate)\b/.test(m)
+    || /\bwhat'?s the damage\b/.test(m)
+    || /\bwhat (does|will|would) (that|it|this) come to\b/.test(m)
+    || /\bprice tag\b/.test(m)
     || /\bkitn[aei]\s+(ka|ki|ke|paisa|paise|rupay|dollar)\b/.test(m)
     || /\b(kitna|kitni)\s+(hai|hoga|hogi|lagega)\b/.test(m)) {
     return { route: 'exact', reason: 'price' };

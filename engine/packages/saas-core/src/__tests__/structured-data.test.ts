@@ -40,3 +40,18 @@ describe('structured-data honesty', () => {
     expect(text).toContain('Large Price: 49.95 (currency unconfirmed)');
   });
 });
+
+describe('card image lines twin (fasttrack rescan prep)', () => {
+  it('protocol-relative + og:image fallback match knowledge-pipeline', () => {
+    const [r] = formatShopifyProducts({ products: [{ title: 'Vest', handle: 'vest',
+      variants: [{ title: 'M', price: '59.95', available: true }],
+      images: [{ src: '//cdn.shopify.com/vest.webp' }] }] }, 'https://shop.example', 'AUD');
+    expect(r.content).toContain('Image: https://cdn.shopify.com/vest.webp');
+    const html = `<meta property="og:image" content="//cdn.example.com/vest.jpg">`
+      + `<script type="application/ld+json">${JSON.stringify({
+        '@type': 'Product', name: 'Vest',
+        offers: { '@type': 'Offer', price: '59.95', priceCurrency: 'AUD' },
+      })}</script>`;
+    expect(extractJsonLdText(html)).toContain('Image: https://cdn.example.com/vest.jpg');
+  });
+});
