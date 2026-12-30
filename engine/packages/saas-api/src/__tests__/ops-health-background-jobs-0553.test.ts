@@ -64,16 +64,26 @@ describe('health/detailed background-job + migration + env-warning visibility (o
         autopilot: 'not_started',
         bookingReminders: 'not_started',
         kbIndex: 'not_started',
+        refreshTokenCleanup: 'not_started',
       },
       lastTickAt: {
         webhookDelivery: null,
         autopilot: null,
         bookingReminders: null,
         kbIndex: null,
+        refreshTokenCleanup: null,
       },
       staleJobs: [],
       backlogs: {},
       backloggedJobs: [],
+      cleanupLastSuccessAt: {
+        webhookDelivery: null,
+        autopilot: null,
+        bookingReminders: null,
+        kbIndex: null,
+        refreshTokenCleanup: null,
+      },
+      cleanupFailingJobs: [],
     });
     const ready = await request(app, '/ready');
     expect(ready.status).toBe(200);
@@ -86,6 +96,7 @@ describe('health/detailed background-job + migration + env-warning visibility (o
     reg.markBackgroundJob('autopilot', 'disabled');
     reg.markBackgroundJob('bookingReminders', 'running');
     reg.markBackgroundJob('kbIndex', 'running');
+    reg.markBackgroundJob('refreshTokenCleanup', 'running');
     const db = createDatabase(':memory:');
     const app = express();
     app.use(createHealthRoutes(db as any));
@@ -97,16 +108,26 @@ describe('health/detailed background-job + migration + env-warning visibility (o
         autopilot: 'disabled',
         bookingReminders: 'running',
         kbIndex: 'running',
+        refreshTokenCleanup: 'running',
       },
       lastTickAt: {
         webhookDelivery: null,
         autopilot: null,
         bookingReminders: null,
         kbIndex: null,
+        refreshTokenCleanup: null,
       },
       staleJobs: [],
       backlogs: {},
       backloggedJobs: [],
+      cleanupLastSuccessAt: {
+        webhookDelivery: null,
+        autopilot: null,
+        bookingReminders: null,
+        kbIndex: null,
+        refreshTokenCleanup: null,
+      },
+      cleanupFailingJobs: [],
     });
     db.close();
   });
@@ -129,16 +150,26 @@ describe('health/detailed background-job + migration + env-warning visibility (o
         autopilot: 'failed_to_start',
         bookingReminders: 'running',
         kbIndex: 'running',
+        refreshTokenCleanup: 'not_started',
       },
       lastTickAt: {
         webhookDelivery: null,
         autopilot: null,
         bookingReminders: null,
         kbIndex: null,
+        refreshTokenCleanup: null,
       },
       staleJobs: [],
       backlogs: {},
       backloggedJobs: [],
+      cleanupLastSuccessAt: {
+        webhookDelivery: null,
+        autopilot: null,
+        bookingReminders: null,
+        kbIndex: null,
+        refreshTokenCleanup: null,
+      },
+      cleanupFailingJobs: [],
     });
     db.close();
   });
@@ -193,7 +224,7 @@ describe('health/detailed background-job + migration + env-warning visibility (o
 
   it('index.ts wires every job start outcome into the registry and clears the autopilot timer on shutdown', () => {
     const index = readFileSync(new URL('../index.ts', import.meta.url), 'utf8');
-    for (const job of ['webhookDelivery', 'autopilot', 'bookingReminders', 'kbIndex']) {
+    for (const job of ['webhookDelivery', 'autopilot', 'bookingReminders', 'kbIndex', 'refreshTokenCleanup']) {
       expect(index).toContain(`markBackgroundJob('${job}'`);
     }
     expect(index).toContain('autopilotSchedulerTimer');

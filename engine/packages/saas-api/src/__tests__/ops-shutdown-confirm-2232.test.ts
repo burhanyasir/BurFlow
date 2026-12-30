@@ -79,7 +79,9 @@ describe('gracefulShutdown confirms child death after SIGKILL escalation', () =>
     while (exits.length === 0 && Date.now() < end) {
       await new Promise((r) => setTimeout(r, 25));
     }
-    expect(exits).toEqual([0]);
+    // Ops 0453: SIGKILL escalation = failed drain, supervisor exit
+    // is 1 (was pinned 0 when every shutdown path exited 0).
+    expect(exits).toEqual([1]);
     expect(aliveAtExit).toBe(false);
     // Prompt once death is confirmed — does not burn the full
     // confirm window, and stays bounded overall.

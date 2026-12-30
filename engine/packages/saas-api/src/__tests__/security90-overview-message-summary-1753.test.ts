@@ -373,11 +373,14 @@ describe('security90 — overview/SLA/channels/ROI message-summary narrowing', (
       lastVisitorAt: at(120),
       lastVisitorPreview: 'B'.repeat(140),
       maxCreatedAt: at(120),
+      // dash0153: unanswered run start rides the summary.
+      waitingSinceAt: at(120),
     });
     expect(summaries.get('conv-answered')).toMatchObject({
       messageCount: 4, firstVisitorAt: at(60), firstReplyAt: at(50),
       lastRole: 'assistant', lastVisitorAt: at(40),
       lastVisitorPreview: 'thanks', maxCreatedAt: at(30),
+      waitingSinceAt: null,
     });
     expect(summaries.has('conv-empty')).toBe(false);
     expect(summaries.get('conv-window')).toMatchObject({

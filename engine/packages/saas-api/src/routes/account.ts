@@ -1,6 +1,6 @@
 import { Router, Request, Response } from 'express';
 import {
-  UserRepository, TenantRepository,
+  UserRepository, TenantRepository, ApiKeyRepository,
 } from '@conversation-engine/saas-core';
 import type { SqlDatabase } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
@@ -11,6 +11,8 @@ import { verifyDestructiveConfirmation, DESTRUCTIVE_CONFIRMATION_ERROR } from '.
 import { invalidateWidgetAuthCache } from '../middleware/auth';
 import { invalidateTenantCache } from '../middleware/tenant';
 import { reauthRateLimit } from '../middleware/rate-limit';
+import { revokeTenantKeysInPipeline } from '../services/pipeline-key-sync';
+import { collectTenantDeletionIds } from '../utils/tenant-deletion';
 
 const logger = createLogger('saas-api:account');
 
@@ -39,11 +41,11 @@ const logger = createLogger('saas-api:account');
 export function createAccountRoutes(
   userRepo: UserRepository,
   tenantRepo: TenantRepository,
-  opts?: { knowledgeDb?: SqlDatabase | null },
+  opts?: { knowledgeDb?: SqlDatabase | null; apiKeyRepo?: ApiKeyRepository },
 ): Router {
   const router = Router();
 
-  router.delete('/', requireJsonObject, reauthRateLimit, (req: Request, res: Response) => {
+  router.delete('/', requireJsonObject, reauthRateLimit, async (req: Request, res: Response) => {
     try {
       if (!req.user) return res.status(401).json({ error: 'Not authenticated' });
       const user = userRepo.findById(req.user.sub);
@@ -54,12 +56,23 @@ export function createAccountRoutes(
       }
 
       const owned = tenantRepo.findByOwner(user.id);
+      // security143/144: agency children cascade-delete with their
+      // parent, so capture every descendant's live keys before ANY
+      // delete (a parent processed first would destroy the child's
+      // key prefixes), then purge each descendant after deletion.
+      const deletionIds = collectTenantDeletionIds(tenantRepo, owned.map((t) => t.id));
+      const liveKeysByTenant = new Map(deletionIds.map((id) => [
+        id, opts?.apiKeyRepo ? opts.apiKeyRepo.findByTenant(id) : [],
+      ]));
       for (const tenant of owned) {
         tenantRepo.delete(tenant.id);
-        invalidateWidgetAuthCache(tenant.id);
-        invalidateTenantCache(tenant.id);
-        clearTenantDeletionCaches(tenant.id); // security97
-        purgeTenantKnowledgePipeline(opts?.knowledgeDb, tenant.id);
+      }
+      for (const id of deletionIds) {
+        await revokeTenantKeysInPipeline(id, liveKeysByTenant.get(id) || []);
+        invalidateWidgetAuthCache(id);
+        invalidateTenantCache(id);
+        clearTenantDeletionCaches(id); // security97
+        purgeTenantKnowledgePipeline(opts?.knowledgeDb, id);
       }
       const deleted = userRepo.deleteAccount(user.id);
       if (!deleted) return res.status(500).json({ error: 'Failed to delete account' });

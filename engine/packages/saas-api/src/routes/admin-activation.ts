@@ -133,7 +133,10 @@ export function createActivationRoutes(
 
   router.get('/unanswered/clusters', adminOnly, (req: Request, res: Response) => {
     try {
-      const clusters = clusterRepo.listByTenant(req.tenantId!);
+      // dash0153: forward the dashboard's period — dropping it made
+      // the Similar-questions panel all-time under Today/Week/Month.
+      const period = req.query.period as 'today' | 'week' | 'month' | undefined;
+      const clusters = clusterRepo.listByTenant(req.tenantId!, undefined, undefined, period);
       res.json(clusters);
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'List clusters failed');
@@ -315,8 +318,24 @@ export function createActivationRoutes(
         isUnlimited(limit) || limit <= 0 ? 0 : Math.round((used / limit) * 1000) / 10;
       const convPct = pct(currentMonthConversations, conversationLimit);
 
-      const humanEscalations = conversationRepo.countTakeovers(tenantId);
-      const activeUsers = Math.max(1, conversationRepo.countActiveUsers(tenantId) + 1);
+      // Live queue depth, not an escalation total (dash0953):
+      // countTakeovers counts conversations currently in
+      // human_takeover, and release clears takeover_at, so no
+      // escalation history exists to total. Ship it under its
+      // real name instead of `humanEscalations`, which read as a
+      // period/all-time count that went down as chats resolved.
+      const currentHumanTakeovers = conversationRepo.countTakeovers(tenantId);
+      // Exact distinct visitor-session count (dash0753): no +1, no
+      // floor — a tenant nobody has chatted with yet has 0, and the
+      // old Math.max(1, count + 1) invented a user for every tenant.
+      // All-time, like convs.total below (dash1053): neither count
+      // has a time filter, so beside this payload's current-month
+      // window (periodStart/periodEnd, messages, aiResponses) the
+      // bare names `conversations`/`activeUsers` read as month
+      // figures that could never reconcile with
+      // currentMonthConversations — and a session from last year
+      // is not an "active user". Ship both under all-time names.
+      const allTimeVisitorSessions = conversationRepo.countActiveUsers(tenantId);
 
       const alerts: any[] = [];
       if (convPct >= 100) alerts.push({ type: 'exceeded', metric: 'conversations', used: currentMonthConversations, limit: conversationLimit, percentage: convPct });
@@ -328,13 +347,18 @@ export function createActivationRoutes(
       const nextMonth = new Date(monthStart);
       nextMonth.setUTCMonth(nextMonth.getUTCMonth() + 1);
       const monthEnd = nextMonth.toISOString();
+      // Stored AI replies this month (dash0853), not a copy of the
+      // metered turn count: the meter increments where no reply was
+      // stored, and human operator replies (sender='agent') are not
+      // AI responses.
+      const aiResponses = messageRepo.countAiResponses(tenantId, monthStart, monthEnd);
 
       res.json({
-        conversations: convs.total,
+        allTimeConversations: convs.total,
         messages: usage.messagesUsed,
-        activeUsers,
-        aiResponses: usage.messagesUsed,
-        humanEscalations,
+        allTimeVisitorSessions,
+        aiResponses,
+        currentHumanTakeovers,
         // Conversation-quota fields (same unit as monthlyQuota below).
         monthlyUsage: currentMonthConversations,
         planLimit: conversationLimit,
@@ -377,7 +401,12 @@ export function createActivationRoutes(
           percent: isUnlimited(quota) || quota <= 0 ? 0 : Math.round((conversations / quota) * 1000) / 10,
         };
       });
-      res.json(history);
+      // dash1153-dec29: listByTenant pages the newest 12 months;
+      // ship the full month total beside the rows (dash1353 did
+      // this for billing/owner, this route was missed) so the
+      // Insights history can disclose the cut instead of reading
+      // as complete past 12 months.
+      res.json({ history, totalMonths: result.total });
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'Usage history failed');
       res.status(500).json({ error: 'Failed to fetch usage history' });

@@ -21,6 +21,8 @@ import { resolveTenantBusinessKind, resolveTenantBusinessKindAsync, intentWordFo
 import { isConfiguredOwnerEmail } from '../utils/owner-email';
 import { scanTenantConversations, messagesByConversationChunkedWithCoverage, CONVERSATION_SCAN_BOUND } from '../services/conversation-scan';
 import { claimHeavyScan } from '../services/heavy-scan-budget';
+import { publicImageUrl } from '../utils/branding-validation';
+import { isPublicHttpUrl, publicHttpUrl } from '../utils/website-url';
 
 const logger = createLogger('saas-api:admin');
 
@@ -223,13 +225,25 @@ export function createAdminRoutes(
       const convs = conversationRepo.listByTenant(
         tenantId, 1, 1, undefined, undefined, { includeLastMessage: false },
       ); // security91: count only
-      const usage = usageRepo.listByTenant(tenantId, 1, 1);
+      // dash2153: the newest usage record (period DESC, limit 1) is
+      // NOT the current month for a workspace inactive this month,
+      // and it is not a total either — last month's numbers were
+      // shipped as totalMessages/totalTokens/current usage, and a
+      // future-period row would have won outright. Name the window:
+      // total* is the exact all-time sum through the current month,
+      // currentMonth* / usage cover usagePeriod only (0 / null when
+      // this month has no record yet; the read mints nothing).
+      const usagePeriod = new Date().toISOString().slice(0, 7);
+      const currentUsage = usageRepo.findByPeriod(tenantId, usagePeriod);
+      const usageTotals = usageRepo.getTotals(tenantId, usagePeriod);
       const kbs = kbRepo.listByTenant(tenantId);
-      const currentUsage = usage.records[0];
       res.json({
         totalConversations: convs.total,
-        totalMessages: currentUsage?.messagesUsed || 0,
-        totalTokens: currentUsage?.tokensUsed || 0,
+        totalMessages: usageTotals.messagesUsed,
+        totalTokens: usageTotals.tokensUsed,
+        currentMonthMessages: currentUsage?.messagesUsed || 0,
+        currentMonthTokens: currentUsage?.tokensUsed || 0,
+        usagePeriod,
         totalKnowledgeBases: kbs.length,
         totalDocuments: kbs.reduce((sum: number, kb: any) => sum + (kb.documentCount || 0), 0),
         usage: currentUsage || null,
@@ -291,7 +305,9 @@ export function createAdminRoutes(
         id: owner.id,
         email: owner.email,
         name: owner.name,
-        avatarUrl: owner.avatarUrl ?? null,
+        // security135: never hand a legacy private-host avatar to a
+        // tenant admin's browser for auto-load.
+        avatarUrl: publicImageUrl(owner.avatarUrl) ?? null,
         emailVerified: owner.emailVerified,
         createdAt: owner.createdAt,
         updatedAt: owner.updatedAt,
@@ -467,7 +483,10 @@ export function createAdminRoutes(
         const lower = q.toLowerCase();
         allDocs = allDocs.filter(d => (d.filename && d.filename.toLowerCase().includes(lower)) || (d.sourceUrl && d.sourceUrl.toLowerCase().includes(lower)));
       }
-      const docs = allDocs.slice(offset, offset + limit);
+      // security136: legacy private sourceUrls are dropped, not
+      // handed back as clickable dashboard links.
+      const docs = allDocs.slice(offset, offset + limit)
+        .map(d => ({ ...d, sourceUrl: publicHttpUrl(d.sourceUrl) ?? null }));
       res.json({ documents: docs, total: allDocs.length, limit, offset });
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'Failed to list documents');
@@ -524,7 +543,9 @@ export function createAdminRoutes(
       const { documentId } = req.params;
       const doc = docRepo.findById(documentId, req.tenantId!);
       if (!doc || doc.tenantId !== req.tenantId) return res.status(404).json({ error: 'Document not found' });
-      if (!doc.sourceUrl || !/^https?:\/\//i.test(doc.sourceUrl)) {
+      // security136: never enqueue a crawl of a legacy private
+      // sourceUrl stored before the write-side fence.
+      if (!isPublicHttpUrl(doc.sourceUrl)) {
         return res.status(409).json({
           error: 'This document cannot be retried automatically because its content is not stored. Please upload it again.',
           code: 'RETRY_REQUIRES_REUPLOAD',

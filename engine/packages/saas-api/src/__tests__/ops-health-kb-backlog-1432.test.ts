@@ -129,7 +129,7 @@ describe('kbIndex due-job backlog (ops 1432)', () => {
   it('health names kbIndex backlogged past 60m oldest-due, stays 200/ok, no ids', async () => {
     const reg = await import('../utils/background-jobs') as any;
     const now = Date.now();
-    for (const job of ['webhookDelivery', 'autopilot', 'bookingReminders', 'kbIndex']) {
+    for (const job of ['webhookDelivery', 'autopilot', 'bookingReminders', 'kbIndex', 'refreshTokenCleanup']) {
       reg.markBackgroundJob(job, 'running', () => true);
       reg.recordBackgroundJobTick(job, now - 1000);
     }
@@ -155,7 +155,7 @@ describe('kbIndex due-job backlog (ops 1432)', () => {
   it('fresh/small kb backlog reads healthy; counts still exposed', async () => {
     const reg = await import('../utils/background-jobs') as any;
     const now = Date.now();
-    for (const job of ['webhookDelivery', 'autopilot', 'bookingReminders', 'kbIndex']) {
+    for (const job of ['webhookDelivery', 'autopilot', 'bookingReminders', 'kbIndex', 'refreshTokenCleanup']) {
       reg.markBackgroundJob(job, 'running', () => true);
       reg.recordBackgroundJobTick(job, now - 1000);
     }
@@ -176,7 +176,7 @@ describe('kbIndex due-job backlog (ops 1432)', () => {
   it('throwing kb backlog probe reads -1/null and never crashes or degrades health', async () => {
     const reg = await import('../utils/background-jobs') as any;
     const now = Date.now();
-    for (const job of ['webhookDelivery', 'autopilot', 'bookingReminders', 'kbIndex']) {
+    for (const job of ['webhookDelivery', 'autopilot', 'bookingReminders', 'kbIndex', 'refreshTokenCleanup']) {
       reg.markBackgroundJob(job, 'running', () => true);
       reg.recordBackgroundJobTick(job, now - 1000);
     }

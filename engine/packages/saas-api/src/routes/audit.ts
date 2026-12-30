@@ -10,14 +10,17 @@ import { claimBulkExport } from '../services/export-budget';
 
 const logger = createLogger('saas-api:audit');
 
+/**
+ * Events the audit log actually records (dash0553): the sole
+ * writers are routes/api-keys.ts and routes/webhooks.ts. This list
+ * used to name login/logout/knowledge/user/role/billing/widget
+ * events no writer emits, so a consumer filtering on them would
+ * read an empty log as "nothing happened".
+ */
 const VALID_EVENTS = [
-  'login', 'logout',
-  'api_key.created', 'api_key.deleted',
-  'knowledge.uploaded', 'knowledge.deleted',
-  'widget.changed',
-  'user.invited', 'user.removed',
-  'role.changed',
-  'billing.updated',
+  'api_key.created', 'api_key.rotated', 'api_key.deleted',
+  'webhook.created', 'webhook.updated', 'webhook.deleted',
+  'webhook.secret_regenerated', 'webhook.delivery_replayed',
 ];
 
 /**
@@ -65,6 +68,12 @@ export function createAuditRoutes(auditRepo: AuditLogRepository): Router {
       // bulk-download routes; claimed before the 10k-row read.
       if (!claimBulkExport(req, res)) return;
       const entries = auditRepo.exportByTenant(tenantId, { eventType, from, to });
+      // dash0653: exportByTenant caps at the newest 10,000 rows.
+      // Disclose the cut like the leads/conversations exports —
+      // without these headers the file posed as the complete log
+      // while the oldest entries were silently missing. The total
+      // uses the same filters as the exported rows.
+      const { total } = auditRepo.listByTenant(tenantId, { eventType, from, to }, 1, 1);
 
       // Shared formatter: user_name/details are member-controlled, so
       // the export needs the same spreadsheet formula-injection
@@ -81,6 +90,9 @@ export function createAuditRoutes(auditRepo: AuditLogRepository): Router {
       // the other PII exports (security31).
       res.setHeader('Cache-Control', 'private, no-store');
       res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('X-Export-Total', String(total));
+      res.setHeader('X-Export-Returned', String(entries.length));
+      res.setHeader('X-Export-Truncated', total > entries.length ? 'true' : 'false');
       res.send(csv);
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'Audit export failed');

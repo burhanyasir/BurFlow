@@ -139,6 +139,72 @@ function normalizeErrorJson(req: Request, res: Response): void {
 }
 
 /**
+ * Path safe for the access log (security146): the invitation accept
+ * route carries its bearer token as a path segment
+ * (POST /api/team/invitations/accept/:token), so logging req.path
+ * verbatim persisted the live token in the application log on every
+ * accept attempt — the log-reader replay surface security20 closed
+ * for the method, left open in the log line itself. Redact that
+ * segment, plus any value following a token/secret segment, so a
+ * future credential-in-path route cannot reintroduce the leak.
+ * Ordinary ids (tenant/conversation/booking) stay for correlation.
+ */
+export function redactSensitivePath(path: string): string {
+  if (!path || !path.includes('/')) return path;
+  const segments = path.split('/');
+  for (let i = 1; i < segments.length; i++) {
+    const prev = segments[i - 1].toLowerCase();
+    const prevPrev = i >= 2 ? segments[i - 2].toLowerCase() : '';
+    if (prev === 'token' || prev === 'secret'
+      || (prev === 'accept' && prevPrev === 'invitations')) {
+      if (segments[i]) segments[i] = '[redacted]';
+    }
+  }
+  return segments.join('/');
+}
+
+/**
+ * Cache fence for credential-bearing responses (security147).
+ * Helmet emits no Cache-Control and Express adds only an ETag, so
+ * ordinary dashboard JSON reads (leads, conversations, billing,
+ * team) and widget-token responses were storable by the browser
+ * HTTP cache — tenant PII persisted on disk after logout, and a
+ * heuristically caching intermediary could retain a response minted
+ * for one tenant's credential. Exports/health already set
+ * private/no-store per surface (security31, ops0232); this stamps
+ * it once, early, on any request presenting a credential
+ * (Authorization, x-api-key, x-widget-token, x-session-id, or the
+ * legacy ?token= widget query). Public responses stay cacheable
+ * exactly as before, and a handler's own Cache-Control (SSE
+ * no-cache, export private/no-store, sitemap public) still wins
+ * because handlers run after this and overwrite the header.
+ *
+ * security148: the public widget token mint is the inverse shape —
+ * the request presents no credential, but the GET response carries a
+ * freshly minted, origin-bound bearer token, so it was storable by
+ * browser/shared caches by default (token persisted in cache storage,
+ * one visitor's origin-bound token replayable to another, a cached
+ * 404 outliving the tenant). Stamp the mint path too, with the same
+ * case/trailing-slash normalization Express routing applies; stamping
+ * here also covers the guard's pre-handler 403/404 for the path.
+ */
+const CREDENTIAL_HEADERS = [
+  'authorization', 'x-api-key', 'x-widget-token', 'x-session-id',
+] as const;
+
+const TOKEN_MINT_PATH_RE = /^\/api\/widget\/public-token\/?$/i;
+
+export function credentialedNoStore(req: Request, res: Response, next: NextFunction): void {
+  const hasCredential = CREDENTIAL_HEADERS.some((name) => {
+    const value = req.headers[name];
+    return typeof value === 'string' ? value.trim() !== '' : Array.isArray(value) && value.length > 0;
+  }) || (typeof req.query?.token === 'string' && req.query.token.trim() !== '');
+  const mintsCredential = typeof req.path === 'string' && TOKEN_MINT_PATH_RE.test(req.path);
+  if (hasCredential || mintsCredential) res.setHeader('Cache-Control', 'private, no-store');
+  next();
+}
+
+/**
  * Must be the FIRST middleware: body-parser and rate-limit failures
  * happen before routing, and previously ran before the request-id
  * middleware, so JSON parse errors reported requestId "unknown" and

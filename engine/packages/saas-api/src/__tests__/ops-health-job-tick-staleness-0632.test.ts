@@ -45,7 +45,7 @@ describe('health/detailed background-job tick staleness (ops 0632)', () => {
   it('fresh ticks read healthy with lastTickAt exposed and no stale jobs', async () => {
     const reg = await import('../utils/background-jobs') as any;
     const now = Date.now();
-    for (const job of ['webhookDelivery', 'autopilot', 'bookingReminders', 'kbIndex']) {
+    for (const job of ['webhookDelivery', 'autopilot', 'bookingReminders', 'kbIndex', 'refreshTokenCleanup']) {
       reg.markBackgroundJob(job, 'running');
       reg.recordBackgroundJobTick(job, now - 1000);
     }
@@ -56,7 +56,7 @@ describe('health/detailed background-job tick staleness (ops 0632)', () => {
     const bg = detailed.body.checks.backgroundJobs;
     expect(bg.status).toBe('healthy');
     expect(bg.staleJobs).toEqual([]);
-    for (const job of ['webhookDelivery', 'autopilot', 'bookingReminders', 'kbIndex']) {
+    for (const job of ['webhookDelivery', 'autopilot', 'bookingReminders', 'kbIndex', 'refreshTokenCleanup']) {
       expect(bg.lastTickAt[job]).toBe(new Date(now - 1000).toISOString());
     }
     db.close();
@@ -100,6 +100,8 @@ describe('health/detailed background-job tick staleness (ops 0632)', () => {
     reg.recordBackgroundJobTick('bookingReminders', now - 20 * MIN);
     reg.markBackgroundJob('kbIndex', 'running', () => true);
     reg.recordBackgroundJobTick('kbIndex', now - 1000);
+    reg.markBackgroundJob('refreshTokenCleanup', 'running');
+    reg.recordBackgroundJobTick('refreshTokenCleanup', now - 1000);
     let snap = reg.backgroundJobStatuses(now);
     expect(snap.staleJobs).toEqual([]);
     expect(snap.status).toBe('healthy');

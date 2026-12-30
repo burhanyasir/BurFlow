@@ -143,11 +143,19 @@ export function createAgentChatRoutes(
       const handoffReq: HandoffRequest | null = handoffReqRepo?.findBySession(tenantId, c.sessionId) ?? null;
       const pendingHandoff = handoffReq?.status === 'pending';
       const leadScore = lead?.leadScore ?? 0;
-      const needsTakeover = c.sessionState === 'ai_managed' && (
-        leadScore >= TAKEOVER_LEAD_SCORE_THRESHOLD ||
-        lead?.qualificationStatus === 'sales_qualified' ||
-        pendingHandoff
-      );
+      // dash1553: a visitor-requested handoff flips the session to
+      // human_takeover with no assigned agent (AI muted, nobody
+      // replying). That visitor is waiting for a person, so the
+      // waiting flag keys on "no agent assigned", not ai_managed
+      // alone — otherwise the inbox "Waiting for you" filter/count
+      // excluded exactly the people who asked for a human.
+      const needsTakeover = c.sessionState === 'human_takeover'
+        ? !c.assignedAgentId
+        : c.sessionState === 'ai_managed' && (
+          leadScore >= TAKEOVER_LEAD_SCORE_THRESHOLD ||
+          lead?.qualificationStatus === 'sales_qualified' ||
+          pendingHandoff
+        );
       return {
         id: c.id,
         sessionId: c.sessionId,

@@ -155,3 +155,47 @@ export function closeHttpServerGracefully(server: Server, callback: () => void):
   });
   sweep();
 }
+
+export interface ServerListenErrorHandlers {
+  /** Runtime error after listening (accept failure): log, stay up. */
+  onError: (err: Error) => void;
+  /** Listen failure before listening: caller logs and exits non-zero. */
+  onFatal: (err: Error) => void;
+}
+
+/**
+ * Listen failure must be fatal, runtime error must not (ops 0953).
+ *
+ * Both children wired one log-only `server.on('error')` handler for
+ * two different failures. An accept error after listening is
+ * transient — log and stay up. A listen failure before listening
+ * (EADDRINUSE on the orchestrator's fixed internal port, a PORT
+ * collision in self-host/docker, EACCES) means the service will
+ * never answer a request, yet the process stays alive (DB pool /
+ * sync-bridge worker / background loops hold the event loop), so
+ * the start-prod supervisor's child-death watch never fires, its
+ * restart budget is never consumed, and the platform sees a running
+ * container whose port never answers — permanent silent outage
+ * instead of a restart that could land on a free port.
+ *
+ * onFatal fires at most once: the caller exits on it, and a second
+ * pre-listening error must not re-enter teardown. Mirrored in
+ * pipeline-orchestrator/src/http-listen-guard.ts (shutdown-exit
+ * precedent); ops-listen-failure-fatal-0953 exercises both copies.
+ */
+export function guardServerListenErrors(
+  server: Server,
+  handlers: ServerListenErrorHandlers,
+): void {
+  let listening = server.listening;
+  let fatalFired = false;
+  server.once('listening', () => { listening = true; });
+  server.on('error', (err: Error) => {
+    if (listening) {
+      handlers.onError(err);
+    } else if (!fatalFired) {
+      fatalFired = true;
+      handlers.onFatal(err);
+    }
+  });
+}

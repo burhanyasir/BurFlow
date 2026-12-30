@@ -5,7 +5,8 @@ import compression from 'compression';
 import { join } from 'path';
 import {
   createPrimaryDatabase, assertSaaSMigrationsApplied, isPostgresDatabase,
-  createAsyncDatabase,
+  createAsyncDatabase, configureSqliteConnection, startWalCheckpointing,
+  type WalCheckpointHandle,
   type SqlDatabase, type AsyncSqlDatabase,
   UserRepository, TenantRepository, ApiKeyRepository,
   ConversationRepository, MessageRepository, UsageRepository,
@@ -77,10 +78,10 @@ import { DataSourceStore, encryptionKeyStatus } from './services/db-connector';
 import { createWidgetHandoffHandler, widgetHandoffIpLimiter, widgetHandoffTenantLimiter } from './routes/widget-handoff';
 import { createHardeningRoutes } from './routes/hardening';
 import { validateUUID } from './middleware/validate';
-import { errorHandler, requestContextMiddleware, createNotFoundHandler } from './middleware/structured-error';
+import { errorHandler, requestContextMiddleware, createNotFoundHandler, redactSensitivePath, credentialedNoStore } from './middleware/structured-error';
 import { createQuotaGuard } from './middleware/quota-guard';
 import { createChatMountIpLimiter, createChatConcurrencyCap, createChatMountBudget, createWidgetBootstrapBudget } from './middleware/chat-load';
-import { configureHttpServer, closeHttpServerGracefully } from './http-server';
+import { configureHttpServer, closeHttpServerGracefully, guardServerListenErrors } from './http-server';
 import { setEmailProvider, getEmailService, isEmailConfigured, isCustomerDeliverableSender, isMalformedMailKey, isPlaceholderMailKey, resolveReplyTo } from './services/email';
 import { startReminderScheduler, bookingReminderBacklog } from './services/reminder-dispatch';
 import { ResendEmailProvider } from './services/resend-email';
@@ -92,13 +93,16 @@ import { createOrderFeedRoutes } from './routes/order-feed';
 import { createHealthRoutes } from './routes/health';
 import { createSitemapRoutes } from './routes/sitemap';
 import { createAgentChatRoutes } from './routes/agent-chat';
-import { createWebsiteScannerRoutes } from './routes/website-scanner';
+import { createWebsiteScannerRoutes, createRescanTriggerRoutes } from './routes/website-scanner';
 import { createAgencyRoutes } from './routes/agency';
 import { createLeadCapturedNotifier } from './services/lead-notifier';
 import { assertStrongProductionSecret, parseTrustProxy, parseCorsOrigin, assertNoDangerousProductionFlags, requiresProductionHardening, parseStrictEnvInt, resolveMaxBodySize, resolveEmbeddingDimension, resolveEnvPath, resolveDatabasePath, OPTIONAL_WARN_ENV_VARS, isEnvValueConfigured } from './utils/env-config';
+import { shutdownExitCodeFor } from './utils/shutdown-exit';
+import { bestEffortShutdownSteps, closeAsyncStoreBounded } from './utils/shutdown-cleanup';
+import { startRefreshTokenCleanup, type RefreshTokenCleanupHandle } from './utils/refresh-token-cleanup';
 import { markBackgroundJob, markBackgroundJobBacklogProbe } from './utils/background-jobs';
 import { countTenantKnowledgeChunks, enqueueReindexIfKnowledgeEmpty } from './utils/knowledge-chunks';
-import { scheduleBootKnowledgeHealthCheck } from './utils/boot-health-check';
+import { scheduleBootKnowledgeHealthCheck, type BootHealthCheckHandle } from './utils/boot-health-check';
 import { embeddingProviderFromEnv, configuredEmbeddingApiKey, chosenEmbeddingKeyEnv, isPlaceholderEmbeddingKey, isMalformedEmbeddingKey } from './utils/knowledge-indexing';
 import { KbJobQueue, KbIndexWorker, WebhookDeliveryWorker } from './workers';
 import { knowledgeQualityEnabled } from './services/knowledge-quality/knowledge-quality-store';
@@ -351,11 +355,17 @@ function createSaaSDatabase(): SqlDatabase {
  * is PostgreSQL they live on a dedicated SQLite file so the pipeline keeps
  * working while SaaS data lives in Postgres.
  */
+let knowledgeWalCheckpoint: WalCheckpointHandle | null = null;
+
 function createKnowledgePipelineDb(): SqlDatabase {
   const sqlite = new Database(KNOWLEDGE_DB_PATH);
-  sqlite.pragma('journal_mode = WAL');
-  sqlite.pragma('busy_timeout = 5000');
-  sqlite.pragma('foreign_keys = ON');
+  // Ops 1953: same WAL config + checkpoint interval as createDatabase.
+  // This direct open previously set journal_mode=WAL only — no
+  // journal_size_limit (WAL file stuck at crawl-burst high-water mark)
+  // and no periodic checkpoint (autocheckpoint fires only on later
+  // writes, so post-burst frames sat in the WAL indefinitely).
+  configureSqliteConnection(sqlite);
+  knowledgeWalCheckpoint = startWalCheckpointing(sqlite, KNOWLEDGE_DB_PATH);
   return sqlite;
 }
 
@@ -474,6 +484,9 @@ app.set('trust proxy', parseTrustProxy(process.env.TRUST_PROXY, process.env.NODE
 // a correlable X-Request-Id (previously JSON parse errors reported
 // requestId "unknown" because this ran after the parsers).
 app.use(requestContextMiddleware);
+// security147: credential-bearing responses are private, no-store
+// (handler-set Cache-Control still wins); public surfaces untouched.
+app.use(credentialedNoStore);
 
 // Permissions-Policy is the one standard hardening header helmet does not
 // emit. The API needs no camera/microphone/geolocation/payment/USB access;
@@ -492,13 +505,16 @@ app.use((req: Request, res: Response, next: NextFunction) => {
   res.on('finish', () => {
     const durationMs = Math.round(performance.now() - start);
     const level = res.statusCode >= 500 ? 'error' : res.statusCode >= 400 ? 'warn' : 'info';
+    // security146: never log a credential-bearing path segment
+    // (invitation accept token) — see redactSensitivePath.
+    const logPath = redactSensitivePath(req.path);
     logger[level]({
       method: req.method,
-      path: req.path,
+      path: logPath,
       statusCode: res.statusCode,
       durationMs,
       requestId: (req as any).requestId,
-    }, `${req.method} ${req.path} ${res.statusCode} ${durationMs}ms`);
+    }, `${req.method} ${logPath} ${res.statusCode} ${durationMs}ms`);
     metrics.increment('http.responses');
     metrics.increment(`http.status.${res.statusCode}`);
     metrics.record('http.duration', durationMs);
@@ -738,6 +754,10 @@ const chatQuotaGuard = createQuotaGuard({
   // BurFlow's own hardcoded demo tenants never quota-die (quota1153);
   // every customer tenant — including demo-shaped slugs — still does.
   isQuotaExemptTenant: (tenantId, req) => isQuotaExemptDemoTenant(tenantId, (req as any).tenant),
+  // Platform-dec30 (29): exempt demo tenants still get a separate
+  // daily cap so a public demo widget cannot burn unbounded model
+  // spend. DEMO_DAILY_CHAT_CAP overrides; 0 disables (operator call).
+  demoDailyCap: parseStrictEnvInt(process.env.DEMO_DAILY_CHAT_CAP) ?? 2000,
 });
 
 // Visitor behavior ingest: same widget-token auth + tenant + origin checks
@@ -799,10 +819,10 @@ app.patch('/api/conversations/:id/resolve', auth, tenantGuard, staffOrAbove(), (
   }
 });
 
-app.use('/api/tenants', auth, tenantGuard, enforceTenantAccess(), createTenantRoutes(tenantRepo, userRepo, JWT_SECRET, { knowledgeDb: knowledgeDb || db, widgetConfigRepo, asyncDb }));
+app.use('/api/tenants', auth, tenantGuard, enforceTenantAccess(), createTenantRoutes(tenantRepo, userRepo, JWT_SECRET, { knowledgeDb: knowledgeDb || db, widgetConfigRepo, asyncDb, apiKeyRepo }));
 // Account deletion is auth-only (no tenant guard): it must work even
 // when the caller's token is scoped to a workspace being deleted.
-app.use('/api/account', auth, createAccountRoutes(userRepo, tenantRepo, { knowledgeDb: knowledgeDb || db }));
+app.use('/api/account', auth, createAccountRoutes(userRepo, tenantRepo, { knowledgeDb: knowledgeDb || db, apiKeyRepo }));
 app.use('/api/tenants', auth, tenantGuard, enforceTenantAccess(), createKbStatusRoutes({ db, kbJobQueue }));
 app.use('/api/data-sources', auth, tenantGuard, enforceTenantAccess(), requireVerifiedForPersistence(userRepo), createDataSourceRoutes(db, { store: dataSourceStore, subRepo }));
 app.use('/api/api-keys', auth, tenantGuard, requireVerifiedForPersistence(userRepo), createApiKeyRoutes(enhancedApiKeyRepo, tenantRepo, auditLogRepo, asyncDb));
@@ -945,6 +965,15 @@ app.use('/api/admin', auth, tenantGuard, createActivationRoutes(
   tenantRepo, usageRepo, subRepo, conversationRepo, messageRepo, db, asyncDb,
 ));
 
+// Token-protected rescan trigger (D19): mounted before session
+// auth; the route itself is disabled unless BURFLOW_RESCAN_TOKEN
+// is configured and only re-scans already-known tenant sites.
+app.use('/api/knowledge', createRescanTriggerRoutes({
+  scanner: websiteScanner,
+  scanRepo,
+  pageRepo: scannedPageRepo,
+  chunkRepo: kbChunkRepo,
+}));
 // Website Scanner routes
 app.use('/api/knowledge', auth, tenantGuard, createWebsiteScannerRoutes({
   scanner: websiteScanner,
@@ -983,8 +1012,10 @@ app.use('/api/knowledge', auth, tenantGuard, createKnowledgeRoutes(knowledgeDeps
 app.get('/api/knowledge/crawl-jobs/:jobId', auth, tenantGuard, (req: Request, res: Response) => {
   const err = validateUUID(req.params.jobId, 'jobId');
   if (err) return res.status(400).json({ error: err.message, field: err.field });
-  const job = kbJobQueue.getById(req.params.jobId);
-  if (!job || job.tenantId !== req.user?.tenantId) {
+  // security121: tenant-scoped read — a foreign job id never loads
+  // its payload/result/error before the ownership verdict.
+  const job = kbJobQueue.getById(req.params.jobId, req.user?.tenantId);
+  if (!job) {
     return res.status(404).json({ error: 'Job not found' });
   }
   res.json({
@@ -1155,6 +1186,8 @@ app.use((err: any, req: Request, res: Response, next: NextFunction) => {
 let server: ReturnType<typeof app.listen> | null = null;
 let reminderSchedulerTimer: NodeJS.Timeout | null = null;
 let autopilotSchedulerTimer: NodeJS.Timeout | null = null;
+let refreshTokenCleanup: RefreshTokenCleanupHandle | null = null;
+let bootKnowledgeCheck: BootHealthCheckHandle | null = null;
 let shuttingDown = false;
 let shutdownExitCode = 0;
 function shutdown(signal: string) {
@@ -1165,36 +1198,81 @@ function shutdown(signal: string) {
   if (signal === 'UNCAUGHT_EXCEPTION') shutdownExitCode = 1;
   if (shuttingDown) return;
   shuttingDown = true;
-  if (signal === 'SIGINT') shutdownExitCode = 0;
-  else if (signal !== 'UNCAUGHT_EXCEPTION') shutdownExitCode = 1;
+  // Ops 0353: SIGTERM is the normal platform stop — a drained API
+  // exits 0, not 1 (see utils/shutdown-exit.ts).
+  shutdownExitCode = shutdownExitCodeFor(signal);
   logger.info({ signal }, 'Shutting down gracefully');
-  kbIndexWorker.stop(); // Stop accepting new crawl jobs
-  webhookDeliveryWorker.stop();
-  if (reminderSchedulerTimer) clearInterval(reminderSchedulerTimer);
-  if (autopilotSchedulerTimer) clearInterval(autopilotSchedulerTimer);
+  // Ops 2253: stops are best-effort (orchestrator twin, ops 1053).
+  // A bare throwing stop escaped the signal handler with
+  // shuttingDown already true, so the uncaughtException re-entry
+  // no-opped and the process never drained or exited until the
+  // supervisor SIGKILLed it.
+  bestEffortShutdownSteps(
+    [
+      { name: 'kbIndex', run: () => kbIndexWorker.stop() },
+      { name: 'webhookDelivery', run: () => webhookDeliveryWorker.stop() },
+      { name: 'bookingReminders', run: () => { if (reminderSchedulerTimer) clearInterval(reminderSchedulerTimer); } },
+      { name: 'autopilot', run: () => { if (autopilotSchedulerTimer) clearInterval(autopilotSchedulerTimer); } },
+      { name: 'refreshTokenCleanup', run: () => refreshTokenCleanup?.stop() },
+      { name: 'bootKnowledgeCheck', run: () => bootKnowledgeCheck?.stop() },
+      { name: 'knowledgeWalCheckpoint', run: () => knowledgeWalCheckpoint?.stop() },
+    ],
+    (name, err) => logger.error({ err, step: name }, 'Shutdown step failed — continuing drain'),
+  );
   markBackgroundJob('kbIndex', 'stopped');
   markBackgroundJob('webhookDelivery', 'stopped');
   markBackgroundJob('bookingReminders', 'stopped');
   markBackgroundJob('autopilot', 'stopped');
+  markBackgroundJob('refreshTokenCleanup', 'stopped');
+  // Ops 2253: one store-close seam for every exit path. The
+  // force-exit used to exit 1 without closing db/knowledgeDb,
+  // leaving both WALs un-checkpointed exactly when in-flight work
+  // was cut (orchestrator closes its stores there, ops 2053), and
+  // the drained path fire-and-forgot the async pool close
+  // immediately before process.exit, so pool.end() never ran.
+  // Sync closes are instant and run even on force; the async
+  // close is awaited bounded on the drained/no-server paths.
+  let storesClosed = false;
+  const closeSyncStores = () => {
+    if (storesClosed) return;
+    storesClosed = true;
+    try { db.close(); } catch { /* already closed */ }
+    // Ops 1953: close the knowledge SQLite too — it was never closed,
+    // so graceful shutdown left its WAL un-checkpointed on disk.
+    try { knowledgeDb?.close(); } catch { /* already closed */ }
+  };
+  const closeStoresAndExit = (code: number) => {
+    void closeAsyncStoreBounded(
+      asyncDb ? () => asyncDb.close() : null,
+      2_000,
+      (err) => logger.error({ err }, 'Async database close failed during shutdown'),
+    ).then((outcome) => {
+      if (outcome === 'timed-out') {
+        logger.error('Async database close timed out during shutdown — exiting anyway');
+      }
+      closeSyncStores();
+      logger.info('Database connections closed');
+      process.exit(code);
+    });
+  };
   const forceExit = setTimeout(() => {
-    logger.info('Forcing shutdown');
-    process.exit(shutdownExitCode);
+    // Ops 0453: drain timed out — in-flight work is being cut, so
+    // this is a failed shutdown (exit 1, like the orchestrator
+    // twin), not the clean SIGTERM 0 shutdownExitCode carries.
+    logger.error('Forcing shutdown — drain timed out, in-flight work cut');
+    closeSyncStores();
+    process.exit(1);
   }, 10000).unref();
   if (server) {
     // Drop idle pooled keep-alive sockets now; close() alone waits on
     // them (65s keep-alive) until the force-exit cuts in-flight work.
     closeHttpServerGracefully(server, () => {
-      void asyncDb?.close().catch(() => undefined);
-      try { db.close(); } catch { /* already closed */ }
-      logger.info('Database connections closed');
       clearTimeout(forceExit);
-      process.exit(shutdownExitCode);
+      closeStoresAndExit(shutdownExitCode);
     });
   } else {
-    void asyncDb?.close().catch(() => undefined);
-    try { db.close(); } catch { /* already closed */ }
-    logger.info('Database connections closed');
-    process.exit(shutdownExitCode);
+    clearTimeout(forceExit);
+    closeStoresAndExit(shutdownExitCode);
   }
 }
 
@@ -1230,7 +1308,18 @@ if (require.main === module) {
       'HTTP keep-alive timeouts configured',
     );
     logger.info({ port: PORT, env: process.env.NODE_ENV || 'development' }, 'SaaS API started');
-    setInterval(() => refreshTokenRepo.cleanExpired(), 3600000).unref();
+    // Ops 0853: guarded sweep — a throwing cleanup (bridge stall /
+    // locked DB) logs instead of escaping the timer as
+    // uncaughtException and shutting the API down. Ops 1753: the
+    // failure also retries with backoff and records into the
+    // background-jobs registry, so a persistent DELETE failure
+    // degrades /health/detailed instead of accumulating expired
+    // rows behind a green health check.
+    refreshTokenCleanup = startRefreshTokenCleanup(
+      () => refreshTokenRepo.cleanExpired(),
+      (err) => logger.error({ err }, 'Refresh-token cleanup failed — retrying with backoff'),
+    );
+    markBackgroundJob('refreshTokenCleanup', 'running');
 
     // C4: Startup health check — alert when tenants have active widgets but 0 knowledge chunks.
     // Deferred + yielding (latency-0432): this loop is several sync
@@ -1238,7 +1327,10 @@ if (require.main === module) {
     // listen callback, freezing the first health/chat requests after
     // a cold wake. Maintenance, not readiness — schedule it past the
     // first-request window (see utils/boot-health-check.ts).
-    scheduleBootKnowledgeHealthCheck({
+    // Ops 1853: a failed attempt retries with bounded backoff and
+    // records checks.bootKnowledge instead of losing the empty-
+    // knowledge self-heal silently for the process lifetime.
+    bootKnowledgeCheck = scheduleBootKnowledgeHealthCheck({
       listTenants: () =>
         db.prepare('SELECT id, name FROM tenants').all() as Array<{ id: string; name: string }>,
       getWidgetConfig: (tenantId) => widgetConfigRepo.get(tenantId),
@@ -1399,9 +1491,17 @@ if (require.main === module) {
       logger.error({ err }, 'KB index worker failed to start (non-fatal)');
     }
   });
-  // A listen/runtime server error (EADDRINUSE, accept failure) with no
-  // handler is an uncaught exception; log it with context instead.
-  server.on('error', (err) => {
-    logger.error({ err, port: PORT }, 'HTTP server error');
+  // Ops 0953: a runtime accept error after listening is log-only,
+  // but a listen failure (EADDRINUSE/EACCES) means this process will
+  // never answer a request while staying alive on its DB pool /
+  // bridge worker — the supervisor never sees a child death and
+  // never restarts it. Exit 1 so the restart path engages; nothing
+  // is listening yet, so there is no drain to run.
+  guardServerListenErrors(server, {
+    onError: (err) => logger.error({ err, port: PORT }, 'HTTP server error'),
+    onFatal: (err) => {
+      logger.error({ err, port: PORT }, 'HTTP server failed to listen — exiting for supervisor restart');
+      process.exit(1);
+    },
   });
 }

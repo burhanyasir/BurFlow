@@ -108,7 +108,9 @@ describe('SIGTERM during migration', () => {
       await new Promise((r) => setTimeout(r, 25));
     }
     expect(dead).toBe(true);
-    expect(exits).toEqual([0]);
+    // Ops 0453: SIGKILL escalation = failed drain, supervisor
+    // exit is 1 (was pinned 0 when every shutdown path exited 0).
+    expect(exits).toEqual([1]);
   }, 15_000);
 
   it('no children at all still exits 0 immediately', () => {

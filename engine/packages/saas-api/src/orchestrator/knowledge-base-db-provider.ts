@@ -6,8 +6,10 @@ import {
   fuzzyResolveTopic,
   isToolPageChunk,
   queryAsksAboutTool,
+  romanUrduRewrite,
+  rrfFuse,
 } from '@conversation-engine/conversation-orchestrator';
-import { TopicResponseTemplateRepository, sanitizeCrawledContent } from '@conversation-engine/saas-core';
+import { TopicResponseTemplateRepository, sanitizeCrawledContent, pickSaleRecord } from '@conversation-engine/saas-core';
 import type { AsyncSqlDatabase, SqlDatabase } from '@conversation-engine/saas-core';
 import {
   deserializeEmbedding,
@@ -150,6 +152,128 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
   /** Query-specific relevance-prefiltered corpora, keyed tenant+terms. */
   private relevantChunkCache = new Map<string, { chunks: TenantChunk[]; ts: number }>();
   private dumpCache = new Map<string, { text: string; ts: number }>();
+  /** lat0753: tool-page verdict per chunk object. The verdict is a
+   *  pure function of (title, sourceUrl, content), which never mutate
+   *  on a TenantChunk (only embedding is attached later), and chunk
+   *  objects are already cached/reused across questions — yet
+   *  getRelevantKnowledge re-ran isToolPageChunk (label alloc + up
+   *  to four regexes, the last over full content) over the whole
+   *  loaded corpus (up to 400 base + 400 merged) on every question.
+   *  WeakMap entries die with the chunk: a rescanned corpus builds
+   *  fresh objects/verdicts, and keying on the object means a
+   *  verdict can never cross tenants. */
+  private toolChunkVerdicts = new WeakMap<TenantChunk, boolean>();
+  /** lat0853: content derivations per chunk object — compact
+   *  typed-record blocks (dump build + quantity-ask pack injection)
+   *  and lowercase content (quantity-ask pack-chunk term match).
+   *  Both are pure functions of content, which never mutates on a
+   *  TenantChunk, over chunk objects already cached/reused across
+   *  questions — yet every quantity ask re-split/re-regexed every
+   *  chunk and re-lowercased gated chunks once per query term.
+   *  Same WeakMap lifetime/tenant argument as toolChunkVerdicts.
+   *  lat0953 adds the remaining quantity-ask derivations to the
+   *  same memo: compact-block heads (re-split/re-lowered per ask),
+   *  priced pack lines (the whole corpus was joined then split
+   *  back into lines per ask just to find them), and the pack-chunk
+   *  gate verdict (two full-content regexes per chunk per ask).
+   *  lat1053 adds the sale-date derivations, the last branch still
+   *  rescanning the corpus per ask: sale-end matches (the whole
+   *  corpus was joined and regex-scanned per sale question) and
+   *  the Nov/Dec-end verdict (whole-corpus probe per ask whenever
+   *  an early-year end appeared). */
+  private chunkDerivations = new WeakMap<TenantChunk, {
+    blocks?: string[];
+    lower?: string;
+    blockHeads?: string[];
+    packLines?: Array<{ line: string; lower: string }>;
+    packChunk?: boolean;
+    saleEnds?: Array<{ score: number; sentence: string }>;
+    saleNovDec?: boolean;
+  }>();
+
+  private derivationsFor(chunk: TenantChunk) {
+    let derived = this.chunkDerivations.get(chunk);
+    if (!derived) { derived = {}; this.chunkDerivations.set(chunk, derived); }
+    return derived;
+  }
+
+  private compactBlocksFor(chunk: TenantChunk): string[] {
+    const derived = this.derivationsFor(chunk);
+    if (!derived.blocks) derived.blocks = compactTypedRecordBlocks(chunk.content);
+    return derived.blocks;
+  }
+
+  private lowerContentFor(chunk: TenantChunk): string {
+    const derived = this.derivationsFor(chunk);
+    if (derived.lower === undefined) derived.lower = chunk.content.toLowerCase();
+    return derived.lower;
+  }
+
+  /** Lowercase head line per compact block, parallel to blocks. */
+  private compactBlockHeadsFor(chunk: TenantChunk): string[] {
+    const derived = this.derivationsFor(chunk);
+    if (!derived.blockHeads) {
+      derived.blockHeads = this.compactBlocksFor(chunk)
+        .map((block) => block.split('\n')[0].toLowerCase());
+    }
+    return derived.blockHeads;
+  }
+
+  /** Priced pack-form lines of the chunk, in line order. */
+  private packLinesFor(chunk: TenantChunk): Array<{ line: string; lower: string }> {
+    const derived = this.derivationsFor(chunk);
+    if (!derived.packLines) {
+      derived.packLines = /\b\d[- ]?pack\b/i.test(chunk.content)
+        ? chunk.content.split('\n')
+          .filter((line) => /\b\d[- ]?pack\b/i.test(line) && /\d+\.\d{2}/.test(line))
+          .map((line) => ({ line, lower: line.toLowerCase() }))
+        : [];
+    }
+    return derived.packLines;
+  }
+
+  /** Pack-chunk gate: pack form plus a priced form in the chunk. */
+  private isPackChunk(chunk: TenantChunk): boolean {
+    const derived = this.derivationsFor(chunk);
+    if (derived.packChunk === undefined) {
+      derived.packChunk = /\b\d[- ]?pack\b/i.test(chunk.content)
+        && /(?:price:|sale[^\n]{0,40}\d+\.\d{2}|description:[^\n]*\d+\.\d{2})/i.test(chunk.content);
+    }
+    return derived.packChunk;
+  }
+
+  /** Sale-end matches in the chunk, in content order, with the
+   *  raw month/day score (the year-wrap +10000 is applied by the
+   *  caller, it depends on the whole corpus). The pattern cannot
+   *  cross a newline ([^.!?\n] on both sides), so per-chunk
+   *  matches in chunk order are exactly the matches the joined
+   *  corpus produced. */
+  private saleEndsFor(chunk: TenantChunk): Array<{ score: number; sentence: string }> {
+    const derived = this.derivationsFor(chunk);
+    if (!derived.saleEnds) {
+      const months: Record<string, number> = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, sept: 9, oct: 10, nov: 11, dec: 12 };
+      const re = /[^.!?\n]{0,60}?\bsale ends?\s+(?:on\s+)?(\d{1,2})\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*[^.!?\n]{0,60}/gi;
+      const ends: Array<{ score: number; sentence: string }> = [];
+      let mm: RegExpExecArray | null;
+      while ((mm = re.exec(chunk.content)) !== null) {
+        ends.push({
+          score: months[mm[2].toLowerCase()] * 100 + (+mm[1]),
+          sentence: mm[0].trim().replace(/^[^A-Za-z]+/, ''),
+        });
+      }
+      derived.saleEnds = ends;
+    }
+    return derived.saleEnds;
+  }
+
+  /** Whether the chunk carries a Nov/Dec sale end (year-wrap). */
+  private saleNovDecFor(chunk: TenantChunk): boolean {
+    const derived = this.derivationsFor(chunk);
+    if (derived.saleNovDec === undefined) {
+      derived.saleNovDec = /\bsale ends?\s+(?:on\s+)?\d{1,2}\s+(?:nov|dec)/i.test(chunk.content);
+    }
+    return derived.saleNovDec;
+  }
   /** Single-flight async corpus loads per tenant (stampede guard). */
   private inflightLoads = new Map<string, Promise<TenantChunk[]>>();
   /** Negative cache: empty/failed load retry suppression (ms ts). */
@@ -174,6 +298,15 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
    *  of these maps may grow without limit over a long-lived process. */
   private static MAX_CACHED_TENANTS = 100;
   private static MAX_QUERY_EMBEDDINGS = 500;
+
+  private isToolChunk(chunk: TenantChunk): boolean {
+    let verdict = this.toolChunkVerdicts.get(chunk);
+    if (verdict === undefined) {
+      verdict = isToolPageChunk(`${chunk.title} ${chunk.sourceUrl}`, chunk.content);
+      this.toolChunkVerdicts.set(chunk, verdict);
+    }
+    return verdict;
+  }
 
   private setCapped<V>(map: Map<string, V>, key: string, value: V, cap: number): void {
     map.delete(key); // refresh eviction order
@@ -660,9 +793,15 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
     const seen = new Set<string>();
     const merged: TenantChunk[] = [];
     for (const chunk of [...relevant, ...base]) {
-      const key = createHash('sha256').update(chunk.content).digest('hex');
-      if (seen.has(key)) continue;
-      seen.add(key);
+      // lat0653: the content string itself is the dedupe key.
+      // SHA-256-hashing every chunk's full content (up to 400
+      // relevant + 400 base, ~1200 chars each) per distinct
+      // question built a crypto hash + hex digest per chunk just
+      // to key this Set, on the chat hot path. First occurrence
+      // wins either way; the string key is strictly more exact
+      // than a digest, so merged output is bit-identical.
+      if (seen.has(chunk.content)) continue;
+      seen.add(chunk.content);
       merged.push(chunk);
     }
     // Bound the cache: distinct questions are unbounded over time.
@@ -809,7 +948,7 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
       // Free-tool pages (FAQ generator / ROI calculator) rank last:
       // they are marketing utilities, not product knowledge, and
       // crowded real chunks out of the dump budget live.
-      if (isToolPageChunk(`${c.title} ${c.sourceUrl}`, c.content)) return 6;
+      if (this.isToolChunk(c)) return 6;
       // Typed sale policy is a decisive fact (live PR233: stale
       // 22 Dec quoted beside 31 Dec record that fell out of the
       // dump budget) — it ranks with shipping/returns.
@@ -865,7 +1004,7 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
     const seenBlocks = new Set<string>();
     for (const { c, p } of ordered) {
       if (p >= 6) continue;
-      for (const block of compactTypedRecordBlocks(c.content)) {
+      for (const block of this.compactBlocksFor(c)) {
         const key = block.toLowerCase();
         if (seenBlocks.has(key)) continue;
         seenBlocks.add(key);
@@ -1027,16 +1166,26 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
     // answer unrelated questions live.
     const chunks = queryAsksAboutTool(query)
       ? loaded
-      : loaded.filter((c) => !isToolPageChunk(`${c.title} ${c.sourceUrl}`, c.content));
+      : loaded.filter((c) => !this.isToolChunk(c));
     if (chunks.length === 0) return '';
 
     if (this.asyncDb) await this.attachEmbeddingsAsync(tenantId, chunks);
     else this.attachEmbeddings(tenantId, chunks);
     const hasVectors = chunks.some((c) => c.embedding.length > 0);
     const queryEmbedding = hasVectors ? await this.embedQuery(query) : null;
-    const ranked = rankChunks(query, chunks, queryEmbedding)
-      .filter((r) => r.keywordScore > 0 || r.vectorScore >= 0.25)
-      .slice(0, DbKnowledgeBaseProvider.TOP_K);
+    // Dual search (Claude plan problem 10): a Roman Urdu query
+    // ranks poorly against English chunks on its own words
+    // (qeemat/wapis/din match nothing), so rank the original AND
+    // the English rewrite and merge by reciprocal-rank fusion.
+    // The visitor's own product words ride in both legs.
+    const rewrite = romanUrduRewrite(query);
+    const rankLeg = (q: string) => rankChunks(q, chunks, queryEmbedding)
+      .filter((r) => r.keywordScore > 0 || r.vectorScore >= 0.25);
+    const ranked = (rewrite
+      ? rrfFuse([rankLeg(query), rankLeg(rewrite)], 60,
+          (r) => `${r.chunk.title || ''}|${(r.chunk.content || '').slice(0, 120)}`)
+      : rankLeg(query)
+    ).slice(0, DbKnowledgeBaseProvider.TOP_K);
     if (ranked.length === 0) return '';
 
     const budget = DbKnowledgeBaseProvider.KNOWLEDGE_CHAR_BUDGET;
@@ -1059,23 +1208,49 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
     // the latest sale-end record and pack-variant lines for
     // the named product when the ranked text lacks them.
     try {
-      const corpus = chunks.map((c) => c.content).join('\n');
       const saleAsk = /\b(sale|discount|offer|promo|kab khatam|khatam hogi)\b/i.test(query);
-      if (saleAsk) {
-        const months: Record<string, number> = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, sept: 9, oct: 10, nov: 11, dec: 12 };
-        const re = /[^.!?\n]{0,60}?\bsale ends?\s+(?:on\s+)?(\d{1,2})\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*[^.!?\n]{0,60}/gi;
-        let best: { score: number; sentence: string } | null = null;
-        let mm: RegExpExecArray | null;
-        while ((mm = re.exec(corpus)) !== null) {
-          let score = months[mm[2].toLowerCase()] * 100 + (+mm[1]);
-          if (score < 300 && /\bsale ends?\s+(?:on\s+)?\d{1,2}\s+(?:nov|dec)/i.test(corpus)) score += 10000;
-          const sentence = mm[0].trim().replace(/^[^A-Za-z]+/, '');
-          if (!best || score > best.score) best = { score, sentence };
-        }
-        if (best && !text.toLowerCase().includes(best.sentence.toLowerCase().slice(0, 40))) text = `Sale policy: ${best.sentence.replace(/[.\s]+$/, '')}.\n\n${text}`;
-      }
       const qtyAsk = /\b(\d+|two|three|four|five|six|do|teen|char|chaar|paanch)\b[^?]{0,40}\b(total|how much|kitna|kitne|price|cost)\b|\b(how much|total|kitna|kitne)\b[^?]{0,40}\b(\d+|two|three|four|five|six|do|teen|char|chaar|paanch)\b/i.test(query)
         || /^how much for \d+/i.test(query.trim());
+      // lat0853/lat0953/lat1053: no branch builds the joined
+      // corpus (up to 800 chunks, ~0.5MB) any more — quantity
+      // reads memoised per-chunk pack lines, sale-date reads
+      // memoised per-chunk sale-end matches (the pattern cannot
+      // cross a newline, so chunk order = corpus order).
+      if (saleAsk) {
+        let best: { score: number; sentence: string } | null = null;
+        // Corpus-wide Nov/Dec verdict, from the per-chunk memo,
+        // probed only when an early-year end needs the wrap.
+        let hasNovDec: boolean | null = null;
+        for (const c of chunks) {
+          for (const end of this.saleEndsFor(c)) {
+            let score = end.score;
+            if (score < 300) {
+              if (hasNovDec === null) hasNovDec = chunks.some((x) => this.saleNovDecFor(x));
+              if (hasNovDec) score += 10000;
+            }
+            if (!best || score > best.score) best = { score, sentence: end.sentence };
+          }
+        }
+        // Answer-time active check (D17): a structured/parsed sale
+        // record whose end has passed must not be injected as a
+        // running sale; the status line leads so neither the brain
+        // nor the LLM presents an ended sale as current.
+        const saleChunks = chunks.filter((c) => /sale end/i.test(c.content));
+        const picked = saleChunks.length
+          ? pickSaleRecord(saleChunks.map((c) => c.content).join('\n'))
+          : null;
+        if (picked && picked.status === 'ended') {
+          text = `Sale status: ended on ${picked.record.endsAt.slice(0, 10)}`
+            + `${picked.record.timezone ? ` (${picked.record.timezone})` : ''}. `
+            + `Do not present this sale as currently running.\n\n${text}`;
+        } else {
+          if (best && !text.toLowerCase().includes(best.sentence.toLowerCase().slice(0, 40))) text = `Sale policy: ${best.sentence.replace(/[.\s]+$/, '')}.\n\n${text}`;
+          if (picked && picked.status === 'upcoming') {
+            text = `Sale status: upcoming, starts ${picked.record.startsAt?.slice(0, 10)}`
+              + `${picked.record.timezone ? ` (${picked.record.timezone})` : ''}.\n\n${text}`;
+          }
+        }
+      }
       if (qtyAsk) {
         const terms = query.toLowerCase().replace(/[^a-z ]/g, ' ').split(/\s+/)
           .filter((w) => w.length > 2 && !/^(how|much|for|the|total|price|cost|kitna|kitne|two|three|four|five|six|teen|char|chaar|paanch)$/.test(w))
@@ -1089,27 +1264,38 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
         // unless that record head is already in the ranked text.
         const packFormRe = /\b(?:\d|two|three|four|five|six)[- ]?pack\b|\bpack of (?:\d|two|three|four|five|six)\b|\b(?:twin|double)[- ]pack\b|\bset of (?:\d|two|three|four|five|six)\b/i;
         const packBlocks: string[] = [];
+        const textLower = text.toLowerCase();
         for (const c of chunks) {
-          for (const block of compactTypedRecordBlocks(c.content)) {
-            const head = block.split('\n')[0].toLowerCase();
+          const blocks = this.compactBlocksFor(c);
+          const heads = this.compactBlockHeadsFor(c);
+          for (let i = 0; i < blocks.length; i++) {
+            const head = heads[i];
             if (!packFormRe.test(head)) continue;
             if (!terms.some((term) => head.includes(term))) continue;
-            if (text.toLowerCase().includes(head.slice(0, 60))) continue;
-            packBlocks.push(this.formatChunk(c, block));
+            if (textLower.includes(head.slice(0, 60))) continue;
+            packBlocks.push(this.formatChunk(c, blocks[i]));
             if (packBlocks.length >= 3) break;
           }
           if (packBlocks.length >= 3) break;
         }
-        const packLines = corpus.split('\n')
-          .filter((line) => /\b\d[- ]?pack\b/i.test(line) && /\d+\.\d{2}/.test(line)
-            && terms.some((term) => line.toLowerCase().includes(term)))
-          .slice(0, 4);
+        // lat0953: priced pack lines from the per-chunk memo, in
+        // corpus order (chunk order, then line order — the same
+        // sequence splitting the joined corpus produced), same
+        // first-4 cut; no corpus join/split per quantity ask.
+        const packLines: string[] = [];
+        for (const c of chunks) {
+          for (const { line, lower } of this.packLinesFor(c)) {
+            if (!terms.some((term) => lower.includes(term))) continue;
+            packLines.push(line);
+            if (packLines.length >= 4) break;
+          }
+          if (packLines.length >= 4) break;
+        }
         // Pack variant lines carry no product name; pair them
         // with their record head from the same chunk.
         const packChunks = chunks
-          .filter((c) => /\b\d[- ]?pack\b/i.test(c.content)
-            && /(?:price:|sale[^\n]{0,40}\d+\.\d{2}|description:[^\n]*\d+\.\d{2})/i.test(c.content)
-            && terms.some((term) => c.content.toLowerCase().includes(term)))
+          .filter((c) => this.isPackChunk(c)
+            && terms.some((term) => this.lowerContentFor(c).includes(term)))
           .slice(0, 2)
           .map((c) => this.formatChunk(c, c.content.slice(0, 1200)));
         const inject = [...packBlocks, ...packChunks, ...packLines].filter(Boolean);
