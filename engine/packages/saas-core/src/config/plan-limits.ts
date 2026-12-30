@@ -51,6 +51,8 @@ export interface EntitlementSubscription {
   scheduledChangeAction?: string | null;
   scheduledChangeAt?: string | null;
   updatedAt?: string | null;
+  /** Owner-set monthly chat cap replacing the plan limit; null = plan limit. */
+  chatLimitOverride?: number | null;
 }
 
 /**

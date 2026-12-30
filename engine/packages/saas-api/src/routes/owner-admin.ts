@@ -5,7 +5,9 @@ import {
   UsageRepository, KnowledgeBaseRepository, KbDocumentRepository,
   ApiKeyRepository, AnalyticsRepository, SubscriptionRepository,
   MessageRepository, LeadRepository, HandoffRequestRepository,
-  TeamMemberRepository, WidgetConfigRepository, findPlanByWhopPlanId, normalizePlanId, effectivePlanId, getPlanLimits,
+  TeamMemberRepository, WidgetConfigRepository, AuditLogRepository,
+  WebsiteScannerService, WebsiteScanRepository, listCatalogueConflicts,
+  findPlanByWhopPlanId, normalizePlanId, effectivePlanId, getPlanLimits,
   getTierById, getTierWhopPlanId, whopVariantId,
   PAST_DUE_GRACE_DAYS, PAST_DUE_GRACE_ACTION, hashPasswordAsync,
 } from '@conversation-engine/saas-core';
@@ -23,6 +25,19 @@ import { configuredOwnerEmail } from '../utils/owner-email';
 import { revokeTenantKeysInPipeline } from '../services/pipeline-key-sync';
 import { collectTenantDeletionIds } from '../utils/tenant-deletion';
 import { resolveAppVersion, isEnvValueConfigured } from '../utils/env-config';
+import { summarizeOrderFeed } from '../services/order-feed';
+import { qualitySummary } from '../services/knowledge-quality/knowledge-quality-store';
+import { randomUUID } from 'crypto';
+
+/** Optional power-admin wiring (dashAB dec31): appended so existing
+ *  positional callers/tests keep working. Absent scanner = rescan
+ *  answers an honest 501; absent auditRepo = platform audit table
+ *  only (tenant audit view just misses the mirror row). */
+export interface OwnerPowerDeps {
+  auditRepo?: AuditLogRepository;
+  scanner?: WebsiteScannerService;
+  scanRepo?: WebsiteScanRepository;
+}
 
 const logger = createLogger('saas-api:owner-admin');
 
@@ -84,6 +99,7 @@ export function createOwnerAdminRoutes(
   knowledgeDb?: any,
   widgetConfigRepo?: WidgetConfigRepository,
   asyncDb?: AsyncSqlDatabase | null,
+  powerDeps?: OwnerPowerDeps,
 ): Router {
   const router = Router();
 
@@ -142,6 +158,120 @@ export function createOwnerAdminRoutes(
     return true;
   }
 
+  // ─── OWNER POWER ADMIN helpers (dashAB dec31) ─────────────────────
+  // Platform-scope audit: audit_logs.tenant_id is NOT NULL REFERENCES
+  // tenants, so platform actions (export, announcement-to-all) cannot
+  // land there. owner_audit_logs (migration 029) carries every owner
+  // power action; tenant-scoped ones also mirror into audit_logs via
+  // the audit repo so the tenant's own audit view shows them.
+  // Summaries carry tenant id/name + before/after values only — no
+  // emails or other PII. Schema is lazily ensured (same pattern as
+  // knowledge-quality) so a deploy ahead of migration 029 still
+  // works; a failed ensure/audit write is reported as
+  // auditLogged:false, never silently claimed.
+  let powerSchemaReady = false;
+  function ensurePowerSchema(): boolean {
+    if (powerSchemaReady) return true;
+    try {
+      try { db.exec('ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS chat_limit_override INTEGER'); }
+      catch { try { db.exec('ALTER TABLE subscriptions ADD COLUMN chat_limit_override INTEGER'); } catch {} }
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS owner_announcements (
+          id TEXT PRIMARY KEY, title TEXT NOT NULL, body TEXT NOT NULL,
+          audience TEXT NOT NULL DEFAULT 'all', created_by TEXT, created_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS tenant_feature_flag_overrides (
+          tenant_id TEXT NOT NULL, flag_key TEXT NOT NULL,
+          enabled INTEGER NOT NULL DEFAULT 0, updated_by TEXT, updated_at TEXT NOT NULL,
+          PRIMARY KEY (tenant_id, flag_key)
+        );
+        CREATE TABLE IF NOT EXISTS owner_audit_logs (
+          id TEXT PRIMARY KEY, actor_email TEXT, action TEXT NOT NULL,
+          tenant_id TEXT, tenant_name TEXT,
+          before_summary TEXT, after_summary TEXT, created_at TEXT NOT NULL
+        );
+      `);
+      powerSchemaReady = true;
+      return true;
+    } catch (err: any) {
+      createContextLogger(logger).error({ err }, 'Owner power schema ensure failed');
+      return false;
+    }
+  }
+
+  function auditOwner(
+    req: Request,
+    action: string,
+    tenant: { id: string; name?: string } | null,
+    before: unknown,
+    after: unknown,
+  ): boolean {
+    const actor = (req as any).user?.email || OWNER_EMAIL || null;
+    let logged = false;
+    if (ensurePowerSchema()) {
+      try {
+        db.prepare(
+          `INSERT INTO owner_audit_logs
+             (id, actor_email, action, tenant_id, tenant_name, before_summary, after_summary, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        ).run(
+          randomUUID(), actor, action, tenant?.id || null, tenant?.name || null,
+          before === undefined ? null : JSON.stringify(before),
+          after === undefined ? null : JSON.stringify(after),
+          new Date().toISOString(),
+        );
+        logged = true;
+      } catch (err: any) {
+        createContextLogger(logger).error({ err, action }, 'Owner audit write failed');
+      }
+    }
+    if (tenant && powerDeps?.auditRepo) {
+      try {
+        powerDeps.auditRepo.record(tenant.id, {
+          userId: (req as any).user?.sub,
+          userName: actor || 'owner',
+          eventType: action,
+          resourceType: 'tenant',
+          resourceId: tenant.id,
+          details: `Owner action ${action} on ${tenant.name || tenant.id}: ${JSON.stringify({ before, after })}`.slice(0, 500),
+        });
+      } catch (err: any) {
+        createContextLogger(logger).error({ err, action }, 'Owner audit mirror write failed');
+      }
+    }
+    return logged;
+  }
+
+  /** Real per-tenant signals for list/impersonate; null when the
+   *  source is unavailable — never an invented number. */
+  function tenantSignals(tenantId: string) {
+    let conflictsCount: number | null = null;
+    try { conflictsCount = listCatalogueConflicts(db, tenantId).length; } catch { conflictsCount = null; }
+    let boughtCount: number | null = null;
+    try {
+      boughtCount = summarizeOrderFeed(db, tenantId, '1970-01-01T00:00:00.000Z').orders;
+    } catch { boughtCount = null; }
+    let knowledgeQuality: { avgScore: number; turnCount: number; knowledgeGapTurns: number; days: number } | null = null;
+    try {
+      const q = qualitySummary(db, tenantId, { days: 30, worstLimit: 1 });
+      knowledgeQuality = q.turnCount > 0
+        ? { avgScore: q.avgScore, turnCount: q.turnCount, knowledgeGapTurns: q.knowledgeGapTurns, days: q.days }
+        : null;
+    } catch { knowledgeQuality = null; }
+    let widgetPaused: boolean | null = null;
+    try {
+      const cfg: any = widgetConfigRepo ? widgetConfigRepo.get(tenantId) : null;
+      widgetPaused = cfg ? cfg.widgetPaused === true : null;
+    } catch { widgetPaused = null; }
+    return { conflictsCount, boughtCount, knowledgeQuality, widgetPaused };
+  }
+
+  function effectiveChatLimit(sub: any): number {
+    return typeof sub?.chatLimitOverride === 'number'
+      ? sub.chatLimitOverride
+      : getPlanLimits(effectivePlanId(sub)).conversations;
+  }
+
   // ─── TENANT LIST with full details ───────────────────────────────────
   router.get('/tenants', ownerOnly, (req: Request, res: Response) => {
     try {
@@ -166,6 +296,14 @@ export function createOwnerAdminRoutes(
         ); // security91: count only
         const docStatus = docRepo.countByStatus(tenant.id);
         const leads = leadRepo.findByTenant(tenant.id, 1, 1);
+        // dashAB dec31: real health signals, null when unavailable.
+        const signals = tenantSignals(tenant.id);
+        const status = s?.status || tenant.subscriptionStatus || 'none';
+        const healthStatus = signals.widgetPaused === true ? 'paused'
+          : status === 'past_due' ? 'past_due'
+          : docStatus.failed > 0 ? 'failed_documents'
+          : (signals.conflictsCount ?? 0) > 0 ? 'knowledge_conflicts'
+          : 'ok';
         return {
           id: tenant.id,
           name: tenant.name || 'Unknown',
@@ -184,7 +322,13 @@ export function createOwnerAdminRoutes(
           chunksCount: docStatus.totalChunks,
           failedDocuments: docStatus.failed,
           usageThisMonth: usageRepo.getCurrentMonthConversations(tenant.id),
-          usageLimit: getPlanLimits(effectivePlanId(s)).conversations,
+          usageLimit: effectiveChatLimit(s),
+          chatLimitOverride: typeof s?.chatLimitOverride === 'number' ? s.chatLimitOverride : null,
+          widgetPaused: signals.widgetPaused,
+          conflictsCount: signals.conflictsCount,
+          boughtCount: signals.boughtCount,
+          knowledgeQuality: signals.knowledgeQuality,
+          healthStatus,
           createdAt: tenant.createdAt || null,
         };
       };
@@ -253,6 +397,39 @@ export function createOwnerAdminRoutes(
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'Owner tenant list failed');
       res.status(500).json({ error: 'Failed to list tenants' });
+    }
+  });
+
+  // ─── TENANTS EXPORT CSV (owner, no PII) ─────────────────────────────
+  // Registered before /tenants/:tenantId so "export.csv" is never
+  // read as a tenant id. Columns are id/name/plan/status/usage/
+  // quota/created only — no owner email or other PII leaves here.
+  router.get('/tenants/export.csv', ownerOnly, (req: Request, res: Response) => {
+    try {
+      const esc = (v: unknown) => {
+        const s = String(v ?? '');
+        return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+      };
+      const rows = listAllTenants(tenantRepo).map((tenant: any) => {
+        const s = subRepo.findByTenant(tenant.id);
+        return [
+          tenant.id,
+          tenant.name || 'Unknown',
+          normalizePlanId(s?.plan || tenant.plan || 'free'),
+          s?.status || tenant.subscriptionStatus || 'none',
+          usageRepo.getCurrentMonthConversations(tenant.id),
+          effectiveChatLimit(s),
+          tenant.createdAt || '',
+        ].map(esc).join(',');
+      });
+      const auditLogged = auditOwner(req, 'owner.tenants_exported', null, undefined, { rows: rows.length });
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader('Content-Disposition', 'attachment; filename="burflow-tenants.csv"');
+      res.setHeader('X-Audit-Logged', auditLogged ? 'true' : 'false');
+      res.send(['id,name,plan,status,usage,quota,created', ...rows].join('\n') + '\n');
+    } catch (err: any) {
+      createContextLogger(logger).error({ err }, 'Owner tenants export failed');
+      res.status(500).json({ error: 'Failed to export tenants' });
     }
   });
 
@@ -1002,6 +1179,398 @@ export function createOwnerAdminRoutes(
     }
     createContextLogger(logger).info({ eventId: row.paddle_event_id, tenantId, type }, 'Whop dead letter resolved by owner');
     res.json({ resolved: true, eventId: row.paddle_event_id, tenantId, plan: subRepo.findByTenant(tenantId)?.plan || 'free' });
+  });
+
+  // ─── OWNER POWER ADMIN (dashAB dec31) ─────────────────────────────
+  // Every route below is ownerOnly and every mutation (plus the
+  // read-only impersonate snapshot and the CSV export) is
+  // audit-logged via auditOwner with before/after summaries.
+
+  // Kill-switch: widget_configs.widget_paused is the real gate —
+  // evaluateOrigin (middleware/auth) refuses widget token mint and
+  // chat with 403 WIDGET_PAUSED regardless of the domain allowlist,
+  // and the widget config route surfaces the same flag. Subscription
+  // status 'paused' alone does not stop chat, so this flips the
+  // widget flag (creating the config row when a legacy tenant has
+  // none) and busts the auth/tenant caches so it bites immediately.
+  router.post('/tenants/:tenantId/kill-switch', ownerOnly, (req: Request, res: Response) => {
+    try {
+      const uuidErr = validateUUID(req.params.tenantId, 'tenantId');
+      if (uuidErr) return res.status(400).json({ error: uuidErr.message, field: uuidErr.field });
+      const { on, confirm } = req.body || {};
+      if (typeof on !== 'boolean') {
+        return res.status(400).json({ error: 'on (boolean) is required' });
+      }
+      if (confirm !== true) {
+        return res.status(400).json({
+          error: 'confirm:true is required — the kill-switch stops this tenant\'s chat immediately',
+          code: 'CONFIRM_REQUIRED',
+        });
+      }
+      const tenant = tenantRepo.findById(req.params.tenantId);
+      if (!tenant) return res.status(404).json({ error: 'Tenant not found' });
+      const before = tenantSignals(tenant.id).widgetPaused;
+      if (widgetConfigRepo) {
+        widgetConfigRepo.upsert(tenant.id, { companyName: tenant.name, widgetPaused: on });
+      } else {
+        // Mounts without the repo (tests/legacy): same row, raw SQL.
+        const now = new Date().toISOString();
+        const existing = db.prepare('SELECT id FROM widget_configs WHERE tenant_id = ?').get(tenant.id);
+        if (existing) {
+          db.prepare('UPDATE widget_configs SET widget_paused = ?, updated_at = ? WHERE tenant_id = ?')
+            .run(on ? 1 : 0, now, tenant.id);
+        } else {
+          db.prepare(
+            `INSERT INTO widget_configs (id, tenant_id, company_name, widget_paused, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?)`,
+          ).run(randomUUID(), tenant.id, tenant.name || 'My Company', on ? 1 : 0, now, now);
+        }
+      }
+      invalidateTenantCaches(tenant.id);
+      const auditLogged = auditOwner(req, on ? 'owner.kill_switch_on' : 'owner.kill_switch_off',
+        { id: tenant.id, name: tenant.name }, { widgetPaused: before }, { widgetPaused: on });
+      res.json({ ok: true, tenantId: tenant.id, widgetPaused: on, auditLogged });
+    } catch (err: any) {
+      createContextLogger(logger).error({ err }, 'Owner kill-switch failed');
+      res.status(500).json({ error: 'Failed to change kill-switch' });
+    }
+  });
+
+  // Impersonate (read-only snapshot): deliberately mints NO tenant
+  // session/token and grants no write path — it is the owner's
+  // at-a-glance view of one business, audit-logged like a mutation
+  // because it exposes that business's numbers.
+  router.post('/tenants/:tenantId/impersonate', ownerOnly, (req: Request, res: Response) => {
+    try {
+      const uuidErr = validateUUID(req.params.tenantId, 'tenantId');
+      if (uuidErr) return res.status(400).json({ error: uuidErr.message, field: uuidErr.field });
+      const tenant = tenantRepo.findById(req.params.tenantId);
+      if (!tenant) return res.status(404).json({ error: 'Tenant not found' });
+      const sub = subRepo.findByTenant(tenant.id);
+      const docStatus = docRepo.countByStatus(tenant.id);
+      const signals = tenantSignals(tenant.id);
+      const auditLogged = auditOwner(req, 'owner.impersonate_snapshot',
+        { id: tenant.id, name: tenant.name }, undefined, { readOnly: true });
+      res.json({
+        ok: true,
+        readOnly: true,
+        auditLogged,
+        snapshot: {
+          tenantId: tenant.id,
+          name: tenant.name,
+          slug: tenant.slug,
+          plan: normalizePlanId(sub?.plan || tenant.plan || 'free'),
+          effectivePlan: effectivePlanId(sub),
+          subscriptionStatus: sub?.status || tenant.subscriptionStatus || 'none',
+          currentPeriodEnd: sub?.currentPeriodEnd || tenant.subscriptionPeriodEnd || null,
+          usageThisMonth: usageRepo.getCurrentMonthConversations(tenant.id),
+          chatLimit: effectiveChatLimit(sub),
+          chatLimitOverride: typeof sub?.chatLimitOverride === 'number' ? sub.chatLimitOverride : null,
+          leadsCount: leadRepo.findByTenant(tenant.id, 1, 1).total,
+          boughtCount: signals.boughtCount,
+          knowledgeBasesCount: kbRepo.listByTenant(tenant.id).length,
+          documentsCount: docStatus.total,
+          failedDocuments: docStatus.failed,
+          chunksCount: docStatus.totalChunks,
+          conflictsCount: signals.conflictsCount,
+          knowledgeQuality: signals.knowledgeQuality,
+          widgetPaused: signals.widgetPaused,
+          conversationsCount: conversationRepo.listByTenant(
+            tenant.id, 1, 1, undefined, undefined, { includeLastMessage: false },
+          ).total,
+          teamMembersCount: teamMemberRepo.findByTenant(tenant.id).length,
+          createdAt: tenant.createdAt || null,
+        },
+      });
+    } catch (err: any) {
+      createContextLogger(logger).error({ err }, 'Owner impersonate snapshot failed');
+      res.status(500).json({ error: 'Failed to load tenant snapshot' });
+    }
+  });
+
+  // Rescan: triggers the real WebsiteScannerService against the
+  // tenant's latest scanned root URL. No scanner wired, or no scan
+  // on record to take a URL from, is an honest refusal — never a
+  // fake success.
+  router.post('/tenants/:tenantId/rescan', ownerOnly, (req: Request, res: Response) => {
+    try {
+      const uuidErr = validateUUID(req.params.tenantId, 'tenantId');
+      if (uuidErr) return res.status(400).json({ error: uuidErr.message, field: uuidErr.field });
+      const tenant = tenantRepo.findById(req.params.tenantId);
+      if (!tenant) return res.status(404).json({ error: 'Tenant not found' });
+      if (!powerDeps?.scanner || !powerDeps?.scanRepo) {
+        const auditLogged = auditOwner(req, 'owner.rescan_unavailable',
+          { id: tenant.id, name: tenant.name }, undefined, { reason: 'scanner_not_wired' });
+        return res.status(501).json({
+          error: 'Website scanner is not wired into the owner panel on this deployment',
+          code: 'RESCAN_NOT_WIRED',
+          auditLogged,
+        });
+      }
+      const latest = powerDeps.scanRepo.findLatestByTenant(tenant.id);
+      const url = typeof req.body?.url === 'string' && req.body.url.trim()
+        ? req.body.url.trim()
+        : latest?.rootUrl;
+      if (!url) {
+        const auditLogged = auditOwner(req, 'owner.rescan_unavailable',
+          { id: tenant.id, name: tenant.name }, undefined, { reason: 'no_website_on_record' });
+        return res.status(422).json({
+          error: 'No website scan on record for this tenant — pass { url } or run a first scan from their dashboard',
+          code: 'NO_WEBSITE_ON_RECORD',
+          auditLogged,
+        });
+      }
+      const scan = powerDeps.scanner.startScan(tenant.id, url, { crawlMode: 'update' });
+      const auditLogged = auditOwner(req, 'owner.rescan_started',
+        { id: tenant.id, name: tenant.name }, { rootUrl: latest?.rootUrl || null },
+        { rootUrl: url, scanId: (scan as any)?.id || null });
+      res.status(202).json({ ok: true, tenantId: tenant.id, scan, auditLogged });
+    } catch (err: any) {
+      const message = err instanceof Error ? err.message : String(err);
+      if (/url|http|https|private network|hostname/i.test(message)) {
+        return res.status(400).json({ error: message });
+      }
+      createContextLogger(logger).error({ err }, 'Owner rescan failed');
+      res.status(500).json({ error: 'Failed to start rescan' });
+    }
+  });
+
+  // Quota override: subscriptions.chat_limit_override (migration
+  // 029) replaces the plan limit in the quota guard, which reads the
+  // subscription fresh per chat POST. null clears back to the plan.
+  router.post('/tenants/:tenantId/quota-override', ownerOnly, (req: Request, res: Response) => {
+    try {
+      const uuidErr = validateUUID(req.params.tenantId, 'tenantId');
+      if (uuidErr) return res.status(400).json({ error: uuidErr.message, field: uuidErr.field });
+      const { chatLimit } = req.body || {};
+      if (chatLimit !== null && (!Number.isInteger(chatLimit) || chatLimit < 0 || chatLimit > 1_000_000)) {
+        return res.status(400).json({ error: 'chatLimit must be an integer 0-1000000, or null to clear the override' });
+      }
+      const tenant = tenantRepo.findById(req.params.tenantId);
+      if (!tenant) return res.status(404).json({ error: 'Tenant not found' });
+      if (!requireTenant(tenant.id, res)) return;
+      ensurePowerSchema();
+      const before = subRepo.findByTenant(tenant.id)?.chatLimitOverride ?? null;
+      subRepo.update(tenant.id, { chatLimitOverride: chatLimit } as any);
+      invalidateTenantCaches(tenant.id);
+      const sub = subRepo.findByTenant(tenant.id);
+      const auditLogged = auditOwner(req, 'owner.quota_override',
+        { id: tenant.id, name: tenant.name }, { chatLimitOverride: before }, { chatLimitOverride: chatLimit });
+      res.json({
+        ok: true,
+        tenantId: tenant.id,
+        chatLimitOverride: chatLimit,
+        effectiveChatLimit: effectiveChatLimit(sub),
+        usageThisMonth: usageRepo.getCurrentMonthConversations(tenant.id),
+        auditLogged,
+      });
+    } catch (err: any) {
+      createContextLogger(logger).error({ err }, 'Owner quota override failed');
+      res.status(500).json({ error: 'Failed to set quota override' });
+    }
+  });
+
+  // Announcements: owner posts to all tenants or one tenant;
+  // persisted in owner_announcements (migration 029). GET returns
+  // the newest first, optionally filtered to one audience.
+  router.post('/announcement', ownerOnly, (req: Request, res: Response) => {
+    try {
+      const title = typeof req.body?.title === 'string' ? req.body.title.trim() : '';
+      const body = typeof req.body?.body === 'string' ? req.body.body.trim() : '';
+      const audience = typeof req.body?.audience === 'string' && req.body.audience.trim()
+        ? req.body.audience.trim() : 'all';
+      if (title.length < 2 || title.length > 200) {
+        return res.status(400).json({ error: 'title must be 2-200 characters' });
+      }
+      if (body.length < 2 || body.length > 5000) {
+        return res.status(400).json({ error: 'body must be 2-5000 characters' });
+      }
+      let audienceTenant: any = null;
+      if (audience !== 'all') {
+        audienceTenant = tenantRepo.findById(audience);
+        if (!audienceTenant) {
+          return res.status(400).json({ error: "audience must be 'all' or an existing tenant id" });
+        }
+      }
+      if (!ensurePowerSchema()) {
+        return res.status(503).json({ error: 'Announcement storage unavailable' });
+      }
+      const announcement = {
+        id: randomUUID(),
+        title,
+        body,
+        audience,
+        createdBy: (req as any).user?.email || OWNER_EMAIL || null,
+        createdAt: new Date().toISOString(),
+      };
+      db.prepare(
+        'INSERT INTO owner_announcements (id, title, body, audience, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+      ).run(announcement.id, title, body, audience, announcement.createdBy, announcement.createdAt);
+      const auditLogged = auditOwner(req, 'owner.announcement_posted',
+        audienceTenant ? { id: audienceTenant.id, name: audienceTenant.name } : null,
+        undefined, { announcementId: announcement.id, audience, title });
+      res.status(201).json({ ok: true, announcement, auditLogged });
+    } catch (err: any) {
+      createContextLogger(logger).error({ err }, 'Owner announcement post failed');
+      res.status(500).json({ error: 'Failed to post announcement' });
+    }
+  });
+
+  router.get('/announcement', ownerOnly, (req: Request, res: Response) => {
+    try {
+      const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 20));
+      const audience = typeof req.query.audience === 'string' ? req.query.audience : undefined;
+      if (!ensurePowerSchema()) return res.json({ announcements: [], total: 0 });
+      const where = audience ? 'WHERE audience = ?' : '';
+      const params = audience ? [audience] : [];
+      const total = Number((db.prepare(
+        `SELECT COUNT(*) AS c FROM owner_announcements ${where}`,
+      ).get(...params) as any)?.c) || 0;
+      const rows = db.prepare(
+        `SELECT id, title, body, audience, created_by, created_at
+           FROM owner_announcements ${where}
+          ORDER BY created_at DESC LIMIT ?`,
+      ).all(...params, limit) as any[];
+      res.json({
+        announcements: rows.map((r) => ({
+          id: r.id, title: r.title, body: r.body, audience: r.audience,
+          createdBy: r.created_by, createdAt: r.created_at,
+        })),
+        total,
+      });
+    } catch (err: any) {
+      createContextLogger(logger).error({ err }, 'Owner announcement list failed');
+      res.status(500).json({ error: 'Failed to list announcements' });
+    }
+  });
+
+  // Feature flags: known env/code flags are READ-ONLY state here —
+  // the API never flips a global env flag. Per-tenant overrides are
+  // persisted (tenant_feature_flag_overrides); a feature honours an
+  // override only where its code reads one, so the response labels
+  // overrides as stored state, not a global switch.
+  const KNOWN_ENV_FLAGS: Array<{ key: string; read: () => string | boolean | number }> = [
+    { key: 'BURFLOW_KNOWLEDGE_QUALITY', read: () => ['1', 'true', 'yes', 'on'].includes((process.env.BURFLOW_KNOWLEDGE_QUALITY || '').trim().toLowerCase()) },
+    { key: 'BURFLOW_ASYNC_DB_POOL', read: () => ['1', 'true', 'yes', 'on'].includes((process.env.BURFLOW_ASYNC_DB_POOL || '').trim().toLowerCase()) },
+    { key: 'WIDGET_LEGACY_ALLOWLIST_MODE', read: () => (process.env.WIDGET_LEGACY_ALLOWLIST_MODE || '').trim().toLowerCase() === 'deny' ? 'deny' : 'log' },
+    { key: 'BURFLOW_CATALOGUE_QUOTE_MODE', read: () => (process.env.BURFLOW_CATALOGUE_QUOTE_MODE || 'live').trim().toLowerCase() },
+    { key: 'REQUIRE_EMAIL_VERIFICATION', read: () => (process.env.REQUIRE_EMAIL_VERIFICATION || '').trim().toLowerCase() === 'true' },
+    { key: 'DEMO_DAILY_CHAT_CAP', read: () => Number(process.env.DEMO_DAILY_CHAT_CAP) || 2000 },
+  ];
+
+  router.get('/feature-flags', ownerOnly, (req: Request, res: Response) => {
+    try {
+      const tenantId = typeof req.query.tenantId === 'string' ? req.query.tenantId : undefined;
+      let overrides: Array<{ tenantId: string; flagKey: string; enabled: boolean; updatedBy: string | null; updatedAt: string }> = [];
+      if (ensurePowerSchema()) {
+        const rows = (tenantId
+          ? db.prepare('SELECT * FROM tenant_feature_flag_overrides WHERE tenant_id = ? ORDER BY flag_key').all(tenantId)
+          : db.prepare('SELECT * FROM tenant_feature_flag_overrides ORDER BY updated_at DESC LIMIT 500').all()) as any[];
+        overrides = rows.map((r) => ({
+          tenantId: r.tenant_id,
+          flagKey: r.flag_key,
+          enabled: r.enabled === true || r.enabled === 1 || r.enabled === '1' || r.enabled === 't',
+          updatedBy: r.updated_by,
+          updatedAt: r.updated_at,
+        }));
+      }
+      res.json({
+        globalFlags: KNOWN_ENV_FLAGS.map((f) => ({ key: f.key, value: f.read(), readOnly: true })),
+        tenantOverrides: overrides,
+        note: 'Global flags are env-controlled and read-only here. Per-tenant overrides are stored state; a feature honours one only where its code reads it.',
+      });
+    } catch (err: any) {
+      createContextLogger(logger).error({ err }, 'Owner feature flags list failed');
+      res.status(500).json({ error: 'Failed to list feature flags' });
+    }
+  });
+
+  router.post('/feature-flags', ownerOnly, (req: Request, res: Response) => {
+    try {
+      const { tenantId, flagKey, enabled } = req.body || {};
+      if (!tenantId || typeof tenantId !== 'string') {
+        return res.status(400).json({ error: 'tenantId is required — global env flags cannot be flipped from the API' });
+      }
+      if (typeof flagKey !== 'string' || !/^[a-zA-Z0-9_.-]{1,64}$/.test(flagKey)) {
+        return res.status(400).json({ error: 'flagKey must be 1-64 chars of letters, digits, _ . -' });
+      }
+      if (enabled !== null && typeof enabled !== 'boolean') {
+        return res.status(400).json({ error: 'enabled must be a boolean, or null to remove the override' });
+      }
+      const tenant = tenantRepo.findById(tenantId);
+      if (!tenant) return res.status(404).json({ error: 'Tenant not found' });
+      if (!ensurePowerSchema()) {
+        return res.status(503).json({ error: 'Feature-flag storage unavailable' });
+      }
+      const existing = db.prepare(
+        'SELECT enabled FROM tenant_feature_flag_overrides WHERE tenant_id = ? AND flag_key = ?',
+      ).get(tenant.id, flagKey) as any;
+      const before = existing
+        ? (existing.enabled === true || existing.enabled === 1 || existing.enabled === '1' || existing.enabled === 't')
+        : null;
+      const now = new Date().toISOString();
+      if (enabled === null) {
+        db.prepare('DELETE FROM tenant_feature_flag_overrides WHERE tenant_id = ? AND flag_key = ?')
+          .run(tenant.id, flagKey);
+      } else {
+        db.prepare(
+          `INSERT INTO tenant_feature_flag_overrides (tenant_id, flag_key, enabled, updated_by, updated_at)
+           VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT(tenant_id, flag_key) DO UPDATE SET
+             enabled = excluded.enabled, updated_by = excluded.updated_by, updated_at = excluded.updated_at`,
+        ).run(tenant.id, flagKey, enabled ? 1 : 0, (req as any).user?.email || OWNER_EMAIL || null, now);
+      }
+      const auditLogged = auditOwner(req, 'owner.feature_flag_override',
+        { id: tenant.id, name: tenant.name },
+        { flagKey, enabled: before }, { flagKey, enabled });
+      res.json({ ok: true, tenantId: tenant.id, flagKey, enabled, auditLogged });
+    } catch (err: any) {
+      createContextLogger(logger).error({ err }, 'Owner feature flag override failed');
+      res.status(500).json({ error: 'Failed to set feature flag override' });
+    }
+  });
+
+  // Platform audit log: owner power actions, PII-minimal fields.
+  router.get('/audit-log', ownerOnly, (req: Request, res: Response) => {
+    try {
+      const limit = Math.min(200, Math.max(1, Number(req.query.limit) || 50));
+      const action = typeof req.query.action === 'string' ? req.query.action : undefined;
+      const tenantId = typeof req.query.tenantId === 'string' ? req.query.tenantId : undefined;
+      if (!ensurePowerSchema()) return res.json({ entries: [], total: 0 });
+      const conditions: string[] = [];
+      const params: any[] = [];
+      if (action) { conditions.push('action = ?'); params.push(action); }
+      if (tenantId) { conditions.push('tenant_id = ?'); params.push(tenantId); }
+      const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
+      const total = Number((db.prepare(
+        `SELECT COUNT(*) AS c FROM owner_audit_logs ${where}`,
+      ).get(...params) as any)?.c) || 0;
+      const rows = db.prepare(
+        `SELECT id, actor_email, action, tenant_id, tenant_name, before_summary, after_summary, created_at
+           FROM owner_audit_logs ${where}
+          ORDER BY created_at DESC LIMIT ?`,
+      ).all(...params, limit) as any[];
+      const parse = (v: any) => {
+        if (v === null || v === undefined) return null;
+        try { return JSON.parse(v); } catch { return v; }
+      };
+      res.json({
+        entries: rows.map((r) => ({
+          id: r.id,
+          actor: r.actor_email,
+          action: r.action,
+          tenantId: r.tenant_id,
+          tenantName: r.tenant_name,
+          before: parse(r.before_summary),
+          after: parse(r.after_summary),
+          createdAt: r.created_at,
+        })),
+        total,
+      });
+    } catch (err: any) {
+      createContextLogger(logger).error({ err }, 'Owner audit log list failed');
+      res.status(500).json({ error: 'Failed to list audit log' });
+    }
   });
 
   return router;
