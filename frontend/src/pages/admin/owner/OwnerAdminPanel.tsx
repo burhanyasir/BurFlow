@@ -7,6 +7,7 @@ import OwnerPowers from './OwnerPowers';
 import { BigNumber, DayBars, Donut, HBar, UsageBar } from '../../../components/dash/charts';
 import { API_BASE } from '../../../lib/api-client';
 import { ownerFetchJson } from '../../../lib/owner-fetch-core';
+import { isOwnerSessionError } from '../../../lib/owner-session-core';
 import { usageHistoryCoverageNote } from '../../../lib/visitor-insights-core';
 import { ownerTenantsQuery, ownerTenantListFiltered, ownerTenantListCoverageNote, type OwnerTenantListFilters } from '../../../lib/owner-powers-core';
 import {
@@ -36,6 +37,7 @@ import {
   Inbox,
   Sun,
   Moon,
+  RefreshCw,
 } from 'lucide-react';
 
 type PlanId = 'free' | 'starter' | 'pro' | 'advanced';
@@ -275,7 +277,7 @@ function useToast() {
 
 function ToastContainer({ toasts, onRemove }: { toasts: { id: number; message: string; type: string }[]; onRemove: (id: number) => void }) {
   return (
-    <div className="fixed bottom-6 right-6 z-50 flex flex-col gap-2">
+    <div className="fixed bottom-6 right-6 z-50 flex flex-col gap-2" role="status" aria-live="polite">
       {toasts.map((t) => (
         <div
           key={t.id}
@@ -286,7 +288,7 @@ function ToastContainer({ toasts, onRemove }: { toasts: { id: number; message: s
         >
           {t.type === 'success' ? <CheckCircle className="size-4 shrink-0" /> : <AlertTriangle className="size-4 shrink-0" />}
           <span className="flex-1">{t.message}</span>
-          <button onClick={() => onRemove(t.id)} className="grid size-6 shrink-0 place-items-center text-muted-foreground hover:text-foreground" aria-label="Dismiss">
+          <button onClick={() => onRemove(t.id)} className="grid size-11 shrink-0 place-items-center rounded-full text-muted-foreground hover:text-foreground" aria-label="Dismiss notification">
             <X className="size-3.5" />
           </button>
         </div>
@@ -366,6 +368,7 @@ function LoginView({ onLogin }: { onLogin: (user: OwnerUser) => void }) {
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               placeholder="owner@example.com"
+              autoComplete="username"
               autoFocus
               className="h-12 w-full rounded-xl border border-hairline bg-surface-2 px-4 text-sm text-foreground placeholder:text-muted-foreground transition focus:border-warning-300/50 focus:outline-none focus:ring-1 focus:ring-warning-600"
             />
@@ -380,12 +383,15 @@ function LoginView({ onLogin }: { onLogin: (user: OwnerUser) => void }) {
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="Enter password"
+                autoComplete="current-password"
                 className="h-12 w-full rounded-xl border border-hairline bg-surface-2 px-4 pr-12 text-sm text-foreground placeholder:text-muted-foreground transition focus:border-warning-300/50 focus:outline-none focus:ring-1 focus:ring-warning-600"
               />
               <button
                 type="button"
                 onClick={() => setShowPassword(!showPassword)}
-                className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground transition-colors"
+                aria-label={showPassword ? 'Hide password' : 'Show password'}
+                aria-pressed={showPassword}
+                className="absolute right-1 top-1/2 grid size-11 -translate-y-1/2 place-items-center rounded-full text-muted-foreground hover:text-foreground transition-colors"
               >
                 {showPassword ? <XCircle className="size-4" /> : <Eye className="size-4" />}
               </button>
@@ -558,7 +564,18 @@ function OwnerChoiceMenu<T extends string>({
 function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => void }) {
   const { toasts, addToast, removeToast } = useToast();
   const { theme, toggleTheme } = useTheme();
-  const [view, setView] = useState<'tenants' | 'inbox'>('tenants');
+  // Deep-linkable: /owner?view=inbox opens Support & payments
+  // directly, and switching views updates the URL (replace, so
+  // Back still leaves the panel instead of toggling views).
+  const [view, setViewState] = useState<'tenants' | 'inbox'>(() =>
+    new URLSearchParams(window.location.search).get('view') === 'inbox' ? 'inbox' : 'tenants');
+  const setView = useCallback((next: 'tenants' | 'inbox') => {
+    setViewState(next);
+    const url = new URL(window.location.href);
+    if (next === 'inbox') url.searchParams.set('view', 'inbox');
+    else url.searchParams.delete('view');
+    window.history.replaceState(null, '', url);
+  }, []);
   const [tenants, setTenants] = useState<TenantSummary[]>([]);
   // Charts/attention fallbacks read the unfiltered newest-100 list;
   // the business list below is server-filtered (dash1453-dec29), so
@@ -620,6 +637,13 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
   const [requestAction, setRequestAction] = useState<string | null>(null);
   const [requestTab, setRequestTab] = useState<'pending' | 'all'>('pending');
   const [requestsError, setRequestsError] = useState<string | null>(null);
+  const [requestsTotal, setRequestsTotal] = useState<number | null>(null);
+  // Support/payment waiting totals from GET /support/inbox — the
+  // headline "Waiting items" used to count plan requests only, so
+  // support messages and payment proofs waiting in the inbox were
+  // invisible until the owner opened that tab.
+  const [inboxWaiting, setInboxWaiting] = useState<{ tickets: number; payments: number } | null>(null);
+  const [inboxWaitingError, setInboxWaitingError] = useState(false);
 
   const loadTenants = useCallback(async (filters: OwnerTenantListFilters) => {
     const seq = ++tenantsSeq.current;
@@ -646,7 +670,8 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
     try {
       const filters = appliedRef.current;
       const listIsChartList = !ownerTenantListFiltered(filters);
-      const [chartRes, statsRes, listOk] = await Promise.all([
+      const token = localStorage.getItem('owner_token');
+      const [chartRes, statsRes, listOk, inboxRes] = await Promise.all([
         ownerFetch<{ tenants: TenantSummary[]; total: number }>('/tenants?limit=100')
           .then((v) => ({ status: 'fulfilled' as const, value: v }))
           .catch((reason) => ({ status: 'rejected' as const, reason })),
@@ -655,7 +680,27 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
           .catch((reason) => ({ status: 'rejected' as const, reason })),
         // Unfiltered, the chart fetch IS the list fetch.
         listIsChartList ? Promise.resolve<boolean | null>(null) : loadTenants(filters),
+        ownerFetchJson<{ ticketsWaitingTotal?: number; paymentsWaitingTotal?: number }>(
+          `${API_BASE}/support/inbox`,
+          { headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) } },
+        ).then((v) => ({ status: 'fulfilled' as const, value: v }))
+          .catch((reason) => ({ status: 'rejected' as const, reason })),
       ]);
+      // A dead owner session can never recover by retrying — back
+      // to the login form instead of a page of error banners.
+      const sessionDead = [chartRes, statsRes, inboxRes].some(
+        (r) => r.status === 'rejected' && isOwnerSessionError(r.reason),
+      );
+      if (sessionDead) { onLogout(); return; }
+      if (inboxRes.status === 'fulfilled') {
+        setInboxWaiting({
+          tickets: inboxRes.value.ticketsWaitingTotal ?? 0,
+          payments: inboxRes.value.paymentsWaitingTotal ?? 0,
+        });
+        setInboxWaitingError(false);
+      } else {
+        setInboxWaitingError(true);
+      }
       setChartOk(chartRes.status === 'fulfilled');
       setStatsOk(statsRes.status === 'fulfilled');
       if (chartRes.status === 'fulfilled') {
@@ -684,7 +729,7 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
     } finally {
       setLoading(false);
     }
-  }, [loadTenants]);
+  }, [loadTenants, onLogout]);
 
   // Search/filter/sort go to the server (debounced for typing);
   // a stale response never overwrites a newer query.
@@ -707,11 +752,13 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
     setRequestsLoading(true);
     try {
       if (requestTab === 'all') {
-        const res = await ownerFetch<{ requests: any[] }>('/requests/all');
+        const res = await ownerFetch<{ requests: any[]; total?: number }>('/requests/all');
         setAllSubRequests(res.requests || []);
+        setRequestsTotal(typeof res.total === 'number' ? res.total : null);
       } else {
-        const res = await ownerFetch<{ requests: any[] }>(`/requests/list?status=${status || 'pending'}`);
+        const res = await ownerFetch<{ requests: any[]; total?: number }>(`/requests/list?status=${status || 'pending'}`);
         setSubRequests(res.requests || []);
+        setRequestsTotal(typeof res.total === 'number' ? res.total : null);
       }
       setRequestsError(null);
     } catch (err: any) {
@@ -725,7 +772,12 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
   useEffect(() => { loadData(); }, [loadData]);
   useEffect(() => { loadRequests(); }, [loadRequests]);
 
+  const detailSeq = useRef(0);
   const loadDetail = useCallback(async (tenantId: string) => {
+    // Sequence guard (same class as OwnerPowers visitors): a slow
+    // business A landing after B was opened showed A's plan/owner
+    // under B's row.
+    const seq = ++detailSeq.current;
     // Select first: setting the selection only after the fetch meant
     // the loading skeleton could never render and a failed detail was
     // a toast with no in-place error or retry.
@@ -735,16 +787,19 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
     setDetailLoading(true);
     try {
       const detail = await ownerFetch<TenantDetail>(`/tenants/${tenantId}`);
+      if (seq !== detailSeq.current) return;
       setTenantDetail(detail);
     } catch (err: any) {
+      if (seq !== detailSeq.current) return;
       setDetailError(err.message || 'Could not load this business');
       addToast(err.message || 'Could not load this business', 'error');
     } finally {
-      setDetailLoading(false);
+      if (seq === detailSeq.current) setDetailLoading(false);
     }
   }, [addToast]);
 
   const closeDetail = () => {
+    detailSeq.current++;
     setSelectedTenantId(null);
     setTenantDetail(null);
     setDetailError(null);
@@ -773,7 +828,7 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
     setShowPlanDropdown(null);
     const tenant = tenants.find((t) => t.id === tenantId);
     if (tenant && tenant.plan === plan) return;
-    if (!window.confirm(`Move \u2068${tenant?.name || 'this business'}\u2069 to the ${planLabel(plan)} plan now? Their limits change straight away.`)) return;
+    if (!window.confirm(`Move \u2068${tenant?.name || 'this business'}\u2069 to the ${planLabel(plan)} plan now? Their limits change straight away, their payment state becomes Active, and a new 30-day period starts today.`)) return;
     runAction(tenantId, `plan-${tenantId}`, () =>
       ownerFetch(`/tenants/${tenantId}/plan`, { method: 'POST', body: JSON.stringify({ plan }) }),
       `Plan changed to ${planLabel(plan)}`,
@@ -793,10 +848,12 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
 
   const handleExtend = (tenantId: string) => {
     const days = parseInt(extendDays[tenantId], 10);
-    if (isNaN(days) || days <= 0) {
-      addToast('Please enter a valid number of days', 'error');
+    if (isNaN(days) || days <= 0 || days > 365) {
+      addToast('Enter a number of days between 1 and 365', 'error');
       return;
     }
+    const tenant = tenants.find((t) => t.id === tenantId);
+    if (!window.confirm(`Add ${days} day${days === 1 ? '' : 's'} to \u2068${tenant?.name || 'this business'}\u2069's current period?`)) return;
     runAction(tenantId, `extend-${tenantId}`, () =>
       ownerFetch(`/tenants/${tenantId}/extend`, { method: 'POST', body: JSON.stringify({ days }) }),
       `Extended by ${days} days`,
@@ -842,7 +899,7 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
 
   const handleReactivate = (tenantId: string) => {
     const tenant = tenants.find((t) => t.id === tenantId);
-    if (!window.confirm(`Restart the plan for \u2068${tenant?.name || 'this business'}\u2069 for 30 days?`)) return;
+    if (!window.confirm(`Restart \u2068${tenant?.name || 'this business'}\u2069 on the ${tenant && tenant.plan !== 'free' ? planLabel(tenant.plan) : 'Starter'} plan for 30 days?`)) return;
     runAction(tenantId, `reactivate-${tenantId}`, () =>
       ownerFetch(`/tenants/${tenantId}/reactivate`, { method: 'POST' }),
       'Subscription reactivated',
@@ -864,6 +921,7 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
 
   const handleDelete = (tenantId: string) => {
     setShowDeleteConfirm(null);
+    if (selectedTenantId === tenantId) closeDetail();
     runAction(tenantId, `delete-${tenantId}`, () =>
       ownerFetch(`/tenants/${tenantId}`, { method: 'DELETE' }),
       'Business deleted',
@@ -874,6 +932,10 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
     e.preventDefault();
     if (!addTenantName.trim() || !addTenantEmail.trim() || !addTenantPassword.trim()) {
       addToast('Please fill in all fields', 'error');
+      return;
+    }
+    if (addTenantPassword.length < 8) {
+      addToast('Password must be at least 8 characters', 'error');
       return;
     }
     setAddTenantLoading(true);
@@ -949,6 +1011,20 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
   const businessesWithoutInfo = platformStats?.knowledge?.tenantsWithoutKnowledge;
   const systemProblem = platformStats?.system ? platformStats.system.status !== 'ok' : false;
   const attentionItems: { key: string; count: number; title: string; detail: string; actionLabel: string; onAction: () => void }[] = [];
+  if ((inboxWaiting?.tickets ?? 0) > 0) attentionItems.push({
+    key: 'support-waiting', count: inboxWaiting!.tickets,
+    title: inboxWaiting!.tickets === 1 ? 'support message is waiting for your reply' : 'support messages are waiting for your reply',
+    detail: 'Customers asked BurFlow for help. Oldest waiting first.',
+    actionLabel: 'Open support inbox',
+    onAction: () => setView('inbox'),
+  });
+  if ((inboxWaiting?.payments ?? 0) > 0) attentionItems.push({
+    key: 'payments-waiting', count: inboxWaiting!.payments,
+    title: inboxWaiting!.payments === 1 ? 'payment proof needs your decision' : 'payment proofs need your decision',
+    detail: 'Check the proof, then approve to start their plan or reject it.',
+    actionLabel: 'Check payment proofs',
+    onAction: () => setView('inbox'),
+  });
   if (pendingPlanRequests > 0) attentionItems.push({
     key: 'plan-requests', count: pendingPlanRequests,
     title: pendingPlanRequests === 1 ? 'plan request is waiting for you' : 'plan requests are waiting for you',
@@ -988,7 +1064,8 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
   // Chart data — only from the fetches above. Plan counts prefer the
   // platform totals; signup/status bars use the loaded business list
   // (capped at 100 by the fetch, noted under the charts when hit).
-  const waitingKnown = !requestsLoading && !requestsError;
+  const waitingKnown = !requestsLoading && !requestsError && !inboxWaitingError && inboxWaiting !== null;
+  const waitingTotal = pendingPlanRequests + (inboxWaiting?.tickets ?? 0) + (inboxWaiting?.payments ?? 0);
   const planCounts = PLAN_OPTIONS.map((plan) => ({
     id: plan.id, label: plan.label,
     count: platformStats?.planDistribution
@@ -1032,26 +1109,50 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
           </div>
           <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
             <button
+              aria-pressed={view === 'tenants'}
               onClick={() => setView('tenants')}
               className={cn('flex items-center gap-1.5 min-h-11 rounded-xl px-3 py-2.5 text-xs font-medium transition', view === 'tenants' ? 'bg-surface-2 text-foreground' : 'text-muted-foreground hover:bg-surface-2 hover:text-foreground')}
             >
               <Building2 className="size-3.5" /> Businesses
             </button>
             <button
+              aria-pressed={view === 'inbox'}
               onClick={() => setView('inbox')}
               className={cn('flex items-center gap-1.5 min-h-11 rounded-xl px-3 py-2.5 text-xs font-medium transition', view === 'inbox' ? 'bg-surface-2 text-foreground' : 'text-muted-foreground hover:bg-surface-2 hover:text-foreground')}
             >
               <Inbox className="size-3.5" /> Support & payments
+              {inboxWaiting && inboxWaiting.tickets + inboxWaiting.payments > 0 && (
+                <span aria-label={`${inboxWaiting.tickets + inboxWaiting.payments} waiting for you`} className="rounded-full bg-warning-300/20 px-1.5 py-0.5 text-xs font-bold text-warning-300">{inboxWaiting.tickets + inboxWaiting.payments}</span>
+              )}
             </button>
+            <a
+              href="/dashboard/billing/manual"
+              className="flex min-h-11 items-center gap-1.5 rounded-xl px-3 py-2.5 text-xs font-medium text-muted-foreground transition hover:bg-surface-2 hover:text-foreground"
+            >
+              <CreditCard className="size-3.5" /> Manual billing
+            </a>
             <a
               href="/owner/signups"
               className="flex min-h-11 items-center gap-1.5 rounded-xl px-3 py-2.5 text-xs font-medium text-muted-foreground transition hover:bg-surface-2 hover:text-foreground"
             >
               <Users className="size-3.5" /> Signups
             </a>
+            <a
+              href="/dashboard/billing/manual"
+              className="flex min-h-11 items-center gap-1.5 rounded-xl px-3 py-2.5 text-xs font-medium text-muted-foreground transition hover:bg-surface-2 hover:text-foreground"
+            >
+              <CreditCard className="size-3.5" /> Manual billing
+            </a>
+            <button
+              onClick={() => { loadData(); loadRequests(); }}
+              disabled={loading}
+              className="flex min-h-11 items-center gap-1.5 rounded-xl px-3 py-2.5 text-xs font-medium text-muted-foreground transition hover:bg-surface-2 hover:text-foreground disabled:opacity-50"
+            >
+              <RefreshCw className={cn('size-3.5', loading && 'animate-spin')} /> Refresh
+            </button>
             <button
               onClick={toggleTheme}
-              className="flex items-center gap-1.5 rounded-xl border border-hairline bg-surface px-3 py-1.5 text-xs font-medium text-muted-foreground transition hover:bg-surface-2 hover:text-foreground"
+              className="flex min-h-11 items-center gap-1.5 rounded-xl border border-hairline bg-surface px-3 py-1.5 text-xs font-medium text-muted-foreground transition hover:bg-surface-2 hover:text-foreground"
               title={`Switch to ${theme === 'dark' ? 'light' : 'dark'} mode`}
             >
               {theme === 'dark' ? <Sun className="size-3.5" /> : <Moon className="size-3.5" />}
@@ -1059,7 +1160,7 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
             </button>
             <button
               onClick={onLogout}
-              className="flex items-center gap-2 rounded-xl border border-hairline bg-surface px-4 py-2 text-sm text-muted-foreground transition hover:bg-surface-2 hover:text-foreground"
+              className="flex min-h-11 items-center gap-2 rounded-xl border border-hairline bg-surface px-4 py-2 text-sm text-muted-foreground transition hover:bg-surface-2 hover:text-foreground"
             >
               <LogOut className="size-4" />
               Logout
@@ -1118,13 +1219,13 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
                 </li>
               ))}
             </ul>
-            {(error || requestsError) && (
+            {(error || requestsError || inboxWaitingError) && (
               <p className="mt-3 text-xs text-muted-foreground">Some counts may be missing because part of the page did not load — retry before acting on them.</p>
             )}
           </section>
         )}
 
-        {!loading && <OwnerPowers notify={addToast} initialTenants={chartOk ? { tenants: chartTenants, total: chartTotal } : null} />}
+        {!loading && <OwnerPowers notify={addToast} initialTenants={chartOk ? { tenants: chartTenants, total: chartTotal } : null} onShowPastDue={() => { setStatusFilter('past_due'); scrollToId('owner-businesses'); }} />}
 
         {/* Subscription Requests */}
         {!loading && (
@@ -1144,6 +1245,12 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
                 <button onClick={() => { setRequestTab('all'); }} className={`min-h-11 rounded-lg px-3 py-1.5 text-xs font-medium transition ${requestTab === 'all' ? 'bg-surface-2 text-foreground' : 'text-muted-foreground hover:text-foreground'}`}>All requests</button>
               </div>
             </div>
+            {requestsTotal !== null && !requestsLoading && !requestsError
+              && requestsTotal > (requestTab === 'pending' ? subRequests : allSubRequests).length && (
+              <p className="mb-3 text-xs text-muted-foreground">
+                Showing {(requestTab === 'pending' ? subRequests : allSubRequests).length} of {requestsTotal.toLocaleString()} {requestTab === 'pending' ? 'waiting requests — oldest first, decide these to reach the rest' : 'requests — newest first'}.
+              </p>
+            )}
             {requestsError && !requestsLoading ? (
               <div role="alert" className="flex flex-wrap items-center gap-3 rounded-xl border border-error-300/20 bg-error-300/10 px-4 py-3">
                 <AlertTriangle className="size-5 shrink-0 text-error-300" />
@@ -1187,16 +1294,16 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
           <>
           <div className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
             <BigNumber label="Businesses signed up" value={statsOk && platformStats ? platformStats.totalTenants.toLocaleString() : '—'}>
-              <p className="mt-1.5 text-xs text-muted-foreground">{statsOk && platformStats ? `${platformStats.totalConversations.toLocaleString()} visitor chats · ${(platformStats.totalLeads ?? 0).toLocaleString()} leads captured` : 'Could not load — retry above.'}</p>
+              <p className="mt-1.5 text-xs text-muted-foreground">{statsOk && platformStats ? `${platformStats.totalConversations.toLocaleString()} visitor chats (${(platformStats.conversations7d ?? 0).toLocaleString()} in 7 days) · ${(platformStats.totalLeads ?? 0).toLocaleString()} leads captured (${(platformStats.leads7d ?? 0).toLocaleString()} in 7 days)` : 'Could not load — retry above.'}</p>
             </BigNumber>
             <BigNumber label="Active businesses" value={statsOk && platformStats ? platformStats.activeSubscriptions.toLocaleString() : '—'}>
-              <p className="mt-1.5 text-xs text-muted-foreground">{statsOk && platformStats ? `${platformStats.trialSubscriptions} on trial` : 'Could not load — retry above.'}</p>
+              <p className="mt-1.5 text-xs text-muted-foreground">{statsOk && platformStats ? `${platformStats.trialSubscriptions} on trial · ${platformStats.pastDueSubscriptions ?? 0} payment overdue · ${platformStats.cancelledSubscriptions ?? 0} cancelled or ended · ${(platformStats.activeConversations ?? 0).toLocaleString()} chats active in the last 30 minutes` : 'Could not load — retry above.'}</p>
             </BigNumber>
             <BigNumber label="Monthly plan value (estimate)" value={statsOk && platformStats ? formatCurrency(platformStats.mrr) : '—'}>
               <p className="mt-1.5 text-xs text-muted-foreground">List prices of active plans, annual plans at yearly price ÷ 12 — not money collected.{statsOk && platformStats && (platformStats.mrrUnknownIntervalCount ?? 0) > 0 ? ` ${platformStats.mrrUnknownIntervalCount} active ${platformStats.mrrUnknownIntervalCount === 1 ? 'plan has' : 'plans have'} no recorded billing interval and ${platformStats.mrrUnknownIntervalCount === 1 ? 'is' : 'are'} counted at the monthly list price.` : ''}</p>
             </BigNumber>
-            <BigNumber label="Waiting items" value={waitingKnown ? pendingPlanRequests.toLocaleString() : '—'} onClick={() => scrollToId('owner-plan-requests')}>
-              <p className="mt-1.5 text-xs text-muted-foreground">{waitingKnown ? 'plan requests waiting for you' : 'Could not load — retry above.'}</p>
+            <BigNumber label="Waiting items" value={waitingKnown ? waitingTotal.toLocaleString() : '—'} onClick={() => (inboxWaiting && inboxWaiting.tickets + inboxWaiting.payments > 0 ? setView('inbox') : scrollToId('owner-plan-requests'))}>
+              <p className="mt-1.5 text-xs text-muted-foreground">{waitingKnown ? `${pendingPlanRequests} plan requests · ${inboxWaiting?.tickets ?? 0} support · ${inboxWaiting?.payments ?? 0} payment proofs — tap to open` : 'Could not load every queue — retry above.'}</p>
             </BigNumber>
           </div>
 
@@ -1239,18 +1346,132 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
             </section>
           </div>
 
-          {/* One calm status line instead of three detail cards */}
-          <p id="owner-system-health" className="scroll-mt-24 rounded-2xl border border-hairline bg-surface px-5 py-3 text-sm text-muted-foreground">
-            {platformStats?.system
-              ? <>BurFlow is <strong className={platformStats.system.status === 'ok' ? 'text-success-300' : 'text-error-300'}>{platformStats.system.status === 'ok' ? 'working' : humanise(platformStats.system.status)}</strong> (running {formatUptime(platformStats.system.uptimeSeconds)}). </>
-              : 'BurFlow status could not be loaded. '}
-            {platformStats?.whop
-              ? <>Billing is <strong className={platformStats.whop.ready ? 'text-success-300' : 'text-warning-300'}>{platformStats.whop.ready ? 'ready to sell' : 'not ready to sell yet'}</strong>. </>
-              : null}
-            {platformStats?.knowledge
-              ? <>{platformStats.knowledge.documentsTotal} business files added{platformStats.knowledge.documentsFailed ? <>, <strong className="text-error-300">{platformStats.knowledge.documentsFailed} failed</strong></> : ''}.</>
-              : null}
-          </p>
+          {/* System & billing health — the overview payload's own
+              fields, not a vague one-liner. */}
+          <section id="owner-system-health" aria-label="System and billing health" className="scroll-mt-24 rounded-3xl border border-hairline bg-surface p-5 shadow-soft sm:p-6">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <h2 className="font-display text-base font-bold tracking-tight">System & billing health</h2>
+              {platformStats?.generatedAt && (
+                <p className="text-xs text-muted-foreground">Checked {new Date(platformStats.generatedAt).toLocaleTimeString()}</p>
+              )}
+            </div>
+            {platformStats?.system || platformStats?.whop || platformStats?.knowledge ? (
+              <dl className="mt-4 grid grid-cols-2 gap-3 text-sm sm:grid-cols-3 lg:grid-cols-4">
+                <div className="rounded-2xl bg-surface-2 p-4">
+                  <dt className="text-[13px] text-muted-foreground">BurFlow</dt>
+                  <dd className="mt-1 font-semibold">
+                    {platformStats?.system ? (
+                      <span className={platformStats.system.status === 'ok' ? 'text-success-300' : 'text-error-300'}>
+                        {platformStats.system.status === 'ok' ? 'Working' : humanise(platformStats.system.status)}
+                      </span>
+                    ) : '—'}
+                  </dd>
+                  {platformStats?.system && (
+                    <dd className="mt-0.5 text-xs text-muted-foreground">
+                      Running {formatUptime(platformStats.system.uptimeSeconds)}
+                      {platformStats.system.dbLatencyMs != null ? ` · database ${platformStats.system.dbLatencyMs}ms` : ' · database unreachable'}
+                      {platformStats.system.version ? ` · ${platformStats.system.version}` : ''}
+                    </dd>
+                  )}
+                </div>
+                <div className="rounded-2xl bg-surface-2 p-4">
+                  <dt className="text-[13px] text-muted-foreground">Paid checkout</dt>
+                  <dd className="mt-1 font-semibold">
+                    {platformStats?.whop ? (
+                      <span className={platformStats.whop.ready ? 'text-success-300' : 'text-warning-300'}>
+                        {platformStats.whop.ready ? 'Ready to sell' : 'Not ready to sell yet'}
+                      </span>
+                    ) : '—'}
+                  </dd>
+                  {platformStats?.whop && (
+                    <dd className="mt-0.5 text-xs text-muted-foreground">
+                      Checkout links {platformStats.whop.checkoutConfigured}/{platformStats.whop.checkoutTotal} · plan IDs {platformStats.whop.planIdsConfigured}/{platformStats.whop.checkoutTotal} · payment webhook {platformStats.whop.webhookSecretSet ? 'set' : 'missing'}
+                    </dd>
+                  )}
+                </div>
+                <div className="rounded-2xl bg-surface-2 p-4">
+                  <dt className="text-[13px] text-muted-foreground">Business information files</dt>
+                  <dd className="mt-1 font-semibold">
+                    {platformStats?.knowledge ? `${platformStats.knowledge.documentsTotal.toLocaleString()} added` : '—'}
+                  </dd>
+                  {platformStats?.knowledge && (
+                    <dd className="mt-0.5 text-xs text-muted-foreground">
+                      {platformStats.knowledge.documentsFailed > 0
+                        ? <span className="text-error-300">{platformStats.knowledge.documentsFailed} failed — those agents cannot use them. </span>
+                        : 'None failed. '}
+                      {platformStats.knowledge.documentsProcessing > 0 ? `${platformStats.knowledge.documentsProcessing} still processing. ` : ''}
+                      {platformStats.knowledge.tenantsWithoutKnowledge} businesses have added nothing yet.
+                    </dd>
+                  )}
+                </div>
+                <div className="rounded-2xl bg-surface-2 p-4">
+                  <dt className="text-[13px] text-muted-foreground">Team members across businesses</dt>
+                  <dd className="mt-1 font-display text-2xl font-bold tabular-nums">{(platformStats?.totalTeamMembers ?? 0).toLocaleString()}</dd>
+                  <dd className="mt-0.5 text-xs text-muted-foreground">{(platformStats?.conversations30d ?? 0).toLocaleString()} visitor chats and {(platformStats?.leads30d ?? 0).toLocaleString()} leads in 30 days.</dd>
+                </div>
+              </dl>
+            ) : (
+              <p className="mt-3 text-sm text-muted-foreground">Health numbers could not be loaded — retry above. Nothing here is shown as zero.</p>
+            )}
+          </section>
+
+          {/* Latest activity — recent conversations/leads and the
+              busiest businesses ship in the overview payload; they
+              used to be fetched and silently dropped. */}
+          {statsOk && platformStats && (
+            <div className="grid gap-4 lg:grid-cols-3">
+              <section className="rounded-3xl border border-hairline bg-surface p-5 shadow-soft sm:p-6" aria-label="Latest visitor chats">
+                <div className="flex items-center justify-between gap-2">
+                  <h2 className="font-display text-base font-bold tracking-tight">Latest visitor chats</h2>
+                  <button type="button" onClick={() => setView('inbox')} className="inline-flex min-h-11 items-center text-sm font-semibold text-primary hover:underline">Open inbox</button>
+                </div>
+                {(platformStats.recentConversations ?? []).length === 0 ? (
+                  <p className="mt-3 text-sm text-muted-foreground">No visitor chats yet. When someone talks to a business agent, the newest chats appear here.</p>
+                ) : (
+                  <ul className="mt-3 space-y-3">
+                    {(platformStats.recentConversations ?? []).map((c) => (
+                      <li key={c.id} className="min-w-0">
+                        <p className="truncate text-sm font-semibold"><bdi>{c.tenantName || 'Business'}</bdi> <span className="font-normal text-muted-foreground">· {c.messageCount} {c.messageCount === 1 ? 'message' : 'messages'} · {formatDate(c.startedAt)}</span></p>
+                        {c.lastMessage && <p dir="auto" className="truncate text-xs text-muted-foreground">{c.lastMessage}</p>}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </section>
+              <section className="rounded-3xl border border-hairline bg-surface p-5 shadow-soft sm:p-6" aria-label="Latest leads">
+                <h2 className="flex min-h-11 items-center font-display text-base font-bold tracking-tight">Latest leads captured</h2>
+                {(platformStats.recentLeads ?? []).length === 0 ? (
+                  <p className="mt-3 text-sm text-muted-foreground">No leads captured yet.</p>
+                ) : (
+                  <ul className="mt-3 space-y-3">
+                    {(platformStats.recentLeads ?? []).map((l) => (
+                      <li key={l.id} className="min-w-0">
+                        <p className="truncate text-sm font-semibold"><bdi>{l.name || l.email || l.phone || 'Lead'}</bdi> <span className="font-normal text-muted-foreground">· <bdi>{l.tenantName || 'Business'}</bdi> · {formatDate(l.createdAt)}</span></p>
+                        <p className="truncate text-xs text-muted-foreground">{l.email || l.phone || ''}{l.buyingIntent ? ` · ${humanise(l.buyingIntent)}` : ''}</p>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </section>
+              <section className="rounded-3xl border border-hairline bg-surface p-5 shadow-soft sm:p-6" aria-label="Busiest businesses">
+                <h2 className="flex min-h-11 items-center font-display text-base font-bold tracking-tight">Busiest businesses</h2>
+                {(platformStats.topTenants ?? []).filter((t) => t.conversations > 0).length === 0 ? (
+                  <p className="mt-3 text-sm text-muted-foreground">No business has had a visitor chat yet.</p>
+                ) : (
+                  <ul className="mt-1 space-y-1">
+                    {(platformStats.topTenants ?? []).filter((t) => t.conversations > 0).map((t) => (
+                      <li key={t.id}>
+                        <button type="button" onClick={() => { setSearch(t.id); scrollToId('owner-businesses'); }} className="flex min-h-11 w-full items-center justify-between gap-3 rounded-xl px-2 text-left text-sm transition hover:bg-surface-2">
+                          <span className="min-w-0 truncate font-semibold"><bdi>{t.name}</bdi></span>
+                          <span className="shrink-0 tabular-nums text-muted-foreground">{t.conversations.toLocaleString()} chats</span>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </section>
+            </div>
+          )}
           </>
         )}
 
@@ -1331,6 +1552,7 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
                   value={addTenantEmail}
                   onChange={(e) => setAddTenantEmail(e.target.value)}
                   placeholder="admin@acme.com"
+                  autoComplete="off"
                   className="min-h-11 w-full rounded-xl border border-hairline bg-surface-2 px-3 text-sm text-foreground placeholder:text-muted-foreground transition focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
                 />
               </div>
@@ -1341,7 +1563,8 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
                   type="password"
                   value={addTenantPassword}
                   onChange={(e) => setAddTenantPassword(e.target.value)}
-                  placeholder="Password they will sign in with"
+                  placeholder="At least 8 characters"
+                  autoComplete="new-password"
                   className="min-h-11 w-full rounded-xl border border-hairline bg-surface-2 px-3 text-sm text-foreground placeholder:text-muted-foreground transition focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
                 />
               </div>
@@ -1707,6 +1930,24 @@ function TenantDetailPanel({ detail, loading, error, onRetry }: { detail: Tenant
                 <span className="text-muted-foreground">Business created</span>
                 <span className="font-medium">{formatDate(detail.tenant.createdAt)}</span>
               </div>
+              {detail.tenant.slug && (
+                <div className="flex justify-between gap-3">
+                  <span className="text-muted-foreground">Business address (slug)</span>
+                  <span className="break-all font-medium">{detail.tenant.slug}</span>
+                </div>
+              )}
+              {detail.tenant.customDomain && (
+                <div className="flex justify-between gap-3">
+                  <span className="text-muted-foreground">Custom domain</span>
+                  <span className="break-all font-medium">{detail.tenant.customDomain}</span>
+                </div>
+              )}
+              {detail.tenant.notificationEmail && (
+                <div className="flex justify-between gap-3">
+                  <span className="text-muted-foreground">Notification email</span>
+                  <span className="break-all font-medium">{detail.tenant.notificationEmail}</span>
+                </div>
+              )}
             </div>
           </div>
 
@@ -1781,6 +2022,9 @@ function TenantDetailPanel({ detail, loading, error, onRetry }: { detail: Tenant
                   { label: "Visitor chats", value: stats.totalConversations },
                   { label: "Leads captured", value: stats.totalLeads },
                   { label: "Information files", value: stats.totalDocuments },
+                  { label: "Chats active now", value: stats.activeConversations },
+                  { label: "Information collections", value: stats.totalKnowledgeBases },
+                  { label: "API keys", value: stats.apiKeys },
                 ].map(({ label, value }) => (
                   <div key={label} className="rounded-xl border border-hairline bg-surface p-3 text-center">
                     <p className="font-display text-lg font-bold tabular-nums">{value.toLocaleString()}</p>
@@ -1788,6 +2032,16 @@ function TenantDetailPanel({ detail, loading, error, onRetry }: { detail: Tenant
                   </div>
                 ))}
               </div>
+              {((stats.documentsByStatus?.failed ?? 0) > 0 || (stats.documentsByStatus?.processing ?? 0) > 0) && (
+                <p className="mt-4 text-sm">
+                  {(stats.documentsByStatus.failed ?? 0) > 0 && (
+                    <span className="text-error-300">{stats.documentsByStatus.failed} information {stats.documentsByStatus.failed === 1 ? 'file' : 'files'} failed to load — their agent cannot use {stats.documentsByStatus.failed === 1 ? 'it' : 'them'} until added again. </span>
+                  )}
+                  {(stats.documentsByStatus.processing ?? 0) > 0 && (
+                    <span className="text-muted-foreground">{stats.documentsByStatus.processing} still processing.</span>
+                  )}
+                </p>
+              )}
               {detail.usage.history.length > 0 && (
                 <div className="mt-5">
                   <p className="mb-3 text-sm font-medium">Messages used per month</p>

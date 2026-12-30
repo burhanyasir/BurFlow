@@ -3,12 +3,12 @@ import { useNavigate } from 'react-router-dom';
 import { DashboardLayout } from '../../../components/dashboard';
 import { PageHead, Panel, DashButton } from '../../../components/dash/ui';
 import { BigNumber, DayBars } from '../../../components/dash/charts';
-import { useAuth } from '../../../lib/auth-context';
 import { useToast } from '../../../components/ui/Toast';
 import { API_BASE } from '../../../lib/api-client';
 import { ownerFetchJson } from '../../../lib/owner-fetch-core';
 import { safeWebsiteHref, safeMailtoHref } from '../../../lib/safe-url';
-import { Search, ChevronLeft, ChevronRight, RefreshCw, ExternalLink, X, AlertTriangle, Mail } from 'lucide-react';
+import { Search, ChevronLeft, ChevronRight, RefreshCw, ExternalLink, X, AlertTriangle, Mail, Crown, CreditCard } from 'lucide-react';
+import { isOwnerSessionError, clearOwnerSession } from '../../../lib/owner-session-core';
 
 function ownerFetch<T>(path: string, init?: RequestInit): Promise<T> {
   const token = localStorage.getItem('owner_token');
@@ -24,15 +24,6 @@ function ownerFetch<T>(path: string, init?: RequestInit): Promise<T> {
   });
 }
 
-const NAV_ITEMS = [
-  { label: 'Dashboard', href: '/dashboard' },
-  { label: 'Conversations', href: '/dashboard/conversations' },
-  { label: 'Analytics', href: '/dashboard/analytics' },
-  { label: 'Business info', href: '/dashboard/knowledge' },
-  { label: 'Website chat', href: '/dashboard/widget' },
-  { label: 'Billing', href: '/dashboard/billing' },
-  { label: 'Owner panel', href: '/owner' },
-];
 
 interface SignupItem {
   id: string;
@@ -82,9 +73,7 @@ function formatRelativeTime(dateStr: string): string {
 
 export default function SignupDashboard() {
   const navigate = useNavigate();
-  const { user, tenant, logout } = useAuth();
   const { addToast } = useToast();
-  const workspaceName = tenant?.name || 'Owner Panel';
 
   const [stats, setStats] = useState<SignupStats | null>(null);
   const [pageData, setPageData] = useState<SignupPage | null>(null);
@@ -102,13 +91,14 @@ export default function SignupDashboard() {
       setStats(data);
       setStatsError(null);
     } catch (err: any) {
+      if (isOwnerSessionError(err)) { clearOwnerSession(); navigate('/owner'); return; }
       // Never render a failed load as zero signups.
       setStatsError(err?.message || 'Signup numbers could not be loaded');
       addToast('Signup numbers could not be loaded', 'error');
     } finally {
       setStatsLoading(false);
     }
-  }, [addToast]);
+  }, [addToast, navigate]);
 
   // Search fires per keystroke: only the newest request may land, or a
   // slow earlier response overwrites the current search with stale rows
@@ -126,15 +116,20 @@ export default function SignupDashboard() {
       setListError(null);
     } catch (err: any) {
       if (seq !== signupsRequestSeq.current) return;
+      if (isOwnerSessionError(err)) { clearOwnerSession(); navigate('/owner'); return; }
       setListError(err?.message || 'The signup list could not be loaded');
       addToast('The signup list could not be loaded', 'error');
     } finally {
       if (seq === signupsRequestSeq.current) setLoading(false);
     }
-  }, [page, search, addToast]);
+  }, [page, search, addToast, navigate]);
 
   useEffect(() => { loadStats(); }, [loadStats]);
-  useEffect(() => { loadSignups(); }, [loadSignups]);
+  // Debounced: typing used to fire one owner scan per keystroke.
+  useEffect(() => {
+    const timer = setTimeout(() => { void loadSignups(); }, search ? 300 : 0);
+    return () => clearTimeout(timer);
+  }, [loadSignups, search]);
 
   const handleSearchChange = (value: string) => {
     setSearch(value);
@@ -142,7 +137,6 @@ export default function SignupDashboard() {
   };
 
   const handleRefresh = () => { loadStats(); loadSignups(); };
-
 
   const items = pageData?.items || [];
   const todayKey = new Date().toISOString().slice(0, 10);
@@ -174,24 +168,18 @@ export default function SignupDashboard() {
   });
 
   return (
-    <DashboardLayout
-      sidebarItems={NAV_ITEMS}
-      onNavigate={(item) => item.href && navigate(item.href)}
-      workspaceName={workspaceName}
-      userName={user?.name}
-      userEmail={user?.email}
-      onLogout={logout}
-      onSettings={() => navigate('/dashboard/settings')}
-    >
+    <DashboardLayout>
       <div className="space-y-6">
         <PageHead
           title="New signups"
           sub="People who created a BurFlow account, newest first."
-          actions={
+          actions={<>
+            <a href="/owner" className="inline-flex min-h-11 items-center gap-1.5 rounded-full border border-hairline bg-surface px-4 text-sm font-semibold text-foreground"><Crown className="size-4" /> Owner panel</a>
+            <a href="/dashboard/billing/manual" className="inline-flex min-h-11 items-center gap-1.5 rounded-full border border-hairline bg-surface px-4 text-sm font-semibold text-foreground"><CreditCard className="size-4" /> Manual billing</a>
             <DashButton variant="ghost" onClick={handleRefresh}>
               <RefreshCw className="size-4" /> Refresh
             </DashButton>
-          }
+          </>}
         />
 
         {(statsError || listError) && (

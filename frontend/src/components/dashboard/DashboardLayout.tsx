@@ -1,42 +1,19 @@
 import { type ReactNode } from 'react';
 import { DashShell } from '../dash/shell';
-import type { NavItem } from './DashboardSidebar';
 
+/**
+ * Thin wrapper over DashShell, which owns the real navigation
+ * (kind-aware sidebar/mobile bar, bell, search). This layout used
+ * to accept per-page nav/handler props and silently discard them,
+ * so those nav lists never rendered and maintainers believed
+ * pages controlled the nav. The props are gone: pages render
+ * content, the shell renders chrome.
+ */
 export interface DashboardLayoutProps {
-  sidebarItems?: unknown[];
-  onNavigate?: (item: NavItem) => void;
-  breadcrumb?: ReactNode;
-  rightRail?: ReactNode;
-  workspaceName?: string;
-  planName?: string;
-  userName?: string;
-  userEmail?: string;
-  usageLabel?: string;
-  usagePercent?: number;
-  notificationCount?: number;
-  onNotificationsClick?: () => void;
-  onUpgrade?: () => void;
-  onLogout?: () => void;
-  onSettings?: () => void;
   children?: ReactNode;
   className?: string;
 }
 
-export function DashboardLayout({
-  rightRail,
-  children,
-  className,
-}: DashboardLayoutProps) {
-  return (
-    <DashShell className={className}>
-      {rightRail ? (
-        <div className="flex w-full min-w-0 flex-row gap-6">
-          <div className="min-w-0 flex-1">{children}</div>
-          {rightRail}
-        </div>
-      ) : (
-        children
-      )}
-    </DashShell>
-  );
+export function DashboardLayout({ children, className }: DashboardLayoutProps) {
+  return <DashShell className={className}>{children}</DashShell>;
 }

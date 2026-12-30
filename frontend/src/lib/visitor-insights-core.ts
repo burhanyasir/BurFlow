@@ -34,20 +34,36 @@ export function visitorExitJourneyRows(
 }
 
 /**
+ * Visitor window choices (dash-customer-dec30). The funnel API
+ * clamps days to 1..90; the panel offers exactly these three so
+ * every label can name the window it actually fetched. Anything
+ * else normalizes to 30 — never a window labels did not agree on.
+ */
+export const VISITOR_WINDOW_DAYS = [7, 30, 90] as const;
+export type VisitorWindowDays = (typeof VISITOR_WINDOW_DAYS)[number];
+
+export function normalizeVisitorWindowDays(value: unknown): VisitorWindowDays {
+  return value === 7 || value === 90 ? value : 30;
+}
+
+/**
  * Daily visitors chart window (dash0453-dec29). The summary API
- * ships every day the 30-day window touches (31 buckets, dash1432)
- * so the chart can account for the 30-day headline; both panels
- * slice to the last 14 days for legibility. That cut must be named
- * in the heading — under a "visits in the last 30 days" title an
- * unlabelled 14-day chart silently sums to less than the headline
- * whenever a visit landed 15-30 days ago. The heading names the
- * days actually charted (a short legacy series never claims 14),
- * and an all-zero last fortnight still returns a chart: traffic
- * that stopped is measured zero the owner must see, not a section
- * that vanishes. No daily data at all returns null (no section).
+ * ships every day the selected window touches (window+1 buckets,
+ * dash1432) so the chart can account for the headline; panels
+ * slice to the last 14 days for legibility — but never past the
+ * selected window, or a 7-day title would sit over a 14-day chart.
+ * That cut must be named in the heading — under a "visits in the
+ * last 30 days" title an unlabelled 14-day chart silently sums to
+ * less than the headline whenever a visit landed 15-30 days ago.
+ * The heading names the days actually charted (a short legacy
+ * series never claims 14), and an all-zero tail still returns a
+ * chart: traffic that stopped is measured zero the owner must
+ * see, not a section that vanishes. No daily data at all returns
+ * null (no section).
  */
 export function visitorDailyChart(
   dailySessions: { date: string; sessions: number; pageViews: number }[] | null | undefined,
+  windowDays: number = 30,
 ): {
   days: { date: string; sessions: number; pageViews: number; label: string }[];
   heading: string;
@@ -56,7 +72,8 @@ export function visitorDailyChart(
   // Fasttrack: bare day numbers ("30, 31, 1, 2") hide the month
   // boundary — label the first bar and every month change.
   const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-  const days = dailySessions.slice(-14).map((d, i, all) => {
+  const sliceDays = Math.min(14, Math.max(1, Math.floor(windowDays) || 30) + 1);
+  const days = dailySessions.slice(-sliceDays).map((d, i, all) => {
     const day = String(Number(d.date.slice(8, 10)) || d.date.slice(8));
     const month = MONTHS[Number(d.date.slice(5, 7)) - 1];
     const label = month && (i === 0 || d.date.slice(0, 7) !== all[i - 1].date.slice(0, 7))
@@ -480,13 +497,14 @@ export function orderFeedRevenueLabel(
   orderFeed: OrderFeedRevenueSummary | null | undefined,
   kind: BusinessKind,
   recordedPurchases: number,
+  windowDays: number = 30,
 ): string | null {
   if (!orderFeed || !shouldShowBoughtRow(kind, recordedPurchases)) return null;
   const parts = (orderFeed.revenueByCurrency || [])
     .filter((r) => r.amount > 0 && r.orders > 0)
     .map((r) => `${r.currency} ${r.amount.toFixed(2)} (${r.orders} order${r.orders === 1 ? '' : 's'})`);
   if (parts.length === 0) return null;
-  return `Reported order revenue in the last 30 days: ${parts.join(' · ')}.`;
+  return `Reported order revenue in the last ${normalizeVisitorWindowDays(windowDays)} days: ${parts.join(' · ')}.`;
 }
 
 export interface VisitorActivitySummary {

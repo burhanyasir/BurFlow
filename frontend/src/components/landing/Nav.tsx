@@ -23,7 +23,7 @@ export function Nav() {
             <Logo />
             <span className="text-[15px] font-medium tracking-tight">{BRAND.name}</span>
           </Link>
-          <div className="hidden items-center gap-7 text-sm text-muted-foreground md:flex">
+          <div className="hidden items-center gap-7 text-sm text-muted-foreground lg:flex">
             {NAV_LINKS.map((link) => (
               <Link
                 key={link.label}

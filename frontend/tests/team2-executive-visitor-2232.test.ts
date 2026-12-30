@@ -39,7 +39,7 @@ test('recorded bought/visits with zero chats and zero docs is data', () => {
 });
 
 test('Executive fetches visitor activity and gates empty on it', () => {
-  assert.match(executive, /useVisitorFunnel\(30, true, canViewVisitor\)/);
+  assert.match(executive, /useVisitorFunnel\(visitorDays, true, canViewVisitor\)/);
   assert.match(executive, /visitorHasRecordedActivity\(visitor\.data\)/);
   // Loading/failed visitor load never claims the welcome empty state.
   assert.match(executive, /!visitor\.loading && !visitor\.error/);
@@ -48,7 +48,7 @@ test('Executive fetches visitor activity and gates empty on it', () => {
 test('Executive renders the visitor panel, not just KPI zeros', () => {
   // Per-kind row gates (booking/SaaS never bought, store never
   // booking) live inside VisitorInsights, same as Home/Results.
-  assert.match(executive, /<VisitorInsights key=\{visitorRefresh\} kind=\{kind\} compact \/>/);
+  assert.match(executive, /<VisitorInsights key=\{visitorRefresh\} kind=\{kind\} compact days=\{visitorDays\} onDaysChange=\{setVisitorDays\} \/>/);
   // Page Refresh must reload the visitor figures too (gate fetch +
   // panel remount), not leave stale bought/visits on screen.
   assert.match(executive, /visitor\.reload\(\)/);

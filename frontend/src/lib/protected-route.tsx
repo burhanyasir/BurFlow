@@ -3,6 +3,7 @@ import { Link, Navigate, useLocation } from 'react-router-dom';
 import { useAuth } from './auth-context';
 import { isAdmin } from './rbac';
 import { useToast } from '../components/ui/Toast';
+import { readOwnerSession } from './owner-session-core';
 
 function RouteSpinner() {
   return (
@@ -89,20 +90,12 @@ export function AdminRoute({ children }: { children: React.ReactNode }) {
 
 /** Platform-owner area guard. Owner auth is separate from workspace auth:
  *  OwnerAdminPanel (/owner) owns the login form and stores `owner_token`;
- *  sub-pages such as /owner/signups require that token and bounce to the
- *  login panel without it. An expired JWT (when exp is present) also bounces. */
+ *  sub-pages such as /owner/signups require a live owner session and
+ *  bounce to the login panel without one (owner-session-core fails
+ *  closed on malformed, non-owner, or expired tokens). The API still
+ *  re-verifies every request server-side. */
 export function OwnerRoute({ children }: { children: React.ReactNode }) {
-  const token = typeof window !== 'undefined' ? localStorage.getItem('owner_token') : null;
-  let valid = !!token;
-  if (token) {
-    try {
-      const payload = JSON.parse(atob(token.split('.')[1]?.replace(/-/g, '+').replace(/_/g, '/') ?? ''));
-      if (typeof payload.exp === 'number' && payload.exp * 1000 <= Date.now()) valid = false;
-    } catch {
-      // Opaque (non-JWT) token: let the API be the judge.
-    }
-  }
-  if (!valid) {
+  if (!readOwnerSession()) {
     return <Navigate to="/owner" replace />;
   }
   return <>{children}</>;

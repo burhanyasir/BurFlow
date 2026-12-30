@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ArrowRight, RefreshCw } from 'lucide-react';
 import { Panel, PanelHead, DashButton } from './ui';
@@ -10,7 +11,7 @@ import { useAuth } from '../../lib/auth-context';
 import { isAdmin } from '../../lib/rbac';
 import { canViewVisitorFunnel } from '../../lib/owner-powers-core';
 import { visitorSourceLabel, visitorPageLabel, visitorDwellLabel } from '../../lib/visitor-labels-core';
-import { visitorExitJourneyRows, orderFeedRevenueLabel, proactiveHelpSummary, recordedOutcomeRows, visitorTrendSummary, visitorFunnelRows, visitorStoreEventTotal, visitorTruncationNote, visitorListCoverageNote, visitorDailyChart } from '../../lib/visitor-insights-core';
+import { visitorExitJourneyRows, orderFeedRevenueLabel, proactiveHelpSummary, recordedOutcomeRows, visitorTrendSummary, visitorFunnelRows, visitorStoreEventTotal, visitorTruncationNote, visitorListCoverageNote, visitorDailyChart, VISITOR_WINDOW_DAYS, normalizeVisitorWindowDays, type VisitorWindowDays } from '../../lib/visitor-insights-core';
 
 /**
  * Visitor behaviour — the core product, first-class on Home + Results.
@@ -95,15 +96,16 @@ function OrderFeedConnect({ navigate, canManageApiKeys }: {
 /** Help prompts BurFlow popped up for visitors: shown, opened,
  *  dismissed. Kind-neutral — the same honest section for a store,
  *  clinic or SaaS owner. Full report adds the A/B version split. */
-function ProactiveHelp({ summary }: {
+function ProactiveHelp({ summary, windowDays }: {
   summary: NonNullable<ReturnType<typeof proactiveHelpSummary>>;
+  windowDays: VisitorWindowDays;
 }) {
   return (
     <div>
       <h3 className="mb-1 text-sm font-bold">Help prompts BurFlow showed visitors</h3>
       <p className="mb-3 text-xs text-muted-foreground">
         BurFlow sometimes offers help before a visitor asks. This is how
-        visitors reacted in the last 30 days.
+        visitors reacted in the last {windowDays} days.
       </p>
       <Bars rows={summary.rows} empty="No help prompts recorded yet." />
       {summary.variantNote && (
@@ -113,10 +115,20 @@ function ProactiveHelp({ summary }: {
   );
 }
 
-export default function VisitorInsights({ kind, compact = false }: {
+export default function VisitorInsights({ kind, compact = false, days, onDaysChange }: {
   kind: BusinessKind;
   compact?: boolean;
+  /** Controlled window (Results syncs its visits headline to it);
+   *  uncontrolled on Home. */
+  days?: VisitorWindowDays;
+  onDaysChange?: (days: VisitorWindowDays) => void;
 }) {
+  const [ownDays, setOwnDays] = useState<VisitorWindowDays>(30);
+  const windowDays = normalizeVisitorWindowDays(days ?? ownDays);
+  const setWindowDays = (next: VisitorWindowDays) => {
+    setOwnDays(next);
+    onDaysChange?.(next);
+  };
   const navigate = useNavigate();
   const { user } = useAuth();
   const canManageApiKeys = isAdmin(user);
@@ -124,8 +136,43 @@ export default function VisitorInsights({ kind, compact = false }: {
   // a viewer member gets an honest access note, never a load-error
   // panel whose Retry always 403s (dash0353).
   const canView = canViewVisitorFunnel(user?.role);
-  const visitor = useVisitorFunnel(30, true, canView);
+  const visitor = useVisitorFunnel(windowDays, true, canView);
   const v = visitor.data;
+
+  // Window + refresh stay reachable while reloading (mobile too):
+  // the panel keeps its last data instead of collapsing to a
+  // skeleton that takes the controls away mid-tap.
+  const windowControls = (
+    <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Visitor time window">
+      {VISITOR_WINDOW_DAYS.map((option) => (
+        <DashButton
+          key={option}
+          variant={option === windowDays ? 'primary' : 'ghost'}
+          size="sm"
+          ariaPressed={option === windowDays}
+          ariaLabel={`Last ${option} days`}
+          onClick={() => setWindowDays(option)}
+        >
+          {option}d
+        </DashButton>
+      ))}
+      <DashButton
+        variant="ghost"
+        size="sm"
+        ariaLabel="Refresh visitor activity"
+        disabled={visitor.loading}
+        onClick={visitor.reload}
+      >
+        <RefreshCw className={`size-3.5 ${visitor.loading ? 'animate-spin' : ''}`} aria-hidden="true" />
+        {visitor.loading ? 'Refreshing…' : 'Refresh'}
+      </DashButton>
+      {compact && (
+        <DashButton variant="ghost" size="sm" onClick={() => navigate('/dashboard/analytics')}>
+          Full visitor report <ArrowRight className="size-3.5" />
+        </DashButton>
+      )}
+    </div>
+  );
 
   if (!canView) {
     return (
@@ -135,22 +182,23 @@ export default function VisitorInsights({ kind, compact = false }: {
     );
   }
 
-  if (visitor.loading) {
+  if (visitor.loading && !v) {
     return <div className="h-64 animate-pulse rounded-3xl border border-hairline bg-surface" role="status" aria-busy="true" aria-label="Loading visitor activity" />;
   }
-  if (visitor.error || !v) {
+  if (!v) {
     return (
       <Panel>
         <div role="alert">
-        <PanelHead title="Your visitors" sub="Visitor activity could not be loaded — this is a loading failure, not zero traffic." className="mb-0" />
-        <DashButton variant="ghost" className="mt-4" onClick={visitor.reload}>
-          <RefreshCw className="size-4" aria-hidden="true" /> Retry
-        </DashButton>
+        <PanelHead title="Your visitors" sub="Visitor activity could not be loaded — this is a loading failure, not zero traffic." className="mb-0" actions={windowControls} />
         </div>
       </Panel>
     );
   }
 
+  // Labels name the window the loaded data actually covers: while a
+  // window change is in flight the old totals must not wear the new
+  // window's label.
+  const shownDays = normalizeVisitorWindowDays(v.days ?? windowDays);
   // Same gate as visitorFunnelRows, so heading/note match the rows shown
   // (including the unknown-kind recorded-data rescue).
   const store = shouldShowStoreRows(kind, visitorStoreEventTotal(v));
@@ -159,11 +207,11 @@ export default function VisitorInsights({ kind, compact = false }: {
   const boughtNote = shouldShowBoughtNote(kind, recorded('purchase'));
   const total = v.totalSessions ?? 0;
   const prev = v.comparison?.previous.totalSessions;
-  // Chart shows the last 14 of the shipped 30-day daily series;
-  // the heading names that window (dash0453-dec29) and the section
-  // renders even when the last fortnight is all zero — traffic that
-  // stopped must read as measured zero, not a vanished section.
-  const chart = visitorDailyChart(v.dailySessions);
+  // Chart shows the last 14 days of the shipped series (the whole
+  // 7-day window); the heading names that cut (dash0453-dec29) and
+  // the section renders even when the tail is all zero — traffic
+  // that stopped must read as measured zero, not a vanished section.
+  const chart = visitorDailyChart(v.dailySessions, shownDays);
   const funnel = visitorFunnelRows(v, kind);
   const funnelMax = Math.max(...funnel.map((r) => r.value), 1);
   const sources = (v.sources || []).filter((s) => s.sessions > 0).slice(0, 6)
@@ -191,7 +239,7 @@ export default function VisitorInsights({ kind, compact = false }: {
   const topNote = visitorListCoverageNote(top.length, (v.topPaths || []).length, v.topPathsTotal, 'most-viewed pages', v.topPathsTruncated);
   const exitNote = visitorListCoverageNote(exit.length, (v.exitPages || []).length, v.exitPagesTotal, 'exit pages', v.journeysTruncated);
   const journeysNote = visitorListCoverageNote(journeys.length, (v.topJourneys || []).length, v.topJourneysTotal, 'journeys', v.journeysTruncated);
-  const revenueLabel = orderFeedRevenueLabel(v.orderFeed, kind, recorded('purchase'));
+  const revenueLabel = orderFeedRevenueLabel(v.orderFeed, kind, recorded('purchase'), shownDays);
   const recordedOutcomes = recordedOutcomeRows(v, kind);
   const proactive = proactiveHelpSummary(v.proactive, compact);
   const trend = visitorTrendSummary(v.comparison, kind, visitorStoreEventTotal(v), compact);
@@ -204,17 +252,18 @@ export default function VisitorInsights({ kind, compact = false }: {
   return (
     <Panel>
       <PanelHead
-        title={total > 0 ? `${total.toLocaleString()} visits in the last 30 days` : 'Your visitors'}
+        title={total > 0 ? `${total.toLocaleString()} visits in the last ${shownDays} days` : 'Your visitors'}
         sub={prev != null && total > 0
-          ? `${prev.toLocaleString()} in the 30 days before · totals only, no individual visitor records`
+          ? `${prev.toLocaleString()} in the ${shownDays} days before · totals only, no individual visitor records`
           : 'Who came, from where, which pages, how long they stayed — totals only, no individual records'}
-        actions={compact ? (
-          <DashButton variant="ghost" size="sm" onClick={() => navigate('/dashboard/analytics')}>
-            Full visitor report <ArrowRight className="size-3.5" />
-          </DashButton>
-        ) : undefined}
+        actions={windowControls}
         className="mb-0"
       />
+      {visitor.error && (
+        <p role="alert" className="mt-3 text-sm text-muted-foreground">
+          Refresh failed — showing the last loaded visitor activity, not zero traffic.
+        </p>
+      )}
 
       {trend && (
         <div className="mt-4">
@@ -246,7 +295,7 @@ export default function VisitorInsights({ kind, compact = false }: {
         )}
         {recordedOutcomes.length > 0 && (
           <div className="mt-6">
-            <h3 className="mb-1 text-sm font-bold">Recorded in the last 30 days</h3>
+            <h3 className="mb-1 text-sm font-bold">Recorded in the last {shownDays} days</h3>
             <p className="mb-3 text-xs text-muted-foreground">
               These results were recorded even though no website visits were
               tracked in this window.
@@ -258,7 +307,7 @@ export default function VisitorInsights({ kind, compact = false }: {
           <p className="mt-3 text-xs font-semibold text-foreground">{revenueLabel}</p>
         )}
         {proactive && (
-          <div className="mt-6"><ProactiveHelp summary={proactive} /></div>
+          <div className="mt-6"><ProactiveHelp summary={proactive} windowDays={shownDays} /></div>
         )}
         {orderFeedConnectMode(kind, recorded('purchase'), canManageApiKeys) !== 'hidden' && (
           <div className="mt-4"><OrderFeedConnect navigate={navigate} canManageApiKeys={canManageApiKeys} /></div>
@@ -273,7 +322,7 @@ export default function VisitorInsights({ kind, compact = false }: {
                 data={chart.days.map((d) => d.sessions)}
                 labels={chart.days.map((d, i) => (i === chart.days.length - 1 ? 'Today' : d.label))}
                 height={compact ? 130 : 170}
-                emptyText="No visits in the last 14 days."
+                emptyText={`No visits in the last ${chart.days.length} days.`}
               />
             </div>
           )}
@@ -284,10 +333,10 @@ export default function VisitorInsights({ kind, compact = false }: {
             </h3>
             <p className="mb-3 text-xs text-muted-foreground">
               {store
-                ? `Cart and checkout are detected only on pages where BurFlow chat is installed. If checkout happens on another site — for example Shopify’s own checkout page — BurFlow cannot see it, so “Reached checkout” can stay at zero even when people buy. “Bought” counts orders your store reports to BurFlow${(v.orderFeed?.orders ?? 0) > 0 ? ` (${v.orderFeed!.orders} reported in the last 30 days)` : ''} plus sales recorded on leads — until your store reports its orders, real orders may be higher.`
+                ? `Cart and checkout are detected only on pages where BurFlow chat is installed. If checkout happens on another site — for example Shopify’s own checkout page — BurFlow cannot see it, so “Reached checkout” can stay at zero even when people buy. “Bought” counts orders your store reports to BurFlow${(v.orderFeed?.orders ?? 0) > 0 ? ` (${v.orderFeed!.orders} reported in the last ${shownDays} days)` : ''} plus sales recorded on leads — until your store reports its orders, real orders may be higher.`
                 : boughtNote
-                  ? `“Recorded” steps are counted from your leads in the same 30 days. “Bought” counts orders your store reports to BurFlow${(v.orderFeed?.orders ?? 0) > 0 ? ` (${v.orderFeed!.orders} reported in the last 30 days)` : ''} plus sales recorded on leads — until your store reports its orders, real orders may be higher.`
-                  : '“Recorded” steps are counted from your leads in the same 30 days.'}
+                  ? `“Recorded” steps are counted from your leads in the same ${shownDays} days. “Bought” counts orders your store reports to BurFlow${(v.orderFeed?.orders ?? 0) > 0 ? ` (${v.orderFeed!.orders} reported in the last ${shownDays} days)` : ''} plus sales recorded on leads — until your store reports its orders, real orders may be higher.`
+                  : '“Recorded” steps are counted from your leads in the same ${shownDays} days.'}
             </p>
             {revenueLabel && (
               <p className="mb-3 text-xs font-semibold text-foreground">{revenueLabel}</p>
@@ -317,7 +366,7 @@ export default function VisitorInsights({ kind, compact = false }: {
           </div>
 
           {proactive && (
-            <ProactiveHelp summary={proactive} />
+            <ProactiveHelp summary={proactive} windowDays={shownDays} />
           )}
 
           <div className="grid gap-8 md:grid-cols-2">

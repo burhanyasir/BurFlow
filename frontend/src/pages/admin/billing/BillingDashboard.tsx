@@ -1,7 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { DashboardLayout } from '../../../components/dashboard';
-import type { NavItem } from '../../../components/dashboard';
 import { PageHead, DashButton, Panel, StatCard, EmptyState } from '../../../components/dash/ui';
 import { useAuth } from '../../../lib/auth-context';
 import { apiClient } from '../../../lib/api-client';
@@ -13,16 +12,6 @@ import { openWhopCheckout } from '../../../lib/whop';
 import { planIntentFromSearchParams, planDisplayName } from '../../../lib/plan-intent';
 import { scheduledBillingChangeOrNull } from '../dashboard/dashboardMetrics';
 import { usageHistoryCoverageNote, paymentHistoryCoverageNote } from '../../../lib/visitor-insights-core';
-
-const NAV_ITEMS: NavItem[] = [
-  { label: 'Dashboard', href: '/dashboard' },
-  { label: 'Conversations', href: '/dashboard/conversations' },
-  { label: 'Results', href: '/dashboard/analytics' },
-  { label: 'Business info', href: '/dashboard/knowledge' },
-  { label: 'Website chat', href: '/dashboard/widget' },
-  { label: 'Billing', href: '/dashboard/billing', active: true },
-  { label: 'Setup guide', href: '/dashboard/onboarding' },
-];
 
 interface PlanLimits {
   conversations: number; documents: number; knowledgeBases: number; teamMembers: number;
@@ -67,7 +56,7 @@ function SectionError({ title, message, onRetry }: { title: string; message: str
 }
 
 export default function BillingDashboard() {
-  const navigate = useNavigate(); const { user, tenant, logout } = useAuth(); const { addToast } = useToast();
+  const navigate = useNavigate(); const { user, tenant } = useAuth(); const { addToast } = useToast();
   const [searchParams] = useSearchParams();
   // Paid plan chosen before signup, carried through to here.
   const planIntent = planIntentFromSearchParams(searchParams);
@@ -299,7 +288,7 @@ export default function BillingDashboard() {
 
   if (loading) {
     return (
-      <DashboardLayout sidebarItems={NAV_ITEMS} onNavigate={(item) => item.href && navigate(item.href)} workspaceName={workspaceName} userName={user?.name} userEmail={user?.email} onLogout={logout} onSettings={() => navigate('/dashboard/settings')}>
+      <DashboardLayout>
         <div className="animate-pulse space-y-6">
           <div className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-3">
             {[0, 1, 2].map(i => <div key={i} className="h-36 rounded-2xl border border-hairline bg-surface" />)}
@@ -314,7 +303,7 @@ export default function BillingDashboard() {
   }
 
   return (
-    <DashboardLayout sidebarItems={NAV_ITEMS} onNavigate={(item) => item.href && navigate(item.href)} workspaceName={workspaceName} userName={user?.name} userEmail={user?.email} onLogout={logout} onSettings={() => navigate('/dashboard/settings')}>
+    <DashboardLayout>
       <div className="space-y-6">
         <PageHead
           title="Billing"

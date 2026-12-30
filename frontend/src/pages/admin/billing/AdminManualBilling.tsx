@@ -1,26 +1,14 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { DashboardLayout } from '../../../components/dashboard';
-import type { NavItem } from '../../../components/dashboard';
 import { PageHead, DashButton, Panel, EmptyState } from '../../../components/dash/ui';
-import { useAuth } from '../../../lib/auth-context';
+import { isOwnerSessionError, clearOwnerSession } from '../../../lib/owner-session-core';
 import { API_BASE } from '../../../lib/api-client';
 import { ownerFetchJson } from '../../../lib/owner-fetch-core';
 import { manualBillingTenantCoverageNote } from '../../../lib/owner-powers-core';
 import { useToast } from '../../../components/ui/Toast';
 import { cn } from '../../../utils/cn';
 import { CreditCard, Check, RefreshCw, Search, Users, AlertTriangle, X } from 'lucide-react';
-
-const NAV_ITEMS: NavItem[] = [
-  { label: 'Dashboard', href: '/dashboard' },
-  { label: 'Conversations', href: '/dashboard/conversations' },
-  { label: 'Analytics', href: '/dashboard/analytics' },
-  { label: 'Knowledge', href: '/dashboard/knowledge' },
-  { label: 'Widget', href: '/dashboard/widget' },
-  { label: 'Billing', href: '/dashboard/billing' },
-  { label: 'Manual Billing', href: '/dashboard/billing/manual', active: true },
-  { label: 'Onboarding', href: '/dashboard/onboarding' },
-];
 
 const PLAN_OPTIONS = [
   { id: 'free', name: 'Free', price: '$0/mo' },
@@ -66,9 +54,7 @@ interface TenantInfo {
 
 export default function AdminManualBilling() {
   const navigate = useNavigate();
-  const { user, tenant, logout } = useAuth();
   const { addToast } = useToast();
-  const workspaceName = tenant?.name || 'Conversation Engine';
 
   const [tenants, setTenants] = useState<TenantInfo[]>([]);
   const [tenantsTotal, setTenantsTotal] = useState<number | null>(null);
@@ -101,11 +87,12 @@ export default function AdminManualBilling() {
       })));
     } catch (err: any) {
       if (seq !== loadSeq.current) return;
+      if (isOwnerSessionError(err)) { clearOwnerSession(); navigate('/owner'); return; }
       setError(err.message || 'Failed to load tenants');
     } finally {
       if (seq === loadSeq.current) setLoading(false);
     }
-  }, []);
+  }, [navigate]);
 
   useEffect(() => {
     const term = search.trim();
@@ -122,6 +109,7 @@ export default function AdminManualBilling() {
       addToast(`Plan updated to ${plan.id} — subscription active`, 'success');
       await loadTenants(appliedSearch);
     } catch (err: any) {
+      if (isOwnerSessionError(err)) { clearOwnerSession(); navigate('/owner'); return; }
       setError(err.message || 'Failed to activate plan');
       addToast(err.message || 'Activation failed', 'error');
     } finally {
@@ -134,12 +122,16 @@ export default function AdminManualBilling() {
     : null;
 
   return (
-    <DashboardLayout sidebarItems={NAV_ITEMS} onNavigate={(item) => item.href && navigate(item.href)} workspaceName={workspaceName} userName={user?.name} userEmail={user?.email} onLogout={logout} onSettings={() => navigate('/dashboard/settings')}>
+    <DashboardLayout>
       <div className="space-y-6">
         <PageHead
           title="Manual Billing"
-          sub="Platform owner only — activate or change plans for customer workspaces running their AI sales agent"
-          actions={<DashButton variant="ghost" onClick={() => void loadTenants(search.trim())}><RefreshCw className="size-4" /> Refresh</DashButton>}
+          sub="Platform owner only — activate or change a customer's plan by hand. Their new period starts today and their payment state becomes Active."
+          actions={<>
+            <a href="/owner" className="inline-flex min-h-11 items-center rounded-full border border-hairline bg-surface px-4 text-sm font-semibold text-foreground">Owner panel</a>
+            <a href="/owner/signups" className="inline-flex min-h-11 items-center rounded-full border border-hairline bg-surface px-4 text-sm font-semibold text-foreground">New signups</a>
+            <DashButton variant="ghost" onClick={() => void loadTenants(search.trim())}><RefreshCw className="size-4" /> Refresh</DashButton>
+          </>}
         />
 
         {error && (
@@ -182,9 +174,13 @@ export default function AdminManualBilling() {
         ) : tenants.length === 0 ? (
           <EmptyState
             icon={<Users className="size-6" />}
-            title={appliedSearch ? 'No tenants match your search' : 'No tenants found'}
-            body={appliedSearch ? 'Every business was searched — try a different search term.' : 'There are no tenants in the system yet.'}
-            actions={appliedSearch ? <DashButton variant="ghost" onClick={() => setSearch('')}>Clear search</DashButton> : undefined}
+            title={error ? 'Businesses could not be loaded' : appliedSearch ? 'No businesses match your search' : 'No businesses yet'}
+            body={error ? 'This is a loading problem, not proof that there are no businesses. Retry before acting.' : appliedSearch ? 'Every business was searched — try a different search term.' : 'When someone signs up, their business appears here. You can also add one from the owner panel.'}
+            actions={error
+              ? <DashButton variant="ghost" onClick={() => void loadTenants(appliedSearch)}><RefreshCw className="size-4" /> Retry</DashButton>
+              : appliedSearch
+                ? <DashButton variant="ghost" onClick={() => setSearch('')}>Clear search</DashButton>
+                : <a href="/owner" className="inline-flex min-h-11 items-center rounded-full border border-primary/30 bg-primary/10 px-4 text-sm font-semibold text-primary">Go to owner panel</a>}
           />
         ) : (
           <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
@@ -196,7 +192,7 @@ export default function AdminManualBilling() {
                     <p className="mt-0.5 break-all text-xs text-muted-foreground">{t.ownerEmail}</p>
                   </div>
                   <span className={cn('inline-flex items-center rounded-full px-2 py-0.5 text-xs font-semibold', t.status === 'active' ? 'bg-success-300/25 text-success-500' : t.status === 'trialing' ? 'bg-info-300/25 text-info-500' : 'bg-surface-2 text-muted-foreground')}>
-                    {t.status}
+                    {t.status.replace(/_/g, ' ')}
                   </span>
                 </div>
 

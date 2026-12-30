@@ -54,8 +54,10 @@ interface Unmatched {
 
 const num = (v: number | null | undefined) => (v == null ? '—' : v.toLocaleString());
 
-export default function OwnerPowers({ notify, initialTenants }: {
+export default function OwnerPowers({ notify, initialTenants, onShowPastDue }: {
   notify: (msg: string, kind: 'success' | 'error') => void;
+  /** Jump to the business list filtered to payment-overdue. */
+  onShowPastDue?: () => void;
   // dash2353: the parent already loaded the unfiltered newest-100
   // list for its charts before this section mounts; seeding the
   // pickers with it skips an identical mount fetch (the same
@@ -260,23 +262,31 @@ export default function OwnerPowers({ notify, initialTenants }: {
         <p className="mt-4 text-sm text-muted-foreground">Health could not be loaded — not shown as zero.</p>
       ) : health ? (
         <div className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-4">
-          {[
-            ['Businesses', num(health.businesses)],
-            ['Users', num(health.users)],
-            ['Chats · 24h', num(health.chats24h)],
-            ['Visitor events · 24h', num(health.visitorEvents24h)],
-            ['New signups · 24h', num(health.signups24h)],
-            ['New leads · 24h', num(health.leads24h)],
-            ['Failed files', num(health.failedDocuments)],
-            ['Payment overdue', num(health.pastDue)],
-            ['Unmatched payments', num(health.unmatchedBilling)],
-            ['Paid checkout', health.checkoutConfigured ? 'On' : 'Off (postponed)'],
-          ].map(([label, value]) => (
-            <div key={label} className="rounded-2xl bg-surface-2 p-4">
+          {([
+            ['Businesses', num(health.businesses), () => document.getElementById('owner-businesses')?.scrollIntoView({ behavior: 'smooth' })],
+            ['Users', num(health.users), null],
+            ['Chats · 24h', num(health.chats24h), null],
+            ['Visitor events · 24h', num(health.visitorEvents24h), null],
+            ['New signups · 24h', num(health.signups24h), () => { window.location.href = '/owner/signups'; }],
+            ['New leads · 24h', num(health.leads24h), null],
+            ['Failed files', num(health.failedDocuments), () => document.getElementById('owner-businesses')?.scrollIntoView({ behavior: 'smooth' })],
+            ['Payment overdue', num(health.pastDue), onShowPastDue ?? null],
+            ['Unmatched payments', num(health.unmatchedBilling), () => document.getElementById('owner-unmatched')?.scrollIntoView({ behavior: 'smooth' })],
+            ['Paid checkout', health.checkoutConfigured ? 'On' : 'Off (postponed)', null],
+          ] as [string, string, (() => void) | null][]).map(([label, value, onClick]) => {
+            const body = (<>
               <p className="text-[13px] text-muted-foreground">{label}</p>
               <p className="mt-1 font-display text-2xl font-bold tabular-nums">{value}</p>
-            </div>
-          ))}
+            </>);
+            return onClick ? (
+              <button key={label} type="button" onClick={onClick} aria-label={`${label}: ${value}. Open.`}
+                className="min-h-11 rounded-2xl bg-surface-2 p-4 text-left transition hover:bg-surface-2/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+                {body}
+              </button>
+            ) : (
+              <div key={label} className="rounded-2xl bg-surface-2 p-4">{body}</div>
+            );
+          })}
         </div>
       ) : (
         <div className="mt-5 h-24 animate-pulse rounded-2xl bg-surface-2" aria-label="Loading platform health" />
@@ -327,7 +337,12 @@ export default function OwnerPowers({ notify, initialTenants }: {
           <option value="">{pickerLoading ? 'Loading businesses…' : 'Choose a business…'}</option>
           {pickerOptions.map((t) => <option key={t.id} value={t.id} dir="auto">{t.name}</option>)}
         </select>
-        {visitorsError && <p className="mt-3 text-sm text-destructive">{visitorsError}</p>}
+        {visitorsError && (
+          <p className="mt-3 text-sm text-destructive">
+            {visitorsError}{' '}
+            <button type="button" onClick={() => loadVisitors(visitorTenant)} className="font-semibold text-primary hover:underline">Retry</button>
+          </p>
+        )}
         {visitorsLoading && (
           <div className="mt-5 h-24 animate-pulse rounded-2xl bg-surface-2" aria-label="Loading visitor activity" />
         )}
@@ -408,7 +423,7 @@ export default function OwnerPowers({ notify, initialTenants }: {
       </div>
 
       {/* Usage — closest to their chat limit first, with plan override */}
-      <div className="mt-8">
+      <div id="owner-usage" className="mt-8 scroll-mt-24">
         <h3 className="text-sm font-bold">Usage — closest to their limit</h3>
         {usageError ? (
           <p className="mt-3 text-sm text-muted-foreground">
@@ -424,7 +439,7 @@ export default function OwnerPowers({ notify, initialTenants }: {
             {usage.map((item) => (
               <div key={item.tenantId} className="flex flex-wrap items-center gap-3 rounded-2xl bg-surface-2 p-4">
                 <div className="min-w-0 flex-1 text-sm">
-                  <p className="font-semibold"><bdi>{item.name}</bdi> · {item.plan} plan</p>
+                  <p className="font-semibold"><bdi>{item.name}</bdi> · {item.plan} plan{item.subscriptionStatus ? ` · ${item.subscriptionStatus.replace(/_/g, ' ')}` : ''}</p>
                   <p className="text-muted-foreground">
                     {item.chatsThisMonth.toLocaleString()} of {item.chatLimit.toLocaleString()} chats this month
                     {item.percentUsed != null ? ` (${item.percentUsed}%)` : ''}
@@ -461,8 +476,14 @@ export default function OwnerPowers({ notify, initialTenants }: {
           <button type="button" onClick={load} className="font-semibold text-primary hover:underline">Retry</button>
         </p>
       )}
+      {unmatched && unmatched.length === 0 && !unmatchedError && (
+        <div id="owner-unmatched" className="mt-8 scroll-mt-24">
+          <h3 className="text-sm font-bold">Payments that need matching</h3>
+          <p className="mt-2 text-sm text-muted-foreground">None waiting — every payment BurFlow received has been matched to a business.</p>
+        </div>
+      )}
       {unmatched && unmatched.length > 0 && (
-        <div className="mt-8">
+        <div id="owner-unmatched" className="mt-8 scroll-mt-24">
           <h3 className="text-sm font-bold">Payments that need matching ({unmatchedTotal ?? unmatched.length}){unmatchedTotal !== null && unmatchedTotal > unmatched.length ? <span className="font-normal text-muted-foreground"> — showing the newest {unmatched.length}</span> : null}</h3>
           <div className="mt-3 space-y-3">
             {unmatched.map((item) => (

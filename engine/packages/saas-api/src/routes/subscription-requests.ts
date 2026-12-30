@@ -178,13 +178,31 @@ export function createSubscriptionRequestRoutes(
     } catch { return res.status(401).json({ error: 'Invalid token' }); }
   };
 
+  // Bounded like every other owner list: these two shipped the whole
+  // table in one synchronous read. Waiting requests come oldest
+  // first (the queue the owner works through — same order as the
+  // support inbox), history newest first; the exact total ships so
+  // the panel names the cut instead of posing as complete.
+  const REQUEST_LIST_LIMIT = 200;
+  const requestTotal = (where: string, args: any[] = []): number => {
+    try {
+      return Number((db.prepare(
+        `SELECT COUNT(*) AS n FROM subscription_requests${where}`,
+      ).get(...args) as any)?.n) || 0;
+    } catch { return 0; }
+  };
+
   router.get('/list', ownerOnly, (_req: Request, res: Response) => {
     try {
       const status = (_req.query.status as string) || 'pending';
+      const order = status === 'pending' ? 'created_at ASC, id ASC' : 'created_at DESC, id DESC';
       const rows = db.prepare(
-        'SELECT * FROM subscription_requests WHERE status = ? ORDER BY created_at DESC'
+        `SELECT * FROM subscription_requests WHERE status = ? ORDER BY ${order} LIMIT ${REQUEST_LIST_LIMIT}`
       ).all(status) as any[];
-      res.json({ requests: rows.map(withCanonicalPeriod) });
+      res.json({
+        requests: rows.map(withCanonicalPeriod),
+        total: requestTotal(' WHERE status = ?', [status]),
+      });
     } catch (err: any) {
       res.status(500).json({ error: 'Failed to list requests' });
     }
@@ -193,9 +211,9 @@ export function createSubscriptionRequestRoutes(
   router.get('/all', ownerOnly, (_req: Request, res: Response) => {
     try {
       const rows = db.prepare(
-        'SELECT * FROM subscription_requests ORDER BY created_at DESC'
+        `SELECT * FROM subscription_requests ORDER BY created_at DESC, id DESC LIMIT ${REQUEST_LIST_LIMIT}`
       ).all() as any[];
-      res.json({ requests: rows.map(withCanonicalPeriod) });
+      res.json({ requests: rows.map(withCanonicalPeriod), total: requestTotal('') });
     } catch (err: any) {
       res.status(500).json({ error: 'Failed to list requests' });
     }
