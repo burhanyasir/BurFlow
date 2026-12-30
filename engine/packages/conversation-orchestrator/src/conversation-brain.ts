@@ -56,6 +56,8 @@ import { buttonTelemetry } from './button-telemetry';
 import { detectCrisis, CrisisDetection } from './crisis-intercept';
 import { brain164Reply } from './brain164-intercept';
 import { guardrailCandidate, explicitGuardrailReply } from './guardrails';
+import { safetyRefusalCandidate, safetyRefusalReply } from './safety-refusal-intercept';
+import { completeCompoundAnswer } from './compound-ask';
 import { guardModelOutput, wrapVisitorMessage, stripInstructionSentences } from './prompt-guard';
 import { guardEmergencyFinalAnswer } from './emergency-intercept';
 import { KnowledgeBaseProvider } from './knowledge-base-provider';
@@ -2809,6 +2811,63 @@ async function processConversationBrainInner(input: BrainInput): Promise<BrainOu
       extractedLead: {},
       crisis,
     };
+  }
+
+  // Safety refusal routing (hunt 2253): medical-dose, legal-advice
+  // and free-sample asks refuse deterministically with the correct
+  // steer (vet / lawyer / honest no) BEFORE the guardrail, LLM-first
+  // and facet routes — live, a painkiller-dose ask misparsed into a
+  // price decline ("dun ki price listed nahi") with no vet steer.
+  if (safetyRefusalCandidate(message)) {
+    let safetyKb = '';
+    try { safetyKb = kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''; }
+    catch { safetyKb = ''; }
+    const safetyLang = chipLanguageFor(message,
+      (legacyMemory.turns || []).map((t) => t.message || ''));
+    const safety = safetyRefusalReply(message, safetyKb, safetyLang);
+    if (safety) {
+      const memorySf = fromLegacyMemory(legacyMemory);
+      const ciSf = buildMinimalCIResult(memorySf, message);
+      memorySf.turnCount++;
+      const chipsSf = localizeChips(
+        safety.chipLabels.map((label, i) => ({
+          id: `safety-${i}`, label, payload: label, topic: 'safety',
+          action: 'send_text' as const,
+        })), safetyLang);
+      return {
+        responseText: safety.reply,
+        cta: { primaryCTA: 'none' as CTAType, label: '', link: '' },
+        quickReplies: chipsSf as any,
+        uiState: { buttons: [], suggestedActions: chipsSf.map((qr: any) => ({ id: qr.id, label: qr.label, action: qr.action, payload: qr.payload })) } as any,
+        suggestedOptions: chipsSf.map((c) => c.label),
+        productCards: [],
+        citations: [],
+        memory: memorySf,
+        legacyMemory: {
+          ...legacyMemory,
+          turns: [...legacyMemory.turns, { message, response: safety.reply, polarity: 0, frustration: 0.1, urgency: 0.1, timestamp: Date.now() }],
+          topics: memorySf.topicsExplained.map(t => t.topic),
+          qualificationState: { ...memorySf.qualificationCollected },
+          objections: memorySf.objectionsHandled,
+          persona: ciSf.persona?.persona ?? 'unknown',
+          lastGoal: memorySf.lastGoal,
+          lastGoalStreak: memorySf.lastGoalStreak,
+        },
+        plan: {
+          customerIntent: 'learning' as CustomerIntent,
+          funnelStage: memorySf.funnelStage,
+          conversationStage: memorySf.currentStage || 'greeting',
+          buyerRole: memorySf.buyerRole || 'unknown',
+          goal: 'answer_question' as ConversationGoal,
+          topicsToDiscuss: [],
+          missingQualification: [],
+        },
+        validation: { valid: true, issues: [] },
+        ciResult: ciSf,
+        orchestratorResult: ciSf as any,
+        extractedLead: extractLeadDetails(message),
+      };
+    }
   }
 
   // Explicit guardrails (slice A): invented discount/code, maths on
@@ -10433,6 +10492,23 @@ funnelStage: ciResult.funnelStage,
   if (emergencyGuard.violation) {
     console.warn(`[brain] Emergency verifier replaced final reply — tenant=${tenantId || 'unknown'} reason=${emergencyGuard.violation}`);
     enrichedResponse = emergencyGuard.text;
+  }
+  // Hunt 2253 multi-part completion: a compound ask (price+booking,
+  // veg options+reserve, features+languages) must answer its info
+  // part first from this tenant's KB records — the booking/action
+  // reply alone dropped it live. Decline sentinel stays untouched.
+  if (!emergencyGuard.violation && enrichedResponse !== OUT_OF_KNOWLEDGE_REPLY) {
+    try {
+      const compound = completeCompoundAnswer(
+        message, enrichedResponse,
+        `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        chipLang,
+      );
+      if (compound.repaired.length) {
+        console.warn(`[brain] Compound completion repaired=${compound.repaired.join(',')} tenant=${tenantId || 'unknown'}`);
+        enrichedResponse = compound.text;
+      }
+    } catch {}
   }
   // Settle cards/citations/chips only after the final response is
   // known: a decline, safety reply, out-of-knowledge replacement
