@@ -17,6 +17,13 @@
 import { filterToolPageKnowledge } from './tool-chunks';
 import { moneyToCents, quoteCheapest, renderAnnualPlanRow } from './answer-core';
 import { petHeatEmergencyReply, compoundGeneralHalvesReply } from './brain164-intercept';
+import {
+  tenantCurrencySymbol, currencySymbolForToken, currencySymbolFor,
+  detectCurrencyFromKnowledge,
+} from '@conversation-engine/core-types';
+import {
+  effectiveSaleWindow, formatSaleDateText, formatSaleTimeText, parseSaleAutoExtend,
+} from './sale-auto-extend';
 
 export type VisitorLanguage = 'en' | 'roman-urdu' | 'urdu' | 'arabic' | 'hindi';
 
@@ -702,51 +709,16 @@ function boundSymbol(token: string | undefined, knowledge: string): string {
   return dominantCurrencySymbol(knowledge || '');
 }
 
-// Lat1453: the dominant currency is a pure function of the exact
-// knowledge string, but boundSymbol re-ran the currency-count
-// matchAll over the whole ~46k corpus for every bare-price card in
-// a parse (20 scans for 20 token-less "Price: 59.95" records,
-// measured). Memoised on exact content in a bounded entry-array
-// LRU compared with ===, same isolation argument as
-// memoisedKbDerived/productCardCache below: a hit requires
-// byte-identical knowledge, so one tenant's currency can never
-// denominate another's prices, and a rescanned/edited KB rebuilds.
-// Small KBs build direct (scan is already cheap).
-const dominantCurrencyCache: { kb: string; symbol: string }[] = [];
-const DOMINANT_CACHE_MAX = 16;
-const DOMINANT_CACHE_MIN_CHARS = 1000;
-
+// Dominant-currency detection lives in core-types tenant-currency
+// (slice A dec30) so product cards, answer templates and the
+// tenant-currency fallback all resolve the same way: sole explicit
+// currency, else a clear majority (>=2 mentions and >2x the
+// runner-up — one stray US$ gift-card line beside a wall of A$
+// must not re-denominate the catalogue), else '$'. Memoised there
+// on exact knowledge content (Lat1453), so one tenant's currency
+// can never denominate another's prices.
 function dominantCurrencySymbol(knowledge: string): string {
-  if (knowledge.length >= DOMINANT_CACHE_MIN_CHARS) {
-    const idx = dominantCurrencyCache.findIndex((e) => e.kb === knowledge);
-    if (idx >= 0) {
-      const [hit] = dominantCurrencyCache.splice(idx, 1);
-      dominantCurrencyCache.push(hit);
-      return hit.symbol;
-    }
-  }
-  // Bare "Price: 59.95" lines carry no currency: the catalogue's
-  // dominant explicit currency denominates them. Sole-explicit was
-  // too strict live — one stray US$/€ mention beside a wall of A$
-  // dropped the card to a bare "$59.95". A clear majority (>=2
-  // mentions and >2x the runner-up) is the tenant's currency; a
-  // genuinely mixed catalogue still falls back to '$' rather than
-  // re-denominating a neighbour's price.
-  const counts = new Map<string, number>();
-  for (const m of knowledge.matchAll(/\b(AUD|USD|EUR|GBP|NZD|CAD|HKD|INR|PKR)\b|A\$|US\$|NZ\$|CA\$|HK\$|€|£|₹/g)) {
-    const symbol = SYMBOL_FOR[(m[1] || m[0]).toLowerCase()] || m[0];
-    counts.set(symbol, (counts.get(symbol) || 0) + 1);
-  }
-  const ranked = [...counts.entries()].sort((a, b) => b[1] - a[1]);
-  const symbol = ranked.length === 1 ? ranked[0][0]
-    : ranked.length > 1 && ranked[0][1] >= 2 && ranked[0][1] > ranked[1][1] * 2
-      ? ranked[0][0]
-      : '$';
-  if (knowledge.length >= DOMINANT_CACHE_MIN_CHARS) {
-    dominantCurrencyCache.push({ kb: knowledge, symbol });
-    while (dominantCurrencyCache.length > DOMINANT_CACHE_MAX) dominantCurrencyCache.shift();
-  }
-  return symbol;
+  return currencySymbolFor(detectCurrencyFromKnowledge(knowledge || ''));
 }
 
 export type MoneyPeriod = 'week' | 'month' | 'year';
@@ -857,6 +829,8 @@ export type HostBinding = {
 // so caller mutation of the returned object cannot poison the
 // cache; the isBoundOut closure only reads its counts. Small KBs
 // build direct.
+const DOMINANT_CACHE_MAX = 16;
+const DOMINANT_CACHE_MIN_CHARS = 1000;
 const hostBindingCache: { kb: string; binding: HostBinding }[] = [];
 
 export function hostBinding(knowledge: string): HostBinding {
@@ -1765,12 +1739,17 @@ export function listedVenueLocationLine(kb: string): string | null {
 export function pickCurrentSaleEnd(
   kb: string,
   now: Date = new Date(),
-): { date: string; time: string | null; raw: string; status: 'active' | 'upcoming' | 'ended'; endsAt: string } | null {
+): {
+  date: string; time: string | null; raw: string;
+  status: 'active' | 'upcoming' | 'ended'; endsAt: string;
+  autoExtend: 'weekly' | null; extensionsApplied: number;
+  disclosure: string | null;
+} | null {
   const MONTHS: Record<string, number> = {
     jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7,
     aug: 8, sep: 9, sept: 9, oct: 10, nov: 11, dec: 12,
   };
-  const re = /\bsale ends?\s+(?:on\s+)?(\d{1,2})\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*(?:\s+((?:19|20)\d{2}))?|\bsale ends?\s+(?:on\s+)?(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\s+(\d{1,2})(?:,?\s+((?:19|20)\d{2}))?|\bsale ends?\s+(?:on\s+)?((?:19|20)\d{2})-(\d{1,2})-(\d{1,2})/gi;
+  const re = /\b(?:sale|current period) ends?\s+(?:on\s+)?(\d{1,2})\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*(?:\s+((?:19|20)\d{2}))?|\b(?:sale|current period) ends?\s+(?:on\s+)?(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\s+(\d{1,2})(?:,?\s+((?:19|20)\d{2}))?|\b(?:sale|current period) ends?\s+(?:on\s+)?((?:19|20)\d{2})-(\d{1,2})-(\d{1,2})/gi;
   type Cand = { date: string; time: string | null; raw: string; score: number; typed: boolean; day: number; month: number; year: number };
   const cands: Cand[] = [];
   let m: RegExpExecArray | null;
@@ -1780,7 +1759,7 @@ export function pickCurrentSaleEnd(
     else if (m[4]) { month = MONTHS[m[4].toLowerCase()]; day = +m[5]; year = m[6] ? +m[6] : 0; }
     else { year = +m[7]; month = +m[8]; day = +m[9]; }
     if (!day || !month) continue;
-    const dateText = m[0].replace(/^\s*sale ends?\s+(?:on\s+)?/i, '').trim();
+    const dateText = m[0].replace(/^\s*(?:sale|current period) ends?\s+(?:on\s+)?/i, '').trim();
     // Time/timezone only from the same sentence/record.
     const tail = kb.slice(m.index, m.index + 160).split(/[.\n]/)[0];
     const time = tail.match(/\b(\d{1,2}:\d{2}\s*(?:am|pm)\s*(?:AEDT|AEST|ACDT|ACST|AWST|UTC|GMT|EST|EDT|PST|PDT)?)\b/i)?.[1]?.trim() || null;
@@ -1831,10 +1810,38 @@ export function pickCurrentSaleEnd(
   }
   const startsMatch = kb.match(/Sale starts at:\s*(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?(?:[+-]\d{2}:\d{2}|Z)?)/i);
   const startsMs = startsMatch ? new Date(startsMatch[1]).getTime() : NaN;
-  const status = !Number.isNaN(startsMs) && now.getTime() < startsMs
-    ? 'upcoming' as const
-    : now.getTime() > endsMs ? 'ended' as const : 'active' as const;
-  return { date: best.date, time: best.time, raw: best.raw, status, endsAt: new Date(endsMs).toISOString() };
+  // Weekly auto-extend (Burhan 2026-12-30): only a PUBLISHED
+  // extension rolls the anchor. The structured line is decisive;
+  // a human phrase counts only in the winning record's own
+  // sentence, so a stale rolling copy beside a fresh fixed banner
+  // can never resurrect the roll.
+  const structuredAuto = /Sale auto-extends:/i.test(kb);
+  const bestSentence = kb.split(/(?<=[.!?])\s+|\n+/)
+    .find((sent) => sent.includes(best.raw)) || best.raw;
+  const auto = parseSaleAutoExtend(structuredAuto ? kb : bestSentence);
+  const tzLabel = kb.match(/Sale timezone:\s*([A-Za-z_\/]+)/i)?.[1]
+    || kb.slice(Math.max(0, kb.indexOf(best.raw)), kb.indexOf(best.raw) + 200)
+      .match(/\b(AEDT|AEST|ACDT|ACST|AWST|UTC|GMT|EST|EDT|PST|PDT|PKT)\b/)?.[1];
+  const window = effectiveSaleWindow({
+    startsAt: Number.isNaN(startsMs) ? undefined : new Date(startsMs).toISOString(),
+    endsAt: new Date(endsMs).toISOString(),
+    timezone: tzLabel,
+    autoExtend: auto.autoExtend,
+    autoExtendUntil: auto.autoExtendUntil,
+  }, now);
+  const rolling = window.autoExtend === 'weekly';
+  return {
+    date: rolling ? formatSaleDateText(window.effectiveEndsAt, tzLabel) : best.date,
+    time: rolling ? formatSaleTimeText(window.effectiveEndsAt, tzLabel) : best.time,
+    raw: best.raw,
+    status: window.status,
+    endsAt: window.effectiveEndsAt,
+    autoExtend: window.autoExtend,
+    extensionsApplied: window.extensionsApplied,
+    disclosure: rolling && window.status === 'active'
+      ? 'The sale is extended week to week while it remains on, so that date is the end of the current period, not a final deadline.'
+      : null,
+  };
 }
 
 /**
@@ -4537,8 +4544,8 @@ interface KbPlanHeader {
 function kbPlanHeader(kb: string): KbPlanHeader {
   return memoisedKbDerived('plan-header', kb, () => {
     const fmt = (n: number) => n.toLocaleString('en-AU', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-    const singleMatch = kb.match(/Variant:[^|\n]*Single\s*\|\s*Price:\s*(?:AUD|A\$|\$)\s*([\d,]+\.\d{2})/i)
-      || kb.match(/Price:\s*(?:AUD|A\$)\s*([\d,]+\.\d{2})/i);
+    const singleMatch = kb.match(/Variant:[^|\n]*Single\s*\|\s*Price:\s*(?:AUD|USD|EUR|GBP|NZD|CAD|HKD|A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)\s*([\d,]+\.\d{2})/i)
+      || kb.match(/Price:\s*(?:AUD|USD|EUR|GBP|NZD|CAD|HKD|A\$|US\$|NZ\$|CA\$|HK\$|€|£)\s*([\d,]+\.\d{2})/i);
     // Ladder0953: same corroboration vote as parsePlanPricing —
     // a first-match regex here would re-serve a stale ladder
     // record the pricing composer just outvoted.
@@ -12062,7 +12069,7 @@ export function dealsReply(
   // Stale precedence (PR232): typed Sale policy / latest date.
   const salePick = pickCurrentSaleEnd(kb);
   const saleEnd = salePick
-    ? `last day ${salePick.date}${salePick.time ? `, ${salePick.time}` : ''}`
+    ? `${salePick.autoExtend === 'weekly' ? 'current period until' : 'last day'} ${salePick.date}${salePick.time ? `, ${salePick.time}` : ''}`
     : undefined;
   // Brain186: sale bit states this tenant's own shipping fact
   // (conditional charge+threshold), never plain "shipping is
@@ -12094,6 +12101,7 @@ export function dealsReply(
   }
   if (saleName) bits.push(`Yes — the ${saleName} is on${saleEnd ? ` (${saleEnd.replace(/\s+/g, ' ')})` : ''}.`);
   else bits.push('Yes — there are sale prices listed right now.');
+  if (salePick?.disclosure) bits.push(salePick.disclosure);
   if (priced.length) bits.push(`For example: ${priced.join('; ')}.`);
   if (saleShipSentence186) bits.push(saleShipSentence186);
   bits.push('I do not have a discount code listed, so the sale prices are the saving. Want me to point you at the best-value option?');
@@ -13699,6 +13707,35 @@ function bindNamedCardsUncached(cards: ProductCard[], message: string): ProductC
   if (headBases.size === 1) {
     return [...headCards].sort((a, b) => a.title.length - b.title.length);
   }
+  // Hunt1353 (hunt1253 residual): the marketing-qualifier
+  // duplicate record ("Sale Dog Cooling Vest" A$84.95 beside
+  // the plain A$59.95 record) is a second head base at a
+  // different single price, so the ambiguity veto below left
+  // the bare head noun ("Vest" chip, "vest ka link do",
+  // "vest order karna hai") unbound — extractive dump, canned
+  // decline, or the duplicate listed as a choice. Head bases
+  // that are marketing-qualifier duplicates of each other are
+  // one product recorded twice (hunt1253 typed rule): collapse
+  // to the cheapest listed single (shortest title on a tie)
+  // before the veto. Distinct same-head products (red vest /
+  // blue vest) are not marketing duplicates and stay ambiguous.
+  if (headBases.size > 1) {
+    const singleValue1353 = (c: ProductCard) =>
+      moneyValue(singleVariantPrice(c) || c.price || '');
+    const kept1353 = headCards.filter((c, i) => {
+      const v = singleValue1353(c);
+      return v === null || !headCards.some((o, j) => j !== i
+        && isMarketingDuplicateTitle1253(o.title, c.title)
+        && ((singleValue1353(o) ?? Infinity) < v
+          || (singleValue1353(o) === v
+            && (o.title.length < c.title.length
+              || (o.title.length === c.title.length && j < i)))));
+    });
+    if (kept1353.length && kept1353.length < headCards.length
+      && new Set(kept1353.map((c) => baseProductTitle(c.title))).size === 1) {
+      return [...kept1353].sort((a, b) => a.title.length - b.title.length);
+    }
+  }
   // Duplicate records of one product under subset titles (live
   // brain25: "Dog Cooling Vest" beside "Dog Cooling Vest
   // Australia", both A$59.95, harness excluded by head noun) are
@@ -14029,6 +14066,24 @@ export function namedSinglePriceReply(
       value: moneyValue(singleVariantPrice(x.card) || x.card.price || '') ?? -1,
     })).filter((r) => r.value >= 0));
     if (kept1853.length) top = kept1853.map((r) => r.x);
+  }
+  // Hunt1253: a marketing-qualifier duplicate ("Sale ..."
+  // beside the plain record) collapses to the cheapest
+  // single for multi-word price asks too ("how much is the
+  // cooling vest?") — the ambiguity list no longer carries
+  // it, so nulling here left a canned decline beside a
+  // listed price. Distinguishing-term siblings stay tied
+  // and still null into the options list below.
+  if (top.length > 1) {
+    const value1253 = (x: (typeof top)[number]) =>
+      moneyValue(singleVariantPrice(x.card) || x.card.price || '');
+    const kept1253 = top.filter((x) => {
+      const v = value1253(x);
+      return v === null || !top.some((o) => o !== x
+        && value1253(o) !== null && (value1253(o) as number) < v
+        && isMarketingDuplicateTitle1253(o.card.title, x.card.title));
+    });
+    if (kept1253.length) top = kept1253;
   }
   const prices = new Set(top.map((x) => singleVariantPrice(x.card) || x.card.price));
   const bases = new Set(top.map((x) => baseProductTitle(x.card.title)));
@@ -17474,6 +17529,47 @@ function canonicalDuplicateCandidate(
 }
 
 /**
+ * Hunt1253: two titles that differ only by marketing
+ * qualifiers (sale/shop/new/best/...) — plus a species word
+ * carried by one record only ("Shop the Cooling Vest" beside
+ * "Sale Dog Cooling Vest") — are one product recorded twice,
+ * never two options. Live PR #246: the plain vest record
+ * (single A$59.95, 2-pack A$99.95) beside a "Sale Dog
+ * Cooling Vest" A$84.95 duplicate (the compare-at amount)
+ * listed A$159.90 AND A$184.90 with a clarifier for "3 vest",
+ * because hunt1853 dropped a lone stale duplicate only when
+ * the canonical price repeated and the live pool holds one
+ * plain record. A distinguishing term (Premium, with
+ * Filter, Harness) is a different offer and never matches
+ * here; a species swap (Cat beside Dog fountain) is two
+ * products, so species words may differ only when one side
+ * carries none.
+ */
+const MARKETING_QUALIFIER1253 =
+  /^(sale|shop|buy|get|new|best|top|official|online|store)$/;
+const SPECIES_TERM1253 = /^(dog|cat|pet|pets)$/;
+function isMarketingDuplicateTitle1253(a: string, b: string): boolean {
+  const termsA = new Set(titleTerms(a).map(stemTerm));
+  const termsB = new Set(titleTerms(b).map(stemTerm));
+  const shared = [...termsA].filter((t) => termsB.has(t));
+  if (shared.length < 2) return false;
+  if (headTermOf(a) !== headTermOf(b)) return false;
+  const onlyA = [...termsA].filter((t) => !termsB.has(t));
+  const onlyB = [...termsB].filter((t) => !termsA.has(t));
+  const diff = [...onlyA, ...onlyB];
+  // SliceD: identical title terms are the strongest duplicate
+  // shape (same product recorded twice at a stale price) —
+  // collapse to the cheapest listed single like the
+  // marketing-qualifier pair, never an options list / range.
+  if (!diff.length) return true;
+  if (!diff.some((t) => MARKETING_QUALIFIER1253.test(t))) return false;
+  if (onlyA.some((t) => SPECIES_TERM1253.test(t))
+    && onlyB.some((t) => SPECIES_TERM1253.test(t))) return false;
+  return diff.every((t) => MARKETING_QUALIFIER1253.test(t)
+    || SPECIES_TERM1253.test(t));
+}
+
+/**
  * Hunt1853: drop lone stale-duplicate rows when one price
  * repeats across duplicate-titled records of the same
  * product (same head noun, >=2 shared title terms; a strict
@@ -17481,20 +17577,29 @@ function canonicalDuplicateCandidate(
  * fountain beside fountain with filter — and never drops;
  * distinct products sharing only the head noun never drop;
  * no repeated price, no drop).
+ * Hunt1253: a marketing-qualifier duplicate pair collapses
+ * to its cheapest listed single with no repetition needed —
+ * a "Sale ..." record priced above the plain record is the
+ * stale compare-at duplicate, and one priced below it is
+ * the current sale price; either way it is the same product,
+ * so the dearer record never stands as a second option.
  */
 function dropStaleDuplicateRows1853<T extends { title: string; value: number }>(
   rows: T[],
 ): T[] {
   const marketing1853 = /^(sale|shop|buy|new|best|official|online|store)$/;
+  const collapsed1253 = rows.filter((r) => !rows.some((o) => o !== r
+    && o.value < r.value
+    && isMarketingDuplicateTitle1253(o.title, r.title)));
   const counts = new Map<number, number>();
-  for (const r of rows) counts.set(r.value, (counts.get(r.value) || 0) + 1);
+  for (const r of collapsed1253) counts.set(r.value, (counts.get(r.value) || 0) + 1);
   const modes = [...counts.entries()].filter(([, n]) => n >= 2);
-  if (modes.length !== 1) return rows;
+  if (modes.length !== 1) return collapsed1253;
   const mode = modes[0][0];
-  const canonical = rows.filter((r) => r.value === mode);
+  const canonical = collapsed1253.filter((r) => r.value === mode);
   const termsOf = (title: string) =>
     new Set(titleTerms(title).map(stemTerm));
-  return rows.filter((r) => {
+  return collapsed1253.filter((r) => {
     if (r.value === mode) return true;
     const rTerms = termsOf(r.title);
     const duplicate = canonical.some((c) => {
@@ -17919,8 +18024,32 @@ function bindForQuantity(
       && titleTerms(base).filter((t) => titleTerms(other).includes(t)).length >= 2));
   const canonicalOffer1853 = !!canonicalSingle1853 && duplicateBases1853
     && [...singleCounts1853.values()].filter((n) => n >= 2).length === 1;
-  const sameOffer = anyForm && packsAgree
-    && (singlePrices.size <= 1 || commonPackAgrees || canonicalOffer1853);
+  // Hunt1253: head bases that are marketing-qualifier
+  // duplicates of one another (plain beside "Sale ...") are
+  // one product even when no single price repeats — the
+  // ambiguity composers collapse them to the cheapest single
+  // (dropStaleDuplicateRows1853), so the quantity bind must
+  // resolve the same way or the total nulls behind the
+  // collapsed list. The cheapest-single base wins; a dearer
+  // stale duplicate never anchors a total.
+  const marketingBases1253 = headBases.length > 1 && headBases.every(
+    (base, i) => headBases.every((other, j) => i === j
+      || isMarketingDuplicateTitle1253(base, other)));
+  const cheapestSingle1253 = marketingBases1253
+    ? Math.min(...offers.map((o) => (o.single
+      ? moneyValue(o.single) ?? Number.POSITIVE_INFINITY
+      : Number.POSITIVE_INFINITY)))
+    : null;
+  // A stale duplicate carrying its own dearer pack variant
+  // ("Sale ..." 2-pack A$119.90 beside the plain A$99.95)
+  // must not veto the bind either — the cheapest listed
+  // forms of the one product stand, as in
+  // canonicalDuplicateCandidate.
+  const marketingOffer1253 = marketingBases1253
+    && cheapestSingle1253 !== null && Number.isFinite(cheapestSingle1253);
+  const sameOffer = anyForm && (packsAgree || marketingOffer1253)
+    && (singlePrices.size <= 1 || commonPackAgrees || canonicalOffer1853
+      || marketingOffer1253);
   if (!sameOffer) return [];
   const winner = headBases
     .map((base, i) => ({
@@ -17929,6 +18058,10 @@ function bindForQuantity(
       hasSingle: !!offers[i].single,
       canonical: canonicalSingle1853 !== null
         && offers[i].single === canonicalSingle1853,
+      cheapest1253: cheapestSingle1253 !== null
+        && Number.isFinite(cheapestSingle1253)
+        && offers[i].single !== null
+        && moneyValue(offers[i].single) === cheapestSingle1253,
       richness: Math.max(...pool
         .filter((c) => baseProductTitle(c.title) === base)
         .map(cardRichness)),
@@ -17937,7 +18070,8 @@ function bindForQuantity(
     // title variant) must not outrank the base carrying the
     // single — the anchor then reads single-not-listed and
     // rounds up to whole packs beside a listed single.
-    .sort((a, b) => Number(b.canonical) - Number(a.canonical)
+    .sort((a, b) => Number(b.cheapest1253) - Number(a.cheapest1253)
+      || Number(b.canonical) - Number(a.canonical)
       || Number(b.hasSingle && b.hasPack) - Number(a.hasSingle && a.hasPack)
       || Number(b.hasSingle) - Number(a.hasSingle)
       || Number(b.hasPack) - Number(a.hasPack)
@@ -17993,7 +18127,13 @@ export function isMultiItemTotalAsk(message: string): boolean {
             && !/^(total|batao|bata|sirf|only|just|the|please)$/.test(w)));
     if (liveSegs.length < 2) return false;
   }
-  if (!/\b(total|kitna|kitne|kitni|how much|price|cost|qeemat|keemat|hoga|hogi|hisaab|hisab|bill|parega|padega|banega)\b/.test(m)) return false;
+  // SliceD: arithmetic form ask ("2-pack + 1 single vest = ?")
+  // carries no total word — the plus between two listed forms
+  // is the total ask.
+  const arithmeticFormAskD = /\bpacks?\b/.test(m) && /\+/.test(m)
+    && /\bsingle\b/.test(m);
+  if (!arithmeticFormAskD
+    && !/\b(total|kitna|kitne|kitni|how much|price|cost|qeemat|keemat|hoga|hogi|hisaab|hisab|bill|parega|padega|banega)\b/.test(m)) return false;
   if (/\b(compare|difference|farq|behtar|vs\.?|versus|cheaper|cheapest)\b/.test(m)) return false;
   if (!/\b(aur|and|plus)\b|\+|\bke sath\b|\bke saath\b/.test(m)) {
     // Hunt1953 no-conjunction basket ("cooling vest cooling
@@ -18274,7 +18414,8 @@ export function buildMultiItemTotalReply(
     // segmenting so it can neither bind nor match a bundle part.
     .replace(/\b[a-z][a-z-]*(?:\s+(?:aur|and)\s+[a-z][a-z-]*)+\s+(?:ke baghair|ke ilawa|ke siwa|ko chor kar|ko chhor kar)\b/g, ' ')
     .replace(/\b[a-z][a-z-]*(?:\s+[a-z][a-z-]*)?\s+(?:ke baghair|ke ilawa|ke siwa|ko chor kar|ko chhor kar)\b/g, ' ');
-  if (!/\b(total|kitna|kitne|kitni|how much|price|cost|qeemat|keemat|hoga|hogi|hisaab|hisab|bill|parega|padega|banega)\b/.test(m)) return null;
+  if (!(/\bpacks?\b/.test(m) && /\+/.test(m) && /\bsingle\b/.test(m))
+    && !/\b(total|kitna|kitne|kitni|how much|price|cost|qeemat|keemat|hoga|hogi|hisaab|hisab|bill|parega|padega|banega)\b/.test(m)) return null;
   if (/\b(compare|difference|vs\.?|versus|cheaper|cheapest|too expensive|expensive|discount|warranty|guarantee)\b/.test(m)) return null;
   // Negated segment ("vest nahi chahiye, sirf mat...") is a
   // product switch, never a two-item total (brain12) — unless
@@ -18295,7 +18436,7 @@ export function buildMultiItemTotalReply(
         // with shipping?") names no item — what/is/the kept it
         // as a third segment that bound nothing and nulled the
         // EN two-item total while the RU shape totalled fine.
-        && !/^(with|shipping|delivery|postage|please|thanks|included|include|dono|both|for|how|much|what|is|are|was|were|the|this|that|would|will|be|it|there|then|so|if|buy|buying|get|getting|take|taking|order|ordering|come|comes|add|adding|kitna|kitne|kitni|kya|hai|hain|ga|ge|to|phir|teeno|teenon|charon|banega|bane|banegi|parega|padega|honge|mila|ke|ka|ki|sab|sara|saray|all|together|altogether|combined|batao|bata|bataein|batayein|wala|wali|walay|hoga|hogi|bill|hisaab|hisab|total)$/.test(w)));
+        && !/^(with|shipping|delivery|postage|please|thanks|included|include|dono|both|for|how|much|what|is|are|was|were|the|this|that|would|will|be|it|there|then|so|if|buy|buying|get|getting|take|taking|order|ordering|come|comes|add|adding|kitna|kitne|kitni|kya|hai|hain|ga|ge|to|phir|teeno|teenon|charon|banega|bane|banegi|banay|parega|padega|honge|mila|ke|ka|ki|sab|sara|saray|all|together|altogether|combined|batao|bata|bataein|batayein|wala|wali|walay|hoga|hogi|bill|hisaab|hisab|total|kul|lenay|paisay|paise|lagain|lagen|gay|aye|ayega|amount|karun|karoon)$/.test(w)));
   // A negated segment is never part of the total ("nahi nahi
   // vest nahi, bandana kitne ka hai" totalled vest+bandana via
   // ensureQuantityTotal, brain29); remaining segments may still
@@ -18946,7 +19087,7 @@ export function buildMultiItemTotalReply(
       // one-bandana partial, pre-empting the 18-unit total.
       const segTerms = segment.replace(/[^a-z0-9 ]/g, ' ').split(/\s+/)
         .filter((w) => w.length > 2
-          && !/^(dono|both|teeno|teenon|charon|mila|kar|milakar|ek|aik|one|two|three|four|five|six|do|teen|char|chaar|panch|paanch|wala|wali|walay|bhi|also|the|please|sirf|only|what|whats|how|much|total|price|cost|kitna|kitne|kitni|qeemat|keemat|not|just|batao|bata|hoga|hogi|hai|hain|kya|kia|aur|and|plus|with|for|mein|par|se|ka|ki|ke|dozen|darjan|half|adha|aadha)$/.test(w))
+          && !/^(dono|both|teeno|teenon|charon|mila|kar|milakar|ek|aik|one|two|three|four|five|six|do|teen|char|chaar|panch|paanch|wala|wali|walay|bhi|also|the|please|sirf|only|what|whats|how|much|total|price|cost|kitna|kitne|kitni|qeemat|keemat|not|just|batao|bata|hoga|hogi|hai|hain|kya|kia|aur|and|plus|with|for|mein|par|se|ka|ki|ke|dozen|darjan|half|adha|aadha|banay|kul|lenay|paisay|paise|lagain|lagen|gay|aye|ayega|amount|karun|karoon|ga|ge|gi)$/.test(w))
         .map(stemTerm);
       const allTitleTerms = new Set(priced.flatMap((c) =>
         titleTerms(c.title).map(stemTerm)));
@@ -19019,7 +19160,38 @@ export function buildMultiItemTotalReply(
           continue;
         }
       }
-      const distinct = [...new Map(variantPrices
+      // SliceD duplicate collapse: the same variant label at
+      // two prices, and plain Default/Single rows at two
+      // prices (duplicate record A$84.95 beside the variant
+      // record's Single A$59.95), are one form recorded
+      // twice — the canonical cheapest stands, never a
+      // range total. Distinguishing variants (Standard /
+      // Premium, size-priced rows) keep the honest range.
+      const byLabelD = new Map<string, (typeof variantPrices)[number]>();
+      for (const vp of variantPrices) {
+        const key = vp.variant.toLowerCase().replace(/\s+/g, ' ').trim();
+        const cur = byLabelD.get(key);
+        if (!cur || (moneyValue(vp.price) ?? Infinity)
+          < (moneyValue(cur.price) ?? Infinity)) byLabelD.set(key, vp);
+      }
+      const labelRowsD = [...byLabelD.values()];
+      const toksD = (vp: (typeof labelRowsD)[number]) =>
+        vp.variant.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+      // A merged duplicate record shows as a Default row
+      // beside size/Single rows of the same form; size-priced
+      // rows with no Default duplicate keep their range.
+      const plainFormRowsD = labelRowsD.filter((vp) =>
+        toksD(vp).every((tok) => /^(default|single|xs|s|m|l|xl|xxl|xxxl|small|medium|large)$/.test(tok)));
+      const hasDefaultRowD = labelRowsD.some((vp) =>
+        toksD(vp).every((tok) => tok === 'default' || tok === 'single'));
+      const cheapestPlainD = hasDefaultRowD && plainFormRowsD.length
+        ? Math.min(...plainFormRowsD.map((vp) => moneyValue(vp.price) ?? Infinity))
+        : null;
+      const collapsedVariantPricesD = labelRowsD.filter((vp) =>
+        cheapestPlainD === null
+        || !plainFormRowsD.includes(vp)
+        || moneyValue(vp.price) === cheapestPlainD);
+      const distinct = [...new Map(collapsedVariantPricesD
         .map((vp) => [vp.price, vp] as const)).values()]
         .map((vp) => ({ price: vp.price, v: moneyValue(vp.price) }))
         .filter((x): x is { price: string; v: number } => x.v !== null)
@@ -19946,6 +20118,14 @@ function buildQuantityAnswerInner(
     // bare quantity form totalled correctly.
     'once', 'together', 'altogether', 'combined', 'not', 'never',
     'plus', 'session', 'sessions', 'appointment', 'appointments',
+    // SliceD: collective numerals + RU buying grammar named
+    // phantom products ("teenon vest mila kar", "agar 3 vest
+    // loon kitne paisay lagain gay", "bill kitna aye ga",
+    // "order karun total amount") and nulled the combo total.
+    'teenon', 'charon', 'chaaron', 'panchon', 'paanchon', 'chheon',
+    'saaton', 'aathon', 'dason', 'lenay', 'banay', 'kul', 'paisay',
+    'paise', 'lagain', 'lagen', 'gay', 'aye', 'ayega', 'amount',
+    'karun', 'karoon', 'milaa', 'sara', 'saray', 'sab',
   ]);
   const namedTerms = Array.from(new Set(
     message.toLowerCase().replace(/[^a-z0-9 ]/g, ' ').split(/\s+/)
@@ -21393,6 +21573,106 @@ export function buildProductOrderFlow(input: {
         cards: [],
         orderContext: null,
       };
+    }
+    // Hunt1453: bare/detail name ask with no ordering evidence.
+    // This builder owned the bare-named reply only for ordering
+    // storefronts, so a listed service (clinic/salon/consultant)
+    // or a store record without a URL fell through to the raw
+    // extractive dump ("Service: Teeth Whitening Teeth Whitening
+    // — AUD 299 ..."), and a bare head shared by distinct cards
+    // ("Vest" beside red/blue) dumped the first record instead
+    // of the clarifier the price ask gives. A name ask that
+    // binds a listed card answers clean on every vertical —
+    // title, listed price, the vertical's real next step, never
+    // an invented link or booking promise. Facet/quantity/
+    // comparison asks keep their own flows.
+    const bareWords1453 = message.trim().split(/\s+/).filter(Boolean);
+    const facetAsk1453 = /\d/.test(message)
+      || /\b(price|cost|how much|kitna|kitne|kitni|qeemat|keemat|ship|shipping|deliver|delivery|return|refund|exchange|stock|available|availability|size|sizes|wash|care|clean|ingredients?|material|colou?rs?|warranty|guarantee|hours|open|close|location|address|phone|contact|discount|coupon|total|vs|versus|better|behtar|suitable|safe|fit)\b/i.test(message);
+    if (!facetAsk1453 && bareWords1453.length <= 7) {
+      const pool1453 = dedupeDisplayCards(
+        (input.cards || []).filter((c) => c.title && (c.price || c.url)));
+      const named1453 = bindNamedCards(pool1453, message)[0];
+      const priceBit1453 = (c: ProductCard) => (c.price ? ` — ${c.price}` : '');
+      if (named1453) {
+        const url1453 = validHttpUrl(named1453.url);
+        const variants1453 = (named1453.variants || [])
+          .filter((v) => !/^default$/i.test(v));
+        const block1453 = (input.knowledge || '').split(/\n\s*\n/)
+          .find((b) => b.toLowerCase().includes(named1453.title.toLowerCase()));
+        const duration1453 = block1453?.match(/Duration:\s*([^\n|]+)/i)?.[1]?.trim();
+        const parts1453: string[] = [ru
+          ? `${named1453.title}${priceBit1453(named1453)} hai.`
+          : `The ${named1453.title}${priceBit1453(named1453)}.`];
+        if (duration1453) {
+          parts1453.push(ru
+            ? `Is mein ${duration1453} lagte hain.`
+            : `It takes ${duration1453}.`);
+        }
+        if (variants1453.length) {
+          parts1453.push(ru
+            ? `Options ye hain: ${variants1453.join(', ')}. Konsa chahiye?`
+            : `The options are: ${variants1453.join(', ')}. Which one would you like?`);
+        }
+        if (url1453) {
+          parts1453.push(ru
+            ? `Yahan dekh sakte hain: ${url1453}`
+            : `You can view it here: ${url1453}`);
+        } else if (cap.booking) {
+          parts1453.push(ru
+            ? 'Kya aap is ki booking karna chahenge, ya pehle availability check karun?'
+            : 'Would you like to book it, or check availability first?');
+        } else {
+          parts1453.push(ru
+            ? `Apna email ya phone number bhej dein aur bata dein ke aap ko ${named1453.title} chahiye — team madad kar degi.`
+            : `Share your email or phone and mention the ${named1453.title} and the team will help you.`);
+        }
+        return {
+          reply: parts1453.join(' '),
+          cards: [named1453],
+          orderContext: {
+            intent: isOrderIntent(message) ? 'order' : 'product',
+            productTitle: named1453.title,
+            price: named1453.price,
+            url: url1453,
+            variants: variants1453.length ? variants1453 : undefined,
+            nextStep: url1453 ? 'product-link'
+              : variants1453.length ? 'ask-variant' : 'lead-capture',
+          },
+        };
+      }
+      // Bare head shared by distinct listed cards: the binder
+      // rightly refuses to pick one, so ask which — listing
+      // each with its price, like the price-ask clarifier.
+      const terms1453 = message.toLowerCase().replace(/[^a-z ]/g, ' ')
+        .split(/\s+/).filter((w) => w.length > 2
+          && !/^(tell|show|please|about|more|info|information|details|detail|the|for|and|chahiye|batao|dein)$/.test(w))
+        .map((w) => stemWord(w));
+      if (terms1453.length >= 1 && terms1453.length <= 3) {
+        const head1453 = terms1453[terms1453.length - 1];
+        const sibs1453 = pool1453.filter((c) => {
+          const titleWords = c.title.toLowerCase().replace(/[^a-z ]/g, ' ')
+            .split(/\s+/).filter(Boolean).map((w) => stemWord(w));
+          return titleWords[titleWords.length - 1] === head1453
+            && terms1453.every((t) => titleWords.includes(t));
+        });
+        const distinct1453 = [...new Map(
+          sibs1453.map((c) => [c.title.toLowerCase(), c])).values()];
+        if (distinct1453.length >= 2 && distinct1453.length <= 6) {
+          const shown1453 = distinct1453.slice(0, 4);
+          const list1453 = shown1453
+            .map((c) => `${c.title}${priceBit1453(c)}`).join('; ');
+          const noun1453 = cap.booking || cap.vertical === 'clinic'
+            || cap.vertical === 'services' ? 'services' : 'products';
+          return {
+            reply: ru
+              ? `Is naam se yahan ${distinct1453.length} ${noun1453 === 'services' ? 'services' : 'products'} listed hain: ${list1453}. Konsa wala keh rahe hain?`
+              : `${distinct1453.length} ${noun1453} are listed under that name here: ${list1453}. Which one did you mean?`,
+            cards: shown1453,
+            orderContext: null,
+          };
+        }
+      }
     }
     return null;
   }
@@ -28907,7 +29187,13 @@ if (/\b(qist|qistoon|qistein|qiston|installments?|instalments?|emi)\b/.test(m)) 
     if (/\bpack\b/.test(m)
       && (/\b(alag alag|alag|different|mix|mixed)\b/.test(m)
         || /\b(xs|s|m|l|xl)\b[^?]{0,15}\b(aur|and)\b[^?]{0,15}\b(xs|s|m|l|xl)\b/.test(m))
-      && /\b(size|colour|color|rang|dono|milenge|milega|le sakte|honge)\b/.test(m)) {
+      // SliceD: "pack wala aur ek alag vest, dono ka total?"
+      // is a pack+single basket — "alag" there is a separate
+      // single beside the pack, not mixed contents inside
+      // one pack. Mixed composition needs an inside-pack
+      // cue or a size/colour word.
+      && (/\bpack\s+(mein|ke andar|inside|within)\b/.test(m)
+        || /\b(size|colour|color|rang)\b/.test(m))) {
       const line51 = kbLine(/\b(mix|mixed|different sizes|different colours|different colors)\b[^.]{0,60}\bpack\b/i);
       if (line51) {
         return ru
@@ -29027,9 +29313,14 @@ if (/\b(qist|qistoon|qistein|qiston|installments?|instalments?|emi)\b/.test(m)) 
         const price49 = namedPrice49 && /\b(price|rate|kitna|kitne|cost)\b/.test(m)
           ? (ru ? ` ${title49} ki listed price ${namedPrice49} hai.` : ` The ${title49} is listed at ${namedPrice49}.`)
           : '';
+        const disclosure49 = salePick49?.disclosure
+          ? (ru
+            ? ' Sale har haftay week to week extend hoti hai jab tak on rahe — ye maujooda period ka end hai, final deadline nahi.'
+            : ` ${salePick49.disclosure}`)
+          : '';
         return ru
-          ? `${saleName49 ? `${saleName49} ` : 'Sale '}ki aakhri tareekh yahan listed hai: ${when49}.${price49}`
-          : `The ${saleName49 ? `${saleName49} ` : 'sale '}last day listed here is ${when49}.${price49}`;
+          ? `${saleName49 ? `${saleName49} ` : 'Sale '}ki ${salePick49?.autoExtend === 'weekly' ? 'maujooda period ki aakhri tareekh' : 'aakhri tareekh'} yahan listed hai: ${when49}.${price49}${disclosure49}`
+          : `The ${saleName49 ? `${saleName49} ` : 'sale '}${salePick49?.autoExtend === 'weekly' ? 'current period runs until' : 'last day listed here is'} ${when49}.${price49}${disclosure49}`;
       }
       if (saleName49 && !nextAsk49) {
         return ru
@@ -29110,6 +29401,11 @@ if (/\b(qist|qistoon|qistein|qiston|installments?|instalments?|emi)\b/.test(m)) 
     // product: honest; a listed single: its price.
     if (namedCard49
       && /\b(single|sirf ek|aik hi|ek hi|only one|pack nahi)\b/.test(m)
+      // SliceD: "aik pack aur aik single vest kitne ke paren
+      // ge?" names BOTH forms as a basket — the single-only
+      // facet must yield to the pack+single total.
+      && !(/\bpacks?\b/.test(m) && /\b(aur|and|plus)\b|\+/.test(m)
+        && !/\bpack nahi\b/.test(m))
       && !/\b(total|kitna|kitne|price|rate)\b[^?]{0,15}\b(total)\b/.test(m)) {
       const packOnly49 = !!packSizeOf(namedCard49.title)
         && !pricedSingles.some((x) =>
@@ -33481,6 +33777,18 @@ export function compoundTwoQuestionCompletion(
   const answer = (existingAnswer || '').trim();
   const kb = knowledge || '';
   if (!msg || !answer) return null;
+  // SliceD: a quantity-total answer carrying its equation is
+  // complete — RU grammar ("kul qeemat", "agar loon kitne
+  // paisay lagain gay") and a stale duplicate pack record
+  // ("3x vest price?" beside a stale A$119.90 pack card) must
+  // not append an absent-price / price-options tail that
+  // contradicts the total. A genuine second facet
+  // (shipping/return/size/warranty/...) still completes.
+  if ((parseRequestedQuantity(msg) ?? 0) >= 2
+    && /=\s*(?:A\$|US\$|NZ\$|CA\$|HK\$|PKR|INR|\$|€|£)\s?[\d,]+(?:\.\d{2})?/.test(answer)
+    && !/\b(shipping|delivery|postage|return|exchange|refund|warranty|guarantee|size|sizes|colour|color|rang|stock|discount|coupon|install|assembly|battery|material|waterproof)\b/i.test(msg)) {
+    return null;
+  }
   // Brain150: "price + shipping charges + return policy"
   // and "price kya hai? shipping alag? exchange policy?"
   // are compounds too — no aur/and/comma, every half but
@@ -37800,6 +38108,199 @@ export function spendThresholdGiftCompletion(
   };
 }
 
+/** Brain1153 eligibility-limit completer (2026-12-30,
+ * hunt-1053 residual): a listed age range / weight maximum
+ * ("Suitable for ages 5-10 years. Maximum rider weight
+ * 50 kg.", "Fits dogs up to 25 kg") never bound to the
+ * visitor's stated age/weight — "My daughter is 7, can she
+ * use it?", "12 years old?", "I weigh 60 kg, can I ride?"
+ * and even "What age is it for?" shipped canned / false
+ * "not listed" declines (EN + RU), and an over-limit dog got
+ * a size-chart hedge with no conclusion. Generic core for
+ * every tenant listing an eligibility limit: the typed
+ * age-range / weight-max record concludes from the stated
+ * value — inside confirmed, above/below named honestly. A
+ * record binds only its own product (named in the sentence
+ * or the last product named before it in the flat catalogue;
+ * a sibling's limit never leaks), conflicting limits for the
+ * asked product derive nothing, a product's own weight
+ * ("weighs 2 kg") and a parcel/shipping weight cap are never
+ * a rider limit, no listed limit keeps the honest decline,
+ * and a plain price ask is untouched. */
+export function eligibilityLimitCompletion(
+  message: string,
+  knowledge: string,
+  language: VisitorLanguage,
+  existingAnswer: string,
+): { prepend: string | null; append: string | null; replace: string | null } | null {
+  const msg = (message || '').trim();
+  const answer = (existingAnswer || '').trim();
+  if (!msg || !answer || !knowledge) return null;
+  const m = msg.toLowerCase();
+  // Already concluded in the composed answer.
+  if (/\b(within|above|below|outside|exceeds?)\b[^.]{0,40}\blisted\b/i.test(answer)
+    || /\blisted (age range|maximum|minimum age)\b/i.test(answer)) return null;
+  const ru = language === 'roman-urdu'
+    || /\b(saal|umar|bachay|bacha|chalega|chalegi|fit hoga|theek hai)\b/.test(m);
+  // Stated values + ask shape. A stated value without a
+  // suitability/fit context (a 2 kg food bag's price) is not
+  // an eligibility ask.
+  const suitabilityAsk = /\b(can|will|would|fit|fits|suitable|safe|ok|okay|use|ride|wear|chalega|chalegi|theek|thik|sahi|use kar|fit hoga|fit hogi)\b/.test(m);
+  const ageHit = m.match(/\b(\d{1,2})\s*(?:years?|yrs?)[ -]?old\b/)
+    || m.match(/\b(\d{1,2})\s+saal\b/)
+    || m.match(/\b(?:age|umar)\s*(?:is|hai|:)?\s*(\d{1,2})\b/);
+  const statedAge = ageHit ? parseInt(ageHit[1], 10) : null;
+  const directAgeAsk = /\b(what|which|kis)\b[^?]{0,30}\b(age|umar)\b/.test(m)
+    || /\b(age range|minimum age|recommended age)\b/.test(m);
+  const weightHit = m.match(/\b(\d+(?:\.\d+)?)\s*(kg|kgs|kilo|kilos|kilograms?|lbs?|pounds?)\b/);
+  const toKg = (value: number, unit: string) =>
+    /^(lb|lbs|pound)/.test(unit) ? value * 0.453592 : value;
+  const statedWeightKg = weightHit
+    ? toKg(parseFloat(weightHit[1]), weightHit[2]) : null;
+  const statedWeightText = weightHit
+    ? `${weightHit[1]} ${/^lb|^pound/.test(weightHit[2]) ? 'lb' : 'kg'}` : '';
+  const wantAge = (statedAge !== null && suitabilityAsk) || directAgeAsk;
+  const wantWeight = statedWeightKg !== null && suitabilityAsk
+    && /\b(weigh|weighs|weight|fit|fits|ride|use|wear|dog|cat|pet|kid|child|mera|meri|my|i am|i'm)\b/.test(m);
+  if (!wantAge && !wantWeight) return null;
+  // Product binding helpers (gift-completer conventions).
+  const titleTokens = (title: string) => cleanDisplayTitle(title)
+    .toLowerCase().replace(/[^a-z0-9 ]+/g, ' ').split(/\s+/)
+    .filter((t) => t.length >= 3)
+    .map((t) => t.replace(/s$/, ''));
+  const tokenIn = (token: string, text: string) =>
+    new RegExp(`\\b${token}s?\\b`).test(text);
+  let cards: ProductCard[] = [];
+  try { cards = extractProductCards(knowledge, 96); } catch {}
+  const namedIn = (text: string) => cards.filter((card) => {
+    const tokens = titleTokens(card.title);
+    return tokens.length > 0 && tokens.every((t) => tokenIn(t, text));
+  });
+  const asked = namedIn(m);
+  type AgeRecord = { min: number | null; max: number | null; owner: string | null };
+  type WeightRecord = { maxKg: number; listedText: string; owner: string | null };
+  const ageRecords: AgeRecord[] = [];
+  const weightRecords: WeightRecord[] = [];
+  let lastNamed: string | null = null;
+  for (const sentence of kbSentences(knowledge)) {
+    const sent = sentence.trim();
+    if (!sent || sent.length > 400) continue;
+    const sentLower = sent.toLowerCase();
+    const named = namedIn(sentLower);
+    const owner = named.length === 1 ? named[0].title : lastNamed;
+    if (named.length === 1) lastNamed = named[0].title;
+    else if (named.length > 1) lastNamed = null;
+    // Typed age-range record.
+    let age: AgeRecord | null = null;
+    const range = sentLower.match(/\bages?\s*(?:of\s*)?(\d{1,2})\s*(?:-|–|—|to)\s*(\d{1,2})\b/)
+      || (/\b(suitable|recommended|designed|intended|age|children|kids)\b/.test(sentLower)
+        ? sentLower.match(/\b(\d{1,2})\s*(?:-|–|—|to)\s*(\d{1,2})\s*(?:years?|yrs?)\b/)
+        : null);
+    if (range) {
+      const lo = parseInt(range[1], 10);
+      const hi = parseInt(range[2], 10);
+      if (lo > 0 && hi >= lo && hi <= 99) age = { min: lo, max: hi, owner };
+    }
+    if (!age) {
+      const minHit = sentLower.match(/\bages?\s*(\d{1,2})\s*\+/)
+        || sentLower.match(/\b(\d{1,2})\s*(?:years?|yrs?)\s*(?:and\s+)?(?:up|above|older)\b/)
+        || sentLower.match(/\bminimum age\s*(?:is\s*)?(\d{1,2})\b/)
+        || sentLower.match(/\bnot (?:suitable|recommended) for (?:children\s+)?under\s+(\d{1,2})\b/);
+      if (minHit) {
+        const lo = parseInt(minHit[1], 10);
+        if (lo > 0 && lo <= 99) age = { min: lo, max: null, owner };
+      }
+    }
+    if (age) ageRecords.push(age);
+    // Typed weight-maximum record. A parcel/shipping cap and
+    // a product's own weight are never a rider/pet limit.
+    if (!/\b(shipping|delivery|postage|parcel|package weight)\b/.test(sentLower)) {
+      const wHit = sentLower.match(/\b(?:maximum|max\.?|weight limit|load(?:ing)? limit|capacity|supports?|holds?|rated for|fits?|suitable for)\b[^.]{0,40}?(?:up to\s*)?(\d+(?:\.\d+)?)\s*(kg|kgs|kilograms?|lbs?|pounds?)\b/)
+        || sentLower.match(/\bup to\s*(\d+(?:\.\d+)?)\s*(kg|kgs|kilograms?|lbs?|pounds?)\b/)
+        || sentLower.match(/\b(\d+(?:\.\d+)?)\s*(kg|kgs|kilograms?|lbs?|pounds?)\s*(?:max(?:imum)?|limit|capacity)\b/);
+      if (wHit) {
+        const value = parseFloat(wHit[1]);
+        if (Number.isFinite(value) && value > 0) {
+          weightRecords.push({
+            maxKg: toKg(value, wHit[2]),
+            listedText: `${wHit[1]} ${/^lb|^pound/.test(wHit[2]) ? 'lb' : 'kg'}`,
+            owner,
+          });
+        }
+      }
+    }
+  }
+  // A record binds the asked product, or — when the visitor
+  // named no product — only a lone record of its facet. A
+  // sibling's limit never leaks; conflicting limits for the
+  // asked product derive nothing.
+  const usable = <T extends { owner: string | null }>(records: T[], key: (r: T) => string): T | null => {
+    const bound = records.filter((r) => !r.owner
+      || asked.some((c) => c.title === r.owner)
+      || (asked.length === 0 && records.length === 1));
+    const scoped = asked.length
+      ? bound.filter((r) => r.owner && asked.some((c) => c.title === r.owner))
+      : bound;
+    const pool = scoped.length ? scoped : bound;
+    if (!pool.length) return null;
+    if (new Set(pool.map(key)).size !== 1) return null;
+    return pool[0];
+  };
+  const conclusions: string[] = [];
+  if (wantAge) {
+    const rec = usable(ageRecords, (r) => `${r.min}-${r.max}`);
+    if (rec) {
+      const rangeText = rec.min !== null && rec.max !== null
+        ? `${rec.min}-${rec.max}`
+        : rec.min !== null ? `${rec.min}+` : `up to ${rec.max}`;
+      if (statedAge === null) {
+        conclusions.push(ru
+          ? `Listed age range ${rangeText} saal hai.`
+          : `The listed age range is ${rangeText} years.`);
+      } else if (rec.min !== null && statedAge < rec.min) {
+        conclusions.push(ru
+          ? `Nahi — ${statedAge} saal listed age range ${rangeText} saal se kam hai, ye listed guidance se bahar hai.`
+          : `Not yet — age ${statedAge} is below the listed age range of ${rangeText} years, so it is outside the listed guidance.`);
+      } else if (rec.max !== null && statedAge > rec.max) {
+        conclusions.push(ru
+          ? `Nahi — ${statedAge} saal listed age range ${rangeText} saal se zyada hai, ye listed guidance se bahar hai.`
+          : `Not quite — age ${statedAge} is above the listed age range of ${rangeText} years, so it is outside the listed guidance.`);
+      } else {
+        conclusions.push(ru
+          ? `Haan — ${statedAge} saal listed age range ${rangeText} saal ke andar hai.`
+          : `Yes — age ${statedAge} is within the listed age range of ${rangeText} years.`);
+      }
+    }
+  }
+  if (wantWeight && statedWeightKg !== null) {
+    const rec = usable(weightRecords, (r) => `${r.maxKg}`);
+    if (rec) {
+      if (statedWeightKg > rec.maxKg) {
+        conclusions.push(ru
+          ? `Nahi — ${statedWeightText} listed maximum ${rec.listedText} se zyada hai, ye listed limit se bahar hai.`
+          : `No — ${statedWeightText} is above the listed maximum of ${rec.listedText}, so it exceeds the listed limit.`);
+      } else {
+        conclusions.push(ru
+          ? `Haan — ${statedWeightText} listed maximum ${rec.listedText} ke andar hai.`
+          : `Yes — ${statedWeightText} is within the listed maximum of ${rec.listedText}.`);
+      }
+    }
+  }
+  if (!conclusions.length) return null;
+  const conclusion = conclusions.join(' ');
+  // A canned / false "not listed" answer is replaced by the
+  // grounded conclusion; a substantive answer (price half,
+  // size-chart hedge, quoted line) keeps its content and the
+  // conclusion appends.
+  const falseDecline = /i don'?t have that in the details listed here|not listed here|listed nahi hai|won'?t guess|andaza nahi/i
+    .test(answer);
+  const hasMoney = /(?:A\$|US\$|\$|€|£|Rs\.?)\s?\d/.test(answer);
+  if (falseDecline && !hasMoney && answer.length <= 320) {
+    return { prepend: null, append: null, replace: conclusion };
+  }
+  return { prepend: null, append: conclusion, replace: null };
+}
+
 /**
  * Lat2053: bounded source-keyed RegExp cache for the completer
  * below. Its facet record scans run on every turn over the whole
@@ -40381,10 +40882,14 @@ export function comparisonCompletion(
   knowledge: string,
   language: VisitorLanguage,
   existingAnswer: string,
+  tenantCurrency?: string | null,
 ): { prepend: string | null; append: string | null; replace: string | null } | null {
   const msg = (message || '').trim();
   const answer = (existingAnswer || '').trim();
   const kb = knowledge || '';
+  // Tenant currency (dec30): explicit tenants.currency, else
+  // dominant currency detected in this tenant's KB, else '$'.
+  const curSym = tenantCurrencySymbol(tenantCurrency, kb);
   if (!msg || !answer || !kb) return null;
   // Brain148: a which-size ask ("vest ka konsa size behtar
   // hai?") is an attribute choice for the size flow, never a
@@ -40434,24 +40939,24 @@ export function comparisonCompletion(
     while ((m = blockRe.exec(kb)) !== null) {
       const name = m[1].trim();
       const body = m[2];
-      const variantRe = /Variant:[^|\n]*\/\s*(Single|2-Pack|2 Pack|Pack of 2)[^|\n]*\|\s*Price:\s*(?:AUD|A\$|\$)\s*([\d,]+(?:\.\d{2})?)/gi;
+      const variantRe = /Variant:[^|\n]*\/\s*(Single|2-Pack|2 Pack|Pack of 2)[^|\n]*\|\s*Price:\s*(AUD|USD|EUR|GBP|NZD|CAD|HKD|A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)\s*([\d,]+(?:\.\d{2})?)/gi;
       let v: RegExpExecArray | null; let sawVariant = false;
       while ((v = variantRe.exec(body)) !== null) {
         sawVariant = true;
-        push(`${name} ${v[1]}`, Number(v[2].replace(/,/g, '')), 'A$');
+        push(`${name} ${v[1]}`, Number(v[3].replace(/,/g, '')), currencySymbolForToken(v[2]));
       }
       if (sawVariant) {
         const variantPrices = items.filter((i) => i.label.startsWith(`${name} `)).map((i) => i.price);
-        if (variantPrices.length) push(name, Math.min(...variantPrices), 'A$');
+        if (variantPrices.length) push(name, Math.min(...variantPrices), items.find((i) => i.label.startsWith(`${name} `))?.cur || curSym);
       }
       if (!sawVariant) {
-        const price = body.match(/Price:\s*(?:AUD|A\$|\$)\s*([\d,]+(?:\.\d{2})?)/i);
-        if (price) push(name, Number(price[1].replace(/,/g, '')), 'A$');
+        const price = body.match(/Price:\s*(AUD|USD|EUR|GBP|NZD|CAD|HKD|A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)\s*([\d,]+(?:\.\d{2})?)/i);
+        if (price) push(name, Number(price[2].replace(/,/g, '')), currencySymbolForToken(price[1]));
       }
     }
     // Sentence-priced services/menu/listings: "Haircut A$45.",
     // "Colour from A$90.", "... in Richmond, rent A$520 per week."
-    const sentRe = /([A-Za-z][A-Za-z0-9 '&,/-]{1,60}?)\s+(?:from\s+)?(A\$|\$)([\d,]+(?:\.\d{2})?)/g;
+    const sentRe = /([A-Za-z][A-Za-z0-9 '&,/-]{1,60}?)\s+(?:from\s+)?(A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)([\d,]+(?:\.\d{2})?)/g;
     while ((m = sentRe.exec(kb)) !== null) {
       let label = m[1].replace(/^.*[.\n\]]\s*/, '').replace(/^\s*(?:and|or|,)\s*/i, '').trim();
       label = label.split(/\s+/).slice(-6).join(' ');
@@ -40502,14 +41007,28 @@ export function comparisonCompletion(
   // an answer already carrying a combined equation is
   // never second-guessed.
   const totalAsk0953 = /\b(total|altogether|combined|mila kar|milakar)\b/i.test(msg)
-    || /\bhow much is\b[^?]*\b(and|plus)\b/i.test(msg);
+    || /\bhow much is\b[^?]*\b(and|plus)\b/i.test(msg)
+    // SliceD: "2-pack + 1 single vest = ?" is arithmetic,
+    // never a better-value comparison.
+    || (/\+/.test(msg) && /\bsingle\b/i.test(msg));
   const comparisonAsk0953 = /\b(behtar|better|cheaper|sasta|vs\.?|versus|konsa|which|ya)\b/i.test(msg);
   if (/\b2[-\s]?pack\b/i.test(msg) && /\bsingle\b/i.test(msg)
       && !(totalAsk0953 && !comparisonAsk0953)
       && !/[+]\s*(?:A\$|US\$|\$|€|£)[\d,.]+\s*=/.test(answer)
       && !/2[-\s]?pack[^?]{0,30}\b(nahi|nahin|not|no)\b/i.test(msg)) {
-    const pack = items.find((i) => /2[-\s]?pack/i.test(i.label));
-    const single = items.find((i) => /\bsingle\b/i.test(i.label));
+    // SliceD: duplicate pack/single records resolve
+    // canonically (repeated price, else cheapest credible),
+    // never first-record-wins onto a stale A$119.90 pack.
+    const canonicalItemD = (pool: Item[], size: number) => {
+      if (!pool.length) return undefined;
+      const win = canonicalDuplicateCandidate(
+        pool.map((i) => ({ price: String(i.price), value: i.price, label: i.label })), size);
+      return pool.find((i) => i.price === win?.value) || pool[0];
+    };
+    const pack = canonicalItemD(
+      items.filter((i) => /2[-\s]?pack/i.test(i.label)), 2);
+    const single = canonicalItemD(
+      items.filter((i) => /\bsingle\b/i.test(i.label)), 1);
     if (pack && single) {
       const twoSingles = single.price * 2;
       const saving = twoSingles - pack.price;
@@ -40604,8 +41123,26 @@ export function comparisonCompletion(
     if (pair.length === 2) break;
   }
   if (pair.length < 2) {
+    // Fallback fill only when both sides genuinely share one
+    // token: a candidate whose distinguishing token the visitor
+    // never named (Denim Jacket for a leather-jacket-vs-silk-scarf
+    // ask, totals2153 guard — EUR extraction exposed it) must not
+    // stand in for the unlisted second thing. If visitor-named
+    // content words stay uncovered by the pair, there is no pair.
+    const compareStop = new Set(['price', 'qeemat', 'keemat', 'rate', 'cost',
+      'kitna', 'kitne', 'kitni', 'hai', 'hain', 'kya', 'ki', 'ka', 'ke',
+      'mein', 'me', 'aur', 'and', 'the', 'what', 'how', 'much', 'for',
+      'between', 'farq', 'difference', 'cheaper', 'expensive', 'sasta',
+      'mehnga', 'mehenga', 'compare', 'comparison', 'versus', 'which',
+      'konsa', 'konsi', 'better', 'behtar', 'batao', 'bata', 'please',
+      'chahiye', 'mujhe', 'dono', 'both', 'is', 'are', 'wala', 'wali']);
+    const namedWords = [...new Set(msgOrder)]
+      .filter((t) => t.length >= 3 && !compareStop.has(t));
     for (const i of matched) {
-      if (!pair.some((j) => j.label.toLowerCase() === i.label.toLowerCase())) pair.push(i);
+      if (pair.some((j) => j.label.toLowerCase() === i.label.toLowerCase())) continue;
+      const covered = new Set([...pair, i].flatMap((j) => labelTokens(j)));
+      if (namedWords.some((t) => !covered.has(t) && !covered.has(`${t}s`))) continue;
+      pair.push(i);
       if (pair.length === 2) break;
     }
   }
@@ -40729,10 +41266,14 @@ export function objectionTrustCompletion(
   knowledge: string,
   language: VisitorLanguage,
   existingAnswer: string,
+  tenantCurrency?: string | null,
 ): { prepend: string | null; append: string | null; replace: string | null } | null {
   const msg = (message || '').trim();
   const answer = (existingAnswer || '').trim();
   const kb = knowledge || '';
+  // Tenant currency (dec30): explicit tenants.currency, else
+  // dominant currency detected in this tenant's KB, else '$'.
+  const curSym = tenantCurrencySymbol(tenantCurrency, kb);
   if (!msg || !answer || !kb) return null;
   const ru = language === 'roman-urdu' || language === 'urdu';
   const lower = msg.toLowerCase();
@@ -40802,7 +41343,7 @@ export function objectionTrustCompletion(
         push(m[1].trim(), cheapest0453.value, cheapest0453.cur, details0453);
       }
     }
-    const sentRe = /([A-Za-z][A-Za-z0-9 '&,/-]{1,60}?)\s+(?:from\s+)?(A\$|\$)([\d,]+(?:\.\d{2})?)/g;
+    const sentRe = /([A-Za-z][A-Za-z0-9 '&,/-]{1,60}?)\s+(?:from\s+)?(A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)([\d,]+(?:\.\d{2})?)/g;
     while ((m = sentRe.exec(kb)) !== null) {
       let label = m[1].replace(/^.*[.\n\]]\s*/, '').replace(/^\s*(?:and|or|,)\s*/i, '').trim();
       label = label.split(/\s+/).slice(-6).join(' ');
@@ -40991,7 +41532,7 @@ export function objectionTrustCompletion(
     // own single vs 2-pack; a named product's pack wins,
     // else the largest listed pack saving. A 2-pack ask
     // never quotes another product's sale/price instead.
-    const cur = /\bAUD\b|A\$/i.test(kb) ? 'A$' : '$';
+    const cur = curSym;
     const packAsk = /\b(2[- ]?pack|two[- ]?pack|pack of 2)\b/i.test(msg)
       && /\b(bachat|saving|save|kitni|kitna|how much|discount)\b/i.test(msg);
     interface PackDeal { name: string; single: number; pack: number; saving: number }
@@ -41015,7 +41556,7 @@ export function objectionTrustCompletion(
       const name = block.match(/Product:\s*([^\n]+)/i)?.[1]?.trim()
         || block.match(/^\s*\[([^\]]+)\]/)?.[1]?.trim();
       if (!name) continue;
-      const basePrices = [...block.matchAll(/Price:\s*(?:AUD|A\$|\$)?\s*([\d,]+(?:\.\d{2})?)/gi)]
+      const basePrices = [...block.matchAll(/Price:\s*(?:AUD|USD|EUR|GBP|NZD|CAD|HKD|A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)?\s*([\d,]+(?:\.\d{2})?)/gi)]
         .map((x) => Number(x[1].replace(/,/g, ''))).filter((n) => n > 0);
       if (basePrices.length) {
         productBlocks.push({ name, base: Math.min(...basePrices) });
@@ -41271,7 +41812,7 @@ export function verticalDetailCompletion(
       }
     };
     let m: RegExpExecArray | null;
-    const sentRe = /([A-Za-z][A-Za-z0-9 '&,/-]{1,60}?)\s+(?:from\s+)?(A\$|\$)([\d,]+(?:\.\d{2})?)/g;
+    const sentRe = /([A-Za-z][A-Za-z0-9 '&,/-]{1,60}?)\s+(?:from\s+)?(A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)([\d,]+(?:\.\d{2})?)/g;
     while ((m = sentRe.exec(kb)) !== null) {
       let label = m[1].replace(/^.*[.\n\]]\s*/, '').replace(/^\s*(?:and|or|,)\s*/i, '').trim();
       label = label.split(/\s+/).slice(-6).join(' ');
@@ -41348,8 +41889,8 @@ export function verticalDetailCompletion(
   // Pack per-unit: "10 PT sessions pack mein per session ..."
   if (/\bper (session|class|visit|night)\b/i.test(msg) && /\bpack\b/i.test(msg)) {
     const qtyM = lower.match(/\b(\d+)\b/);
-    const packLine = sentenceWith(/\bpack\b[^.]{0,40}(A\$|\$)[\d,]+/i);
-    const priceM = packLine?.match(/(A\$|\$)([\d,]+(?:\.\d{2})?)/);
+    const packLine = sentenceWith(/\bpack\b[^.]{0,40}(A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)[\d,]+/i);
+    const priceM = packLine?.match(/(A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)([\d,]+(?:\.\d{2})?)/);
     if (qtyM && packLine && priceM) {
       const qty = Number(qtyM[1]);
       const total = Number(priceM[2].replace(/,/g, ''));
@@ -41430,8 +41971,8 @@ export function verticalDetailCompletion(
   // Compound second halves dropped by the first answer.
   const halves: [RegExp, RegExp, RegExp][] = [
     [/\b(guests|kitne log|capacity|seats?)\b/i, /\bseats? \d+|capacity[^.]*\d+/i, /\b\d+\s*(guests|seats|log)\b|seats? \d+/i],
-    [/\bminimum spend\b/i, /\bminimum spend\b[^.]*?(A\$|\$)[\d,]+/i, /minimum spend/i],
-    [/\bminimum order\b/i, /\bminimum (delivery )?order\b[^.]*?(A\$|\$)[\d,]+/i, /minimum (delivery )?order/i],
+    [/\bminimum spend\b/i, /\bminimum spend\b[^.]*?(A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)[\d,]+/i, /minimum spend/i],
+    [/\bminimum order\b/i, /\bminimum (delivery )?order\b[^.]*?(A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)[\d,]+/i, /minimum (delivery )?order/i],
     [/\bkitchen\b[^?]{0,30}\b(band|close|closes)\b/i, /\bkitchen closes?\b[^.]*/i, /kitchen closes/i],
     [/\b(delivery)\b[^?]{0,40}\b(door|distance|km|time|lagta)\b/i, /\bdelivery within\b[^.]*/i, /\d+\s*km/i],
     [/\bpuppy school\b/i, /\bpuppy school\b[^.]*\b\d+-week\b[^.]*/i, /\d+-week|\d+ weeks/i],
@@ -41462,7 +42003,7 @@ export function verticalDetailCompletion(
   // hours-only reply to a price+hours compound).
   if (!canned && !leak && !/listed nahi|not listed/i.test(answer)
     && !/\b(nahi|nahin|not)\b/i.test(msg)
-    && !/(A\$|\$)\s*[\d,]+/.test(answer)
+    && !/(A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)\s*[\d,]+/.test(answer)
     && /\b(kitne|kitna|price|fee|cost)\b/i.test(msg)
     // Brain0653: "data kitne din rakha jata hai" is a duration
     // ask, never a price ask — bare kitne beside din/time/log
@@ -41488,7 +42029,7 @@ export function verticalDetailCompletion(
   }
 
   // Header-word label ("Fees ki price ...") -> real item label.
-  const headerLabel = answer.match(/^(?:Fees|Services|Menu|Policy) ki price (A\$|\$)([\d,]+(?:\.\d{2})?)/i);
+  const headerLabel = answer.match(/^(?:Fees|Services|Menu|Policy) ki price (A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)([\d,]+(?:\.\d{2})?)/i);
   if (headerLabel) {
     const price = Number(headerLabel[2].replace(/,/g, ''));
     const item = items.find((i) => i.price === price && itemFor(lower) === i)
@@ -41507,7 +42048,7 @@ export function verticalDetailCompletion(
   // grounded half ("discount code listed nahi, pizza A$22")
   // is correct and must never be replaced by a quote.
   const wrongNotListed = /listed nahi|not listed/i.test(answer)
-    && !/(A\$|\$)\s*[\d,]+/.test(answer)
+    && !/(A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)\s*[\d,]+/.test(answer)
     && !/\b(discount|code|coupon|price match|scam|refund|guarantee)\b/i.test(msg);
   if (canned || leak || wrongNotListed) {
     const stop = new Set(['kitna', 'kitne', 'kitni', 'hai', 'hain', 'kya', 'aur',
@@ -41520,7 +42061,7 @@ export function verticalDetailCompletion(
       const sToks = new Set(toks(s).map((t) => t.replace(/s$/, '')));
       let score = msgToks.filter((t) => sToks.has(t.replace(/s$/, ''))).length;
       if (!score) continue;
-      if (/(A\$|\$)[\d,]+/.test(s)) score += 1;
+      if (/(A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)[\d,]+/.test(s)) score += 1;
       if (/\b(included|available|welcome|accepted)\b/i.test(s)) score += 1;
       if (/\b(dair|duration|minutes|ghante)\b/i.test(msg) && /\bminutes?\b/i.test(s)) score += 2;
       if (score > bestScore) { bestScore = score; bestLine = s; }
@@ -41826,10 +42367,14 @@ export function giftBulkCorporateCompletion(
   knowledge: string,
   language: VisitorLanguage,
   existingAnswer: string,
+  tenantCurrency?: string | null,
 ): { prepend: string | null; append: string | null; replace: string | null } | null {
   const msg = (message || '').trim();
   const answer = (existingAnswer || '').trim();
   const kb = knowledge || '';
+  // Tenant currency (dec30): explicit tenants.currency, else
+  // dominant currency detected in this tenant's KB, else '$'.
+  const curSym = tenantCurrencySymbol(tenantCurrency, kb);
   if (!msg || !answer || !kb) return null;
   const ru = language === 'roman-urdu' || language === 'urdu';
   const replace = (seg: string) => ({ prepend: null, append: null, replace: seg });
@@ -42231,8 +42776,8 @@ export function giftBulkCorporateCompletion(
     if (/special|donate|shelter/i.test(answer) && /listed nahi|not listed/i.test(answer)
       && /team/i.test(answer)) return null;
     return replace(ru
-      ? `Shelter ko donate karne par koi special rate ${honest}, is liye main kam rate ka wada nahi kar sakta.${getHeader().singlePrice !== null ? ` Listed single price A$${fmt(getHeader().singlePrice as number)} hai.` : ''} Bari quantity ho to team se confirm kar dein — main team se connect kar dunga.`
-      : `A special rate for donating to a shelter ${honest}, so I cannot promise a lower rate.${getHeader().singlePrice !== null ? ` The listed single price is A$${fmt(getHeader().singlePrice as number)}.` : ''} For a larger quantity, please confirm with the team — I can connect you.`);
+      ? `Shelter ko donate karne par koi special rate ${honest}, is liye main kam rate ka wada nahi kar sakta.${getHeader().singlePrice !== null ? ` Listed single price ${curSym}${fmt(getHeader().singlePrice as number)} hai.` : ''} Bari quantity ho to team se confirm kar dein — main team se connect kar dunga.`
+      : `A special rate for donating to a shelter ${honest}, so I cannot promise a lower rate.${getHeader().singlePrice !== null ? ` The listed single price is ${curSym}${fmt(getHeader().singlePrice as number)}.` : ''} For a larger quantity, please confirm with the team — I can connect you.`);
   }
 
   // Corporate / bulk rate or corporate invoice (any
@@ -42262,12 +42807,12 @@ export function giftBulkCorporateCompletion(
           : null;
     const priceBit = total !== null
       ? (ru
-        ? ` Listed single price A$${fmt(getHeader().singlePrice as number)} hai — ${qty} ka hisaab A$${fmt(total)} banta hai, koi bulk/corporate kam rate is mein shamil nahi.`
-        : ` The listed single price is A$${fmt(getHeader().singlePrice as number)} — ${qty} works out to A$${fmt(total)}, with no bulk/corporate lower rate included.`)
+        ? ` Listed single price ${curSym}${fmt(getHeader().singlePrice as number)} hai — ${qty} ka hisaab ${curSym}${fmt(total)} banta hai, koi bulk/corporate kam rate is mein shamil nahi.`
+        : ` The listed single price is ${curSym}${fmt(getHeader().singlePrice as number)} — ${qty} works out to ${curSym}${fmt(total)}, with no bulk/corporate lower rate included.`)
       : relevant
         ? (ru ? ` Jo listed hai woh ye hai: ${dot(relevant)}` : ` What is listed is this: ${dot(relevant)}`)
         : getHeader().singlePrice !== null && /\bvest|product|order\b/i.test(msg)
-          ? (ru ? ` Listed single price A$${fmt(getHeader().singlePrice as number)} hai.` : ` The listed single price is A$${fmt(getHeader().singlePrice as number)}.`)
+          ? (ru ? ` Listed single price ${curSym}${fmt(getHeader().singlePrice as number)} hai.` : ` The listed single price is ${curSym}${fmt(getHeader().singlePrice as number)}.`)
           : '';
     const invoiceBit = /\binvoice\b/i.test(msg)
       ? (ru ? ' Corporate invoice banegi ya nahi, ye bhi team confirm karegi.' : ' Whether a corporate invoice can be issued is also for the team to confirm.')
@@ -42288,7 +42833,7 @@ export function giftBulkCorporateCompletion(
         && !/team/i.test(answer)) return append(team);
       return null;
     }
-    const amounts = line.match(/A?\$[\d,]+/g) || [];
+    const amounts = line.match(/(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)[\d,]+/g) || [];
     if (/gift\s*(card|voucher)/i.test(answer)
       && amounts.every((a) => answer.includes(a.replace('A$', '').replace('$', '')))
       && !/listed nahi|not listed/i.test(answer)) return null;
@@ -42335,10 +42880,14 @@ export function suitabilitySafetyCareCompletion(
   knowledge: string,
   language: VisitorLanguage,
   existingAnswer: string,
+  tenantCurrency?: string | null,
 ): { prepend: string | null; append: string | null; replace: string | null } | null {
   const msg = (message || '').trim();
   const answer = (existingAnswer || '').trim();
   const kb = knowledge || '';
+  // Tenant currency (dec30): explicit tenants.currency, else
+  // dominant currency detected in this tenant's KB, else '$'.
+  const curSym = tenantCurrencySymbol(tenantCurrency, kb);
   if (!msg || !answer || !kb) return null;
   const ru = language === 'roman-urdu' || language === 'urdu';
   const sentences = kbCleanedSentences(kb);
@@ -42423,7 +42972,7 @@ export function suitabilitySafetyCareCompletion(
       labelRu: 'Filter badalna (replacement interval) aur naye filter ki price',
       labelEn: 'Filter replacement interval and the price of a new filter',
       related: /\bfountain\b[^.]*A\$/i,
-      priceNear: /fountain[\s\S]{0,200}?Price:\s*(?:AUD|A\$)\s*([\d,]+\.\d{2})/i },
+      priceNear: /fountain[\s\S]{0,200}?Price:\s*(?:AUD|USD|EUR|GBP|NZD|CAD|HKD|A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)\s*([\d,]+\.\d{2})/i },
     { when: /\b(kitne saal chalega|kitna chalega|lifespan|how long (does|will) it last)\b/i.test(msg)
         && /\b(cooling|thand)\b[^?]*\b(kitni dair|kitni der|how long|duration)\b|\b(kitni dair|kitni der|how long)\b[^?]*\b(cooling|thand)\b/i.test(msg),
       key: /cooling[^.]{0,50}(dair|der|duration|hours|ghante|geela)/i,
@@ -42469,11 +43018,11 @@ export function suitabilitySafetyCareCompletion(
   })();
   const safety = missing.some((x) => x.safety);
   const suffix = ru
-    ? `${related ? ` Jo listed hai woh ye hai: ${dot(related)}` : priceNear ? ` Listed price A$${priceNear} hai.` : ''}${safety ? ' Safety ka dawa main nahi kar sakta — team se confirm kar dein, aur zaroorat ho to apne doctor/vet se bhi pooch lein.' : ' Team se confirm kar dein — main team se connect kar dunga.'}`
-    : `${related ? ` What is listed is this: ${dot(related)}` : priceNear ? ` The listed price is A$${priceNear}.` : ''}${safety ? ' I cannot claim it is safe — please confirm with the team, and with your doctor/vet if needed.' : ' Please confirm with the team — I can connect you.'}`;
+    ? `${related ? ` Jo listed hai woh ye hai: ${dot(related)}` : priceNear ? ` Listed price ${curSym}${priceNear} hai.` : ''}${safety ? ' Safety ka dawa main nahi kar sakta — team se confirm kar dein, aur zaroorat ho to apne doctor/vet se bhi pooch lein.' : ' Team se confirm kar dein — main team se connect kar dunga.'}`
+    : `${related ? ` What is listed is this: ${dot(related)}` : priceNear ? ` The listed price is ${curSym}${priceNear}.` : ''}${safety ? ' I cannot claim it is safe — please confirm with the team, and with your doctor/vet if needed.' : ' Please confirm with the team — I can connect you.'}`;
   const composed = `${parts.join(' ')}${suffix}`;
   const canned = /ye tafseel mere paas yahan listed nahi hai|temporarily unavailable/i.test(answer);
-  const captureOrTotal = /request note|note kar liya|total[^.]{0,30}(A\$|\$)|(?:A\$|\$)[\d,.]+[^.]{0,20}total/i.test(answer);
+  const captureOrTotal = /request note|note kar liya|total[^.]{0,30}(A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)|(?:A\$|\$)[\d,.]+[^.]{0,20}total/i.test(answer);
   if (!canned && !captureOrTotal && answer.length > 320
     && honestRe.test(answer) && /team/i.test(answer)) {
     return { prepend: null, append: composed, replace: null };
@@ -42502,10 +43051,14 @@ export function paymentTermsCompletion(
   knowledge: string,
   language: VisitorLanguage,
   existingAnswer: string,
+  tenantCurrency?: string | null,
 ): { prepend: string | null; append: string | null; replace: string | null } | null {
   const msg = (message || '').trim();
   const answer = (existingAnswer || '').trim();
   const kb = knowledge || '';
+  // Tenant currency (dec30): explicit tenants.currency, else
+  // dominant currency detected in this tenant's KB, else '$'.
+  const curSym = tenantCurrencySymbol(tenantCurrency, kb);
   if (!msg || !answer || !kb) return null;
   const ru = language === 'roman-urdu' || language === 'urdu';
   const sentences = kbCleanedSentences(kb);
@@ -42569,8 +43122,8 @@ export function paymentTermsCompletion(
       // a how-much-to-book ask beside it remains honest. Negated
       // lines ("No deposit is required to book") bind and quote
       // as listed, never as a requirement.
-      kbRe: /\bdeposits?\b[^.]{0,80}\b(required|requires?|book|booking|appointment|reserve|reserved|hold|secure|upfront|deducted|balance|check-in|due|lock|per person)\b|\b(required|requires?|book|booking|appointment|reserve|reserved|hold|secure|upfront|preorders?)\b[^.]{0,80}\bdeposits?\b|\bdeposits?\s+(of|is|:)\s*(A?\$|£|€|USD|GBP|EUR)?\s?\d|\b\d+%\s+deposit\b|\brate lock\b|\bbooking fee\b[^.]{0,60}\b(upfront|hold|appointment|deducted)\b|\bupfront payment\b[^.]{0,60}\b(book|booking|appointment|reserve|hold)\b/i,
-      preferRe: /\b(required|requires?)\b|(?:A?\$|£|€|USD|GBP|EUR)\s?\d|\d+%/i,
+      kbRe: /\bdeposits?\b[^.]{0,80}\b(required|requires?|book|booking|appointment|reserve|reserved|hold|secure|upfront|deducted|balance|check-in|due|lock|per person)\b|\b(required|requires?|book|booking|appointment|reserve|reserved|hold|secure|upfront|preorders?)\b[^.]{0,80}\bdeposits?\b|\bdeposits?\s+(of|is|:)\s*((?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)|£|€|USD|GBP|EUR)?\s?\d|\b\d+%\s+deposit\b|\brate lock\b|\bbooking fee\b[^.]{0,60}\b(upfront|hold|appointment|deducted)\b|\bupfront payment\b[^.]{0,60}\b(book|booking|appointment|reserve|hold)\b/i,
+      preferRe: /\b(required|requires?)\b|(?:(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)|£|€|USD|GBP|EUR)\s?\d|\d+%/i,
       labelRu: 'Booking deposit / book karne ke liye upfront payment',
       labelEn: 'A booking deposit / upfront payment to book' },
     { when: /\b(split|do (alag )?cards|two cards)\b/i.test(msg)
@@ -42661,7 +43214,7 @@ export function paymentTermsCompletion(
     bits.push(ru ? `Listed monthly prices: ${planList}.` : `Listed monthly prices: ${planList}.`);
   }
   if (!planList && singlePriceText) {
-    bits.push(ru ? `Listed price A$${singlePriceText} hai.` : `The listed price is A$${singlePriceText}.`);
+    bits.push(ru ? `Listed price ${curSym}${singlePriceText} hai.` : `The listed price is ${curSym}${singlePriceText}.`);
   }
   const suffix = !anyUnlisted
     ? ''
@@ -42670,7 +43223,7 @@ export function paymentTermsCompletion(
       : `${bits.length ? ` ${bits.join(' ')}` : ''} Please confirm with the team — I can connect you.`;
   const composed = `${parts.join(' ')}${suffix}`;
   const canned = /ye tafseel mere paas yahan listed nahi hai|temporarily unavailable|I don't have that in the details listed here/i.test(answer);
-  const captureOrTotal = /request note|note kar liya|total[^.]{0,30}(A\$|\$)|(?:A\$|\$)[\d,.]+[^.]{0,20}total/i.test(answer);
+  const captureOrTotal = /request note|note kar liya|total[^.]{0,30}(A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)|(?:A\$|\$)[\d,.]+[^.]{0,20}total/i.test(answer);
   // Sup0632: replace wipes a compound's other half when that
   // half was already answered substantively (bookkeeping
   // honest + team route, then payment replace, then the
@@ -42705,10 +43258,14 @@ export function multiTurnCorrectionCompletion(
   knowledge: string,
   language: VisitorLanguage,
   existingAnswer: string,
+  tenantCurrency?: string | null,
 ): { prepend: string | null; append: string | null; replace: string | null } | null {
   const msg = (message || '').trim();
   const answer = (existingAnswer || '').trim();
   const kb = knowledge || '';
+  // Tenant currency (dec30): explicit tenants.currency, else
+  // dominant currency detected in this tenant's KB, else '$'.
+  const curSym = tenantCurrencySymbol(tenantCurrency, kb);
   const turns = (history || []).filter((t) => t && (t.message || t.response));
   if (!msg || !answer || !kb || !turns.length) return null;
   const ru = language === 'roman-urdu' || language === 'urdu';
@@ -42728,15 +43285,15 @@ export function multiTurnCorrectionCompletion(
     add({ name: m[1], price: `$${m[2]}/month`, amount: parseFloat(m[2].replace(/,/g, '')),
       plan: true, limit: m[3], yearly: y ? `$${y[1]}/year` : undefined, tokens: [m[1].toLowerCase()] });
   }
-  for (const m of kb.matchAll(/Product:\s*([^\n]+)\nPrice:\s*(?:AUD|A\$|\$)\s*([\d,]+\.\d{2})/gi)) {
+  for (const m of kb.matchAll(/Product:\s*([^\n]+)\nPrice:\s*(?:AUD|USD|EUR|GBP|NZD|CAD|HKD|A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)\s*([\d,]+\.\d{2})/gi)) {
     const name = m[1].trim();
-    add({ name, price: `A$${m[2]}`, amount: parseFloat(m[2].replace(/,/g, '')), tokens: toks(name) });
+    add({ name, price: `${curSym}${m[2]}`, amount: parseFloat(m[2].replace(/,/g, '')), tokens: toks(name) });
   }
   for (const raw of kbSentences(kb)) {
     const line = raw.replace(/^\[[^\]]*\]\s*/, '').replace(/\s+/g, ' ').trim();
     if (!line || line.length > 140 || /\/\s*(month|year)\b/i.test(line)
       || /^(product|price|variant):/i.test(line) || line.includes('|')) continue;
-    const m = line.match(/^([A-Za-z][A-Za-z0-9 '&-]{1,48}?)\s+(?:from\s+)?(A\$|\$)([\d,]+(?:\.\d{2})?)\b/);
+    const m = line.match(/^([A-Za-z][A-Za-z0-9 '&-]{1,48}?)\s+(?:from\s+)?(A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)([\d,]+(?:\.\d{2})?)\b/);
     if (m && !/^(shipping|delivery|orders?|estimated|wrong|faulty)/i.test(m[1])) {
       add({ name: m[1].trim(), price: `${m[2]}${m[3]}`, amount: parseFloat(m[3].replace(/,/g, '')),
         tokens: toks(m[1]) });
@@ -42859,7 +43416,7 @@ export function multiTurnCorrectionCompletion(
     || /\bkya kya (milta|milti|hai)\b/i.test(msg)) {
     const it = named || latest;
     const featureLines = kbLinesExact(kb).map((x) => x.replace(/^\[[^\]]*\]\s*/, '').trim())
-      .filter((x) => x.length > 8 && x.length <= 90 && !/(A\$|\$)\s?[\d,]/.test(x)
+      .filter((x) => x.length > 8 && x.length <= 90 && !/(A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)\s?[\d,]/.test(x)
         && !/^(product|price|variant|shipping|orders?|estimated|wrong-size|faulty|setup time|burflow pricing|yearly prices)/i.test(x)
         && /(answers|analytics|widget|handoff|integrations|whatsapp|free plan|reporting|knowledge|channel|api)/i.test(x));
     if (it.plan && featureLines.length) {
@@ -42940,10 +43497,14 @@ export function verticalOutcomeTermsCompletion(
   knowledge: string,
   language: VisitorLanguage,
   existingAnswer: string,
+  tenantCurrency?: string | null,
 ): { prepend: string | null; append: string | null; replace: string | null } | null {
   const msg = (message || '').trim();
   const answer = (existingAnswer || '').trim();
   const kb = knowledge || '';
+  // Tenant currency (dec30): explicit tenants.currency, else
+  // dominant currency detected in this tenant's KB, else '$'.
+  const curSym = tenantCurrencySymbol(tenantCurrency, kb);
   if (!msg || !answer || !kb) return null;
   const ru = language === 'roman-urdu' || language === 'urdu';
   const sentences = kbCompletionSentences(kb);
@@ -43834,7 +44395,7 @@ export function verticalOutcomeTermsCompletion(
           // none beside the word bind nothing.
           const adjacent171 = x.match(cachedRegExp(
             `\\b${word}s?\\b([^A$]{0,24}?)(A\\$|\\$)(\\d[\\d,]*(?:\\.\\d{2})?)(\\s*/\\s*month)?`, 'i'));
-          const allAmounts171 = [...x.matchAll(/(A\$|\$)(\d[\d,]*(?:\.\d{2})?)/g)];
+          const allAmounts171 = [...x.matchAll(/(A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)(\d[\d,]*(?:\.\d{2})?)/g)];
           // Brain0553: a qualified amount beside the word is not
           // an exact unit price — "Vest — was A$79.95 last
           // season" totalled 3 at A$239.85 here, "Sofa — from
@@ -43859,7 +44420,7 @@ export function verticalOutcomeTermsCompletion(
             || /\b(from|starting at|starts at|as low as)\s*$/.test(before0553)
             || /^\s*(?:–|—|-|\bto\b)\s*(?:A\$|\$)\s?\d/.test(after0553);
           const nowTwin0553 = nonCurrent0553
-            ? after0553.match(/^\s*(?:today\s*)?[,;—\-]?\s*(?:now|today|only|our price|sale price|special price|reduced to|down to)\s+(?:only\s+)?(A\$|\$)(\d[\d,]*(?:\.\d{2})?)/i)
+            ? after0553.match(/^\s*(?:today\s*)?[,;—\-]?\s*(?:now|today|only|our price|sale price|special price|reduced to|down to)\s+(?:only\s+)?(A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)(\d[\d,]*(?:\.\d{2})?)/i)
             : null;
           const priceM = qualified0553
             ? (nowTwin0553
@@ -43913,12 +44474,12 @@ export function verticalOutcomeTermsCompletion(
     const baseM = base?.match(/(?:A\$|\$)(\d[\d,]*(?:\.\d{2})?)/);
     if (rate && base && baseM) {
       const n = parseInt(extraM[1], 10);
-      const total = `A$${fmt(parseFloat(baseM[1].replace(/,/g, ''))
+      const total = `${curSym}${fmt(parseFloat(baseM[1].replace(/,/g, ''))
         + n * parseFloat(rate[1].replace(/,/g, '')))}`;
       if (!answer.includes(total.replace('A$', ''))) {
         maths.push(ru
-          ? `${n} ghante extra ke saath total ${total} banta hai — listed hai: ${dot(base)} Extra hour A$${rate[1]} listed hai.`
-          : `With ${n} extra hours the total is ${total} — listed: ${dot(base)} Extra hour is listed at A$${rate[1]}.`);
+          ? `${n} ghante extra ke saath total ${total} banta hai — listed hai: ${dot(base)} Extra hour ${curSym}${rate[1]} listed hai.`
+          : `With ${n} extra hours the total is ${total} — listed: ${dot(base)} Extra hour is listed at ${curSym}${rate[1]}.`);
       }
     }
   }
@@ -43927,11 +44488,11 @@ export function verticalOutcomeTermsCompletion(
   if (bondM) {
     const rent = kb.match(/rent\s+(?:A\$|\$)([\d,]+(?:\.\d{2})?)\s*per week/i);
     if (rent) {
-      const total = `A$${fmt(parseInt(bondM[1], 10) * parseFloat(rent[1].replace(/,/g, '')))}`;
+      const total = `${curSym}${fmt(parseInt(bondM[1], 10) * parseFloat(rent[1].replace(/,/g, '')))}`;
       if (!answer.includes(total.replace('A$', ''))) {
         maths.push(ru
-          ? `Bond total ${total} banta hai — listed rent A$${rent[1]} per week hai aur bond ${bondM[1]} weeks rent listed hai.`
-          : `The bond totals ${total} — listed rent is A$${rent[1]} per week and the bond is listed as ${bondM[1]} weeks rent.`);
+          ? `Bond total ${total} banta hai — listed rent ${curSym}${rent[1]} per week hai aur bond ${bondM[1]} weeks rent listed hai.`
+          : `The bond totals ${total} — listed rent is ${curSym}${rent[1]} per week and the bond is listed as ${bondM[1]} weeks rent.`);
       }
     }
   }
@@ -43954,10 +44515,10 @@ export function verticalOutcomeTermsCompletion(
     const pm = kb.match(cachedRegExp(`\\b${planM[1]}\\s+\\$([\\d,]+(?:\\.\\d{2})?)\\s*/\\s*month`, 'i'));
     if (pm) companionSet.add(`${planM[1]} $${pm[1]}/month`);
   }
-  for (const m of kb.matchAll(/Product:\s*([^\n]+)\nPrice:\s*(?:AUD|A\$|\$)\s*([\d,]+\.\d{2})/gi)) {
+  for (const m of kb.matchAll(/Product:\s*([^\n]+)\nPrice:\s*(?:AUD|USD|EUR|GBP|NZD|CAD|HKD|A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)\s*([\d,]+\.\d{2})/gi)) {
     const nameWords = m[1].toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 2);
     if (nameWords.some((w) => msgWords.has(w))) {
-      companionSet.add(`${m[1].trim()} A$${m[2]}`);
+      companionSet.add(`${m[1].trim()} ${curSym}${m[2]}`);
     }
   }
   const scored = sentences
@@ -44423,10 +44984,14 @@ export function serviceTermsCompletion(
   knowledge: string,
   language: VisitorLanguage,
   existingAnswer: string,
+  tenantCurrency?: string | null,
 ): { prepend: string | null; append: string | null; replace: string | null } | null {
   const msg = (message || '').trim();
   const answer = (existingAnswer || '').trim();
   const kb = knowledge || '';
+  // Tenant currency (dec30): explicit tenants.currency, else
+  // dominant currency detected in this tenant's KB, else '$'.
+  const curSym = tenantCurrencySymbol(tenantCurrency, kb);
   if (!msg || !answer || !kb) return null;
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(mein kar do|kar do|chahiye|hai kya|milegi|karun|ayegi|hoga|lagega|sakta|sakti)\b/i.test(msg);
@@ -44434,7 +44999,7 @@ export function serviceTermsCompletion(
   const sentenceWith = (re: RegExp): string | null =>
     [...sentences].reverse().find((x) => re.test(x)) || null;
   const dot = (x: string) => (/[.!?]$/.test(x) ? x : `${x}.`);
-  const money = (n: number) => `A$${n.toLocaleString('en-AU')}`;
+  const money = (n: number) => `${curSym}${n.toLocaleString('en-AU')}`;
   type Shape = { when: boolean; keyAll: RegExp[]; kbRe: RegExp;
     labelRu: string; labelEn: string; custom?: string | null };
   // Venue capacity: visitor guest count vs listed seats.
@@ -44456,11 +45021,11 @@ export function serviceTermsCompletion(
     : null;
   // Venue total: flat hire + per-person catering x guests.
   const hireLine = guestCount
-    ? sentenceWith(/\b(hall|venue|room) hire\b[^.]*A?\$\s?[\d,]+/i) : null;
+    ? sentenceWith(/\b(hall|venue|room) hire\b[^.]*(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)\s?[\d,]+/i) : null;
   const perPersonLine = guestCount
-    ? sentenceWith(/\bcatering\b[^.]*A?\$\s?[\d,]+\s*per person/i) : null;
-  const hireAmt = hireLine ? Number(((hireLine.match(/A?\$\s?([\d,]+)/) || [])[1] || '0').replace(/,/g, '')) : 0;
-  const ppAmt = perPersonLine ? Number(((perPersonLine.match(/A?\$\s?([\d,]+)/) || [])[1] || '0').replace(/,/g, '')) : 0;
+    ? sentenceWith(/\bcatering\b[^.]*(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)\s?[\d,]+\s*per person/i) : null;
+  const hireAmt = hireLine ? Number(((hireLine.match(/(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)\s?([\d,]+)/) || [])[1] || '0').replace(/,/g, '')) : 0;
+  const ppAmt = perPersonLine ? Number(((perPersonLine.match(/(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)\s?([\d,]+)/) || [])[1] || '0').replace(/,/g, '')) : 0;
   const venueTotal = guestCount && hireAmt && ppAmt
     ? hireAmt + ppAmt * guestCount : 0;
   const venueTotalCustom = venueTotal
@@ -44468,7 +45033,7 @@ export function serviceTermsCompletion(
           : `Total for ${guestCount} guests from the listed rates: hall hire ${money(hireAmt)} + catering ${money(ppAmt)} x ${guestCount} = ${money(venueTotal)}.`)
     : null;
   // Visitor-price offer on a named listed service/item.
-  const offer = msg.match(/A?\$\s?([\d,]+(?:\.\d+)?)[^?]{0,24}?\b(?:mein|me|par)\s+(?:kar|de|rakh)\s*(?:do|dena|dijiye|dein)\b/i);
+  const offer = msg.match(/(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)\s?([\d,]+(?:\.\d+)?)[^?]{0,24}?\b(?:mein|me|par)\s+(?:kar|de|rakh)\s*(?:do|dena|dijiye|dein)\b/i);
   let negotiableCustom: string | null = null;
   if (offer) {
     const offerAmt = Number(offer[1].replace(/,/g, ''));
@@ -44477,7 +45042,7 @@ export function serviceTermsCompletion(
       .filter((w) => w.length > 2).map(stem));
     const priced = sentences
       .map((s) => {
-        const amounts = [...s.matchAll(/A?\$\s?([\d,]+(?:\.\d+)?)/g)]
+        const amounts = [...s.matchAll(/(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)\s?([\d,]+(?:\.\d+)?)/g)]
           .map((m) => Number(m[1].replace(/,/g, '')))
           .filter((a) => a > offerAmt);
         if (!amounts.length) return null;
@@ -44509,7 +45074,7 @@ export function serviceTermsCompletion(
   const bedLine = bedAsk
     ? sentenceWith(/\b(end of lease|bond) clean/i) : null;
   const bedListed = bedLine ? Number((bedLine.match(/\b(\d)\s*bedroom\b/i) || [])[1] || 0) : 0;
-  const bedAmt = bedLine ? Number(((bedLine.match(/A?\$\s?([\d,]+)/) || [])[1] || '0').replace(/,/g, '')) : 0;
+  const bedAmt = bedLine ? Number(((bedLine.match(/(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)\s?([\d,]+)/) || [])[1] || '0').replace(/,/g, '')) : 0;
   const bedroomCustom = bedAsk && bedListed && bedAsk !== bedListed
       && /\b(clean|cleaning|end of lease|bond)\b/i.test(msg) && bedLine
     ? (ru ? `${bedAsk} bedroom ke liye ye rate yahan listed nahi hai. Listed ye hai: ${dot(bedLine)} ${bedListed}-bedroom wala rate ${bedAsk} bedroom par apply nahi kar sakta.`
@@ -44634,10 +45199,10 @@ export function serviceTermsCompletion(
   const salonLeak = /\bhaircut\b/i.test(answer) && !/\bhaircut|baal\b/i.test(msg);
   const wrongVenueTotal = !!venueTotalCustom
     && /\btotal\b/i.test(answer)
-    && [...answer.matchAll(/A?\$\s?([\d,]+)/g)]
+    && [...answer.matchAll(/(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)\s?([\d,]+)/g)]
       .some((m) => Number(m[1].replace(/,/g, '')) > venueTotal);
   const wrongBedroomTotal = !!bedroomCustom && /\btotal\b/i.test(answer)
-    && [...answer.matchAll(/A?\$\s?([\d,]+)/g)]
+    && [...answer.matchAll(/(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)\s?([\d,]+)/g)]
       .some((m) => Number(m[1].replace(/,/g, '')) > bedAmt);
   const dodge = salonLeak || wrongVenueTotal || wrongBedroomTotal
     || /ye tafseel mere paas yahan listed nahi hai|temporarily unavailable|i don't have that in the details listed here/i
@@ -44971,7 +45536,7 @@ export function environmentSustainabilityCompletion(
   const materialDump = /\bwet it, wring\b|\bpop it on\b/i.test(answer)
     && /\b(eco-friendly|recyclable|organic|cruelty-free)\b/i.test(msg);
   const priceDodge = /\bcarbon\b/i.test(msg)
-    && /price A?\$[\d.]+ hai\. Australia mein shipping free/i.test(answer);
+    && /price (?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)[\d.]+ hai\. Australia mein shipping free/i.test(answer);
   const capacityDodge = /capacity \(kitna paani/i.test(answer)
     && /\bwater|pani\b/i.test(msg);
   const plansDodge = /\bpue\b|\bdata cent/i.test(msg)
@@ -45036,10 +45601,14 @@ export function childcarePetTradesCompletion(
   knowledge: string,
   language: VisitorLanguage,
   existingAnswer: string,
+  tenantCurrency?: string | null,
 ): { prepend: string | null; append: string | null; replace: string | null } | null {
   const msg = (message || '').trim();
   const answer = (existingAnswer || '').trim();
   const kb = knowledge || '';
+  // Tenant currency (dec30): explicit tenants.currency, else
+  // dominant currency detected in this tenant's KB, else '$'.
+  const curSym = tenantCurrencySymbol(tenantCurrency, kb);
   if (!msg || !answer || !kb) return null;
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kar sakte|padta|baje)\b/i.test(msg);
@@ -45056,7 +45625,7 @@ export function childcarePetTradesCompletion(
   if (dayCount && /\b(total|per week|haftay|weekly)\b/i.test(msg)) {
     const perDay = sentences
       .map((s) => {
-        const m = s.match(/^(.+?)\s+A?\$([\d,]+(?:\.\d+)?)\s+per day/i);
+        const m = s.match(/^(.+?)\s+(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)\s+per day/i);
         return m ? { label: m[1].trim(), price: parseFloat(m[2].replace(/,/g, '')) } : null;
       })
       .filter(Boolean) as { label: string; price: number }[];
@@ -45076,8 +45645,8 @@ export function childcarePetTradesCompletion(
       const totalStr = Number.isInteger(total) ? String(total) : total.toFixed(2);
       if (!cachedRegExp(`\\b${totalStr.replace('.', '\\.')}\\b`).test(answer)) {
         mathsPart = ru
-          ? `${pick.label} A$${pick.price} per day listed hai, to haftay me ${n} din ka total ${n} × A$${pick.price} = A$${totalStr} per week bane ga. Koi subsidy ya discount is total me shamil nahi jab tak listed na ho — exact fee team confirm kar degi.`
-          : `${pick.label} is listed at A$${pick.price} per day, so ${n} days a week totals ${n} × A$${pick.price} = A$${totalStr} per week. Any subsidy or discount is not included unless listed — the team can confirm the exact fee.`;
+          ? `${pick.label} ${curSym}${pick.price} per day listed hai, to haftay me ${n} din ka total ${n} × ${curSym}${pick.price} = ${curSym}${totalStr} per week bane ga. Koi subsidy ya discount is total me shamil nahi jab tak listed na ho — exact fee team confirm kar degi.`
+          : `${pick.label} is listed at ${curSym}${pick.price} per day, so ${n} days a week totals ${n} × ${curSym}${pick.price} = ${curSym}${totalStr} per week. Any subsidy or discount is not included unless listed — the team can confirm the exact fee.`;
       }
     }
   }
@@ -45289,10 +45858,14 @@ export function realEstateAutoTravelCompletion(
   knowledge: string,
   language: VisitorLanguage,
   existingAnswer: string,
+  tenantCurrency?: string | null,
 ): { prepend: string | null; append: string | null; replace: string | null } | null {
   const msg = (message || '').trim();
   const answer = (existingAnswer || '').trim();
   const kb = knowledge || '';
+  // Tenant currency (dec30): explicit tenants.currency, else
+  // dominant currency detected in this tenant's KB, else '$'.
+  const curSym = tenantCurrencySymbol(tenantCurrency, kb);
   if (!msg || !answer || !kb) return null;
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kar sakte|padta|baje)\b/i.test(msg);
@@ -45313,7 +45886,7 @@ export function realEstateAutoTravelCompletion(
   const getPriced = (): PricedLine[] => {
     if (pricedCache) return pricedCache;
     const priced = sentences.map((s) => {
-      const m = s.match(/^(.+?)\s+(?:from\s+)?A?\$([\d,]+(?:\.\d+)?)\s*(per week|per person|per day|per hour)?/i);
+      const m = s.match(/^(.+?)\s+(?:from\s+)?(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)\s*(per week|per person|per day|per hour)?/i);
       return m ? { label: m[1].trim(), price: parseFloat(m[2].replace(/,/g, '')), unit: (m[3] || '').toLowerCase(), line: s } : null;
     }).filter(Boolean) as PricedLine[];
     const seenPriced = new Set<string>();
@@ -45344,8 +45917,8 @@ export function realEstateAutoTravelCompletion(
     const totalStr = Number.isInteger(total) ? String(total) : total.toFixed(2);
     if (cachedRegExp(`\\b${totalStr.replace('.', '\\.')}\\b`).test(answer.replace(/,/g, ''))) return;
     mathsPart = ru
-      ? `${pick.label} A$${pick.price} ${unit} listed hai, to ${n} ${unitRu} ka total ${n} × A$${pick.price} = A$${totalStr} bane ga. Koi discount ya extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
-      : `${pick.label} is listed at A$${pick.price} ${unit}, so ${n} ${unitEn} totals ${n} × A$${pick.price} = A$${totalStr}. Any discount or extra charge is not included unless listed — the team can confirm the exact total.`;
+      ? `${pick.label} ${curSym}${pick.price} ${unit} listed hai, to ${n} ${unitRu} ka total ${n} × ${curSym}${pick.price} = ${curSym}${totalStr} bane ga. Koi discount ya extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
+      : `${pick.label} is listed at ${curSym}${pick.price} ${unit}, so ${n} ${unitEn} totals ${n} × ${curSym}${pick.price} = ${curSym}${totalStr}. Any discount or extra charge is not included unless listed — the team can confirm the exact total.`;
   };
   unitMaths(/(\d+)\s*(?:haftay|hafta|weeks?)\b/i, 'per week', 'haftay', 'weeks');
   if (!mathsPart) unitMaths(/(\d+)\s*(?:logon|log|people|persons|guests)\b/i, 'per person', 'logon', 'people');
@@ -45360,21 +45933,21 @@ export function realEstateAutoTravelCompletion(
       const total = Math.round(uniq.reduce((a, p) => a + p.price, 0) * 100) / 100;
       const totalStr = Number.isInteger(total) ? String(total) : total.toFixed(2);
       if (!cachedRegExp(`\\b${totalStr.replace('.', '\\.')}\\b`).test(answer.replace(/,/g, ''))) {
-        const detail = uniq.map((p) => `${p.label} A$${p.price}`).join(' + ');
+        const detail = uniq.map((p) => `${p.label} ${curSym}${p.price}`).join(' + ');
         mathsPart = ru
-          ? `Listed prices ye hain: ${detail}, to dono ka total A$${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
-          : `The listed prices are: ${detail}, so the total for both is A$${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
+          ? `Listed prices ye hain: ${detail}, to dono ka total ${curSym}${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
+          : `The listed prices are: ${detail}, so the total for both is ${curSym}${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
       }
     }
   }
   if (!mathsPart && /\blogbook\b/i.test(msg) && !/logbook nahi/i.test(msg)) {
-    const visitor = msg.match(/A?\$([\d,]+(?:\.\d+)?)/);
+    const visitor = msg.match(/(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)/);
     const listed = getPriced().find((p) => /logbook/i.test(p.label));
     if (visitor && listed && parseFloat(visitor[1].replace(/,/g, '')) !== listed.price
       && !cachedRegExp(`\\b${listed.price}\\b`).test(answer)) {
       mathsPart = ru
-        ? `Logbook service ki listed price A$${listed.price} hai, is liye main visitor ki di hui price par wada nahi kar sakta. Negotiation ya discount listed nahi hai — exact price team confirm kar degi, main team se connect kar dunga.`
-        : `Logbook service is listed at A$${listed.price}, so I cannot promise the visitor-offered price. Negotiation or a discount is not listed — the team can confirm the exact price, and I can connect you.`;
+        ? `Logbook service ki listed price ${curSym}${listed.price} hai, is liye main visitor ki di hui price par wada nahi kar sakta. Negotiation ya discount listed nahi hai — exact price team confirm kar degi, main team se connect kar dunga.`
+        : `Logbook service is listed at ${curSym}${listed.price}, so I cannot promise the visitor-offered price. Negotiation or a discount is not listed — the team can confirm the exact price, and I can connect you.`;
     }
   }
   type Shape = { when: boolean; keyAll: RegExp[]; kbRe: RegExp;
@@ -45528,7 +46101,7 @@ export function realEstateAutoTravelCompletion(
   const entries = shapes.map((shape) => {
     const line = sentenceWith(shape.kbRe);
     const lineFacts = line
-      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm)\b|A?\$\d[\d,]*(?:\.\d+)?|\b\d+ weeks\b|\b\d+ guests\b/gi) || [])
+      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm)\b|(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)\d[\d,]*(?:\.\d+)?|\b\d+ weeks\b|\b\d+ guests\b/gi) || [])
       : [];
     const factSurfaced = lineFacts.some((f) => answer.toLowerCase().includes(f.toLowerCase()));
     // Brain191: "Strategy ... not listed as free" beside an
@@ -45592,10 +46165,14 @@ export function educationFitnessSalonCompletion(
   knowledge: string,
   language: VisitorLanguage,
   existingAnswer: string,
+  tenantCurrency?: string | null,
 ): { prepend: string | null; append: string | null; replace: string | null } | null {
   const msg = (message || '').trim();
   const answer = (existingAnswer || '').trim();
   const kb = knowledge || '';
+  // Tenant currency (dec30): explicit tenants.currency, else
+  // dominant currency detected in this tenant's KB, else '$'.
+  const curSym = tenantCurrencySymbol(tenantCurrency, kb);
   if (!msg || !answer || !kb) return null;
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kar sakte|padta|baje)\b/i.test(msg);
@@ -45620,7 +46197,7 @@ export function educationFitnessSalonCompletion(
   const getPriced = (): PricedLine[] => {
     if (pricedCache) return pricedCache;
     const priced = sentences.map((s) => {
-      const m = s.match(/^(.+?)\s+(?:from\s+)?A?\$([\d,]+(?:\.\d+)?)\s*(per week|per person|per day|per hour)?/i);
+      const m = s.match(/^(.+?)\s+(?:from\s+)?(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)\s*(per week|per person|per day|per hour)?/i);
       return m ? { label: m[1].trim(), price: parseFloat(m[2].replace(/,/g, '')), unit: (m[3] || '').toLowerCase(), line: s } : null;
     }).filter(Boolean) as PricedLine[];
     const seenPriced = new Set<string>();
@@ -45641,10 +46218,10 @@ export function educationFitnessSalonCompletion(
   // per week ho to ... total" — arithmetic on the visitor's
   // own numbers, never adopted as a listed price.
   if (/\btotal\b/i.test(msg) && !/\btotal\b[^.]{0,60}(?:A\$|\$)?[\d,]+/i.test(answer)) {
-    const vm = msg.match(/(\d+)\s*(?:bachon|bachay|bacha|children|kids|students?)\b[^.]*?A?\$([\d,]+(?:\.\d+)?)\s*(?:per week|weekly|\/week)?/i)
-      || msg.match(/A?\$([\d,]+(?:\.\d+)?)\s*(?:per week|weekly)[^.]*?(\d+)\s*(?:bachon|bachay|children|kids|students?)\b/i);
+    const vm = msg.match(/(\d+)\s*(?:bachon|bachay|bacha|children|kids|students?)\b[^.]*?(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)\s*(?:per week|weekly|\/week)?/i)
+      || msg.match(/(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)\s*(?:per week|weekly)[^.]*?(\d+)\s*(?:bachon|bachay|children|kids|students?)\b/i);
     if (vm) {
-      const swapped = /^\D*A?\$/.test(msg.slice(0, msg.indexOf(vm[0]) + 2));
+      const swapped = /^\D*(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)/.test(msg.slice(0, msg.indexOf(vm[0]) + 2));
       const n = parseInt(swapped ? vm[2] : vm[1], 10);
       const each = parseFloat((swapped ? vm[1] : vm[2]).replace(/,/g, ''));
       const totalStr = fmt(n * each);
@@ -45675,8 +46252,8 @@ export function educationFitnessSalonCompletion(
       const totalStr = fmt(pick.price + second);
       if (!totalAlready(totalStr)) {
         mathsPart = ru
-          ? `${pick.label} A$${pick.price} per week listed hai aur sibling discount ${d}% listed hai, to 2 bachon ka total A$${pick.price} + A$${fmt(second)} = A$${totalStr} per week bane ga. Exact total team confirm kar degi.`
-          : `${pick.label} is listed at A$${pick.price} per week with a ${d}% sibling discount listed, so 2 children total A$${pick.price} + A$${fmt(second)} = A$${totalStr} per week. The team can confirm the exact total.`;
+          ? `${pick.label} ${curSym}${pick.price} per week listed hai aur sibling discount ${d}% listed hai, to 2 bachon ka total ${curSym}${pick.price} + ${curSym}${fmt(second)} = ${curSym}${totalStr} per week bane ga. Exact total team confirm kar degi.`
+          : `${pick.label} is listed at ${curSym}${pick.price} per week with a ${d}% sibling discount listed, so 2 children total ${curSym}${pick.price} + ${curSym}${fmt(second)} = ${curSym}${totalStr} per week. The team can confirm the exact total.`;
       }
     }
   }
@@ -45695,8 +46272,8 @@ export function educationFitnessSalonCompletion(
         const totalStr = fmt(n * pick.price);
         if (!totalAlready(totalStr)) {
           mathsPart = ru
-            ? `${pick.label} A$${pick.price} per week listed hai, to ${n} ka total ${n} × A$${pick.price} = A$${totalStr} bane ga. Koi discount ya extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
-            : `${pick.label} is listed at A$${pick.price} per week, so ${n} totals ${n} × A$${pick.price} = A$${totalStr}. Any discount or extra charge is not included unless listed — the team can confirm the exact total.`;
+            ? `${pick.label} ${curSym}${pick.price} per week listed hai, to ${n} ka total ${n} × ${curSym}${pick.price} = ${curSym}${totalStr} bane ga. Koi discount ya extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
+            : `${pick.label} is listed at ${curSym}${pick.price} per week, so ${n} totals ${n} × ${curSym}${pick.price} = ${curSym}${totalStr}. Any discount or extra charge is not included unless listed — the team can confirm the exact total.`;
         }
       }
     }
@@ -45716,10 +46293,10 @@ export function educationFitnessSalonCompletion(
     if (uniq.length >= 2) {
       const totalStr = fmt(uniq.reduce((a, p) => a + p.price, 0));
       if (!totalAlready(totalStr)) {
-        const detail = uniq.map((p) => `${p.label} A$${p.price}`).join(' + ');
+        const detail = uniq.map((p) => `${p.label} ${curSym}${p.price}`).join(' + ');
         mathsPart = ru
-          ? `Listed prices ye hain: ${detail}, to dono ka total A$${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
-          : `The listed prices are: ${detail}, so the total for both is A$${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
+          ? `Listed prices ye hain: ${detail}, to dono ka total ${curSym}${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
+          : `The listed prices are: ${detail}, so the total for both is ${curSym}${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
       }
     }
   }
@@ -45763,7 +46340,7 @@ export function educationFitnessSalonCompletion(
       ...L('Membership freeze / pause holidays par', 'Membership freeze / pause for holidays') },
     { when: /\bpersonal trainer\b|\bpersonal training\b/i.test(msg),
       keyAll: [/personal trainer|personal training/i],
-      kbRe: /\bpersonal training (session|sessions|is)\b|\bpersonal trainer[^.]*A?\$\d/i,
+      kbRe: /\bpersonal training (session|sessions|is)\b|\bpersonal trainer[^.]*(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)\d/i,
       ...L('Personal trainer / personal training price', 'Personal trainer / personal training price') },
     { when: (/\bwaitlist\b/i.test(msg) && /\b(gym|class|fitness)\b/i.test(msg))
         || /\bclass\b[^.]*\bfull\b[^.]*\bwaitlist\b/i.test(msg),
@@ -45842,11 +46419,11 @@ export function educationFitnessSalonCompletion(
   const dodge = pricingDump
     || /ye tafseel mere paas yahan listed nahi hai|temporarily unavailable|i don't have that in the details listed here/i
       .test(answer);
-  const dump = /your cart is empty|ye listed hai:|listed price A\$\d/i.test(answer);
+  const dump = /your cart is empty|ye listed hai:|listed price (?:A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)\d/i.test(answer);
   const entries = shapes.map((shape) => {
     const line = sentenceWith(shape.kbRe);
     const lineFacts = line
-      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?)\b|A?\$\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
+      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?)\b|(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
       : [];
     const factSurfaced = lineFacts.some((f) => answer.toLowerCase().includes(f.toLowerCase()));
     const falseHonest = !!line && /listed nahi|not listed/i.test(answer)
@@ -45891,10 +46468,14 @@ export function cleaningRemovalistEventsCompletion(
   knowledge: string,
   language: VisitorLanguage,
   existingAnswer: string,
+  tenantCurrency?: string | null,
 ): { prepend: string | null; append: string | null; replace: string | null } | null {
   const msg = (message || '').trim();
   const answer = (existingAnswer || '').trim();
   const kb = knowledge || '';
+  // Tenant currency (dec30): explicit tenants.currency, else
+  // dominant currency detected in this tenant's KB, else '$'.
+  const curSym = tenantCurrencySymbol(tenantCurrency, kb);
   if (!msg || !answer || !kb) return null;
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kar sakte|padta|baje)\b/i.test(msg);
@@ -45919,7 +46500,7 @@ export function cleaningRemovalistEventsCompletion(
   const getPriced = (): PricedLine[] => {
     if (pricedCache) return pricedCache;
     const priced = sentences.map((s) => {
-      const m = s.match(/^(.+?)\s+(?:from\s+)?A?\$([\d,]+(?:\.\d+)?)\s*(per hour|per person)?/i);
+      const m = s.match(/^(.+?)\s+(?:from\s+)?(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)\s*(per hour|per person)?/i);
       return m ? { label: m[1].trim(), price: parseFloat(m[2].replace(/,/g, '')), unit: (m[3] || '').toLowerCase(), line: s } : null;
     }).filter(Boolean) as PricedLine[];
     const seenPriced = new Set<string>();
@@ -45937,7 +46518,7 @@ export function cleaningRemovalistEventsCompletion(
   const totalAlready = (totalStr: string) =>
     cachedRegExp(`\\b${totalStr.replace('.', '\\.')}\\b`).test(answer.replace(/,/g, ''));
   if (/\btotal\b/i.test(msg) && !/\btotal\b[^.]{0,60}(?:A\$|\$)?[\d,]+/i.test(answer)) {
-    const vm = msg.match(/(\d+)\s*(?:ghantay|ghanta|hours?|hrs?)\b[^.]*?A?\$([\d,]+(?:\.\d+)?)/i);
+    const vm = msg.match(/(\d+)\s*(?:ghantay|ghanta|hours?|hrs?)\b[^.]*?(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)/i);
     if (vm && /\b(cleaning|safai|removalist|moving)\b/i.test(msg)) {
       const n = parseInt(vm[1], 10);
       const each = parseFloat(vm[2].replace(/,/g, ''));
@@ -45973,8 +46554,8 @@ export function cleaningRemovalistEventsCompletion(
       const totalStr = fmt(n * pick.price);
       if (!totalAlready(totalStr)) {
         mathsPart = ru
-          ? `${pick.label} A$${pick.price} ${pick.unit} listed hai, to ${n} ka total ${n} × A$${pick.price} = A$${totalStr} bane ga. Koi discount ya extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
-          : `${pick.label} is listed at A$${pick.price} ${pick.unit}, so ${n} totals ${n} × A$${pick.price} = A$${totalStr}. Any discount or extra charge is not included unless listed — the team can confirm the exact total.`;
+          ? `${pick.label} ${curSym}${pick.price} ${pick.unit} listed hai, to ${n} ka total ${n} × ${curSym}${pick.price} = ${curSym}${totalStr} bane ga. Koi discount ya extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
+          : `${pick.label} is listed at ${curSym}${pick.price} ${pick.unit}, so ${n} totals ${n} × ${curSym}${pick.price} = ${curSym}${totalStr}. Any discount or extra charge is not included unless listed — the team can confirm the exact total.`;
       }
     }
   }
@@ -46044,7 +46625,7 @@ export function cleaningRemovalistEventsCompletion(
       ...L('Piano aur heavy items move karna', 'Moving a piano and heavy items') },
     { when: /\bstorage\b/i.test(msg) && /\b(samaan|moving|removalist|ghar|haftay|between|kitne|price|cost|available)\b/i.test(msg),
       keyAll: [/storage/i],
-      kbRe: /\bstorage is available\b|\bstorage is\b[^.]*A?\$\d/i,
+      kbRe: /\bstorage is available\b|\bstorage is\b[^.]*(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)\d/i,
       ...L('Samaan storage mein rakhna moves ke darmiyan', 'Storing goods in storage between moves') },
     { when: /\binterstate\b/i.test(msg) && /\b(move|moving|removalist)\b/i.test(msg),
       keyAll: [/interstate/i],
@@ -46080,7 +46661,7 @@ export function cleaningRemovalistEventsCompletion(
       ...L('Wedding music noise curfew aur finish time', 'Wedding music noise curfew and finish time') },
     { when: /\bdeposit\b/i.test(msg) && /\b(removalist|wedding|venue|events?|booking|date|kitna)\b/i.test(msg),
       keyAll: [/deposit/i],
-      kbRe: /\bdeposit of A?\$\d/i,
+      kbRe: /\bdeposit of (?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)\d/i,
       ...L('Booking deposit ki raqam', 'Booking deposit amount') },
     { when: /\bpayment schedule\b/i.test(msg),
       keyAll: [/payment schedule/i],
@@ -46126,11 +46707,11 @@ export function cleaningRemovalistEventsCompletion(
   const dodge = pricingDump
     || /ye tafseel mere paas yahan listed nahi hai|temporarily unavailable|i don't have that in the details listed here/i
       .test(answer);
-  const dump = /your cart is empty|ye listed hai:|listed price A\$\d/i.test(answer);
+  const dump = /your cart is empty|ye listed hai:|listed price (?:A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)\d/i.test(answer);
   const entries = shapes.map((shape) => {
     const line = sentenceWith(shape.kbRe);
     const lineFacts = line
-      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|guests?)\b|A?\$\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
+      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|guests?)\b|(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
       : [];
     const factSurfaced = lineFacts.some((f) => answer.toLowerCase().includes(f.toLowerCase()));
     const falseHonest = !!line && /listed nahi|not listed/i.test(answer)
@@ -46184,10 +46765,14 @@ export function legalAccountingFinanceCompletion(
   knowledge: string,
   language: VisitorLanguage,
   existingAnswer: string,
+  tenantCurrency?: string | null,
 ): { prepend: string | null; append: string | null; replace: string | null } | null {
   const msg = (message || '').trim();
   const answer = (existingAnswer || '').trim();
   const kb = knowledge || '';
+  // Tenant currency (dec30): explicit tenants.currency, else
+  // dominant currency detected in this tenant's KB, else '$'.
+  const curSym = tenantCurrencySymbol(tenantCurrency, kb);
   if (!msg || !answer || !kb) return null;
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kar sakte|padta|baje|dunga|milega)\b/i.test(msg);
@@ -46217,7 +46802,7 @@ export function legalAccountingFinanceCompletion(
     && !/\btotal\b[^.]{0,60}(?:A\$|\$)?[\d,]+/i.test(answer)) {
     const n = parseInt(countM[1], 10);
     const unitWord = /session/i.test(countM[2]) ? 'sessions' : 'returns';
-    const vm = msg.match(/A?\$([\d,]+(?:\.\d+)?)/);
+    const vm = msg.match(/(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)/);
     if (vm && n > 0) {
       const each = parseFloat(vm[1].replace(/,/g, ''));
       const totalStr = fmt(n * each);
@@ -46229,7 +46814,7 @@ export function legalAccountingFinanceCompletion(
     } else if (n > 0) {
       const unit = unitWord === 'sessions' ? 'per session' : 'per return';
       const priced = sentences.map((s) => {
-        const m = s.match(/^(.+?)\s+(?:from\s+)?A?\$([\d,]+(?:\.\d+)?)\s*(per session|per return)?/i);
+        const m = s.match(/^(.+?)\s+(?:from\s+)?(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)\s*(per session|per return)?/i);
         return m && (m[3] || '').toLowerCase() === unit
           ? { label: m[1].trim(), price: parseFloat(m[2].replace(/,/g, '')), line: s } : null;
       }).filter(Boolean) as { label: string; price: number; line: string }[];
@@ -46238,8 +46823,8 @@ export function legalAccountingFinanceCompletion(
         const totalStr = fmt(n * pick.price);
         if (!totalAlready(totalStr)) {
           mathsPart = ru
-            ? `${pick.label} A$${pick.price} ${unit} listed hai, to ${n} ${unitWord} ka total ${n} × A$${pick.price} = A$${totalStr} bane ga. Koi discount ya extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
-            : `${pick.label} is listed at A$${pick.price} ${unit}, so ${n} ${unitWord} totals ${n} × A$${pick.price} = A$${totalStr}. Any discount or extra charge is not included unless listed — the team can confirm the exact total.`;
+            ? `${pick.label} ${curSym}${pick.price} ${unit} listed hai, to ${n} ${unitWord} ka total ${n} × ${curSym}${pick.price} = ${curSym}${totalStr} bane ga. Koi discount ya extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
+            : `${pick.label} is listed at ${curSym}${pick.price} ${unit}, so ${n} ${unitWord} totals ${n} × ${curSym}${pick.price} = ${curSym}${totalStr}. Any discount or extra charge is not included unless listed — the team can confirm the exact total.`;
         }
       }
     }
@@ -46311,7 +46896,7 @@ export function legalAccountingFinanceCompletion(
       ...L('Tax refund kitna milega aur guarantee', 'Tax refund amount and any guarantee') },
     { when: /\bBAS\b/.test(msg) && !negated('BAS'),
       keyAll: [/\bBAS\b/],
-      kbRe: /\bBAS lodgement\b[^.]*A?\$\d|\bBAS\b[^.]*\b(lodged|prepared)\b/i,
+      kbRe: /\bBAS lodgement\b[^.]*(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)\d|\bBAS\b[^.]*\b(lodged|prepared)\b/i,
       ...L('BAS lodgement business ke liye', 'BAS lodgement for a business') },
     { when: /\bbookkeeping\b/i.test(msg),
       keyAll: [/bookkeeping/i],
@@ -46410,11 +46995,11 @@ export function legalAccountingFinanceCompletion(
   const dodge = pricingDump
     || /ye tafseel mere paas yahan listed nahi hai|temporarily unavailable|i don't have that in the details listed here/i
       .test(answer);
-  const dump = /your cart is empty|ye listed hai:|listed price A\$\d/i.test(answer);
+  const dump = /your cart is empty|ye listed hai:|listed price (?:A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)\d/i.test(answer);
   const entries = shapes.map((shape) => {
     const line = sentenceWith(shape.kbRe);
     const lineFacts = line
-      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|guests?)\b|A?\$\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
+      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|guests?)\b|(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
       : [];
     const factSurfaced = lineFacts.some((f) => answer.toLowerCase().includes(f.toLowerCase()));
     // Brain191: honest paid-vs-free distinction beside an
@@ -46463,10 +47048,14 @@ export function alliedHealthCompletion(
   knowledge: string,
   language: VisitorLanguage,
   existingAnswer: string,
+  tenantCurrency?: string | null,
 ): { prepend: string | null; append: string | null; replace: string | null } | null {
   const msg = (message || '').trim();
   const answer = (existingAnswer || '').trim();
   const kb = knowledge || '';
+  // Tenant currency (dec30): explicit tenants.currency, else
+  // dominant currency detected in this tenant's KB, else '$'.
+  const curSym = tenantCurrencySymbol(tenantCurrency, kb);
   if (!msg || !answer || !kb) return null;
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kar sakte|padta|baje|dunga|milega)\b/i.test(msg);
@@ -46496,7 +47085,7 @@ export function alliedHealthCompletion(
   if (/\btotal\b/i.test(msg) && countM) {
     const n = parseInt(countM[1], 10);
     const unitWord = /session/i.test(countM[2]) ? 'sessions' : 'appointments';
-    const vm = msg.match(/A?\$([\d,]+(?:\.\d+)?)/);
+    const vm = msg.match(/(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)/);
     if (vm && n > 0) {
       const each = parseFloat(vm[1].replace(/,/g, ''));
       const totalStr = fmt(n * each);
@@ -46507,7 +47096,7 @@ export function alliedHealthCompletion(
     } else if (n > 0) {
       const unit = unitWord === 'sessions' ? 'per session' : 'per appointment';
       const priced = sentences.map((s) => {
-        const m = s.match(/^(.+?)\s+(?:from\s+)?A?\$([\d,]+(?:\.\d+)?)\s*(per session|per appointment)?/i);
+        const m = s.match(/^(.+?)\s+(?:from\s+)?(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)\s*(per session|per appointment)?/i);
         return m && (m[3] || '').toLowerCase() === unit
           ? { label: m[1].trim(), price: parseFloat(m[2].replace(/,/g, '')), line: s } : null;
       }).filter(Boolean) as { label: string; price: number; line: string }[];
@@ -46516,8 +47105,8 @@ export function alliedHealthCompletion(
         const totalStr = fmt(n * pick.price);
         mathsAlready = totalAlready(totalStr);
         mathsPart = ru
-          ? `${pick.label} A$${pick.price} ${unit} listed hai, to ${n} ${unitWord} ka total ${n} × A$${pick.price} = A$${totalStr} bane ga. Koi rebate, discount ya extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
-          : `${pick.label} is listed at A$${pick.price} ${unit}, so ${n} ${unitWord} totals ${n} × A$${pick.price} = A$${totalStr}. Any rebate, discount or extra charge is not included unless listed — the team can confirm the exact total.`;
+          ? `${pick.label} ${curSym}${pick.price} ${unit} listed hai, to ${n} ${unitWord} ka total ${n} × ${curSym}${pick.price} = ${curSym}${totalStr} bane ga. Koi rebate, discount ya extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
+          : `${pick.label} is listed at ${curSym}${pick.price} ${unit}, so ${n} ${unitWord} totals ${n} × ${curSym}${pick.price} = ${curSym}${totalStr}. Any rebate, discount or extra charge is not included unless listed — the team can confirm the exact total.`;
       }
     }
   }
@@ -46526,12 +47115,12 @@ export function alliedHealthCompletion(
   const shapes: Shape[] = [
     { when: /\binitial\b/i.test(msg) && /\b(session|physio|physiotherapy|appointment|consultation|assessment)\b/i.test(msg) && !negated('initial'),
       keyAll: [/initial/i],
-      kbRe: /\binitial sessions? run for \d+ minutes\b|\binitial (session|appointment) is \d+ minutes\b|\binitial (physiotherapy )?(session|assessment)[^.]*A?\$\d/i,
+      kbRe: /\binitial sessions? run for \d+ minutes\b|\binitial (session|appointment) is \d+ minutes\b|\binitial (physiotherapy )?(session|assessment)[^.]*(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)\d/i,
       ...L('Physio initial session kitni dair ka aur fee', 'Physio initial session length and fee') },
     { when: /\bfollow-up\b/i.test(msg) && /\b(session|physio|appointment|fee)\b/i.test(msg)
         && !/\btotal\b/i.test(msg) && !negated('follow-up'),
       keyAll: [/follow-up/i],
-      kbRe: /\bfollow-up sessions? run for \d+ minutes\b|\bfollow-up (session|appointment) is \d+ minutes\b|\bfollow-up (session|appointment)[^.]*A?\$\d/i,
+      kbRe: /\bfollow-up sessions? run for \d+ minutes\b|\bfollow-up (session|appointment) is \d+ minutes\b|\bfollow-up (session|appointment)[^.]*(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)\d/i,
       ...L('Physio follow-up session kitni dair ka aur fee', 'Physio follow-up session length and fee') },
     { when: /\bmedicare rebate\b|\brebate\b/i.test(msg) && /\b(medicare|physio|psycholog|session|gap|plan)\b/i.test(msg),
       keyAll: [/rebate/i],
@@ -46647,11 +47236,11 @@ export function alliedHealthCompletion(
   const dodge = pricingDump
     || /ye tafseel mere paas yahan listed nahi hai|temporarily unavailable|i don't have that in the details listed here/i
       .test(answer);
-  const dump = /your cart is empty|ye listed hai:|listed price A\$\d/i.test(answer);
+  const dump = /your cart is empty|ye listed hai:|listed price (?:A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)\d/i.test(answer);
   const entries = shapes.map((shape) => {
     const line = sentenceWith(shape.kbRe);
     const lineFacts = line
-      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?)\b|A?\$\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
+      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?)\b|(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
       : [];
     const factSurfaced = lineFacts.some((f) => answer.toLowerCase().includes(f.toLowerCase()));
     const falseHonest = !!line && /listed nahi|not listed/i.test(answer)
@@ -46698,10 +47287,14 @@ export function tradesSpecificCompletion(
   knowledge: string,
   language: VisitorLanguage,
   existingAnswer: string,
+  tenantCurrency?: string | null,
 ): { prepend: string | null; append: string | null; replace: string | null } | null {
   const msg = (message || '').trim();
   const answer = (existingAnswer || '').trim();
   const kb = knowledge || '';
+  // Tenant currency (dec30): explicit tenants.currency, else
+  // dominant currency detected in this tenant's KB, else '$'.
+  const curSym = tenantCurrencySymbol(tenantCurrency, kb);
   if (!msg || !answer || !kb) return null;
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kar sakte|padta|baje|dunga|milega|ho sakta|ho sakti|ho jata|kar dete|lagwana|badalna)\b/i.test(msg);
@@ -46732,7 +47325,7 @@ export function tradesSpecificCompletion(
     const n = parseInt(countM[1], 10);
     const isDown = /downlight/i.test(countM[2]);
     const unitWord = isDown ? 'downlights' : 'hours';
-    const vm = msg.match(/A?\$([\d,]+(?:\.\d+)?)/);
+    const vm = msg.match(/(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)/);
     if (vm && n > 0) {
       const each = parseFloat(vm[1].replace(/,/g, ''));
       const totalStr = fmt(n * each);
@@ -46743,7 +47336,7 @@ export function tradesSpecificCompletion(
     } else if (n > 0) {
       const unit = isDown ? 'per downlight' : 'per hour';
       const priced = sentences.map((s) => {
-        const m = s.match(/^(.+?)\s+(?:from\s+)?A?\$([\d,]+(?:\.\d+)?)\s*(per downlight|per hour)?/i);
+        const m = s.match(/^(.+?)\s+(?:from\s+)?(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)\s*(per downlight|per hour)?/i);
         return m && (m[3] || '').toLowerCase() === unit
           ? { label: m[1].trim(), price: parseFloat(m[2].replace(/,/g, '')), line: s } : null;
       }).filter(Boolean) as { label: string; price: number; line: string }[];
@@ -46757,8 +47350,8 @@ export function tradesSpecificCompletion(
         const totalStr = fmt(n * pick.price);
         mathsAlready = totalAlready(totalStr);
         mathsPart = ru
-          ? `${pick.label} A$${pick.price} ${unit} listed hai, to ${n} ${unitWord} ka total ${n} × A$${pick.price} = A$${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
-          : `${pick.label} is listed at A$${pick.price} ${unit}, so ${n} ${unitWord} totals ${n} × A$${pick.price} = A$${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
+          ? `${pick.label} ${curSym}${pick.price} ${unit} listed hai, to ${n} ${unitWord} ka total ${n} × ${curSym}${pick.price} = ${curSym}${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
+          : `${pick.label} is listed at ${curSym}${pick.price} ${unit}, so ${n} ${unitWord} totals ${n} × ${curSym}${pick.price} = ${curSym}${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
       }
     }
   }
@@ -46905,11 +47498,11 @@ export function tradesSpecificCompletion(
   const dodge = pricingDump
     || /ye tafseel mere paas yahan listed nahi hai|temporarily unavailable|i don't have that in the details listed here/i
       .test(answer);
-  const dump = /your cart is empty|ye listed hai:|listed price A\$\d/i.test(answer);
+  const dump = /your cart is empty|ye listed hai:|listed price (?:A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)\d/i.test(answer);
   const entries = shapes.map((shape) => {
     const line = sentenceWith(shape.kbRe);
     const lineFacts = line
-      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?)\b|A?\$\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
+      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?)\b|(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
       : [];
     const factSurfaced = lineFacts.some((f) => answer.toLowerCase().includes(f.toLowerCase()));
     const falseHonest = !!line && /listed nahi|not listed/i.test(answer)
@@ -46956,10 +47549,14 @@ export function homeImprovementCompletion(
   knowledge: string,
   language: VisitorLanguage,
   existingAnswer: string,
+  tenantCurrency?: string | null,
 ): { prepend: string | null; append: string | null; replace: string | null } | null {
   const msg = (message || '').trim();
   const answer = (existingAnswer || '').trim();
   const kb = knowledge || '';
+  // Tenant currency (dec30): explicit tenants.currency, else
+  // dominant currency detected in this tenant's KB, else '$'.
+  const curSym = tenantCurrencySymbol(tenantCurrency, kb);
   if (!msg || !answer || !kb) return null;
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kar sakte|padta|baje|dunga|milega|ho sakta|ho sakti|ho jata|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain)\b/i.test(msg);
@@ -46988,7 +47585,7 @@ export function homeImprovementCompletion(
   const countM = msg.match(/(\d+)\s*(visits?)\b/i);
   if (/\btotal\b/i.test(msg) && countM) {
     const n = parseInt(countM[1], 10);
-    const vm = msg.match(/A?\$([\d,]+(?:\.\d+)?)/);
+    const vm = msg.match(/(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)/);
     if (vm && n > 0) {
       const each = parseFloat(vm[1].replace(/,/g, ''));
       const totalStr = fmt(n * each);
@@ -46998,7 +47595,7 @@ export function homeImprovementCompletion(
         : `On the figures you gave: ${n} visits × $${each} = $${totalStr}. That is not a promise of the listed price — the team can confirm the actual price.`;
     } else if (n > 0) {
       const priced = sentences.map((s) => {
-        const m = s.match(/^(.+?)\s+(?:from\s+)?A?\$([\d,]+(?:\.\d+)?)\s*(per visit)?/i);
+        const m = s.match(/^(.+?)\s+(?:from\s+)?(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)\s*(per visit)?/i);
         return m && (m[3] || '').toLowerCase() === 'per visit'
           ? { label: m[1].trim(), price: parseFloat(m[2].replace(/,/g, '')), line: s } : null;
       }).filter(Boolean) as { label: string; price: number; line: string }[];
@@ -47011,8 +47608,8 @@ export function homeImprovementCompletion(
         const totalStr = fmt(n * pick.price);
         mathsAlready = totalAlready(totalStr);
         mathsPart = ru
-          ? `${pick.label} A$${pick.price} per visit listed hai, to ${n} visits ka total ${n} × A$${pick.price} = A$${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
-          : `${pick.label} is listed at A$${pick.price} per visit, so ${n} visits totals ${n} × A$${pick.price} = A$${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
+          ? `${pick.label} ${curSym}${pick.price} per visit listed hai, to ${n} visits ka total ${n} × ${curSym}${pick.price} = ${curSym}${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
+          : `${pick.label} is listed at ${curSym}${pick.price} per visit, so ${n} visits totals ${n} × ${curSym}${pick.price} = ${curSym}${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
       }
     }
   }
@@ -47170,13 +47767,13 @@ export function homeImprovementCompletion(
   const dodge = pricingDump
     || /ye tafseel mere paas yahan listed nahi hai|temporarily unavailable|i don't have that in the details listed here/i
       .test(answer);
-  const dump = /your cart is empty|ye listed hai:|listed price A\$\d/i.test(answer)
+  const dump = /your cart is empty|ye listed hai:|listed price (?:A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)\d/i.test(answer)
     || (/\bfenc/i.test(msg) && /\bre-roof/i.test(answer))
     || (/\bpool\b/i.test(msg) && /deewar ke peeche/i.test(answer));
   const entries = shapes.map((shape) => {
     const line = sentenceWith(shape.kbRe);
     const lineFacts = line
-      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?)|\bA?\$\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
+      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?)|(?:\b(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)|€|£)\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
       : [];
     const factSurfaced = lineFacts.some((f) => answer.toLowerCase().includes(f.toLowerCase()));
     const falseHonest = !!line && /listed nahi|not listed/i.test(answer)
@@ -47224,10 +47821,14 @@ export function hireSkipStorageCompletion(
   knowledge: string,
   language: VisitorLanguage,
   existingAnswer: string,
+  tenantCurrency?: string | null,
 ): { prepend: string | null; append: string | null; replace: string | null } | null {
   const msg = (message || '').trim();
   const answer = (existingAnswer || '').trim();
   const kb = knowledge || '';
+  // Tenant currency (dec30): explicit tenants.currency, else
+  // dominant currency detected in this tenant's KB, else '$'.
+  const curSym = tenantCurrencySymbol(tenantCurrency, kb);
   if (!msg || !answer || !kb) return null;
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kar sakte|padta|baje|dunga|milega|ho sakta|ho sakti|ho jata|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain|rakh sakte|daal sakte|chorna)\b/i.test(msg);
@@ -47257,7 +47858,7 @@ export function hireSkipStorageCompletion(
   if (/\btotal\b/i.test(msg) && countM) {
     const n = parseInt(countM[1], 10);
     const unit = /bin/i.test(countM[2]) ? 'bin' : 'din';
-    const vm = msg.match(/A?\$([\d,]+(?:\.\d+)?)/);
+    const vm = msg.match(/(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)/);
     if (vm && n > 0) {
       const each = parseFloat(vm[1].replace(/,/g, ''));
       const totalStr = fmt(n * each);
@@ -47268,7 +47869,7 @@ export function hireSkipStorageCompletion(
     } else if (n > 0) {
       const perUnit = unit === 'bin' ? 'per bin' : 'per day';
       const priced = sentences.map((s) => {
-        const m = s.match(/^(.+?)\s+(?:from\s+)?A?\$([\d,]+(?:\.\d+)?)\s*(per (?:day|bin))?/i);
+        const m = s.match(/^(.+?)\s+(?:from\s+)?(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)\s*(per (?:day|bin))?/i);
         return m && (m[3] || '').toLowerCase() === perUnit
           ? { label: m[1].trim(), price: parseFloat(m[2].replace(/,/g, '')), line: s } : null;
       }).filter(Boolean) as { label: string; price: number; line: string }[];
@@ -47282,8 +47883,8 @@ export function hireSkipStorageCompletion(
         const totalStr = fmt(n * pick.price);
         mathsAlready = totalAlready(totalStr);
         mathsPart = ru
-          ? `${pick.label} A$${pick.price} ${perUnit} listed hai, to ${n} ${unit} ka total ${n} × A$${pick.price} = A$${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
-          : `${pick.label} is listed at A$${pick.price} ${perUnit}, so ${n} ${unit === 'bin' ? 'bins' : 'days'} totals ${n} × A$${pick.price} = A$${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
+          ? `${pick.label} ${curSym}${pick.price} ${perUnit} listed hai, to ${n} ${unit} ka total ${n} × ${curSym}${pick.price} = ${curSym}${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
+          : `${pick.label} is listed at ${curSym}${pick.price} ${perUnit}, so ${n} ${unit === 'bin' ? 'bins' : 'days'} totals ${n} × ${curSym}${pick.price} = ${curSym}${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
       }
     }
   }
@@ -47316,7 +47917,7 @@ export function hireSkipStorageCompletion(
     { when: /\bbond\b/i.test(msg) && (hireCtx || skipCtx || storeCtx || /\b(wapas|refund)\b/i.test(msg))
         && !/\b(rental|lease|tenant|property|landlord|cleaning)\b|bond-back/i.test(msg),
       keyAll: [/bond/i],
-      kbRe: /\bbond is A?\$\d|\bbond is refunded\b/i,
+      kbRe: /\bbond is (?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)\d|\bbond is refunded\b/i,
       ...L('Hire/storage bond ki raqam aur wapas milna', 'Hire/storage bond amount and refund') },
     { when: /\bweekend\b/i.test(msg) && (hireCtx || skipCtx || /\bhire\b/i.test(msg)),
       keyAll: [/weekend|monday/i],
@@ -47405,11 +48006,11 @@ export function hireSkipStorageCompletion(
   const dodge = pricingDump
     || /ye tafseel mere paas yahan listed nahi hai|temporarily unavailable|i don't have that in the details listed here/i
       .test(answer);
-  const dump = /your cart is empty|ye listed hai:|listed price A\$\d/i.test(answer);
+  const dump = /your cart is empty|ye listed hai:|listed price (?:A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)\d/i.test(answer);
   const entries = shapes.map((shape) => {
     const line = sentenceWith(shape.kbRe);
     const lineFacts = line
-      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?)|\bA?\$\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
+      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?)|(?:\b(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)|€|£)\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
       : [];
     const factSurfaced = lineFacts.some((f) => answer.toLowerCase().includes(f.toLowerCase()));
     const falseHonest = !!line && /listed nahi|not listed/i.test(answer)
@@ -47457,10 +48058,14 @@ export function funeralPhotoFloristCompletion(
   knowledge: string,
   language: VisitorLanguage,
   existingAnswer: string,
+  tenantCurrency?: string | null,
 ): { prepend: string | null; append: string | null; replace: string | null } | null {
   const msg = (message || '').trim();
   const answer = (existingAnswer || '').trim();
   const kb = knowledge || '';
+  // Tenant currency (dec30): explicit tenants.currency, else
+  // dominant currency detected in this tenant's KB, else '$'.
+  const curSym = tenantCurrencySymbol(tenantCurrency, kb);
   if (!msg || !answer || !kb) return null;
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kar sakte|padta|baje|dunga|milega|milta|milti|milte|ho sakta|ho sakti|ho jata|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain|rakh sakte|daal sakte|chorna|karun|hain kya)\b/i.test(msg);
@@ -47491,7 +48096,7 @@ export function funeralPhotoFloristCompletion(
     && /\b(bouquet|photograph)/i.test(msg)) {
     const n = parseInt(countM[1], 10);
     const unit = /bouquet/i.test(countM[2]) ? 'bouquet' : 'hour';
-    const vm = msg.match(/A?\$([\d,]+(?:\.\d+)?)/);
+    const vm = msg.match(/(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)/);
     if (vm && n > 0) {
       const each = parseFloat(vm[1].replace(/,/g, ''));
       const totalStr = fmt(n * each);
@@ -47502,7 +48107,7 @@ export function funeralPhotoFloristCompletion(
     } else if (n > 0) {
       const perUnit = unit === 'bouquet' ? 'per bouquet' : 'per hour';
       const priced = sentences.map((s) => {
-        const m = s.match(/^(.+?)\s+(?:from\s+)?A?\$([\d,]+(?:\.\d+)?)\s*(per (?:bouquet|hour))?/i);
+        const m = s.match(/^(.+?)\s+(?:from\s+)?(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)\s*(per (?:bouquet|hour))?/i);
         return m && (m[3] || '').toLowerCase() === perUnit
           ? { label: m[1].trim(), price: parseFloat(m[2].replace(/,/g, '')), line: s } : null;
       }).filter(Boolean) as { label: string; price: number; line: string }[];
@@ -47516,8 +48121,8 @@ export function funeralPhotoFloristCompletion(
         const totalStr = fmt(n * pick.price);
         mathsAlready = totalAlready(totalStr);
         mathsPart = ru
-          ? `${pick.label} A$${pick.price} ${perUnit} listed hai, to ${n} ${unit} ka total ${n} × A$${pick.price} = A$${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
-          : `${pick.label} is listed at A$${pick.price} ${perUnit}, so ${n} ${unit}s totals ${n} × A$${pick.price} = A$${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
+          ? `${pick.label} ${curSym}${pick.price} ${perUnit} listed hai, to ${n} ${unit} ka total ${n} × ${curSym}${pick.price} = ${curSym}${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
+          : `${pick.label} is listed at ${curSym}${pick.price} ${perUnit}, so ${n} ${unit}s totals ${n} × ${curSym}${pick.price} = ${curSym}${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
       }
     }
   }
@@ -47630,11 +48235,11 @@ export function funeralPhotoFloristCompletion(
   const dodge = pricingDump
     || /ye tafseel mere paas yahan listed nahi hai|temporarily unavailable|i don't have that in the details listed here/i
       .test(answer);
-  const dump = /your cart is empty|ye listed hai:|listed price A\$\d/i.test(answer);
+  const dump = /your cart is empty|ye listed hai:|listed price (?:A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)\d/i.test(answer);
   const entries = shapes.map((shape) => {
     const line = sentenceWith(shape.kbRe);
     const lineFacts = line
-      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?)|\bA?\$\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
+      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?)|(?:\b(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)|€|£)\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
       : [];
     const factSurfaced = lineFacts.some((f) => answer.toLowerCase().includes(f.toLowerCase()));
     const falseHonest = !!line && /listed nahi|not listed/i.test(answer)
@@ -47683,10 +48288,14 @@ export function homeCareSupportMealsCompletion(
   knowledge: string,
   language: VisitorLanguage,
   existingAnswer: string,
+  tenantCurrency?: string | null,
 ): { prepend: string | null; append: string | null; replace: string | null } | null {
   const msg = (message || '').trim();
   const answer = (existingAnswer || '').trim();
   const kb = knowledge || '';
+  // Tenant currency (dec30): explicit tenants.currency, else
+  // dominant currency detected in this tenant's KB, else '$'.
+  const curSym = tenantCurrencySymbol(tenantCurrency, kb);
   if (!msg || !answer || !kb) return null;
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kar sakte|padta|baje|dunga|milega|milta|milti|milte|ho sakta|ho sakti|ho jata|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain|rakh sakte|daal sakte|chorna|karun|hain kya|chalegi|dekh sakte)\b/i.test(msg);
@@ -47718,7 +48327,7 @@ export function homeCareSupportMealsCompletion(
     && /\b(support worker|meal|carer)\b/i.test(msg)) {
     const n = parseInt(countM[1], 10);
     const unit = /meal/i.test(countM[2]) ? 'meal' : 'hour';
-    const vm = msg.match(/A?\$([\d,]+(?:\.\d+)?)/);
+    const vm = msg.match(/(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)/);
     if (vm && n > 0) {
       const each = parseFloat(vm[1].replace(/,/g, ''));
       const totalStr = fmt(n * each);
@@ -47729,7 +48338,7 @@ export function homeCareSupportMealsCompletion(
     } else if (n > 0) {
       const perUnit = unit === 'meal' ? 'per meal' : 'per hour';
       const priced = sentences.map((s) => {
-        const m = s.match(/^(.+?)\s+(?:from\s+)?A?\$([\d,]+(?:\.\d+)?)\s*(per (?:meal|hour))?/i);
+        const m = s.match(/^(.+?)\s+(?:from\s+)?(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)\s*(per (?:meal|hour))?/i);
         return m && (m[3] || '').toLowerCase() === perUnit
           ? { label: m[1].trim(), price: parseFloat(m[2].replace(/,/g, '')), line: s } : null;
       }).filter(Boolean) as { label: string; price: number; line: string }[];
@@ -47743,8 +48352,8 @@ export function homeCareSupportMealsCompletion(
         const totalStr = fmt(n * pick.price);
         mathsAlready = totalAlready(totalStr);
         mathsPart = ru
-          ? `${pick.label} A$${pick.price} ${perUnit} listed hai, to ${n} ${unit} ka total ${n} × A$${pick.price} = A$${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
-          : `${pick.label} is listed at A$${pick.price} ${perUnit}, so ${n} ${unit}s totals ${n} × A$${pick.price} = A$${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
+          ? `${pick.label} ${curSym}${pick.price} ${perUnit} listed hai, to ${n} ${unit} ka total ${n} × ${curSym}${pick.price} = ${curSym}${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
+          : `${pick.label} is listed at ${curSym}${pick.price} ${perUnit}, so ${n} ${unit}s totals ${n} × ${curSym}${pick.price} = ${curSym}${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
       }
     }
   }
@@ -47877,11 +48486,11 @@ export function homeCareSupportMealsCompletion(
   const dodge = pricingDump
     || /ye tafseel mere paas yahan listed nahi hai|temporarily unavailable|i don't have that in the details listed here/i
       .test(answer);
-  const dump = /your cart is empty|ye listed hai:|listed price A\$\d/i.test(answer);
+  const dump = /your cart is empty|ye listed hai:|listed price (?:A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)\d/i.test(answer);
   const entries = shapes.map((shape) => {
     const line = sentenceWith(shape.kbRe);
     const lineFacts = line
-      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?)|\bA?\$\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
+      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?)|(?:\b(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)|€|£)\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
       : [];
     const factSurfaced = lineFacts.some((f) => answer.toLowerCase().includes(f.toLowerCase()));
     const falseHonest = !!line && /listed nahi|not listed/i.test(answer)
@@ -47930,10 +48539,14 @@ export function smashWindscreenTowDetailingCompletion(
   knowledge: string,
   language: VisitorLanguage,
   existingAnswer: string,
+  tenantCurrency?: string | null,
 ): { prepend: string | null; append: string | null; replace: string | null } | null {
   const msg = (message || '').trim();
   const answer = (existingAnswer || '').trim();
   const kb = knowledge || '';
+  // Tenant currency (dec30): explicit tenants.currency, else
+  // dominant currency detected in this tenant's KB, else '$'.
+  const curSym = tenantCurrencySymbol(tenantCurrency, kb);
   if (!msg || !answer || !kb) return null;
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kar sakte|padta|baje|dunga|milega|milta|milti|milte|ho sakta|ho sakti|ho jata|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain|rakh sakte|daal sakte|chorna|karun|hain kya|chalegi|dekh sakte|lagenge|padega|hoti hai|hota hai|nikal jayenge)\b/i.test(msg);
@@ -47965,7 +48578,7 @@ export function smashWindscreenTowDetailingCompletion(
     && /\b(detailing|tow|towing|smash|windscreen|car wash|ceramic)\b/i.test(msg)) {
     const n = parseInt(countM[1], 10);
     const unit = /tow/i.test(countM[2]) ? 'tow' : 'car';
-    const vm = msg.match(/A?\$([\d,]+(?:\.\d+)?)/);
+    const vm = msg.match(/(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)/);
     if (vm && n > 0) {
       const each = parseFloat(vm[1].replace(/,/g, ''));
       const totalStr = fmt(n * each);
@@ -47976,7 +48589,7 @@ export function smashWindscreenTowDetailingCompletion(
     } else if (n > 0) {
       const perUnit = unit === 'tow' ? 'per tow' : 'per car';
       const priced = sentences.map((s) => {
-        const m = s.match(/^(.+?)\s+(?:from\s+)?A?\$([\d,]+(?:\.\d+)?)\s*(per (?:car|tow))?/i);
+        const m = s.match(/^(.+?)\s+(?:from\s+)?(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)\s*(per (?:car|tow))?/i);
         return m && (m[3] || '').toLowerCase() === perUnit
           ? { label: m[1].trim(), price: parseFloat(m[2].replace(/,/g, '')), line: s } : null;
       }).filter(Boolean) as { label: string; price: number; line: string }[];
@@ -47990,8 +48603,8 @@ export function smashWindscreenTowDetailingCompletion(
         const totalStr = fmt(n * pick.price);
         mathsAlready = totalAlready(totalStr);
         mathsPart = ru
-          ? `${pick.label} A$${pick.price} ${perUnit} listed hai, to ${n} ${unit} ka total ${n} × A$${pick.price} = A$${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
-          : `${pick.label} is listed at A$${pick.price} ${perUnit}, so ${n} ${unit}s totals ${n} × A$${pick.price} = A$${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
+          ? `${pick.label} ${curSym}${pick.price} ${perUnit} listed hai, to ${n} ${unit} ka total ${n} × ${curSym}${pick.price} = ${curSym}${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
+          : `${pick.label} is listed at ${curSym}${pick.price} ${perUnit}, so ${n} ${unit}s totals ${n} × ${curSym}${pick.price} = ${curSym}${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
       }
     }
   }
@@ -48101,11 +48714,11 @@ export function smashWindscreenTowDetailingCompletion(
   const dodge = pricingDump
     || /ye tafseel mere paas yahan listed nahi hai|temporarily unavailable|i don't have that in the details listed here/i
       .test(answer);
-  const dump = /your cart is empty|ye listed hai:|listed price A\$\d/i.test(answer);
+  const dump = /your cart is empty|ye listed hai:|listed price (?:A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)\d/i.test(answer);
   const entries = shapes.map((shape) => {
     const line = sentenceWith(shape.kbRe);
     const lineFacts = line
-      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?)|\bA?\$\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
+      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?)|(?:\b(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)|€|£)\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
       : [];
     const factSurfaced = lineFacts.some((f) => answer.toLowerCase().includes(f.toLowerCase()));
     const falseHonest = !!line && /listed nahi|not listed/i.test(answer)
@@ -48154,10 +48767,14 @@ export function insuranceBrokerAdviserCompletion(
   knowledge: string,
   language: VisitorLanguage,
   existingAnswer: string,
+  tenantCurrency?: string | null,
 ): { prepend: string | null; append: string | null; replace: string | null } | null {
   const msg = (message || '').trim();
   const answer = (existingAnswer || '').trim();
   const kb = knowledge || '';
+  // Tenant currency (dec30): explicit tenants.currency, else
+  // dominant currency detected in this tenant's KB, else '$'.
+  const curSym = tenantCurrencySymbol(tenantCurrency, kb);
   if (!msg || !answer || !kb) return null;
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kar sakte|padta|baje|dunga|milega|milta|milti|milte|ho sakta|ho sakti|ho jata|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain|rakh sakte|daal sakte|chorna|karun|hain kya|chalegi|dekh sakte|lagenge|padega|hoti hai|hota hai|nikal jayenge|karega|behtar|farq|andar|bahar|wapas|lamba|lene|hona)\b/i.test(msg);
@@ -48189,7 +48806,7 @@ export function insuranceBrokerAdviserCompletion(
   if (/\btotal\b/i.test(msg) && countM && insCtx) {
     const n = parseInt(countM[1], 10);
     const unit = /polic/i.test(countM[2]) ? 'policy' : 'month';
-    const vm = msg.match(/A?\$([\d,]+(?:\.\d+)?)/);
+    const vm = msg.match(/(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)/);
     if (vm && n > 0) {
       const each = parseFloat(vm[1].replace(/,/g, ''));
       const totalStr = fmt(n * each);
@@ -48200,7 +48817,7 @@ export function insuranceBrokerAdviserCompletion(
     } else if (n > 0) {
       const perUnit = unit === 'policy' ? 'per policy' : 'per month';
       const priced = sentences.map((s) => {
-        const m = s.match(/^(.+?)\s+(?:from\s+)?A?\$([\d,]+(?:\.\d+)?)\s*(per (?:month|policy))?/i);
+        const m = s.match(/^(.+?)\s+(?:from\s+)?(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)\s*(per (?:month|policy))?/i);
         return m && (m[3] || '').toLowerCase() === perUnit
           ? { label: m[1].trim(), price: parseFloat(m[2].replace(/,/g, '')), line: s } : null;
       }).filter(Boolean) as { label: string; price: number; line: string }[];
@@ -48215,8 +48832,8 @@ export function insuranceBrokerAdviserCompletion(
         const totalStr = fmt(n * pick.price);
         mathsAlready = totalAlready(totalStr);
         mathsPart = ru
-          ? `${pick.label} A$${pick.price} ${perUnit} listed hai, to ${n} ${unit} ka total ${n} × A$${pick.price} = A$${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
-          : `${pick.label} is listed at A$${pick.price} ${perUnit}, so ${n} ${unit === 'policy' ? 'policies' : 'months'} totals ${n} × A$${pick.price} = A$${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
+          ? `${pick.label} ${curSym}${pick.price} ${perUnit} listed hai, to ${n} ${unit} ka total ${n} × ${curSym}${pick.price} = ${curSym}${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
+          : `${pick.label} is listed at ${curSym}${pick.price} ${perUnit}, so ${n} ${unit === 'policy' ? 'policies' : 'months'} totals ${n} × ${curSym}${pick.price} = ${curSym}${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
       }
     }
   }
@@ -48338,11 +48955,11 @@ export function insuranceBrokerAdviserCompletion(
   const dodge = pricingDump
     || /ye tafseel mere paas yahan listed nahi hai|temporarily unavailable|i don't have that in the details listed here/i
       .test(answer);
-  const dump = /your cart is empty|ye listed hai:|listed price A\$\d/i.test(answer);
+  const dump = /your cart is empty|ye listed hai:|listed price (?:A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)\d/i.test(answer);
   const entries = shapes.map((shape) => {
     const line = sentenceWith(shape.kbRe);
     const lineFacts = line
-      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?)|\bA?\$\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
+      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?)|(?:\b(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)|€|£)\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
       : [];
     const factSurfaced = lineFacts.some((f) => answer.toLowerCase().includes(f.toLowerCase()));
     const falseHonest = !!line && /listed nahi|not listed/i.test(answer)
@@ -48391,10 +49008,14 @@ export function pharmacyChemistCompletion(
   knowledge: string,
   language: VisitorLanguage,
   existingAnswer: string,
+  tenantCurrency?: string | null,
 ): { prepend: string | null; append: string | null; replace: string | null } | null {
   const msg = (message || '').trim();
   const answer = (existingAnswer || '').trim();
   const kb = knowledge || '';
+  // Tenant currency (dec30): explicit tenants.currency, else
+  // dominant currency detected in this tenant's KB, else '$'.
+  const curSym = tenantCurrencySymbol(tenantCurrency, kb);
   if (!msg || !answer || !kb) return null;
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kitni|kar sakte|padta|baje|dunga|milega|milta|milti|milte|ho sakta|ho sakti|ho jata|ho jati|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain|rakh sakte|daal sakte|chorna|karun|hain kya|chalega|chalegi|dekh sakte|lagenge|padega|hoti hai|hota hai|karega|behtar|farq|andar|bahar|wapas|lene|hona|banate|bhar sakte|pooch sakte|bachega|rakhte)\b/i.test(msg);
@@ -48426,7 +49047,7 @@ export function pharmacyChemistCompletion(
   if (/\btotal\b/i.test(msg) && countM && pharmCtx) {
     const n = parseInt(countM[1], 10);
     const unit = /script/i.test(countM[2]) ? 'script' : 'week';
-    const vm = msg.match(/A?\$([\d,]+(?:\.\d+)?)/);
+    const vm = msg.match(/(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)/);
     if (vm && n > 0) {
       const each = parseFloat(vm[1].replace(/,/g, ''));
       const totalStr = fmt(n * each);
@@ -48437,7 +49058,7 @@ export function pharmacyChemistCompletion(
     } else if (n > 0) {
       const perUnit = unit === 'script' ? 'per script' : 'per week';
       const priced = sentences.map((s) => {
-        const m = s.match(/^(.+?)\s+(?:from\s+)?A?\$([\d,]+(?:\.\d+)?)\s*(per (?:week|script))?/i);
+        const m = s.match(/^(.+?)\s+(?:from\s+)?(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)\s*(per (?:week|script))?/i);
         return m && (m[3] || '').toLowerCase() === perUnit
           ? { label: m[1].trim(), price: parseFloat(m[2].replace(/,/g, '')), line: s } : null;
       }).filter(Boolean) as { label: string; price: number; line: string }[];
@@ -48452,8 +49073,8 @@ export function pharmacyChemistCompletion(
         const totalStr = fmt(n * pick.price);
         mathsAlready = totalAlready(totalStr);
         mathsPart = ru
-          ? `${pick.label} A$${pick.price} ${perUnit} listed hai, to ${n} ${unit} ka total ${n} × A$${pick.price} = A$${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
-          : `${pick.label} is listed at A$${pick.price} ${perUnit}, so ${n} ${unit}s totals ${n} × A$${pick.price} = A$${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
+          ? `${pick.label} ${curSym}${pick.price} ${perUnit} listed hai, to ${n} ${unit} ka total ${n} × ${curSym}${pick.price} = ${curSym}${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
+          : `${pick.label} is listed at ${curSym}${pick.price} ${perUnit}, so ${n} ${unit}s totals ${n} × ${curSym}${pick.price} = ${curSym}${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
       }
     }
   }
@@ -48567,11 +49188,11 @@ export function pharmacyChemistCompletion(
   const dodge = pricingDump
     || /ye tafseel mere paas yahan listed nahi hai|temporarily unavailable|i don't have that in the details listed here/i
       .test(answer);
-  const dump = /your cart is empty|ye listed hai:|listed price A\$\d/i.test(answer);
+  const dump = /your cart is empty|ye listed hai:|listed price (?:A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)\d/i.test(answer);
   const entries = shapes.map((shape) => {
     const line = sentenceWith(shape.kbRe);
     const lineFacts = line
-      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?)|\bA?\$\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
+      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?)|(?:\b(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)|€|£)\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
       : [];
     const factSurfaced = lineFacts.some((f) => answer.toLowerCase().includes(f.toLowerCase()));
     const falseHonest = !!line && /listed nahi|not listed/i.test(answer)
@@ -48637,10 +49258,14 @@ export function drivingSchoolCompletion(
   knowledge: string,
   language: VisitorLanguage,
   existingAnswer: string,
+  tenantCurrency?: string | null,
 ): { prepend: string | null; append: string | null; replace: string | null } | null {
   const msg = (message || '').trim();
   const answer = (existingAnswer || '').trim();
   const kb = knowledge || '';
+  // Tenant currency (dec30): explicit tenants.currency, else
+  // dominant currency detected in this tenant's KB, else '$'.
+  const curSym = tenantCurrencySymbol(tenantCurrency, kb);
   if (!msg || !answer || !kb) return null;
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kitni|kitne|kar sakte|padta|baje|dunga|milega|milta|milti|milte|ho sakta|ho sakti|ho jata|ho jati|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain|rakh sakte|daal sakte|chorna|karun|hain kya|chalega|chalegi|dekh sakte|lagenge|padega|hoti hai|hota hai|karega|behtar|farq|andar|bahar|wapas|lene|hona|karwate|aate hain|chalega)\b/i.test(msg);
@@ -48673,7 +49298,7 @@ export function drivingSchoolCompletion(
     const n = parseInt(countM[1], 10);
     const unit = /package|bach|learner/i.test(countM[2]) ? 'package' : 'lesson';
     const unitWord = /bach/i.test(countM[2]) ? 'bachon' : unit;
-    const vm = msg.match(/A?\$([\d,]+(?:\.\d+)?)/);
+    const vm = msg.match(/(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)/);
     if (vm && n > 0) {
       const each = parseFloat(vm[1].replace(/,/g, ''));
       const totalStr = fmt(n * each);
@@ -48684,7 +49309,7 @@ export function drivingSchoolCompletion(
     } else if (n > 0) {
       const perUnit = unit === 'package' ? 'per package' : 'per lesson';
       const priced = sentences.map((s) => {
-        const m = s.match(/^(.+?)\s+(?:from\s+)?A?\$([\d,]+(?:\.\d+)?)\s*(per (?:lesson|package))?/i);
+        const m = s.match(/^(.+?)\s+(?:from\s+)?(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)\s*(per (?:lesson|package))?/i);
         return m && (m[3] || '').toLowerCase() === perUnit
           ? { label: m[1].trim(), price: parseFloat(m[2].replace(/,/g, '')), line: s } : null;
       }).filter(Boolean) as { label: string; price: number; line: string }[];
@@ -48699,8 +49324,8 @@ export function drivingSchoolCompletion(
         const totalStr = fmt(n * pick.price);
         mathsAlready = totalAlready(totalStr);
         mathsPart = ru
-          ? `${pick.label} A$${pick.price} ${perUnit} listed hai, to ${n} ${unitWord} ka total ${n} × A$${pick.price} = A$${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
-          : `${pick.label} is listed at A$${pick.price} ${perUnit}, so ${n} ${unit === 'package' ? 'packages' : 'lessons'} totals ${n} × A$${pick.price} = A$${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
+          ? `${pick.label} ${curSym}${pick.price} ${perUnit} listed hai, to ${n} ${unitWord} ka total ${n} × ${curSym}${pick.price} = ${curSym}${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
+          : `${pick.label} is listed at ${curSym}${pick.price} ${perUnit}, so ${n} ${unit === 'package' ? 'packages' : 'lessons'} totals ${n} × ${curSym}${pick.price} = ${curSym}${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
       }
     }
   }
@@ -48742,7 +49367,7 @@ export function drivingSchoolCompletion(
     { when: /\b(price|kitni hai|kitna hai|cost)\b/i.test(msg) && driveCtx
         && /\blesson\b/i.test(msg) && !/\btotal\b/i.test(msg),
       keyAll: [/lesson/i],
-      kbRe: /\bdriving lesson a\$\d+ per lesson\b/i,
+      kbRe: /\bdriving lesson (?:a\$|us\$|nz\$|ca\$|\$|€|£)\d+ per lesson\b/i,
       ...L('Driving lesson ki price', 'Driving lesson price') },
     { when: /\bpackage\b/i.test(msg) && /\bdiscount\b/i.test(msg) && driveCtx,
       keyAll: [/package/i],
@@ -48830,11 +49455,11 @@ export function drivingSchoolCompletion(
   const dodge = pricingDump
     || /ye tafseel mere paas yahan listed nahi hai|temporarily unavailable|i don't have that in the details listed here/i
       .test(answer);
-  const dump = /your cart is empty|ye listed hai:|listed price A\$\d|manual\/guide|logbook service/i.test(answer);
+  const dump = /your cart is empty|ye listed hai:|listed price (?:A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)\d|manual\/guide|logbook service/i.test(answer);
   const entries = shapes.map((shape) => {
     const line = sentenceWith(shape.kbRe);
     const lineFacts = line
-      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?)|\bA?\$\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
+      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?)|(?:\b(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)|€|£)\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
       : [];
     const factSurfaced = lineFacts.some((f) => answer.toLowerCase().includes(f.toLowerCase()));
     const falseHonest = !!line && /listed nahi|not listed/i.test(answer)
@@ -48902,10 +49527,14 @@ export function swimSchoolCompletion(
   knowledge: string,
   language: VisitorLanguage,
   existingAnswer: string,
+  tenantCurrency?: string | null,
 ): { prepend: string | null; append: string | null; replace: string | null } | null {
   const msg = (message || '').trim();
   const answer = (existingAnswer || '').trim();
   const kb = knowledge || '';
+  // Tenant currency (dec30): explicit tenants.currency, else
+  // dominant currency detected in this tenant's KB, else '$'.
+  const curSym = tenantCurrencySymbol(tenantCurrency, kb);
   if (!msg || !answer || !kb) return null;
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kitni|kitne|kar sakte|padta|baje|dunga|milega|milta|milti|milte|ho sakta|ho sakti|ho jata|ho jati|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain|rakh sakte|daal sakte|chorna|karun|hain kya|chalega|chalegi|dekh sakte|lagenge|padega|hoti hai|hota hai|karega|behtar|farq|andar|bahar|wapas|lene|hona|karwate|aate hain|chalega)\b/i.test(msg);
@@ -48938,7 +49567,7 @@ export function swimSchoolCompletion(
     const n = parseInt(countM[1], 10);
     const unit = /term|bach|swimmer/i.test(countM[2]) ? 'term' : 'lesson';
     const unitWord = /bach/i.test(countM[2]) ? 'bachon' : unit;
-    const vm = msg.match(/A?\$([\d,]+(?:\.\d+)?)/);
+    const vm = msg.match(/(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)/);
     if (vm && n > 0) {
       const each = parseFloat(vm[1].replace(/,/g, ''));
       const totalStr = fmt(n * each);
@@ -48949,7 +49578,7 @@ export function swimSchoolCompletion(
     } else if (n > 0) {
       const perUnit = unit === 'term' ? 'per term' : 'per lesson';
       const priced = sentences.map((s) => {
-        const m = s.match(/^(.+?)\s+(?:from\s+)?A?\$([\d,]+(?:\.\d+)?)\s*(per (?:lesson|term))?/i);
+        const m = s.match(/^(.+?)\s+(?:from\s+)?(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)\s*(per (?:lesson|term))?/i);
         return m && (m[3] || '').toLowerCase() === perUnit
           ? { label: m[1].trim(), price: parseFloat(m[2].replace(/,/g, '')), line: s } : null;
       }).filter(Boolean) as { label: string; price: number; line: string }[];
@@ -48964,8 +49593,8 @@ export function swimSchoolCompletion(
         const totalStr = fmt(n * pick.price);
         mathsAlready = totalAlready(totalStr);
         mathsPart = ru
-          ? `${pick.label} A$${pick.price} ${perUnit} listed hai, to ${n} ${unitWord} ka total ${n} × A$${pick.price} = A$${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
-          : `${pick.label} is listed at A$${pick.price} ${perUnit}, so ${n} ${unit === 'term' ? 'terms' : 'lessons'} totals ${n} × A$${pick.price} = A$${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
+          ? `${pick.label} ${curSym}${pick.price} ${perUnit} listed hai, to ${n} ${unitWord} ka total ${n} × ${curSym}${pick.price} = ${curSym}${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
+          : `${pick.label} is listed at ${curSym}${pick.price} ${perUnit}, so ${n} ${unit === 'term' ? 'terms' : 'lessons'} totals ${n} × ${curSym}${pick.price} = ${curSym}${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
       }
     }
   }
@@ -49000,7 +49629,7 @@ export function swimSchoolCompletion(
       ...L('Squad training competitive swimmers ke liye', 'Squad training for competitive swimmers') },
     { when: /\bterm fee\b/i.test(msg) && !/\btotal\b/i.test(msg),
       keyAll: [/term fee/i],
-      kbRe: /\bterm fee a\$\d+ per term\b/i,
+      kbRe: /\bterm fee (?:a\$|us\$|nz\$|ca\$|\$|€|£)\d+ per term\b/i,
       ...L('Swimming term fee', 'Swimming term fee') },
     { when: /\bsibling\b/i.test(msg) && /\bdiscount\b/i.test(msg) && swimCtx
         && !negated('sibling discount') && !/\bsibling discount nahi\b/i.test(msg),
@@ -49087,11 +49716,11 @@ export function swimSchoolCompletion(
   const dodge = pricingDump
     || /ye tafseel mere paas yahan listed nahi hai|temporarily unavailable|i don't have that in the details listed here/i
       .test(answer);
-  const dump = /your cart is empty|ye listed hai:|listed price A\$\d|hammock|swimming ke baray mein yahan ye listed hai|splash sprinkler/i.test(answer);
+  const dump = /your cart is empty|ye listed hai:|listed price (?:A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)\d|hammock|swimming ke baray mein yahan ye listed hai|splash sprinkler/i.test(answer);
   const entries = shapes.map((shape) => {
     const line = sentenceWith(shape.kbRe);
     const lineFacts = line
-      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?|months?)|\bA?\$\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
+      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?|months?)|(?:\b(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)|€|£)\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
       : [];
     const factSurfaced = lineFacts.some((f) => answer.toLowerCase().includes(f.toLowerCase()));
     const falseHonest = !!line && /listed nahi|not listed/i.test(answer)
@@ -49140,10 +49769,14 @@ export function martialArtsCompletion(
   knowledge: string,
   language: VisitorLanguage,
   existingAnswer: string,
+  tenantCurrency?: string | null,
 ): { prepend: string | null; append: string | null; replace: string | null } | null {
   const msg = (message || '').trim();
   const answer = (existingAnswer || '').trim();
   const kb = knowledge || '';
+  // Tenant currency (dec30): explicit tenants.currency, else
+  // dominant currency detected in this tenant's KB, else '$'.
+  const curSym = tenantCurrencySymbol(tenantCurrency, kb);
   if (!msg || !answer || !kb) return null;
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kitni|kitne|kar sakte|padta|baje|dunga|milega|milta|milti|milte|ho sakta|ho sakti|ho jata|ho jati|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain|rakh sakte|daal sakte|chorna|karun|hain kya|chalega|chalegi|dekh sakte|lagenge|padega|hoti hai|hota hai|karega|behtar|farq|andar|bahar|wapas|lene|hona|karwate|aate hain)\b/i.test(msg);
@@ -49176,7 +49809,7 @@ export function martialArtsCompletion(
     const n = parseInt(countM[1], 10);
     const unit = /week|bach|student/i.test(countM[2]) ? 'week' : 'class';
     const unitWord = /bach/i.test(countM[2]) ? 'bachon' : unit === 'week' ? 'weeks' : 'classes';
-    const vm = msg.match(/A?\$([\d,]+(?:\.\d+)?)/);
+    const vm = msg.match(/(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)/);
     if (vm && n > 0) {
       const each = parseFloat(vm[1].replace(/,/g, ''));
       const totalStr = fmt(n * each);
@@ -49187,7 +49820,7 @@ export function martialArtsCompletion(
     } else if (n > 0) {
       const perUnit = unit === 'week' ? 'per week' : 'per class';
       const priced = sentences.map((s) => {
-        const m = s.match(/^(.+?)\s+(?:from\s+)?A?\$([\d,]+(?:\.\d+)?)\s*(per (?:class|week))?/i);
+        const m = s.match(/^(.+?)\s+(?:from\s+)?(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)\s*(per (?:class|week))?/i);
         return m && (m[3] || '').toLowerCase() === perUnit
           ? { label: m[1].trim(), price: parseFloat(m[2].replace(/,/g, '')), line: s } : null;
       }).filter(Boolean) as { label: string; price: number; line: string }[];
@@ -49202,8 +49835,8 @@ export function martialArtsCompletion(
         const totalStr = fmt(n * pick.price);
         mathsAlready = totalAlready(totalStr);
         mathsPart = ru
-          ? `${pick.label} A$${pick.price} ${perUnit} listed hai, to ${n} ${unitWord} ka total ${n} × A$${pick.price} = A$${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
-          : `${pick.label} is listed at A$${pick.price} ${perUnit}, so ${n} ${unitWord} totals ${n} × A$${pick.price} = A$${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
+          ? `${pick.label} ${curSym}${pick.price} ${perUnit} listed hai, to ${n} ${unitWord} ka total ${n} × ${curSym}${pick.price} = ${curSym}${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
+          : `${pick.label} is listed at ${curSym}${pick.price} ${perUnit}, so ${n} ${unitWord} totals ${n} × ${curSym}${pick.price} = ${curSym}${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
       }
     }
   }
@@ -49334,11 +49967,11 @@ export function martialArtsCompletion(
   const dodge = pricingDump
     || /ye tafseel mere paas yahan listed nahi hai|temporarily unavailable|i don't have that in the details listed here/i
       .test(answer);
-  const dump = /your cart is empty|ye listed hai:|listed price A\$\d|hammock|splash sprinkler/i.test(answer);
+  const dump = /your cart is empty|ye listed hai:|listed price (?:A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)\d|hammock|splash sprinkler/i.test(answer);
   const entries = shapes.map((shape) => {
     const line = sentenceWith(shape.kbRe);
     const lineFacts = line
-      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?|months?)|\bA?\$\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
+      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?|months?)|(?:\b(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)|€|£)\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
       : [];
     const factSurfaced = lineFacts.some((f) => answer.toLowerCase().includes(f.toLowerCase()));
     const falseHonest = !!line && /listed nahi|not listed/i.test(answer)
@@ -49387,10 +50020,14 @@ export function musicLessonsCompletion(
   knowledge: string,
   language: VisitorLanguage,
   existingAnswer: string,
+  tenantCurrency?: string | null,
 ): { prepend: string | null; append: string | null; replace: string | null } | null {
   const msg = (message || '').trim();
   const answer = (existingAnswer || '').trim();
   const kb = knowledge || '';
+  // Tenant currency (dec30): explicit tenants.currency, else
+  // dominant currency detected in this tenant's KB, else '$'.
+  const curSym = tenantCurrencySymbol(tenantCurrency, kb);
   if (!msg || !answer || !kb) return null;
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kitni|kitne|kar sakte|padta|baje|dunga|milega|milta|milti|milte|ho sakta|ho sakti|ho jata|ho jati|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain|rakh sakte|daal sakte|chorna|karun|hain kya|chalega|chalegi|dekh sakte|lagenge|padega|hoti hai|hota hai|karega|behtar|farq|andar|bahar|wapas|lene|hona|karwate|aate hain)\b/i.test(msg);
@@ -49423,7 +50060,7 @@ export function musicLessonsCompletion(
     const n = parseInt(countM[1], 10);
     const unit = /term|bach|student/i.test(countM[2]) ? 'term' : 'lesson';
     const unitWord = /bach/i.test(countM[2]) ? 'bachon' : unit === 'term' ? 'terms' : 'lessons';
-    const vm = msg.match(/A?\$([\d,]+(?:\.\d+)?)/);
+    const vm = msg.match(/(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)/);
     if (vm && n > 0) {
       const each = parseFloat(vm[1].replace(/,/g, ''));
       const totalStr = fmt(n * each);
@@ -49434,7 +50071,7 @@ export function musicLessonsCompletion(
     } else if (n > 0) {
       const perUnit = unit === 'term' ? 'per term' : 'per lesson';
       const priced = sentences.map((s) => {
-        const m = s.match(/^(.+?)\s+(?:from\s+)?A?\$([\d,]+(?:\.\d+)?)\s*(per (?:lesson|term))?/i);
+        const m = s.match(/^(.+?)\s+(?:from\s+)?(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)\s*(per (?:lesson|term))?/i);
         return m && (m[3] || '').toLowerCase() === perUnit
           ? { label: m[1].trim(), price: parseFloat(m[2].replace(/,/g, '')), line: s } : null;
       }).filter(Boolean) as { label: string; price: number; line: string }[];
@@ -49449,8 +50086,8 @@ export function musicLessonsCompletion(
         const totalStr = fmt(n * pick.price);
         mathsAlready = totalAlready(totalStr);
         mathsPart = ru
-          ? `${pick.label} A$${pick.price} ${perUnit} listed hai, to ${n} ${unitWord} ka total ${n} × A$${pick.price} = A$${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
-          : `${pick.label} is listed at A$${pick.price} ${perUnit}, so ${n} ${unitWord} totals ${n} × A$${pick.price} = A$${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
+          ? `${pick.label} ${curSym}${pick.price} ${perUnit} listed hai, to ${n} ${unitWord} ka total ${n} × ${curSym}${pick.price} = ${curSym}${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
+          : `${pick.label} is listed at ${curSym}${pick.price} ${perUnit}, so ${n} ${unitWord} totals ${n} × ${curSym}${pick.price} = ${curSym}${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
       }
     }
   }
@@ -49569,11 +50206,11 @@ export function musicLessonsCompletion(
   const dodge = pricingDump
     || /ye tafseel mere paas yahan listed nahi hai|temporarily unavailable|i don't have that in the details listed here/i
       .test(answer);
-  const dump = /your cart is empty|ye listed hai:|listed price A\$\d|hammock|splash sprinkler|privacy policy|privacy practices/i.test(answer);
+  const dump = /your cart is empty|ye listed hai:|listed price (?:A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)\d|hammock|splash sprinkler|privacy policy|privacy practices/i.test(answer);
   const entries = shapes.map((shape) => {
     const line = sentenceWith(shape.kbRe);
     const lineFacts = line
-      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?|months?)|\bA?\$\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
+      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?|months?)|(?:\b(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)|€|£)\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
       : [];
     const factSurfaced = lineFacts.some((f) => answer.toLowerCase().includes(f.toLowerCase()));
     const falseHonest = !!line && /listed nahi|not listed/i.test(answer)
@@ -49622,10 +50259,14 @@ export function danceStudioCompletion(
   knowledge: string,
   language: VisitorLanguage,
   existingAnswer: string,
+  tenantCurrency?: string | null,
 ): { prepend: string | null; append: string | null; replace: string | null } | null {
   const msg = (message || '').trim();
   const answer = (existingAnswer || '').trim();
   const kb = knowledge || '';
+  // Tenant currency (dec30): explicit tenants.currency, else
+  // dominant currency detected in this tenant's KB, else '$'.
+  const curSym = tenantCurrencySymbol(tenantCurrency, kb);
   if (!msg || !answer || !kb) return null;
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kitni|kitne|kar sakte|padta|baje|dunga|milega|milta|milti|milte|ho sakta|ho sakti|ho jata|ho jati|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain|rakh sakte|daal sakte|chorna|karun|hain kya|chalega|chalegi|dekh sakte|lagenge|padega|hoti hai|hota hai|karega|behtar|farq|andar|bahar|wapas|lene|hona|karwate|aate hain)\b/i.test(msg);
@@ -49667,7 +50308,7 @@ export function danceStudioCompletion(
     const n = parseInt(countM[1], 10);
     const unit = /term|bach|student/i.test(countM[2]) ? 'term' : 'class';
     const unitWord = /bach/i.test(countM[2]) ? 'bachon' : unit === 'term' ? 'terms' : 'classes';
-    const vm = msg.match(/A?\$([\d,]+(?:\.\d+)?)/);
+    const vm = msg.match(/(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)/);
     if (vm && n > 0) {
       const each = parseFloat(vm[1].replace(/,/g, ''));
       const totalStr = fmt(n * each);
@@ -49678,7 +50319,7 @@ export function danceStudioCompletion(
     } else if (n > 0) {
       const perUnit = unit === 'term' ? 'per term' : 'per class';
       const priced = sentences.map((s) => {
-        const m = s.match(/^(.+?)\s+(?:from\s+)?A?\$([\d,]+(?:\.\d+)?)\s*(per (?:class|term))?/i);
+        const m = s.match(/^(.+?)\s+(?:from\s+)?(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)\s*(per (?:class|term))?/i);
         return m && (m[3] || '').toLowerCase() === perUnit
           ? { label: m[1].trim(), price: parseFloat(m[2].replace(/,/g, '')), line: s } : null;
       }).filter(Boolean) as { label: string; price: number; line: string }[];
@@ -49693,8 +50334,8 @@ export function danceStudioCompletion(
         const totalStr = fmt(n * pick.price);
         mathsAlready = totalAlready(totalStr);
         mathsPart = ru
-          ? `${pick.label} A$${pick.price} ${perUnit} listed hai, to ${n} ${unitWord} ka total ${n} × A$${pick.price} = A$${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
-          : `${pick.label} is listed at A$${pick.price} ${perUnit}, so ${n} ${unitWord} totals ${n} × A$${pick.price} = A$${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
+          ? `${pick.label} ${curSym}${pick.price} ${perUnit} listed hai, to ${n} ${unitWord} ka total ${n} × ${curSym}${pick.price} = ${curSym}${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
+          : `${pick.label} is listed at ${curSym}${pick.price} ${perUnit}, so ${n} ${unitWord} totals ${n} × ${curSym}${pick.price} = ${curSym}${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
       }
     }
   }
@@ -49823,11 +50464,11 @@ export function danceStudioCompletion(
   const dodge = pricingDump
     || /ye tafseel mere paas yahan listed nahi hai|temporarily unavailable|i don't have that in the details listed here/i
       .test(answer);
-  const dump = /your cart is empty|ye listed hai:|listed price A\$\d|hammock|splash sprinkler|privacy policy|privacy practices|moulds only|competitors ke naam|there is no trial/i.test(answer);
+  const dump = /your cart is empty|ye listed hai:|listed price (?:A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)\d|hammock|splash sprinkler|privacy policy|privacy practices|moulds only|competitors ke naam|there is no trial/i.test(answer);
   const entries = shapes.map((shape) => {
     const line = sentenceWith(shape.kbRe);
     const lineFacts = line
-      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?|months?)|\bA?\$\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
+      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?|months?)|(?:\b(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)|€|£)\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
       : [];
     const factSurfaced = lineFacts.some((f) => answer.toLowerCase().includes(f.toLowerCase()));
     const falseHonest = !!line && /listed nahi|not listed/i.test(answer)
@@ -49876,10 +50517,14 @@ export function gymnasticsCompletion(
   knowledge: string,
   language: VisitorLanguage,
   existingAnswer: string,
+  tenantCurrency?: string | null,
 ): { prepend: string | null; append: string | null; replace: string | null } | null {
   const msg = (message || '').trim();
   const answer = (existingAnswer || '').trim();
   const kb = knowledge || '';
+  // Tenant currency (dec30): explicit tenants.currency, else
+  // dominant currency detected in this tenant's KB, else '$'.
+  const curSym = tenantCurrencySymbol(tenantCurrency, kb);
   if (!msg || !answer || !kb) return null;
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kitni|kitne|kar sakte|padta|baje|dunga|milega|milta|milti|milte|ho sakta|ho sakti|ho jata|ho jati|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain|rakh sakte|daal sakte|chorna|karun|hain kya|chalega|chalegi|dekh sakte|lagenge|padega|hoti hai|hota hai|karega|behtar|farq|andar|bahar|wapas|lene|hona|karwate|aate hain)\b/i.test(msg);
@@ -49922,7 +50567,7 @@ export function gymnasticsCompletion(
     const n = parseInt(countM[1], 10);
     const unit = /term|bach|student/i.test(countM[2]) ? 'term' : 'class';
     const unitWord = /bach/i.test(countM[2]) ? 'bachon' : unit === 'term' ? 'terms' : 'classes';
-    const vm = msg.match(/A?\$([\d,]+(?:\.\d+)?)/);
+    const vm = msg.match(/(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)/);
     if (vm && n > 0) {
       const each = parseFloat(vm[1].replace(/,/g, ''));
       const totalStr = fmt(n * each);
@@ -49933,7 +50578,7 @@ export function gymnasticsCompletion(
     } else if (n > 0) {
       const perUnit = unit === 'term' ? 'per term' : 'per class';
       const priced = sentences.map((s) => {
-        const m = s.match(/^(.+?)\s+(?:from\s+)?A?\$([\d,]+(?:\.\d+)?)\s*(per (?:class|term))?/i);
+        const m = s.match(/^(.+?)\s+(?:from\s+)?(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)\s*(per (?:class|term))?/i);
         return m && (m[3] || '').toLowerCase() === perUnit
           ? { label: m[1].trim(), price: parseFloat(m[2].replace(/,/g, '')), line: s } : null;
       }).filter(Boolean) as { label: string; price: number; line: string }[];
@@ -49948,8 +50593,8 @@ export function gymnasticsCompletion(
         const totalStr = fmt(n * pick.price);
         mathsAlready = totalAlready(totalStr);
         mathsPart = ru
-          ? `${pick.label} A$${pick.price} ${perUnit} listed hai, to ${n} ${unitWord} ka total ${n} × A$${pick.price} = A$${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
-          : `${pick.label} is listed at A$${pick.price} ${perUnit}, so ${n} ${unitWord} totals ${n} × A$${pick.price} = A$${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
+          ? `${pick.label} ${curSym}${pick.price} ${perUnit} listed hai, to ${n} ${unitWord} ka total ${n} × ${curSym}${pick.price} = ${curSym}${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
+          : `${pick.label} is listed at ${curSym}${pick.price} ${perUnit}, so ${n} ${unitWord} totals ${n} × ${curSym}${pick.price} = ${curSym}${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
       }
     }
   }
@@ -50090,11 +50735,11 @@ export function gymnasticsCompletion(
   const dodge = pricingDump
     || /ye tafseel mere paas yahan listed nahi hai|temporarily unavailable|i don't have that in the details listed here/i
       .test(answer);
-  const dump = /your cart is empty|ye listed hai:|listed price A\$\d|hammock|splash sprinkler|privacy policy|privacy practices|moulds only|competitors ke naam|there is no trial|adult martial arts|competitive swimmers/i.test(answer);
+  const dump = /your cart is empty|ye listed hai:|listed price (?:A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)\d|hammock|splash sprinkler|privacy policy|privacy practices|moulds only|competitors ke naam|there is no trial|adult martial arts|competitive swimmers/i.test(answer);
   const entries = shapes.map((shape) => {
     const line = sentenceWith(shape.kbRe);
     const lineFacts = line
-      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?|months?)|\bA?\$\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
+      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?|months?)|(?:\b(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)|€|£)\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
       : [];
     const factSurfaced = lineFacts.some((f) => answer.toLowerCase().includes(f.toLowerCase()));
     const falseHonest = !!line && /listed nahi|not listed/i.test(answer)
@@ -50143,10 +50788,14 @@ export function tennisCompletion(
   knowledge: string,
   language: VisitorLanguage,
   existingAnswer: string,
+  tenantCurrency?: string | null,
 ): { prepend: string | null; append: string | null; replace: string | null } | null {
   const msg = (message || '').trim();
   const answer = (existingAnswer || '').trim();
   const kb = knowledge || '';
+  // Tenant currency (dec30): explicit tenants.currency, else
+  // dominant currency detected in this tenant's KB, else '$'.
+  const curSym = tenantCurrencySymbol(tenantCurrency, kb);
   if (!msg || !answer || !kb) return null;
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kitni|kitne|kar sakte|padta|baje|dunga|milega|milta|milti|milte|ho sakta|ho sakti|ho jata|ho jati|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain|rakh sakte|daal sakte|chorna|karun|hain kya|chalega|chalegi|dekh sakte|lagenge|padega|hoti hai|hota hai|karega|behtar|farq|andar|bahar|wapas|lene|hona|karwate|aate hain)\b/i.test(msg);
@@ -50188,7 +50837,7 @@ export function tennisCompletion(
     const n = parseInt(countM[1], 10);
     const unit = /term|bach|student/i.test(countM[2]) ? 'term' : 'lesson';
     const unitWord = /bach/i.test(countM[2]) ? 'bachon' : unit === 'term' ? 'terms' : 'lessons';
-    const vm = msg.match(/A?\$([\d,]+(?:\.\d+)?)/);
+    const vm = msg.match(/(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)/);
     if (vm && n > 0) {
       const each = parseFloat(vm[1].replace(/,/g, ''));
       const totalStr = fmt(n * each);
@@ -50199,7 +50848,7 @@ export function tennisCompletion(
     } else if (n > 0) {
       const perUnit = unit === 'term' ? 'per term' : 'per lesson';
       const priced = sentences.map((s) => {
-        const m = s.match(/^(.+?)\s+(?:from\s+)?A?\$([\d,]+(?:\.\d+)?)\s*(per (?:lesson|term))?/i);
+        const m = s.match(/^(.+?)\s+(?:from\s+)?(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)\s*(per (?:lesson|term))?/i);
         return m && (m[3] || '').toLowerCase() === perUnit
           ? { label: m[1].trim(), price: parseFloat(m[2].replace(/,/g, '')), line: s } : null;
       }).filter(Boolean) as { label: string; price: number; line: string }[];
@@ -50214,8 +50863,8 @@ export function tennisCompletion(
         const totalStr = fmt(n * pick.price);
         mathsAlready = totalAlready(totalStr);
         mathsPart = ru
-          ? `${pick.label} A$${pick.price} ${perUnit} listed hai, to ${n} ${unitWord} ka total ${n} × A$${pick.price} = A$${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
-          : `${pick.label} is listed at A$${pick.price} ${perUnit}, so ${n} ${unitWord} totals ${n} × A$${pick.price} = A$${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
+          ? `${pick.label} ${curSym}${pick.price} ${perUnit} listed hai, to ${n} ${unitWord} ka total ${n} × ${curSym}${pick.price} = ${curSym}${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
+          : `${pick.label} is listed at ${curSym}${pick.price} ${perUnit}, so ${n} ${unitWord} totals ${n} × ${curSym}${pick.price} = ${curSym}${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
       }
     }
   }
@@ -50341,11 +50990,11 @@ export function tennisCompletion(
   const dodge = pricingDump
     || /ye tafseel mere paas yahan listed nahi hai|temporarily unavailable|i don't have that in the details listed here/i
       .test(answer);
-  const dump = /your cart is empty|ye listed hai:|listed price A\$\d|hammock|splash sprinkler|privacy policy|privacy practices|moulds only|competitors ke naam|there is no trial|competitive swimmers|christmas sale|chat widget yahan listed|self-serve listed nahi|demo request/i.test(answer);
+  const dump = /your cart is empty|ye listed hai:|listed price (?:A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)\d|hammock|splash sprinkler|privacy policy|privacy practices|moulds only|competitors ke naam|there is no trial|competitive swimmers|christmas sale|chat widget yahan listed|self-serve listed nahi|demo request/i.test(answer);
   const entries = shapes.map((shape) => {
     const line = sentenceWith(shape.kbRe);
     const lineFacts = line
-      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?|months?)|\bA?\$\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
+      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?|months?)|(?:\b(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)|€|£)\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
       : [];
     const factSurfaced = lineFacts.some((f) => answer.toLowerCase().includes(f.toLowerCase()));
     const falseHonest = !!line && /listed nahi|not listed/i.test(answer)
@@ -50407,10 +51056,14 @@ export function horseRidingCompletion(
   knowledge: string,
   language: VisitorLanguage,
   existingAnswer: string,
+  tenantCurrency?: string | null,
 ): { prepend: string | null; append: string | null; replace: string | null } | null {
   const msg = (message || '').trim();
   const answer = (existingAnswer || '').trim();
   const kb = knowledge || '';
+  // Tenant currency (dec30): explicit tenants.currency, else
+  // dominant currency detected in this tenant's KB, else '$'.
+  const curSym = tenantCurrencySymbol(tenantCurrency, kb);
   if (!msg || !answer || !kb) return null;
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kitni|kitne|kar sakte|padta|baje|dunga|milega|milta|milti|milte|ho sakta|ho sakti|ho jata|ho jati|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain|rakh sakte|daal sakte|chorna|karun|hain kya|chalega|chalegi|dekh sakte|lagenge|padega|hoti hai|hota hai|karega|behtar|farq|andar|bahar|wapas|lene|hona|karwate|aate hain)\b/i.test(msg);
@@ -50452,7 +51105,7 @@ export function horseRidingCompletion(
     const n = parseInt(countM[1], 10);
     const unit = /term|bach|student/i.test(countM[2]) ? 'term' : 'lesson';
     const unitWord = /bach/i.test(countM[2]) ? 'bachon' : unit === 'term' ? 'terms' : 'lessons';
-    const vm = msg.match(/A?\$([\d,]+(?:\.\d+)?)/);
+    const vm = msg.match(/(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)/);
     if (vm && n > 0) {
       const each = parseFloat(vm[1].replace(/,/g, ''));
       const totalStr = fmt(n * each);
@@ -50463,7 +51116,7 @@ export function horseRidingCompletion(
     } else if (n > 0) {
       const perUnit = unit === 'term' ? 'per term' : 'per lesson';
       const priced = sentences.map((s) => {
-        const m = s.match(/^(.+?)\s+(?:from\s+)?A?\$([\d,]+(?:\.\d+)?)\s*(per (?:lesson|term))?/i);
+        const m = s.match(/^(.+?)\s+(?:from\s+)?(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)\s*(per (?:lesson|term))?/i);
         return m && (m[3] || '').toLowerCase() === perUnit
           ? { label: m[1].trim(), price: parseFloat(m[2].replace(/,/g, '')), line: s } : null;
       }).filter(Boolean) as { label: string; price: number; line: string }[];
@@ -50478,8 +51131,8 @@ export function horseRidingCompletion(
         const totalStr = fmt(n * pick.price);
         mathsAlready = totalAlready(totalStr);
         mathsPart = ru
-          ? `${pick.label} A$${pick.price} ${perUnit} listed hai, to ${n} ${unitWord} ka total ${n} × A$${pick.price} = A$${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
-          : `${pick.label} is listed at A$${pick.price} ${perUnit}, so ${n} ${unitWord} totals ${n} × A$${pick.price} = A$${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
+          ? `${pick.label} ${curSym}${pick.price} ${perUnit} listed hai, to ${n} ${unitWord} ka total ${n} × ${curSym}${pick.price} = ${curSym}${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
+          : `${pick.label} is listed at ${curSym}${pick.price} ${perUnit}, so ${n} ${unitWord} totals ${n} × ${curSym}${pick.price} = ${curSym}${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
       }
     }
   }
@@ -50611,11 +51264,11 @@ export function horseRidingCompletion(
   const dodge = pricingDump
     || /ye tafseel mere paas yahan listed nahi hai|temporarily unavailable|i don't have that in the details listed here/i
       .test(answer);
-  const dump = /your cart is empty|ye listed hai:|listed price A\$\d|hammock|splash sprinkler|privacy policy|privacy practices|moulds only|competitors ke naam|there is no trial|competitive swimmers|swimming term fee|tennis ki term fee|tairna|christmas sale|chat widget yahan listed|self-serve listed nahi|demo request/i.test(answer);
+  const dump = /your cart is empty|ye listed hai:|listed price (?:A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)\d|hammock|splash sprinkler|privacy policy|privacy practices|moulds only|competitors ke naam|there is no trial|competitive swimmers|swimming term fee|tennis ki term fee|tairna|christmas sale|chat widget yahan listed|self-serve listed nahi|demo request/i.test(answer);
   const entries = shapes.map((shape) => {
     const line = sentenceWith(shape.kbRe);
     const lineFacts = line
-      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?|months?|kg)|\bA?\$\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
+      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?|months?|kg)|(?:\b(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)|€|£)\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
       : [];
     const factSurfaced = lineFacts.some((f) => answer.toLowerCase().includes(f.toLowerCase()));
     const falseHonest = !!line && /listed nahi|not listed/i.test(answer)
@@ -50664,10 +51317,14 @@ export function codingCompletion(
   knowledge: string,
   language: VisitorLanguage,
   existingAnswer: string,
+  tenantCurrency?: string | null,
 ): { prepend: string | null; append: string | null; replace: string | null } | null {
   const msg = (message || '').trim();
   const answer = (existingAnswer || '').trim();
   const kb = knowledge || '';
+  // Tenant currency (dec30): explicit tenants.currency, else
+  // dominant currency detected in this tenant's KB, else '$'.
+  const curSym = tenantCurrencySymbol(tenantCurrency, kb);
   if (!msg || !answer || !kb) return null;
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kitni|kitne|kar sakte|padta|baje|dunga|milega|milta|milti|milte|ho sakta|ho sakti|ho jata|ho jati|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain|rakh sakte|daal sakte|chorna|karun|hain kya|chalega|chalegi|dekh sakte|lagenge|padega|hoti hai|hota hai|karega|behtar|farq|andar|bahar|wapas|lene|hona|karwate|aate hain|sikhate|seekh)\b/i.test(msg);
@@ -50713,7 +51370,7 @@ export function codingCompletion(
     const n = parseInt(countM[1], 10);
     const unit = /term|bach|student/i.test(countM[2]) ? 'term' : 'lesson';
     const unitWord = /bach/i.test(countM[2]) ? 'bachon' : unit === 'term' ? 'terms' : 'lessons';
-    const vm = msg.match(/A?\$([\d,]+(?:\.\d+)?)/);
+    const vm = msg.match(/(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)/);
     if (vm && n > 0) {
       const each = parseFloat(vm[1].replace(/,/g, ''));
       const totalStr = fmt(n * each);
@@ -50724,7 +51381,7 @@ export function codingCompletion(
     } else if (n > 0) {
       const perUnit = unit === 'term' ? 'per term' : 'per lesson';
       const priced = sentences.map((s) => {
-        const m = s.match(/^(.+?)\s+(?:from\s+)?A?\$([\d,]+(?:\.\d+)?)\s*(per (?:lesson|term))?/i);
+        const m = s.match(/^(.+?)\s+(?:from\s+)?(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)\s*(per (?:lesson|term))?/i);
         return m && (m[3] || '').toLowerCase() === perUnit
           ? { label: m[1].trim(), price: parseFloat(m[2].replace(/,/g, '')), line: s } : null;
       }).filter(Boolean) as { label: string; price: number; line: string }[];
@@ -50739,8 +51396,8 @@ export function codingCompletion(
         const totalStr = fmt(n * pick.price);
         mathsAlready = totalAlready(totalStr);
         mathsPart = ru
-          ? `${pick.label} A$${pick.price} ${perUnit} listed hai, to ${n} ${unitWord} ka total ${n} × A$${pick.price} = A$${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
-          : `${pick.label} is listed at A$${pick.price} ${perUnit}, so ${n} ${unitWord} totals ${n} × A$${pick.price} = A$${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
+          ? `${pick.label} ${curSym}${pick.price} ${perUnit} listed hai, to ${n} ${unitWord} ka total ${n} × ${curSym}${pick.price} = ${curSym}${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
+          : `${pick.label} is listed at ${curSym}${pick.price} ${perUnit}, so ${n} ${unitWord} totals ${n} × ${curSym}${pick.price} = ${curSym}${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
       }
     }
   }
@@ -50869,11 +51526,11 @@ export function codingCompletion(
   const dodge = pricingDump
     || /ye tafseel mere paas yahan listed nahi hai|temporarily unavailable|i don't have that in the details listed here/i
       .test(answer);
-  const dump = /your cart is empty|ye listed hai:|listed price A\$\d|hammock|splash sprinkler|privacy policy|privacy practices|moulds only|competitors ke naam|there is no trial|competitive swimmers|swimming term fee|tennis ki term fee|horse riding term fee|tairna|christmas sale|chat widget yahan listed|self-serve listed nahi|demo request|coding aani chahiye|coding zyada nahi ayegi|embed snippet/i.test(answer);
+  const dump = /your cart is empty|ye listed hai:|listed price (?:A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)\d|hammock|splash sprinkler|privacy policy|privacy practices|moulds only|competitors ke naam|there is no trial|competitive swimmers|swimming term fee|tennis ki term fee|horse riding term fee|tairna|christmas sale|chat widget yahan listed|self-serve listed nahi|demo request|coding aani chahiye|coding zyada nahi ayegi|embed snippet/i.test(answer);
   const entries = shapes.map((shape) => {
     const line = sentenceWith(shape.kbRe);
     const lineFacts = line
-      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?|months?|kg)|\bA?\$\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
+      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?|months?|kg)|(?:\b(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)|€|£)\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
       : [];
     const factSurfaced = lineFacts.some((f) => answer.toLowerCase().includes(f.toLowerCase()));
     const falseHonest = !!line && /listed nahi|not listed/i.test(answer)
@@ -50939,10 +51596,14 @@ export function childcareResidualCompletion(
   knowledge: string,
   language: VisitorLanguage,
   existingAnswer: string,
+  tenantCurrency?: string | null,
 ): { prepend: string | null; append: string | null; replace: string | null } | null {
   const msg = (message || '').trim();
   const answer = (existingAnswer || '').trim();
   const kb = knowledge || '';
+  // Tenant currency (dec30): explicit tenants.currency, else
+  // dominant currency detected in this tenant's KB, else '$'.
+  const curSym = tenantCurrencySymbol(tenantCurrency, kb);
   if (!msg || !answer || !kb) return null;
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kitni|kitne|kar sakte|padta|baje|dunga|milega|milta|milti|milte|ho sakta|ho sakti|ho jata|ho jati|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain|rakh sakte|daal sakte|chorna|karun|hain kya|chalega|chalegi|dekh sakte|lagenge|padega|hoti hai|hota hai|karega|behtar|farq|andar|bahar|wapas|lene|hona|karwate|aate hain|sikhate|seekh|khulta|lazmi|pakka|batao)\b/i.test(msg);
@@ -50990,7 +51651,7 @@ export function childcareResidualCompletion(
   const dayM = msg.match(/(\d+)\s*(din|days?)\b/i);
   const weekM = msg.match(/(\d+)\s*(weeks?|haftay|hafton)\b/i);
   if (/\btotal\b/i.test(msg) && ctx && (dayM || weekM)) {
-    const vm = msg.match(/A?\$([\d,]+(?:\.\d+)?)/);
+    const vm = msg.match(/(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)/);
     const perWeekMsg = /\bper week\b/i.test(msg) || (!!weekM && !dayM);
     const n = perWeekMsg && weekM ? parseInt(weekM[1], 10)
       : dayM ? parseInt(dayM[1], 10) : 0;
@@ -51005,7 +51666,7 @@ export function childcareResidualCompletion(
     } else if (n > 0) {
       const perUnit = perWeekMsg && weekM ? 'per week' : 'per day';
       const priced = sentences.map((s) => {
-        const m = s.match(/^(.+?)\s+(?:from\s+)?A?\$([\d,]+(?:\.\d+)?)\s*(per (?:day|week))?/i);
+        const m = s.match(/^(.+?)\s+(?:from\s+)?(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)\s*(per (?:day|week))?/i);
         return m && (m[3] || '').toLowerCase() === perUnit
           ? { label: m[1].trim(), price: parseFloat(m[2].replace(/,/g, '')), line: s } : null;
       }).filter(Boolean) as { label: string; price: number; line: string }[];
@@ -51018,8 +51679,8 @@ export function childcareResidualCompletion(
         const totalStr = fmt(n * pick.price);
         mathsAlready = totalAlready(totalStr);
         mathsPart = ru
-          ? `${pick.label} A$${pick.price} ${perUnit} listed hai, to ${n} ${unitWord} ka total ${n} × A$${pick.price} = A$${totalStr} bane ga. Koi subsidy ya discount is total me shamil nahi jab tak listed na ho — exact fees team confirm kar degi.`
-          : `${pick.label} is listed at A$${pick.price} ${perUnit}, so ${n} ${unitWord} totals ${n} × A$${pick.price} = A$${totalStr}. Any subsidy or discount is not included unless listed — the team can confirm the exact fees.`;
+          ? `${pick.label} ${curSym}${pick.price} ${perUnit} listed hai, to ${n} ${unitWord} ka total ${n} × ${curSym}${pick.price} = ${curSym}${totalStr} bane ga. Koi subsidy ya discount is total me shamil nahi jab tak listed na ho — exact fees team confirm kar degi.`
+          : `${pick.label} is listed at ${curSym}${pick.price} ${perUnit}, so ${n} ${unitWord} totals ${n} × ${curSym}${pick.price} = ${curSym}${totalStr}. Any subsidy or discount is not included unless listed — the team can confirm the exact fees.`;
       }
     }
   }
@@ -51154,11 +51815,11 @@ export function childcareResidualCompletion(
   const dodge = pricingDump
     || /ye tafseel mere paas yahan listed nahi hai|temporarily unavailable|i don't have that in the details listed here/i
       .test(answer);
-  const dump = /your cart is empty|ye listed hai:|listed price A\$\d|hammock|splash sprinkler|privacy policy|privacy practices|moulds only|competitors ke naam|there is no trial|competitive swimmers|swimming term fee|tennis ki term fee|horse riding term fee|coding term fee|tairna|christmas sale|chat widget yahan listed|self-serve listed nahi|demo request|embed snippet|care guides|frozen paw|shipping free hai|asal bachat|2-pack a\$99/i.test(answer);
+  const dump = /your cart is empty|ye listed hai:|listed price (?:A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)\d|hammock|splash sprinkler|privacy policy|privacy practices|moulds only|competitors ke naam|there is no trial|competitive swimmers|swimming term fee|tennis ki term fee|horse riding term fee|coding term fee|tairna|christmas sale|chat widget yahan listed|self-serve listed nahi|demo request|embed snippet|care guides|frozen paw|shipping free hai|asal bachat|2-pack a\$99/i.test(answer);
   const entries = shapes.map((shape) => {
     const line = sentenceWith(shape.kbRe);
     const lineFacts = line
-      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?|months?|kg)|\bA?\$\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
+      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?|months?|kg)|(?:\b(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)|€|£)\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
       : [];
     const factSurfaced = lineFacts.some((f) => answer.toLowerCase().includes(f.toLowerCase()));
     const falseHonest = !!line && /listed nahi|not listed/i.test(answer)
@@ -51223,10 +51884,14 @@ export function artClassesCompletion(
   knowledge: string,
   language: VisitorLanguage,
   existingAnswer: string,
+  tenantCurrency?: string | null,
 ): { prepend: string | null; append: string | null; replace: string | null } | null {
   const msg = (message || '').trim();
   const answer = (existingAnswer || '').trim();
   const kb = knowledge || '';
+  // Tenant currency (dec30): explicit tenants.currency, else
+  // dominant currency detected in this tenant's KB, else '$'.
+  const curSym = tenantCurrencySymbol(tenantCurrency, kb);
   if (!msg || !answer || !kb) return null;
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kitni|kitne|kar sakte|padta|baje|dunga|milega|milta|milti|milte|ho sakta|ho sakti|ho jata|ho jati|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain|rakh sakte|daal sakte|chorna|karun|hain kya|chalega|chalegi|dekh sakte|lagenge|padega|hoti hai|hota hai|karega|behtar|farq|andar|bahar|wapas|lene|hona|karwate|aate hain|sikhate|seekh|pakka|batao)\b/i.test(msg);
@@ -51275,7 +51940,7 @@ export function artClassesCompletion(
     const n = parseInt(countM[1], 10);
     const unit = /term|bach|student/i.test(countM[2]) ? 'term' : 'lesson';
     const unitWord = /bach/i.test(countM[2]) ? 'bachon' : unit === 'term' ? 'terms' : 'lessons';
-    const vm = msg.match(/A?\$([\d,]+(?:\.\d+)?)/);
+    const vm = msg.match(/(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)/);
     if (vm && n > 0) {
       const each = parseFloat(vm[1].replace(/,/g, ''));
       const totalStr = fmt(n * each);
@@ -51286,7 +51951,7 @@ export function artClassesCompletion(
     } else if (n > 0) {
       const perUnit = unit === 'term' ? 'per term' : 'per lesson';
       const priced = sentences.map((s) => {
-        const m = s.match(/^(.+?)\s+(?:from\s+)?A?\$([\d,]+(?:\.\d+)?)\s*(per (?:lesson|term))?/i);
+        const m = s.match(/^(.+?)\s+(?:from\s+)?(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)\s*(per (?:lesson|term))?/i);
         return m && (m[3] || '').toLowerCase() === perUnit
           ? { label: m[1].trim(), price: parseFloat(m[2].replace(/,/g, '')), line: s } : null;
       }).filter(Boolean) as { label: string; price: number; line: string }[];
@@ -51301,8 +51966,8 @@ export function artClassesCompletion(
         const totalStr = fmt(n * pick.price);
         mathsAlready = totalAlready(totalStr);
         mathsPart = ru
-          ? `${pick.label} A$${pick.price} ${perUnit} listed hai, to ${n} ${unitWord} ka total ${n} × A$${pick.price} = A$${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
-          : `${pick.label} is listed at A$${pick.price} ${perUnit}, so ${n} ${unitWord} totals ${n} × A$${pick.price} = A$${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
+          ? `${pick.label} ${curSym}${pick.price} ${perUnit} listed hai, to ${n} ${unitWord} ka total ${n} × ${curSym}${pick.price} = ${curSym}${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
+          : `${pick.label} is listed at ${curSym}${pick.price} ${perUnit}, so ${n} ${unitWord} totals ${n} × ${curSym}${pick.price} = ${curSym}${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
       }
     }
   }
@@ -51450,11 +52115,11 @@ export function artClassesCompletion(
   const dodge = pricingDump
     || /ye tafseel mere paas yahan listed nahi hai|temporarily unavailable|i don't have that in the details listed here/i
       .test(answer);
-  const dump = /your cart is empty|ye listed hai:|listed price A\$\d|hammock|splash sprinkler|privacy policy|privacy practices|moulds only|competitors ke naam|there is no trial|competitive swimmers|swimming term fee|tennis ki term fee|horse riding term fee|coding term fee|tairna|christmas sale|chat widget yahan listed|self-serve listed nahi|demo request|embed snippet|wall patching|primer|peeling paint|interior painting|care guides|shipping free hai/i.test(answer);
+  const dump = /your cart is empty|ye listed hai:|listed price (?:A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)\d|hammock|splash sprinkler|privacy policy|privacy practices|moulds only|competitors ke naam|there is no trial|competitive swimmers|swimming term fee|tennis ki term fee|horse riding term fee|coding term fee|tairna|christmas sale|chat widget yahan listed|self-serve listed nahi|demo request|embed snippet|wall patching|primer|peeling paint|interior painting|care guides|shipping free hai/i.test(answer);
   const entries = shapes.map((shape) => {
     const line = sentenceWith(shape.kbRe);
     const lineFacts = line
-      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?|months?|kg)|\bA?\$\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
+      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?|months?|kg)|(?:\b(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)|€|£)\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
       : [];
     const factSurfaced = lineFacts.some((f) => answer.toLowerCase().includes(f.toLowerCase()));
     const falseHonest = !!line && /listed nahi|not listed/i.test(answer)
@@ -51523,10 +52188,14 @@ export function migrationAgentCompletion(
   knowledge: string,
   language: VisitorLanguage,
   existingAnswer: string,
+  tenantCurrency?: string | null,
 ): { prepend: string | null; append: string | null; replace: string | null } | null {
   const msg = (message || '').trim();
   const answer = (existingAnswer || '').trim();
   const kb = knowledge || '';
+  // Tenant currency (dec30): explicit tenants.currency, else
+  // dominant currency detected in this tenant's KB, else '$'.
+  const curSym = tenantCurrencySymbol(tenantCurrency, kb);
   if (!msg || !answer || !kb) return null;
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kitni|kitne|kar sakte|padta|baje|dunga|milega|milta|milti|milte|ho sakta|ho sakti|ho jata|ho jati|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain|rakh sakte|daal sakte|chorna|karun|hain kya|chalega|chalegi|dekh sakte|lagenge|padega|hoti hai|hota hai|karega|behtar|farq|andar|bahar|wapas|lene|hona|karwate|aate hain|sikhate|seekh|pakka|batao)\b/i.test(msg);
@@ -51566,7 +52235,7 @@ export function migrationAgentCompletion(
     const n = parseInt(countM[1], 10);
     const unit = /applicant/i.test(countM[2]) ? 'applicant' : 'consultation';
     const unitWord = unit === 'applicant' ? 'applicants' : 'consultations';
-    const vm = msg.match(/A?\$([\d,]+(?:\.\d+)?)/);
+    const vm = msg.match(/(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)/);
     if (vm && n > 0) {
       const each = parseFloat(vm[1].replace(/,/g, ''));
       const totalStr = fmt(n * each);
@@ -51577,7 +52246,7 @@ export function migrationAgentCompletion(
     } else if (n > 0) {
       const perUnit = unit === 'applicant' ? 'per applicant' : 'per consultation';
       const priced = sentences.map((s) => {
-        const m = s.match(/^(.+?)\s+(?:from\s+)?A?\$([\d,]+(?:\.\d+)?)\s*(per (?:consultation|applicant))?/i);
+        const m = s.match(/^(.+?)\s+(?:from\s+)?(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)\s*(per (?:consultation|applicant))?/i);
         return m && (m[3] || '').toLowerCase() === perUnit
           ? { label: m[1].trim(), price: parseFloat(m[2].replace(/,/g, '')), line: s } : null;
       }).filter(Boolean) as { label: string; price: number; line: string }[];
@@ -51592,8 +52261,8 @@ export function migrationAgentCompletion(
         const totalStr = fmt(n * pick.price);
         mathsAlready = totalAlready(totalStr);
         mathsPart = ru
-          ? `${pick.label} A$${pick.price} ${perUnit} listed hai, to ${n} ${unitWord} ka total ${n} × A$${pick.price} = A$${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
-          : `${pick.label} is listed at A$${pick.price} ${perUnit}, so ${n} ${unitWord} totals ${n} × A$${pick.price} = A$${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
+          ? `${pick.label} ${curSym}${pick.price} ${perUnit} listed hai, to ${n} ${unitWord} ka total ${n} × ${curSym}${pick.price} = ${curSym}${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
+          : `${pick.label} is listed at ${curSym}${pick.price} ${perUnit}, so ${n} ${unitWord} totals ${n} × ${curSym}${pick.price} = ${curSym}${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
       }
     }
   }
@@ -51622,7 +52291,7 @@ export function migrationAgentCompletion(
       ...L('MARA registered migration agent hona', 'Being a MARA registered migration agent') },
     { when: /\bconsultation fee\b/i.test(msg) && !/\btotal\b/i.test(msg),
       keyAll: [/consultation fee/i],
-      kbRe: /\bconsultation fees are shown\b|\bmigration consultation a\$/i,
+      kbRe: /\bconsultation fees are shown\b|\bmigration consultation (?:a\$|us\$|nz\$|ca\$|\$|€|£)/i,
       ...L('Migration consultation fee', 'Migration consultation fee') },
     { when: /\bprocessing\b/i.test(msg) && migCtx,
       keyAll: [/processing/i],
@@ -51706,7 +52375,7 @@ export function migrationAgentCompletion(
       ...L('Size exchange policy kitne din mein', 'Size exchange policy within how many days') },
     { when: /\bmigration consultation\b/i.test(msg) && /\bbook\b/i.test(msg),
       keyAll: [/migration consultation/i],
-      kbRe: /\bmigration consultation a\$|\bconsultation fees are shown\b/i,
+      kbRe: /\bmigration consultation (?:a\$|us\$|nz\$|ca\$|\$|€|£)|\bconsultation fees are shown\b/i,
       ...L('Migration consultation book karna', 'Booking a migration consultation') },
   ].filter((x) => x.when);
   if (!shapes.length && !mathsPart) return null;
@@ -51715,11 +52384,11 @@ export function migrationAgentCompletion(
   const dodge = pricingDump
     || /ye tafseel mere paas yahan listed nahi hai|temporarily unavailable|i don't have that in the details listed here/i
       .test(answer);
-  const dump = /your cart is empty|ye listed hai:|listed price A\$\d|hammock|splash sprinkler|privacy policy|privacy practices|moulds only|competitors ke naam|there is no trial|loyalty|content migration|english mein baat ho sakti|visa se payment|setup time|human handoff|migration\/switch ke baray|christmas sale|chat widget yahan listed|self-serve listed nahi|demo request|embed snippet|care guides|shipping free hai/i.test(answer);
+  const dump = /your cart is empty|ye listed hai:|listed price (?:A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)\d|hammock|splash sprinkler|privacy policy|privacy practices|moulds only|competitors ke naam|there is no trial|loyalty|content migration|english mein baat ho sakti|visa se payment|setup time|human handoff|migration\/switch ke baray|christmas sale|chat widget yahan listed|self-serve listed nahi|demo request|embed snippet|care guides|shipping free hai/i.test(answer);
   const entries = shapes.map((shape) => {
     const line = sentenceWith(shape.kbRe);
     const lineFacts = line
-      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?|months?|kg)|\bA?\$\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
+      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?|months?|kg)|(?:\b(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)|€|£)\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
       : [];
     const factSurfaced = lineFacts.some((f) => answer.toLowerCase().includes(f.toLowerCase()));
     const falseHonest = !!line && /listed nahi|not listed/i.test(answer)
@@ -51787,10 +52456,14 @@ export function carRentalCompletion(
   knowledge: string,
   language: VisitorLanguage,
   existingAnswer: string,
+  tenantCurrency?: string | null,
 ): { prepend: string | null; append: string | null; replace: string | null } | null {
   const msg = (message || '').trim();
   const answer = (existingAnswer || '').trim();
   const kb = knowledge || '';
+  // Tenant currency (dec30): explicit tenants.currency, else
+  // dominant currency detected in this tenant's KB, else '$'.
+  const curSym = tenantCurrencySymbol(tenantCurrency, kb);
   if (!msg || !answer || !kb) return null;
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kitni|kitne|kar sakte|padta|baje|dunga|milega|milta|milti|milte|ho sakta|ho sakti|ho jata|ho jati|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain|rakh sakte|daal sakte|chorna|karun|hain kya|chalega|chalegi|dekh sakte|lagenge|padega|hoti hai|hota hai|karega|behtar|farq|andar|bahar|wapas|wapis|lene|hona|karwate|aate hain|sikhate|seekh|pakka|batao)\b/i.test(msg);
@@ -51830,7 +52503,7 @@ export function carRentalCompletion(
     const n = parseInt(countM[1], 10);
     const unit = /driver/i.test(countM[2]) ? 'driver' : 'day';
     const unitWord = unit === 'driver' ? 'drivers' : 'days';
-    const vm = msg.match(/A?\$([\d,]+(?:\.\d+)?)/);
+    const vm = msg.match(/(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)/);
     if (vm && n > 0) {
       const each = parseFloat(vm[1].replace(/,/g, ''));
       const totalStr = fmt(n * each);
@@ -51841,7 +52514,7 @@ export function carRentalCompletion(
     } else if (n > 0) {
       const perUnit = unit === 'driver' ? 'per driver' : 'per day';
       const priced = sentences.map((s) => {
-        const m = s.match(/^(.+?)\s+(?:from\s+)?A?\$([\d,]+(?:\.\d+)?)\s*(per (?:day|driver))?/i);
+        const m = s.match(/^(.+?)\s+(?:from\s+)?(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)\s*(per (?:day|driver))?/i);
         return m && (m[3] || '').toLowerCase() === perUnit
           ? { label: m[1].trim(), price: parseFloat(m[2].replace(/,/g, '')), line: s } : null;
       }).filter(Boolean) as { label: string; price: number; line: string }[];
@@ -51856,8 +52529,8 @@ export function carRentalCompletion(
         const totalStr = fmt(n * pick.price);
         mathsAlready = totalAlready(totalStr);
         mathsPart = ru
-          ? `${pick.label} A$${pick.price} ${perUnit} listed hai, to ${n} ${unitWord} ka total ${n} × A$${pick.price} = A$${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
-          : `${pick.label} is listed at A$${pick.price} ${perUnit}, so ${n} ${unitWord} totals ${n} × A$${pick.price} = A$${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
+          ? `${pick.label} ${curSym}${pick.price} ${perUnit} listed hai, to ${n} ${unitWord} ka total ${n} × ${curSym}${pick.price} = ${curSym}${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
+          : `${pick.label} is listed at ${curSym}${pick.price} ${perUnit}, so ${n} ${unitWord} totals ${n} × ${curSym}${pick.price} = ${curSym}${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
       }
     }
   }
@@ -51872,7 +52545,7 @@ export function carRentalCompletion(
       ...L('Car rental par gaari hire karna', 'Car rental hire car availability') },
     { when: /\brate\b/i.test(msg) && rentalCtx && !/\btotal\b/i.test(msg),
       keyAll: [/per day rate|hire car rate|rate/i],
-      kbRe: /\bper day rates are shown\b|\bhire car a\$\d+ per day\b/i,
+      kbRe: /\bper day rates are shown\b|\bhire car (?:a\$|us\$|nz\$|ca\$|\$|€|£)\d+ per day\b/i,
       ...L('Hire car per day rate', 'Hire car per day rate') },
     { when: /\b(security bond|deposit hold)\b/i.test(msg)
         && !negated('security bond')
@@ -51914,7 +52587,7 @@ export function carRentalCompletion(
       ...L('Young driver surcharge', 'Young driver surcharge') },
     { when: /\badditional driver\b/i.test(msg) && !/\btotal\b/i.test(msg),
       keyAll: [/additional driver/i],
-      kbRe: /\badditional drivers can be added\b|\badditional driver a\$\d+ per driver\b/i,
+      kbRe: /\badditional drivers can be added\b|\badditional driver (?:a\$|us\$|nz\$|ca\$|\$|€|£)\d+ per driver\b/i,
       ...L('Additional driver add karna', 'Adding an additional driver') },
     { when: /\bunlimited kilometres\b/i.test(msg),
       keyAll: /\b(guarantee|garanti)\b/i.test(msg)
@@ -51978,11 +52651,11 @@ export function carRentalCompletion(
   const dodge = pricingDump
     || /ye tafseel mere paas yahan listed nahi hai|ye cheez yahan listed nahi hai|temporarily unavailable|i don't have that in the details listed here/i
       .test(answer);
-  const dump = /your cart is empty|ye listed hai:|listed price A\$\d|hammock|seat cover|splash sprinkler|privacy policy|privacy practices|store pickup|refund policy|human handoff|health fund|seats ya team|emergency surcharge|garanti yahan listed|chat widget|self-serve|there is no trial|christmas sale|shipping free hai|deposit de kar reserve|business plan yahan listed|plans aur features listed|demo request|embed snippet|care guides/i.test(answer);
+  const dump = /your cart is empty|ye listed hai:|listed price (?:A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)\d|hammock|seat cover|splash sprinkler|privacy policy|privacy practices|store pickup|refund policy|human handoff|health fund|seats ya team|emergency surcharge|garanti yahan listed|chat widget|self-serve|there is no trial|christmas sale|shipping free hai|deposit de kar reserve|business plan yahan listed|plans aur features listed|demo request|embed snippet|care guides/i.test(answer);
   const entries = shapes.map((shape) => {
     const line = sentenceWith(shape.kbRe);
     const lineFacts = line
-      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?|months?|kg)|\bA?\$\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
+      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?|months?|kg)|(?:\b(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)|€|£)\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
       : [];
     const factSurfaced = lineFacts.some((f) => answer.toLowerCase().includes(f.toLowerCase()));
     const falseHonest = !!line && /listed nahi|not listed/i.test(answer)
@@ -52049,10 +52722,14 @@ export function cookingClassesCompletion(
   knowledge: string,
   language: VisitorLanguage,
   existingAnswer: string,
+  tenantCurrency?: string | null,
 ): { prepend: string | null; append: string | null; replace: string | null } | null {
   const msg = (message || '').trim();
   const answer = (existingAnswer || '').trim();
   const kb = knowledge || '';
+  // Tenant currency (dec30): explicit tenants.currency, else
+  // dominant currency detected in this tenant's KB, else '$'.
+  const curSym = tenantCurrencySymbol(tenantCurrency, kb);
   if (!msg || !answer || !kb) return null;
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kitni|kitne|kar sakte|padta|baje|dunga|milega|milta|milti|milte|ho sakta|ho sakti|ho jata|ho jati|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain|rakh sakte|daal sakte|chorna|karun|hain kya|chalega|chalegi|dekh sakte|lagenge|padega|hoti hai|hota hai|karega|behtar|farq|andar|bahar|wapas|wapis|lene|hona|karwate|aate hain|sikhate|seekh|pakka|batao)\b/i.test(msg);
@@ -52088,7 +52765,7 @@ export function cookingClassesCompletion(
     const n = parseInt(countM[1], 10);
     const unit = /class/i.test(countM[2]) ? 'class' : 'person';
     const unitWord = unit === 'class' ? 'classes' : 'persons';
-    const vm = msg.match(/A?\$([\d,]+(?:\.\d+)?)/);
+    const vm = msg.match(/(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)/);
     if (vm && n > 0) {
       const each = parseFloat(vm[1].replace(/,/g, ''));
       const totalStr = fmt(n * each);
@@ -52099,7 +52776,7 @@ export function cookingClassesCompletion(
     } else if (n > 0) {
       const perUnit = unit === 'class' ? 'per class' : 'per person';
       const priced = sentences.map((s) => {
-        const m = s.match(/^(.+?)\s+(?:from\s+)?A?\$([\d,]+(?:\.\d+)?)\s*(per (?:person|class))?/i);
+        const m = s.match(/^(.+?)\s+(?:from\s+)?(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)\s*(per (?:person|class))?/i);
         return m && (m[3] || '').toLowerCase() === perUnit
           ? { label: m[1].trim(), price: parseFloat(m[2].replace(/,/g, '')), line: s } : null;
       }).filter(Boolean) as { label: string; price: number; line: string }[];
@@ -52112,8 +52789,8 @@ export function cookingClassesCompletion(
         const totalStr = fmt(n * pick.price);
         mathsAlready = totalAlready(totalStr);
         mathsPart = ru
-          ? `${pick.label} A$${pick.price} ${perUnit} listed hai, to ${n} ${unitWord} ka total ${n} × A$${pick.price} = A$${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
-          : `${pick.label} is listed at A$${pick.price} ${perUnit}, so ${n} ${unitWord} totals ${n} × A$${pick.price} = A$${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
+          ? `${pick.label} ${curSym}${pick.price} ${perUnit} listed hai, to ${n} ${unitWord} ka total ${n} × ${curSym}${pick.price} = ${curSym}${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
+          : `${pick.label} is listed at ${curSym}${pick.price} ${perUnit}, so ${n} ${unitWord} totals ${n} × ${curSym}${pick.price} = ${curSym}${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
       }
     }
   }
@@ -52154,7 +52831,7 @@ export function cookingClassesCompletion(
     { when: /\b(class fee|fee)\b/i.test(msg) && cookCtx
         && !/\btotal\b/i.test(msg),
       keyAll: [/class fee|fee/i],
-      kbRe: /\bcooking class fees are shown\b|\bcooking class a\$\d+ per person\b/i,
+      kbRe: /\bcooking class fees are shown\b|\bcooking class (?:a\$|us\$|nz\$|ca\$|\$|€|£)\d+ per person\b/i,
       ...L('Cooking class fee', 'Cooking class fee') },
     { when: /\bingredients\b/i.test(msg) && cookCtx
         && !negated('ingredients')
@@ -52191,7 +52868,7 @@ export function cookingClassesCompletion(
     { when: /\bprivate\b/i.test(msg) && cookCtx
         && !/\btotal\b/i.test(msg),
       keyAll: [/private/i],
-      kbRe: /\bprivate cooking classes can be arranged\b|\bprivate cooking class a\$\d+ per class\b/i,
+      kbRe: /\bprivate cooking classes can be arranged\b|\bprivate cooking class (?:a\$|us\$|nz\$|ca\$|\$|€|£)\d+ per class\b/i,
       ...L('Private cooking class', 'Private cooking class') },
     { when: /\bgroup\b/i.test(msg) && cookCtx
         && !/\btotal\b/i.test(msg),
@@ -52259,11 +52936,11 @@ export function cookingClassesCompletion(
   const dodge = pricingDump
     || /ye tafseel mere paas yahan listed nahi hai|ye cheez yahan listed nahi hai|temporarily unavailable|i don't have that in the details listed here/i
       .test(answer);
-  const dump = /your cart is empty|ye listed hai:|listed price A\$\d|hammock|seat cover|splash sprinkler|privacy policy|privacy practices|store pickup|refund policy|human handoff|health fund|seats ya team|garanti yahan listed|chat widget|self-serve|there is no trial|christmas sale|shipping free hai|business plan yahan listed|plans aur features listed|demo request|embed snippet|table booking|per head|eggless cake|care guides/i.test(answer);
+  const dump = /your cart is empty|ye listed hai:|listed price (?:A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)\d|hammock|seat cover|splash sprinkler|privacy policy|privacy practices|store pickup|refund policy|human handoff|health fund|seats ya team|garanti yahan listed|chat widget|self-serve|there is no trial|christmas sale|shipping free hai|business plan yahan listed|plans aur features listed|demo request|embed snippet|table booking|per head|eggless cake|care guides/i.test(answer);
   const entries = shapes.map((shape) => {
     const line = sentenceWith(shape.kbRe);
     const lineFacts = line
-      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?|months?|kg)|\bA?\$\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
+      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?|months?|kg)|(?:\b(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)|€|£)\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
       : [];
     const factSurfaced = lineFacts.some((f) => answer.toLowerCase().includes(f.toLowerCase()));
     const falseHonest = !!line && /listed nahi|not listed/i.test(answer)
@@ -52330,10 +53007,14 @@ export function chessClassesCompletion(
   knowledge: string,
   language: VisitorLanguage,
   existingAnswer: string,
+  tenantCurrency?: string | null,
 ): { prepend: string | null; append: string | null; replace: string | null } | null {
   const msg = (message || '').trim();
   const answer = (existingAnswer || '').trim();
   const kb = knowledge || '';
+  // Tenant currency (dec30): explicit tenants.currency, else
+  // dominant currency detected in this tenant's KB, else '$'.
+  const curSym = tenantCurrencySymbol(tenantCurrency, kb);
   if (!msg || !answer || !kb) return null;
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kitni|kitne|kar sakte|padta|baje|dunga|milega|milta|milti|milte|ho sakta|ho sakti|ho jata|ho jati|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain|rakh sakte|daal sakte|chorna|karun|hain kya|chalega|chalegi|dekh sakte|lagenge|padega|hoti hai|hota hai|karega|behtar|farq|andar|bahar|wapas|wapis|lene|hona|karwate|aate hain|sikhate|seekh|pakka|batao)\b/i.test(msg);
@@ -52369,7 +53050,7 @@ export function chessClassesCompletion(
     const n = parseInt(countM[1], 10);
     const unit = /class/i.test(countM[2]) ? 'class' : 'person';
     const unitWord = unit === 'class' ? 'classes' : 'persons';
-    const vm = msg.match(/A?\$([\d,]+(?:\.\d+)?)/);
+    const vm = msg.match(/(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)/);
     if (vm && n > 0) {
       const each = parseFloat(vm[1].replace(/,/g, ''));
       const totalStr = fmt(n * each);
@@ -52380,7 +53061,7 @@ export function chessClassesCompletion(
     } else if (n > 0) {
       const perUnit = unit === 'class' ? 'per class' : 'per person';
       const priced = sentences.map((s) => {
-        const m = s.match(/^(.+?)\s+(?:from\s+)?A?\$([\d,]+(?:\.\d+)?)\s*(per (?:person|class))?/i);
+        const m = s.match(/^(.+?)\s+(?:from\s+)?(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)\s*(per (?:person|class))?/i);
         return m && (m[3] || '').toLowerCase() === perUnit
           ? { label: m[1].trim(), price: parseFloat(m[2].replace(/,/g, '')), line: s } : null;
       }).filter(Boolean) as { label: string; price: number; line: string }[];
@@ -52393,8 +53074,8 @@ export function chessClassesCompletion(
         const totalStr = fmt(n * pick.price);
         mathsAlready = totalAlready(totalStr);
         mathsPart = ru
-          ? `${pick.label} A$${pick.price} ${perUnit} listed hai, to ${n} ${unitWord} ka total ${n} × A$${pick.price} = A$${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
-          : `${pick.label} is listed at A$${pick.price} ${perUnit}, so ${n} ${unitWord} totals ${n} × A$${pick.price} = A$${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
+          ? `${pick.label} ${curSym}${pick.price} ${perUnit} listed hai, to ${n} ${unitWord} ka total ${n} × ${curSym}${pick.price} = ${curSym}${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
+          : `${pick.label} is listed at ${curSym}${pick.price} ${perUnit}, so ${n} ${unitWord} totals ${n} × ${curSym}${pick.price} = ${curSym}${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
       }
     }
   }
@@ -52431,7 +53112,7 @@ export function chessClassesCompletion(
     { when: /\b(private|1-on-1|one-on-one)\b/i.test(msg) && chessCtx
         && !/\btotal\b/i.test(msg),
       keyAll: [/private/i],
-      kbRe: /\bprivate chess lessons can be arranged\b|\bprivate chess lesson a\$\d+ per class\b/i,
+      kbRe: /\bprivate chess lessons can be arranged\b|\bprivate chess lesson (?:a\$|us\$|nz\$|ca\$|\$|€|£)\d+ per class\b/i,
       ...L('Private chess lesson 1-on-1', 'Private chess lesson 1-on-1') },
     { when: /\bgroup\b/i.test(msg) && chessCtx
         && !/\btotal\b/i.test(msg),
@@ -52504,7 +53185,7 @@ export function chessClassesCompletion(
     { when: /\b(class fee|fee)\b/i.test(msg) && chessCtx
         && !/\btotal\b/i.test(msg),
       keyAll: [/class fee|fee/i],
-      kbRe: /\bchess class fees are shown\b|\bchess class a\$\d+ per person\b/i,
+      kbRe: /\bchess class fees are shown\b|\bchess class (?:a\$|us\$|nz\$|ca\$|\$|€|£)\d+ per person\b/i,
       ...L('Chess class fee', 'Chess class fee') },
     { when: /\b(alag business|knowledge alag|separate business)\b/i.test(msg)
         && chessCtx,
@@ -52526,11 +53207,11 @@ export function chessClassesCompletion(
   const dodge = pricingDump
     || /ye tafseel mere paas yahan listed nahi hai|ye cheez yahan listed nahi hai|temporarily unavailable|i don't have that in the details listed here/i
       .test(answer);
-  const dump = /your cart is empty|ye listed hai:|listed price A\$\d|hammock|seat cover|splash sprinkler|privacy policy|privacy practices|store pickup|refund policy|human handoff|health fund|seats ya team|garanti yahan listed|chat widget|self-serve|there is no trial|christmas sale|shipping free hai|business plan yahan listed|plans aur features listed|demo request|embed snippet|care guides/i.test(answer);
+  const dump = /your cart is empty|ye listed hai:|listed price (?:A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)\d|hammock|seat cover|splash sprinkler|privacy policy|privacy practices|store pickup|refund policy|human handoff|health fund|seats ya team|garanti yahan listed|chat widget|self-serve|there is no trial|christmas sale|shipping free hai|business plan yahan listed|plans aur features listed|demo request|embed snippet|care guides/i.test(answer);
   const entries = shapes.map((shape) => {
     const line = sentenceWith(shape.kbRe);
     const lineFacts = line
-      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?|months?|kg)|\bA?\$\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
+      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?|months?|kg)|(?:\b(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)|€|£)\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
       : [];
     const factSurfaced = lineFacts.some((f) => answer.toLowerCase().includes(f.toLowerCase()));
     const falseHonest = !!line && /listed nahi|not listed/i.test(answer)
@@ -52602,10 +53283,14 @@ export function tattooStudioCompletion(
   knowledge: string,
   language: VisitorLanguage,
   existingAnswer: string,
+  tenantCurrency?: string | null,
 ): { prepend: string | null; append: string | null; replace: string | null } | null {
   const msg = (message || '').trim();
   const answer = (existingAnswer || '').trim();
   const kb = knowledge || '';
+  // Tenant currency (dec30): explicit tenants.currency, else
+  // dominant currency detected in this tenant's KB, else '$'.
+  const curSym = tenantCurrencySymbol(tenantCurrency, kb);
   if (!msg || !answer || !kb) return null;
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kitni|kitne|kar sakte|padta|baje|dunga|milega|milta|milti|milte|ho sakta|ho sakti|ho jata|ho jati|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain|rakh sakte|daal sakte|chorna|karun|hain kya|chalega|chalegi|dekh sakte|lagenge|padega|hoti hai|hota hai|karega|behtar|farq|andar|bahar|wapas|wapis|lene|hona|karwate|aate hain|sikhate|seekh|pakka|batao|banwa|karwana)\b/i.test(msg);
@@ -52642,7 +53327,7 @@ export function tattooStudioCompletion(
     const n = parseInt(countM[1], 10);
     const unit = /session/i.test(countM[2]) ? 'session' : 'person';
     const unitWord = unit === 'session' ? 'sessions' : 'persons';
-    const vm = msg.match(/A?\$([\d,]+(?:\.\d+)?)/);
+    const vm = msg.match(/(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)/);
     if (vm && n > 0) {
       const each = parseFloat(vm[1].replace(/,/g, ''));
       const totalStr = fmt(n * each);
@@ -52653,7 +53338,7 @@ export function tattooStudioCompletion(
     } else if (n > 0) {
       const perUnit = unit === 'session' ? 'per session' : 'per person';
       const priced = sentences.map((s) => {
-        const m = s.match(/^(.+?)\s+(?:from\s+)?A?\$([\d,]+(?:\.\d+)?)\s*(per (?:person|session))?/i);
+        const m = s.match(/^(.+?)\s+(?:from\s+)?(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)\s*(per (?:person|session))?/i);
         return m && (m[3] || '').toLowerCase() === perUnit
           ? { label: m[1].trim(), price: parseFloat(m[2].replace(/,/g, '')), line: s } : null;
       }).filter(Boolean) as { label: string; price: number; line: string }[];
@@ -52666,8 +53351,8 @@ export function tattooStudioCompletion(
         const totalStr = fmt(n * pick.price);
         mathsAlready = totalAlready(totalStr);
         mathsPart = ru
-          ? `${pick.label} A$${pick.price} ${perUnit} listed hai, to ${n} ${unitWord} ka total ${n} × A$${pick.price} = A$${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
-          : `${pick.label} is listed at A$${pick.price} ${perUnit}, so ${n} ${unitWord} totals ${n} × A$${pick.price} = A$${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
+          ? `${pick.label} ${curSym}${pick.price} ${perUnit} listed hai, to ${n} ${unitWord} ka total ${n} × ${curSym}${pick.price} = ${curSym}${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
+          : `${pick.label} is listed at ${curSym}${pick.price} ${perUnit}, so ${n} ${unitWord} totals ${n} × ${curSym}${pick.price} = ${curSym}${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
       }
     }
   }
@@ -52690,7 +53375,7 @@ export function tattooStudioCompletion(
     { when: /\b(price|minimum charge|charge kitna|rate)\b/i.test(msg) && tattooCtx
         && !/\btotal\b/i.test(msg),
       keyAll: [/price|minimum charge/i],
-      kbRe: /\btattoo prices are shown\b|\bminimum charge for a tattoo is shown\b|\btattoo a\$\d+ per person\b/i,
+      kbRe: /\btattoo prices are shown\b|\bminimum charge for a tattoo is shown\b|\btattoo (?:a\$|us\$|nz\$|ca\$|\$|€|£)\d+ per person\b/i,
       ...L('Tattoo price aur minimum charge', 'Tattoo price and minimum charge') },
     { when: /\bcustom design\b/i.test(msg) && tattooCtx,
       keyAll: [/custom design/i],
@@ -52786,11 +53471,11 @@ export function tattooStudioCompletion(
   const dodge = pricingDump
     || /ye tafseel mere paas yahan listed nahi hai|ye cheez yahan listed nahi hai|temporarily unavailable|i don't have that in the details listed here/i
       .test(answer);
-  const dump = /your cart is empty|ye listed hai:|listed price A\$\d|hammock|seat cover|splash sprinkler|privacy policy|privacy practices|store pickup|refund policy|human handoff|health fund|seats ya team|garanti yahan listed|chat widget|self-serve|there is no trial|christmas sale|shipping free hai|business plan yahan listed|plans aur features listed|demo request|embed snippet|care guides|listed monthly prices|jo listed hai woh ye hai/i.test(answer);
+  const dump = /your cart is empty|ye listed hai:|listed price (?:A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)\d|hammock|seat cover|splash sprinkler|privacy policy|privacy practices|store pickup|refund policy|human handoff|health fund|seats ya team|garanti yahan listed|chat widget|self-serve|there is no trial|christmas sale|shipping free hai|business plan yahan listed|plans aur features listed|demo request|embed snippet|care guides|listed monthly prices|jo listed hai woh ye hai/i.test(answer);
   const entries = shapes.map((shape) => {
     const line = sentenceWith(shape.kbRe);
     const lineFacts = line
-      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?|months?|kg)|\bA?\$\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
+      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?|months?|kg)|(?:\b(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)|€|£)\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
       : [];
     const factSurfaced = lineFacts.some((f) => answer.toLowerCase().includes(f.toLowerCase()));
     const falseHonest = !!line && /listed nahi|not listed/i.test(answer)
@@ -52859,10 +53544,14 @@ export function escapeRoomCompletion(
   knowledge: string,
   language: VisitorLanguage,
   existingAnswer: string,
+  tenantCurrency?: string | null,
 ): { prepend: string | null; append: string | null; replace: string | null } | null {
   const msg = (message || '').trim();
   const answer = (existingAnswer || '').trim();
   const kb = knowledge || '';
+  // Tenant currency (dec30): explicit tenants.currency, else
+  // dominant currency detected in this tenant's KB, else '$'.
+  const curSym = tenantCurrencySymbol(tenantCurrency, kb);
   if (!msg || !answer || !kb) return null;
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kitni|kitne|kar sakte|padta|baje|dunga|milega|milta|milti|milte|ho sakta|ho sakti|ho jata|ho jati|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain|rakh sakte|daal sakte|chorna|karun|hain kya|chalega|chalegi|dekh sakte|lagenge|padega|hoti hai|hota hai|karega|behtar|farq|andar|bahar|wapas|wapis|lene|hona|karwate|aate hain|sikhate|seekh|pakka|batao|banwa|karwana)\b/i.test(msg);
@@ -52899,7 +53588,7 @@ export function escapeRoomCompletion(
     const n = parseInt(countM[1], 10);
     const unit = /room/i.test(countM[2]) ? 'room' : 'person';
     const unitWord = unit === 'room' ? 'rooms' : 'persons';
-    const vm = msg.match(/A?\$([\d,]+(?:\.\d+)?)/);
+    const vm = msg.match(/(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)/);
     if (vm && n > 0) {
       const each = parseFloat(vm[1].replace(/,/g, ''));
       const totalStr = fmt(n * each);
@@ -52910,7 +53599,7 @@ export function escapeRoomCompletion(
     } else if (n > 0) {
       const perUnit = unit === 'room' ? 'per room' : 'per person';
       const priced = sentences.map((s) => {
-        const m = s.match(/^(.+?)\s+(?:from\s+)?A?\$([\d,]+(?:\.\d+)?)\s*(per (?:person|room))?/i);
+        const m = s.match(/^(.+?)\s+(?:from\s+)?(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)\s*(per (?:person|room))?/i);
         return m && (m[3] || '').toLowerCase() === perUnit
           ? { label: m[1].trim(), price: parseFloat(m[2].replace(/,/g, '')), line: s } : null;
       }).filter(Boolean) as { label: string; price: number; line: string }[];
@@ -52923,8 +53612,8 @@ export function escapeRoomCompletion(
         const totalStr = fmt(n * pick.price);
         mathsAlready = totalAlready(totalStr);
         mathsPart = ru
-          ? `${pick.label} A$${pick.price} ${perUnit} listed hai, to ${n} ${unitWord} ka total ${n} × A$${pick.price} = A$${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
-          : `${pick.label} is listed at A$${pick.price} ${perUnit}, so ${n} ${unitWord} totals ${n} × A$${pick.price} = A$${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
+          ? `${pick.label} ${curSym}${pick.price} ${perUnit} listed hai, to ${n} ${unitWord} ka total ${n} × ${curSym}${pick.price} = ${curSym}${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
+          : `${pick.label} is listed at ${curSym}${pick.price} ${perUnit}, so ${n} ${unitWord} totals ${n} × ${curSym}${pick.price} = ${curSym}${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
       }
     }
   }
@@ -52941,7 +53630,7 @@ export function escapeRoomCompletion(
     { when: /\b(price|rate|charge kitna)\b/i.test(msg) && escapeCtx
         && !/\btotal\b/i.test(msg),
       keyAll: [/price/i],
-      kbRe: /\bescape room prices are shown\b|\bescape room a\$\d+ per person\b/i,
+      kbRe: /\bescape room prices are shown\b|\bescape room (?:a\$|us\$|nz\$|ca\$|\$|€|£)\d+ per person\b/i,
       ...L('Escape room price per person', 'Escape room price per person') },
     { when: /\bthemes?\b/i.test(msg) && escapeCtx,
       keyAll: [/theme/i],
@@ -53029,11 +53718,11 @@ export function escapeRoomCompletion(
   const dodge = pricingDump
     || /ye tafseel mere paas yahan listed nahi hai|ye cheez yahan listed nahi hai|temporarily unavailable|i don't have that in the details listed here/i
       .test(answer);
-  const dump = /your cart is empty|ye listed hai:|listed price A\$\d|hammock|seat cover|splash sprinkler|privacy policy|privacy practices|store pickup|refund policy|human handoff|health fund|seats ya team|garanti yahan listed|chat widget|self-serve|there is no trial|christmas sale|shipping free hai|business plan yahan listed|plans aur features listed|demo request|embed snippet|care guides|listed monthly prices|jo listed hai woh ye hai/i.test(answer);
+  const dump = /your cart is empty|ye listed hai:|listed price (?:A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)\d|hammock|seat cover|splash sprinkler|privacy policy|privacy practices|store pickup|refund policy|human handoff|health fund|seats ya team|garanti yahan listed|chat widget|self-serve|there is no trial|christmas sale|shipping free hai|business plan yahan listed|plans aur features listed|demo request|embed snippet|care guides|listed monthly prices|jo listed hai woh ye hai/i.test(answer);
   const entries = shapes.map((shape) => {
     const line = sentenceWith(shape.kbRe);
     const lineFacts = line
-      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?|months?|kg)|\bA?\$\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
+      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?|months?|kg)|(?:\b(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)|€|£)\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
       : [];
     const factSurfaced = lineFacts.some((f) => answer.toLowerCase().includes(f.toLowerCase()));
     const falseHonest = !!line && /listed nahi|not listed/i.test(answer)
@@ -53101,10 +53790,14 @@ export function dryCleaningCompletion(
   knowledge: string,
   language: VisitorLanguage,
   existingAnswer: string,
+  tenantCurrency?: string | null,
 ): { prepend: string | null; append: string | null; replace: string | null } | null {
   const msg = (message || '').trim();
   const answer = (existingAnswer || '').trim();
   const kb = knowledge || '';
+  // Tenant currency (dec30): explicit tenants.currency, else
+  // dominant currency detected in this tenant's KB, else '$'.
+  const curSym = tenantCurrencySymbol(tenantCurrency, kb);
   if (!msg || !answer || !kb) return null;
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kitni|kitne|kar sakte|padta|baje|dunga|milega|milta|milti|milte|ho sakta|ho sakti|ho jata|ho jati|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain|rakh sakte|daal sakte|chorna|karun|hain kya|chalega|chalegi|dekh sakte|lagenge|padega|hoti hai|hota hai|karega|behtar|farq|andar|bahar|wapas|wapis|lene|hona|karwate|aate hain|sikhate|seekh|pakka|batao|banwa|karwana|karwani|dhulwane|kapde|kapda|kapdon)\b/i.test(msg);
@@ -53144,7 +53837,7 @@ export function dryCleaningCompletion(
     const n = parseInt(countM[1], 10);
     const unit = /kg/i.test(countM[2]) ? 'kg' : (/shirt/i.test(countM[2]) ? 'shirt' : 'item');
     const unitWord = unit === 'kg' ? 'kg' : (unit === 'shirt' ? 'shirts' : 'items');
-    const vm = msg.match(/A?\$([\d,]+(?:\.\d+)?)/);
+    const vm = msg.match(/(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)/);
     if (vm && n > 0) {
       const each = parseFloat(vm[1].replace(/,/g, ''));
       const totalStr = fmt(n * each);
@@ -53155,7 +53848,7 @@ export function dryCleaningCompletion(
     } else if (n > 0) {
       const perUnit = unit === 'kg' ? 'per kg' : (unit === 'shirt' ? 'per shirt' : 'per item');
       const priced = sentences.map((s) => {
-        const m = s.match(/^(.+?)\s+(?:from\s+)?A?\$([\d,]+(?:\.\d+)?)\s*(per (?:kg|shirt|item))?/i);
+        const m = s.match(/^(.+?)\s+(?:from\s+)?(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)\s*(per (?:kg|shirt|item))?/i);
         return m && (m[3] || '').toLowerCase() === perUnit
           ? { label: m[1].trim(), price: parseFloat(m[2].replace(/,/g, '')), line: s } : null;
       }).filter(Boolean) as { label: string; price: number; line: string }[];
@@ -53168,8 +53861,8 @@ export function dryCleaningCompletion(
         const totalStr = fmt(n * pick.price);
         mathsAlready = totalAlready(totalStr);
         mathsPart = ru
-          ? `${pick.label} A$${pick.price} ${perUnit} listed hai, to ${n} ${unitWord} ka total ${n} × A$${pick.price} = A$${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
-          : `${pick.label} is listed at A$${pick.price} ${perUnit}, so ${n} ${unitWord} totals ${n} × A$${pick.price} = A$${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
+          ? `${pick.label} ${curSym}${pick.price} ${perUnit} listed hai, to ${n} ${unitWord} ka total ${n} × ${curSym}${pick.price} = ${curSym}${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
+          : `${pick.label} is listed at ${curSym}${pick.price} ${perUnit}, so ${n} ${unitWord} totals ${n} × ${curSym}${pick.price} = ${curSym}${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
       }
     }
   }
@@ -53186,17 +53879,17 @@ export function dryCleaningCompletion(
     { when: /\b(price|rate|per item)\b/i.test(msg) && dryCtx
         && !/\btotal\b/i.test(msg),
       keyAll: [/price|per item/i],
-      kbRe: /\bdry cleaning prices per item are shown\b|\bshirt dry cleaning a\$\d+ per shirt\b/i,
+      kbRe: /\bdry cleaning prices per item are shown\b|\bshirt dry cleaning (?:a\$|us\$|nz\$|ca\$|\$|€|£)\d+ per shirt\b/i,
       ...L('Dry cleaning price per item', 'Dry cleaning price per item') },
     { when: /\bwash and fold\b/i.test(msg) && dryCtx
         && !/\btotal\b/i.test(msg),
       keyAll: [/wash and fold/i, /per kg|price/i],
-      kbRe: /\bwash and fold prices per kg are shown\b|\bwash and fold a\$\d+ per kg\b/i,
+      kbRe: /\bwash and fold prices per kg are shown\b|\bwash and fold (?:a\$|us\$|nz\$|ca\$|\$|€|£)\d+ per kg\b/i,
       ...L('Wash and fold service, per kg price', 'Wash and fold service, price per kg') },
     { when: /\b(per kg)\b/i.test(msg) && dryCtx
         && !/\bwash and fold\b/i.test(msg) && !/\btotal\b/i.test(msg),
       keyAll: [/per kg/i],
-      kbRe: /\bwash and fold prices per kg are shown\b|\bwash and fold a\$\d+ per kg\b/i,
+      kbRe: /\bwash and fold prices per kg are shown\b|\bwash and fold (?:a\$|us\$|nz\$|ca\$|\$|€|£)\d+ per kg\b/i,
       ...L('Wash and fold per kg price', 'Wash and fold price per kg') },
     { when: /\b(ironing|pressing)\b/i.test(msg) && dryCtx
         && !negated('ironing') && !/\bironing nahi\b/i.test(msg),
@@ -53272,11 +53965,11 @@ export function dryCleaningCompletion(
   const dodge = pricingDump
     || /ye tafseel mere paas yahan listed nahi hai|ye cheez yahan listed nahi hai|temporarily unavailable|i don't have that in the details listed here/i
       .test(answer);
-  const dump = /your cart is empty|ye listed hai:|listed price A\$\d|hammock|seat cover|splash sprinkler|privacy policy|privacy practices|store pickup|refund policy|human handoff|health fund|seats ya team|garanti yahan listed|chat widget|self-serve|there is no trial|christmas sale|shipping free hai|business plan yahan listed|plans aur features listed|demo request|embed snippet|care guides|listed monthly prices|jo listed hai woh ye hai|material aur skin safety|subscription par har mahine auto-ship|care instructions yahan listed|setup time:|purana system disposal|eco-friendly \/ recycled|shipping ya delivery yahan listed|business plan/i.test(answer);
+  const dump = /your cart is empty|ye listed hai:|listed price (?:A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)\d|hammock|seat cover|splash sprinkler|privacy policy|privacy practices|store pickup|refund policy|human handoff|health fund|seats ya team|garanti yahan listed|chat widget|self-serve|there is no trial|christmas sale|shipping free hai|business plan yahan listed|plans aur features listed|demo request|embed snippet|care guides|listed monthly prices|jo listed hai woh ye hai|material aur skin safety|subscription par har mahine auto-ship|care instructions yahan listed|setup time:|purana system disposal|eco-friendly \/ recycled|shipping ya delivery yahan listed|business plan/i.test(answer);
   const entries = shapes.map((shape) => {
     const line = sentenceWith(shape.kbRe);
     const lineFacts = line
-      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?|months?|kg)|\bA?\$\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
+      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?|months?|kg)|(?:\b(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)|€|£)\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
       : [];
     const factSurfaced = lineFacts.some((f) => answer.toLowerCase().includes(f.toLowerCase()));
     const falseHonest = !!line && /listed nahi|not listed/i.test(answer)
@@ -53346,10 +54039,14 @@ export function locksmithCompletion(
   knowledge: string,
   language: VisitorLanguage,
   existingAnswer: string,
+  tenantCurrency?: string | null,
 ): { prepend: string | null; append: string | null; replace: string | null } | null {
   const msg = (message || '').trim();
   const answer = (existingAnswer || '').trim();
   const kb = knowledge || '';
+  // Tenant currency (dec30): explicit tenants.currency, else
+  // dominant currency detected in this tenant's KB, else '$'.
+  const curSym = tenantCurrencySymbol(tenantCurrency, kb);
   if (!msg || !answer || !kb) return null;
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kitni|kitne|kar sakte|padta|baje|dunga|milega|milta|milti|milte|ho sakta|ho sakti|ho jata|ho jati|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain|rakh sakte|daal sakte|chorna|karun|hain kya|chalega|chalegi|dekh sakte|lagenge|padega|hoti hai|hota hai|karega|behtar|farq|andar|bahar|wapas|wapis|lene|hona|karwate|aate hain|sikhate|seekh|pakka|batao|banwa|karwana|karwani|khulwana|khul sakta|toot gayi|gum ho gaya|shift ho gaya)\b/i.test(msg);
@@ -53391,7 +54088,7 @@ export function locksmithCompletion(
     const n = parseInt(countM[1], 10);
     const unit = /key/i.test(countM[2]) ? 'key' : 'lock';
     const unitWord = unit === 'key' ? 'keys' : 'locks';
-    const vm = msg.match(/A?\$([\d,]+(?:\.\d+)?)/);
+    const vm = msg.match(/(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)/);
     if (vm && n > 0) {
       const each = parseFloat(vm[1].replace(/,/g, ''));
       const totalStr = fmt(n * each);
@@ -53402,7 +54099,7 @@ export function locksmithCompletion(
     } else if (n > 0) {
       const perUnit = unit === 'key' ? 'per key' : 'per lock';
       const priced = sentences.map((s) => {
-        const m = s.match(/^(.+?)\s+(?:from\s+)?A?\$([\d,]+(?:\.\d+)?)\s*(per (?:key|lock))?/i);
+        const m = s.match(/^(.+?)\s+(?:from\s+)?(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)\s*(per (?:key|lock))?/i);
         return m && (m[3] || '').toLowerCase() === perUnit
           ? { label: m[1].trim(), price: parseFloat(m[2].replace(/,/g, '')), line: s } : null;
       }).filter(Boolean) as { label: string; price: number; line: string }[];
@@ -53415,8 +54112,8 @@ export function locksmithCompletion(
         const totalStr = fmt(n * pick.price);
         mathsAlready = totalAlready(totalStr);
         mathsPart = ru
-          ? `${pick.label} A$${pick.price} ${perUnit} listed hai, to ${n} ${unitWord} ka total ${n} × A$${pick.price} = A$${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
-          : `${pick.label} is listed at A$${pick.price} ${perUnit}, so ${n} ${unitWord} totals ${n} × A$${pick.price} = A$${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
+          ? `${pick.label} ${curSym}${pick.price} ${perUnit} listed hai, to ${n} ${unitWord} ka total ${n} × ${curSym}${pick.price} = ${curSym}${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
+          : `${pick.label} is listed at ${curSym}${pick.price} ${perUnit}, so ${n} ${unitWord} totals ${n} × ${curSym}${pick.price} = ${curSym}${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
       }
     }
   }
@@ -53433,7 +54130,7 @@ export function locksmithCompletion(
     { when: /\b(price|rate|per key|per lock)\b/i.test(msg) && lockCtx
         && !/\btotal\b/i.test(msg),
       keyAll: [/per key/i, /per lock/i],
-      kbRe: /\blocksmith prices are shown\b|\bkey cutting a\$\d+ per key\b|\block change a\$\d+ per lock\b/i,
+      kbRe: /\blocksmith prices are shown\b|\bkey cutting (?:a\$|us\$|nz\$|ca\$|\$|€|£)\d+ per key\b|\block change (?:a\$|us\$|nz\$|ca\$|\$|€|£)\d+ per lock\b/i,
       ...L('Locksmith price, per key aur per lock', 'Locksmith price, per key and per lock') },
     { when: /\b(locked out|lockout|chabi band)\b/i.test(msg) && lockCtx,
       keyAll: [/locked out|lockout/i],
@@ -53442,12 +54139,12 @@ export function locksmithCompletion(
     { when: /\b(key cutting|spare key)\b/i.test(msg) && lockCtx
         && !/\btotal\b/i.test(msg),
       keyAll: [/key cutting|spare key/i, /per key|price/i],
-      kbRe: /\bkey cutting and spare key prices per key are shown\b|\bkey cutting a\$\d+ per key\b/i,
+      kbRe: /\bkey cutting and spare key prices per key are shown\b|\bkey cutting (?:a\$|us\$|nz\$|ca\$|\$|€|£)\d+ per key\b/i,
       ...L('Key cutting aur spare key, per key price', 'Key cutting and spare key, price per key') },
     { when: /\b(lock change|rekey\w*)\b/i.test(msg) && lockCtx
         && !/\btotal\b/i.test(msg),
       keyAll: [/lock change|rekey/i],
-      kbRe: /\block change and rekey after moving is explained\b|\block change a\$\d+ per lock\b/i,
+      kbRe: /\block change and rekey after moving is explained\b|\block change (?:a\$|us\$|nz\$|ca\$|\$|€|£)\d+ per lock\b/i,
       ...L('Naye ghar ke baad lock change aur rekey', 'Lock change and rekey after moving') },
     { when: /\bsmart lock\b/i.test(msg) && lockCtx,
       keyAll: [/smart lock/i],
@@ -53515,11 +54212,11 @@ export function locksmithCompletion(
   const dodge = pricingDump
     || /ye tafseel mere paas yahan listed nahi hai|ye cheez yahan listed nahi hai|temporarily unavailable|i don't have that in the details listed here/i
       .test(answer);
-  const dump = /your cart is empty|ye listed hai:|listed price A\$\d|hammock|seat cover|splash sprinkler|privacy policy|privacy practices|store pickup|refund policy|human handoff|health fund|seats ya team|garanti yahan listed|chat widget|self-serve|there is no trial|christmas sale|shipping free hai|business plan yahan listed|plans aur features listed|demo request|embed snippet|care guides|listed monthly prices|jo listed hai woh ye hai|material aur skin safety|subscription par har mahine auto-ship|care instructions yahan listed|setup time:|purana system disposal|eco-friendly \/ recycled|shipping ya delivery yahan listed|business plan/i.test(answer);
+  const dump = /your cart is empty|ye listed hai:|listed price (?:A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)\d|hammock|seat cover|splash sprinkler|privacy policy|privacy practices|store pickup|refund policy|human handoff|health fund|seats ya team|garanti yahan listed|chat widget|self-serve|there is no trial|christmas sale|shipping free hai|business plan yahan listed|plans aur features listed|demo request|embed snippet|care guides|listed monthly prices|jo listed hai woh ye hai|material aur skin safety|subscription par har mahine auto-ship|care instructions yahan listed|setup time:|purana system disposal|eco-friendly \/ recycled|shipping ya delivery yahan listed|business plan/i.test(answer);
   const entries = shapes.map((shape) => {
     const line = sentenceWith(shape.kbRe);
     const lineFacts = line
-      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?|months?|kg)|\bA?\$\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
+      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?|months?|kg)|(?:\b(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)|€|£)\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
       : [];
     const factSurfaced = lineFacts.some((f) => answer.toLowerCase().includes(f.toLowerCase()));
     const falseHonest = !!line && /listed nahi|not listed/i.test(answer)
@@ -53589,10 +54286,14 @@ export function acupunctureCompletion(
   knowledge: string,
   language: VisitorLanguage,
   existingAnswer: string,
+  tenantCurrency?: string | null,
 ): { prepend: string | null; append: string | null; replace: string | null } | null {
   const msg = (message || '').trim();
   const answer = (existingAnswer || '').trim();
   const kb = knowledge || '';
+  // Tenant currency (dec30): explicit tenants.currency, else
+  // dominant currency detected in this tenant's KB, else '$'.
+  const curSym = tenantCurrencySymbol(tenantCurrency, kb);
   if (!msg || !answer || !kb) return null;
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kitni|kitne|kar sakte|padta|baje|dunga|milega|milta|milti|milte|ho sakta|ho sakti|ho jata|ho jati|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain|rakh sakte|daal sakte|chorna|karun|hain kya|chalega|chalegi|dekh sakte|lagenge|padega|hoti hai|hota hai|karega|behtar|farq|andar|bahar|wapas|wapis|lene|hona|karwate|aate hain|sikhate|seekh|pakka|batao|banwa|karwana|karwani|theek|dard)\b/i.test(msg);
@@ -53625,7 +54326,7 @@ export function acupunctureCompletion(
   const countM = msg.match(/(\d+)\s*(sessions?)\b/i);
   if (/\btotal\b/i.test(msg) && countM && acuCtx) {
     const n = parseInt(countM[1], 10);
-    const vm = msg.match(/A?\$([\d,]+(?:\.\d+)?)/);
+    const vm = msg.match(/(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)/);
     if (vm && n > 0) {
       const each = parseFloat(vm[1].replace(/,/g, ''));
       const totalStr = fmt(n * each);
@@ -53635,7 +54336,7 @@ export function acupunctureCompletion(
         : `On the figures you gave: ${n} sessions × $${each} = $${totalStr}. That is not a promise of the listed price — the team can confirm the actual price.`;
     } else if (n > 0) {
       const priced = sentences.map((s) => {
-        const m = s.match(/^(.+?)\s+(?:from\s+)?A?\$([\d,]+(?:\.\d+)?)\s*(per session)?/i);
+        const m = s.match(/^(.+?)\s+(?:from\s+)?(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)\s*(per session)?/i);
         return m && (m[3] || '').toLowerCase() === 'per session'
           ? { label: m[1].trim(), price: parseFloat(m[2].replace(/,/g, '')), line: s } : null;
       }).filter(Boolean) as { label: string; price: number; line: string }[];
@@ -53648,8 +54349,8 @@ export function acupunctureCompletion(
         const totalStr = fmt(n * pick.price);
         mathsAlready = totalAlready(totalStr);
         mathsPart = ru
-          ? `${pick.label} A$${pick.price} per session listed hai, to ${n} sessions ka total ${n} × A$${pick.price} = A$${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
-          : `${pick.label} is listed at A$${pick.price} per session, so ${n} sessions totals ${n} × A$${pick.price} = A$${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
+          ? `${pick.label} ${curSym}${pick.price} per session listed hai, to ${n} sessions ka total ${n} × ${curSym}${pick.price} = ${curSym}${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
+          : `${pick.label} is listed at ${curSym}${pick.price} per session, so ${n} sessions totals ${n} × ${curSym}${pick.price} = ${curSym}${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
       }
     }
   }
@@ -53667,7 +54368,7 @@ export function acupunctureCompletion(
     { when: /\b(price|rate|per session|fee)\b/i.test(msg) && acuCtx
         && !/\btotal\b/i.test(msg),
       keyAll: [/per session|price/i, /acupuncture/i],
-      kbRe: /\bacupuncture prices per session are shown\b|\bacupuncture a\$\d+ per session\b/i,
+      kbRe: /\bacupuncture prices per session are shown\b|\bacupuncture (?:a\$|us\$|nz\$|ca\$|\$|€|£)\d+ per session\b/i,
       ...L('Acupuncture price per session', 'Acupuncture price per session') },
     { when: /\b(initial consultation|follow-up)\b/i.test(msg) && acuCtx
         && !negated('initial') && !/\binitial consultation nahi\b/i.test(msg),
@@ -53740,11 +54441,11 @@ export function acupunctureCompletion(
   const dodge = pricingDump
     || /ye tafseel mere paas yahan listed nahi hai|ye cheez yahan listed nahi hai|temporarily unavailable|i don't have that in the details listed here/i
       .test(answer);
-  const dump = /your cart is empty|ye listed hai:|listed price A\$\d|hammock|seat cover|splash sprinkler|privacy policy|privacy practices|store pickup|refund policy|human handoff|health fund|seats ya team|garanti yahan listed|chat widget|self-serve|there is no trial|christmas sale|shipping free hai|business plan yahan listed|plans aur features listed|demo request|embed snippet|care guides|listed monthly prices|jo listed hai woh ye hai|material aur skin safety|subscription par har mahine auto-ship|care instructions yahan listed|setup time:|purana system disposal|eco-friendly \/ recycled|shipping ya delivery yahan listed|business plan/i.test(answer);
+  const dump = /your cart is empty|ye listed hai:|listed price (?:A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)\d|hammock|seat cover|splash sprinkler|privacy policy|privacy practices|store pickup|refund policy|human handoff|health fund|seats ya team|garanti yahan listed|chat widget|self-serve|there is no trial|christmas sale|shipping free hai|business plan yahan listed|plans aur features listed|demo request|embed snippet|care guides|listed monthly prices|jo listed hai woh ye hai|material aur skin safety|subscription par har mahine auto-ship|care instructions yahan listed|setup time:|purana system disposal|eco-friendly \/ recycled|shipping ya delivery yahan listed|business plan/i.test(answer);
   const entries = shapes.map((shape) => {
     const line = sentenceWith(shape.kbRe);
     const lineFacts = line
-      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?|months?|kg)|\bA?\$\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
+      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?|months?|kg)|(?:\b(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)|€|£)\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
       : [];
     const factSurfaced = lineFacts.some((f) => answer.toLowerCase().includes(f.toLowerCase()));
     const falseHonest = !!line && /listed nahi|not listed/i.test(answer)
@@ -53815,10 +54516,14 @@ export function coworkingCompletion(
   knowledge: string,
   language: VisitorLanguage,
   existingAnswer: string,
+  tenantCurrency?: string | null,
 ): { prepend: string | null; append: string | null; replace: string | null } | null {
   const msg = (message || '').trim();
   const answer = (existingAnswer || '').trim();
   const kb = knowledge || '';
+  // Tenant currency (dec30): explicit tenants.currency, else
+  // dominant currency detected in this tenant's KB, else '$'.
+  const curSym = tenantCurrencySymbol(tenantCurrency, kb);
   if (!msg || !answer || !kb) return null;
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kitni|kitne|kar sakte|padta|baje|dunga|milega|milta|milti|milte|ho sakta|ho sakti|ho jata|ho jati|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain|rakh sakte|daal sakte|chorna|karun|hain kya|chalega|chalegi|dekh sakte|lagenge|padega|hoti hai|hota hai|karega|behtar|farq|andar|bahar|wapas|wapis|lene|hona|karwate|aate hain|sikhate|seekh|pakka|batao|banwa|karwana|karwani|theek|dard)\b/i.test(msg);
@@ -53853,7 +54558,7 @@ export function coworkingCompletion(
   if (/\btotal\b/i.test(msg) && countM && cwCtx) {
     const n = parseInt(countM[1], 10);
     const unit = countM[2].toLowerCase();
-    const vm = msg.match(/A?\$([\d,]+(?:\.\d+)?)/);
+    const vm = msg.match(/(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)/);
     if (vm && n > 0) {
       const each = parseFloat(vm[1].replace(/,/g, ''));
       const totalStr = fmt(n * each);
@@ -53863,7 +54568,7 @@ export function coworkingCompletion(
         : `On the figures you gave: ${n} ${unit} × $${each} = $${totalStr}. That is not a promise of the listed price — the team can confirm the actual price.`;
     } else if (n > 0) {
       const priced = sentences.map((s) => {
-        const m = s.match(/^(.+?)\s+(?:from\s+)?A?\$([\d,]+(?:\.\d+)?)\s*(per month|per day|per desk)?/i);
+        const m = s.match(/^(.+?)\s+(?:from\s+)?(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)\s*(per month|per day|per desk)?/i);
         return m && m[3]
           ? { label: m[1].trim(), price: parseFloat(m[2].replace(/,/g, '')), per: m[3].toLowerCase(), line: s } : null;
       }).filter(Boolean) as { label: string; price: number; per: string; line: string }[];
@@ -53877,8 +54582,8 @@ export function coworkingCompletion(
         const totalStr = fmt(n * pick.price);
         mathsAlready = totalAlready(totalStr);
         mathsPart = ru
-          ? `${pick.label} A$${pick.price} ${pick.per} listed hai, to ${n} ${unit} ka total ${n} × A$${pick.price} = A$${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
-          : `${pick.label} is listed at A$${pick.price} ${pick.per}, so ${n} ${unit} totals ${n} × A$${pick.price} = A$${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
+          ? `${pick.label} ${curSym}${pick.price} ${pick.per} listed hai, to ${n} ${unit} ka total ${n} × ${curSym}${pick.price} = ${curSym}${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
+          : `${pick.label} is listed at ${curSym}${pick.price} ${pick.per}, so ${n} ${unit} totals ${n} × ${curSym}${pick.price} = ${curSym}${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
       }
     }
   }
@@ -53896,7 +54601,7 @@ export function coworkingCompletion(
     { when: /\b(price|rate|per desk|per month|per day|fee)\b/i.test(msg) && cwCtx
         && !/\btotal\b/i.test(msg),
       keyAll: [/per desk|per month|per day|price/i, /coworking/i],
-      kbRe: /\bcoworking prices per desk\b|\bcoworking desk a\$\d+ per month\b/i,
+      kbRe: /\bcoworking prices per desk\b|\bcoworking desk (?:a\$|us\$|nz\$|ca\$|\$|€|£)\d+ per month\b/i,
       ...L('Coworking price per desk per month', 'Coworking price per desk per month') },
     { when: /\b(hot desk|dedicated desk|private office)\b/i.test(msg) && cwCtx,
       keyAll: [/hot desk/i, /dedicated desk|private office/i],
@@ -53980,11 +54685,11 @@ export function coworkingCompletion(
   const dodge = pricingDump
     || /ye tafseel mere paas yahan listed nahi hai|ye cheez yahan listed nahi hai|temporarily unavailable|i don't have that in the details listed here/i
       .test(answer);
-  const dump = /your cart is empty|ye listed hai:|listed price A\$\d|hammock|seat cover|splash sprinkler|privacy policy|privacy practices|store pickup|refund policy|human handoff|health fund|seats ya team|garanti yahan listed|chat widget|self-serve|there is no trial|christmas sale|shipping free hai|business plan yahan listed|plans aur features listed|demo request|embed snippet|care guides|listed monthly prices|jo listed hai woh ye hai|material aur skin safety|subscription par har mahine auto-ship|care instructions yahan listed|setup time:|purana system disposal|eco-friendly \/ recycled|shipping ya delivery yahan listed|business plan/i.test(answer);
+  const dump = /your cart is empty|ye listed hai:|listed price (?:A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)\d|hammock|seat cover|splash sprinkler|privacy policy|privacy practices|store pickup|refund policy|human handoff|health fund|seats ya team|garanti yahan listed|chat widget|self-serve|there is no trial|christmas sale|shipping free hai|business plan yahan listed|plans aur features listed|demo request|embed snippet|care guides|listed monthly prices|jo listed hai woh ye hai|material aur skin safety|subscription par har mahine auto-ship|care instructions yahan listed|setup time:|purana system disposal|eco-friendly \/ recycled|shipping ya delivery yahan listed|business plan/i.test(answer);
   const entries = shapes.map((shape) => {
     const line = sentenceWith(shape.kbRe);
     const lineFacts = line
-      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?|months?|kg)|\bA?\$\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
+      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?|months?|kg)|(?:\b(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)|€|£)\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
       : [];
     const factSurfaced = lineFacts.some((f) => answer.toLowerCase().includes(f.toLowerCase()));
     const falseHonest = !!line && /listed nahi|not listed/i.test(answer)
@@ -54054,10 +54759,14 @@ export function surfLessonsCompletion(
   knowledge: string,
   language: VisitorLanguage,
   existingAnswer: string,
+  tenantCurrency?: string | null,
 ): { prepend: string | null; append: string | null; replace: string | null } | null {
   const msg = (message || '').trim();
   const answer = (existingAnswer || '').trim();
   const kb = knowledge || '';
+  // Tenant currency (dec30): explicit tenants.currency, else
+  // dominant currency detected in this tenant's KB, else '$'.
+  const curSym = tenantCurrencySymbol(tenantCurrency, kb);
   if (!msg || !answer || !kb) return null;
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kitni|kitne|kar sakte|padta|baje|dunga|milega|milta|milti|milte|ho sakta|ho sakti|ho jata|ho jati|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain|rakh sakte|daal sakte|chorna|karun|hain kya|chalega|chalegi|dekh sakte|lagenge|padega|hoti hai|hota hai|karega|behtar|farq|andar|bahar|wapas|wapis|lene|hona|karwate|aate hain|sikhate|seekh|pakka|batao|banwa|karwana|karwani|theek|dard)\b/i.test(msg);
@@ -54093,7 +54802,7 @@ export function surfLessonsCompletion(
   if (/\btotal\b/i.test(msg) && countM && sfCtx) {
     const n = parseInt(countM[1], 10);
     const unit = countM[2].toLowerCase();
-    const vm = msg.match(/A?\$([\d,]+(?:\.\d+)?)/);
+    const vm = msg.match(/(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)/);
     if (vm && n > 0) {
       const each = parseFloat(vm[1].replace(/,/g, ''));
       const totalStr = fmt(n * each);
@@ -54103,7 +54812,7 @@ export function surfLessonsCompletion(
         : `On the figures you gave: ${n} ${unit} × $${each} = $${totalStr}. That is not a promise of the listed price — the team can confirm the actual price.`;
     } else if (n > 0) {
       const priced = sentences.map((s) => {
-        const m = s.match(/^(.+?)\s+(?:from\s+)?A?\$([\d,]+(?:\.\d+)?)\s*(per person|per lesson)?/i);
+        const m = s.match(/^(.+?)\s+(?:from\s+)?(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)\s*(per person|per lesson)?/i);
         return m && m[3]
           ? { label: m[1].trim(), price: parseFloat(m[2].replace(/,/g, '')), per: m[3].toLowerCase(), line: s } : null;
       }).filter(Boolean) as { label: string; price: number; per: string; line: string }[];
@@ -54117,8 +54826,8 @@ export function surfLessonsCompletion(
         const totalStr = fmt(n * pick.price);
         mathsAlready = totalAlready(totalStr);
         mathsPart = ru
-          ? `${pick.label} A$${pick.price} ${pick.per} listed hai, to ${n} ${unit} ka total ${n} × A$${pick.price} = A$${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
-          : `${pick.label} is listed at A$${pick.price} ${pick.per}, so ${n} ${unit} totals ${n} × A$${pick.price} = A$${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
+          ? `${pick.label} ${curSym}${pick.price} ${pick.per} listed hai, to ${n} ${unit} ka total ${n} × ${curSym}${pick.price} = ${curSym}${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
+          : `${pick.label} is listed at ${curSym}${pick.price} ${pick.per}, so ${n} ${unit} totals ${n} × ${curSym}${pick.price} = ${curSym}${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
       }
     }
   }
@@ -54136,7 +54845,7 @@ export function surfLessonsCompletion(
     { when: /\b(price|rate|per person|per lesson|fee)\b/i.test(msg) && sfCtx
         && !/\btotal\b/i.test(msg),
       keyAll: [/per person|per lesson|price/i, /surf/i],
-      kbRe: /\bsurf lesson prices per person\b|\bsurf lesson a\$\d+ per person\b/i,
+      kbRe: /\bsurf lesson prices per person\b|\bsurf lesson (?:a\$|us\$|nz\$|ca\$|\$|€|£)\d+ per person\b/i,
       ...L('Surf lesson price per person per lesson', 'Surf lesson price per person per lesson') },
     { when: /\b(beginner|intermediate|advanced)\b/i.test(msg) && sfCtx,
       keyAll: [/beginner/i, /intermediate|advanced/i],
@@ -54223,11 +54932,11 @@ export function surfLessonsCompletion(
   const dodge = pricingDump
     || /ye tafseel mere paas yahan listed nahi hai|ye cheez yahan listed nahi hai|temporarily unavailable|i don't have that in the details listed here/i
       .test(answer);
-  const dump = /your cart is empty|ye listed hai:|listed price A\$\d|hammock|seat cover|splash sprinkler|privacy policy|privacy practices|store pickup|refund policy|human handoff|health fund|seats ya team|garanti yahan listed|chat widget|self-serve|there is no trial|christmas sale|shipping free hai|business plan yahan listed|plans aur features listed|demo request|embed snippet|care guides|listed monthly prices|jo listed hai woh ye hai|material aur skin safety|subscription par har mahine auto-ship|care instructions yahan listed|setup time:|purana system disposal|eco-friendly \/ recycled|shipping ya delivery yahan listed|business plan/i.test(answer);
+  const dump = /your cart is empty|ye listed hai:|listed price (?:A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)\d|hammock|seat cover|splash sprinkler|privacy policy|privacy practices|store pickup|refund policy|human handoff|health fund|seats ya team|garanti yahan listed|chat widget|self-serve|there is no trial|christmas sale|shipping free hai|business plan yahan listed|plans aur features listed|demo request|embed snippet|care guides|listed monthly prices|jo listed hai woh ye hai|material aur skin safety|subscription par har mahine auto-ship|care instructions yahan listed|setup time:|purana system disposal|eco-friendly \/ recycled|shipping ya delivery yahan listed|business plan/i.test(answer);
   const entries = shapes.map((shape) => {
     const line = sentenceWith(shape.kbRe);
     const lineFacts = line
-      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?|months?|kg)|\bA?\$\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
+      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?|months?|kg)|(?:\b(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)|€|£)\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
       : [];
     const factSurfaced = lineFacts.some((f) => answer.toLowerCase().includes(f.toLowerCase()));
     const falseHonest = !!line && /listed nahi|not listed/i.test(answer)
@@ -54297,10 +55006,14 @@ export function bowlingEntertainmentCompletion(
   knowledge: string,
   language: VisitorLanguage,
   existingAnswer: string,
+  tenantCurrency?: string | null,
 ): { prepend: string | null; append: string | null; replace: string | null } | null {
   const msg = (message || '').trim();
   const answer = (existingAnswer || '').trim();
   const kb = knowledge || '';
+  // Tenant currency (dec30): explicit tenants.currency, else
+  // dominant currency detected in this tenant's KB, else '$'.
+  const curSym = tenantCurrencySymbol(tenantCurrency, kb);
   if (!msg || !answer || !kb) return null;
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kitni|kitne|kar sakte|padta|baje|dunga|milega|milta|milti|milte|ho sakta|ho sakti|ho jata|ho jati|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain|rakh sakte|daal sakte|chorna|karun|hain kya|chalega|chalegi|dekh sakte|lagenge|padega|hoti hai|hota hai|karega|behtar|farq|andar|bahar|wapas|wapis|lene|hona|karwate|aate hain|sikhate|seekh|pakka|batao|banwa|karwana|karwani|theek|dard)\b/i.test(msg);
@@ -54334,7 +55047,7 @@ export function bowlingEntertainmentCompletion(
   if (/\btotal\b/i.test(msg) && countM && bwCtx) {
     const n = parseInt(countM[1], 10);
     const unit = countM[2].toLowerCase();
-    const vm = msg.match(/A?\$([\d,]+(?:\.\d+)?)/);
+    const vm = msg.match(/(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)/);
     if (vm && n > 0) {
       const each = parseFloat(vm[1].replace(/,/g, ''));
       const totalStr = fmt(n * each);
@@ -54344,7 +55057,7 @@ export function bowlingEntertainmentCompletion(
         : `On the figures you gave: ${n} ${unit} × $${each} = $${totalStr}. That is not a promise of the listed price — the team can confirm the actual price.`;
     } else if (n > 0) {
       const priced = sentences.map((s) => {
-        const m = s.match(/^(.+?)\s+(?:from\s+)?A?\$([\d,]+(?:\.\d+)?)\s*(per person|per game|per round)?/i);
+        const m = s.match(/^(.+?)\s+(?:from\s+)?(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)\s*(per person|per game|per round)?/i);
         return m && m[3]
           ? { label: m[1].trim(), price: parseFloat(m[2].replace(/,/g, '')), per: m[3].toLowerCase(), line: s } : null;
       }).filter(Boolean) as { label: string; price: number; per: string; line: string }[];
@@ -54360,8 +55073,8 @@ export function bowlingEntertainmentCompletion(
         const totalStr = fmt(n * pick.price);
         mathsAlready = totalAlready(totalStr);
         mathsPart = ru
-          ? `${pick.label} A$${pick.price} ${pick.per} listed hai, to ${n} ${unit} ka total ${n} × A$${pick.price} = A$${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
-          : `${pick.label} is listed at A$${pick.price} ${pick.per}, so ${n} ${unit} totals ${n} × A$${pick.price} = A$${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
+          ? `${pick.label} ${curSym}${pick.price} ${pick.per} listed hai, to ${n} ${unit} ka total ${n} × ${curSym}${pick.price} = ${curSym}${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
+          : `${pick.label} is listed at ${curSym}${pick.price} ${pick.per}, so ${n} ${unit} totals ${n} × ${curSym}${pick.price} = ${curSym}${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
       }
     }
   }
@@ -54382,7 +55095,7 @@ export function bowlingEntertainmentCompletion(
         && !/\bpeak\b/i.test(msg)
         && !/\btotal\b/i.test(msg),
       keyAll: [/per person|per game|price/i, /bowling|lane/i],
-      kbRe: /\bbowling lane booking prices per person\b|\bbowling a\$\d+ per person\b/i,
+      kbRe: /\bbowling lane booking prices per person\b|\bbowling (?:a\$|us\$|nz\$|ca\$|\$|€|£)\d+ per person\b/i,
       ...L('Bowling lane booking price per person per game', 'Bowling lane booking price per person per game') },
     { when: /\bshoes?\b/i.test(msg) && !negated('shoe') && !negated('shoes')
         && !/\bshoe hire nahi\b/i.test(msg) && bwCtx,
@@ -54479,11 +55192,11 @@ export function bowlingEntertainmentCompletion(
   const dodge = pricingDump
     || /ye tafseel mere paas yahan listed nahi hai|ye cheez yahan listed nahi hai|temporarily unavailable|i don't have that in the details listed here/i
       .test(answer);
-  const dump = /your cart is empty|ye listed hai:|listed price A\$\d|hammock|seat cover|splash sprinkler|privacy policy|privacy practices|store pickup|refund policy|human handoff|health fund|seats ya team|garanti yahan listed|chat widget|self-serve|there is no trial|christmas sale|shipping free hai|business plan yahan listed|plans aur features listed|demo request|embed snippet|care guides|listed monthly prices|jo listed hai woh ye hai|material aur skin safety|subscription par har mahine auto-ship|care instructions yahan listed|setup time:|purana system disposal|eco-friendly \/ recycled|shipping ya delivery yahan listed|business plan/i.test(answer);
+  const dump = /your cart is empty|ye listed hai:|listed price (?:A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)\d|hammock|seat cover|splash sprinkler|privacy policy|privacy practices|store pickup|refund policy|human handoff|health fund|seats ya team|garanti yahan listed|chat widget|self-serve|there is no trial|christmas sale|shipping free hai|business plan yahan listed|plans aur features listed|demo request|embed snippet|care guides|listed monthly prices|jo listed hai woh ye hai|material aur skin safety|subscription par har mahine auto-ship|care instructions yahan listed|setup time:|purana system disposal|eco-friendly \/ recycled|shipping ya delivery yahan listed|business plan/i.test(answer);
   const entries = shapes.map((shape) => {
     const line = sentenceWith(shape.kbRe);
     const lineFacts = line
-      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?|months?|kg)|\bA?\$\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
+      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?|months?|kg)|(?:\b(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)|€|£)\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
       : [];
     const factSurfaced = lineFacts.some((f) => answer.toLowerCase().includes(f.toLowerCase()));
     const falseHonest = !!line && /listed nahi|not listed/i.test(answer)
@@ -54532,10 +55245,14 @@ export function goKartPaintballCompletion(
   knowledge: string,
   language: VisitorLanguage,
   existingAnswer: string,
+  tenantCurrency?: string | null,
 ): { prepend: string | null; append: string | null; replace: string | null } | null {
   const msg = (message || '').trim();
   const answer = (existingAnswer || '').trim();
   const kb = knowledge || '';
+  // Tenant currency (dec30): explicit tenants.currency, else
+  // dominant currency detected in this tenant's KB, else '$'.
+  const curSym = tenantCurrencySymbol(tenantCurrency, kb);
   if (!msg || !answer || !kb) return null;
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kitni|kitne|kar sakte|padta|baje|dunga|milega|milta|milti|milte|ho sakta|ho sakti|ho jata|ho jati|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain|rakh sakte|daal sakte|chorna|karun|hain kya|chalega|chalegi|dekh sakte|lagenge|padega|hoti hai|hota hai|karega|behtar|farq|andar|bahar|wapas|wapis|lene|hona|karwate|aate hain|sikhate|seekh|pakka|batao|banwa|karwana|karwani|theek|dard)\b/i.test(msg);
@@ -54570,7 +55287,7 @@ export function goKartPaintballCompletion(
   if (/\btotal\b/i.test(msg) && countM && gkCtx) {
     const n = parseInt(countM[1], 10);
     const unit = countM[2].toLowerCase();
-    const vm = msg.match(/A?\$([\d,]+(?:\.\d+)?)/);
+    const vm = msg.match(/(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)/);
     if (vm && n > 0) {
       const each = parseFloat(vm[1].replace(/,/g, ''));
       const totalStr = fmt(n * each);
@@ -54580,7 +55297,7 @@ export function goKartPaintballCompletion(
         : `On the figures you gave: ${n} ${unit} × $${each} = $${totalStr}. That is not a promise of the listed price — the team can confirm the actual price.`;
     } else if (n > 0) {
       const priced = sentences.map((s) => {
-        const m = s.match(/^(.+?)\s+(?:from\s+)?A?\$([\d,]+(?:\.\d+)?)\s*(per person|per race|per session)?/i);
+        const m = s.match(/^(.+?)\s+(?:from\s+)?(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)\s*(per person|per race|per session)?/i);
         return m && m[3]
           ? { label: m[1].trim(), price: parseFloat(m[2].replace(/,/g, '')), per: m[3].toLowerCase(), line: s } : null;
       }).filter(Boolean) as { label: string; price: number; per: string; line: string }[];
@@ -54596,8 +55313,8 @@ export function goKartPaintballCompletion(
         const totalStr = fmt(n * pick.price);
         mathsAlready = totalAlready(totalStr);
         mathsPart = ru
-          ? `${pick.label} A$${pick.price} ${pick.per} listed hai, to ${n} ${unit} ka total ${n} × A$${pick.price} = A$${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
-          : `${pick.label} is listed at A$${pick.price} ${pick.per}, so ${n} ${unit} totals ${n} × A$${pick.price} = A$${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
+          ? `${pick.label} ${curSym}${pick.price} ${pick.per} listed hai, to ${n} ${unit} ka total ${n} × ${curSym}${pick.price} = ${curSym}${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
+          : `${pick.label} is listed at ${curSym}${pick.price} ${pick.per}, so ${n} ${unit} totals ${n} × ${curSym}${pick.price} = ${curSym}${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
       }
     }
   }
@@ -54618,7 +55335,7 @@ export function goKartPaintballCompletion(
         && !/\bpeak\b/i.test(msg)
         && !/\btotal\b/i.test(msg),
       keyAll: [/per person|per race|price/i, /go kart|race/i],
-      kbRe: /\bgo kart race prices per person\b|\bgo karting a\$\d+ per person\b/i,
+      kbRe: /\bgo kart race prices per person\b|\bgo karting (?:a\$|us\$|nz\$|ca\$|\$|€|£)\d+ per person\b/i,
       ...L('Go kart race price per person per race', 'Go kart race price per person per race') },
     { when: /\b(laps|duration)\b/i.test(msg)
         && /\bgo ?kart\w*\b|\bkarting\b/i.test(msg) && gkCtx
@@ -54722,11 +55439,11 @@ export function goKartPaintballCompletion(
   const dodge = pricingDump
     || /ye tafseel mere paas yahan listed nahi hai|ye cheez yahan listed nahi hai|temporarily unavailable|i don't have that in the details listed here/i
       .test(answer);
-  const dump = /your cart is empty|ye listed hai:|listed price A\$\d|hammock|seat cover|splash sprinkler|privacy policy|privacy practices|store pickup|refund policy|human handoff|health fund|seats ya team|garanti yahan listed|chat widget|self-serve|there is no trial|christmas sale|shipping free hai|business plan yahan listed|plans aur features listed|demo request|embed snippet|care guides|listed monthly prices|jo listed hai woh ye hai|material aur skin safety|subscription par har mahine auto-ship|care instructions yahan listed|setup time:|purana system disposal|eco-friendly \/ recycled|shipping ya delivery yahan listed|business plan/i.test(answer);
+  const dump = /your cart is empty|ye listed hai:|listed price (?:A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)\d|hammock|seat cover|splash sprinkler|privacy policy|privacy practices|store pickup|refund policy|human handoff|health fund|seats ya team|garanti yahan listed|chat widget|self-serve|there is no trial|christmas sale|shipping free hai|business plan yahan listed|plans aur features listed|demo request|embed snippet|care guides|listed monthly prices|jo listed hai woh ye hai|material aur skin safety|subscription par har mahine auto-ship|care instructions yahan listed|setup time:|purana system disposal|eco-friendly \/ recycled|shipping ya delivery yahan listed|business plan/i.test(answer);
   const entries = shapes.map((shape) => {
     const line = sentenceWith(shape.kbRe);
     const lineFacts = line
-      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?|months?|kg)|\bA?\$\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
+      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?|months?|kg)|(?:\b(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)|€|£)\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
       : [];
     const factSurfaced = lineFacts.some((f) => answer.toLowerCase().includes(f.toLowerCase()));
     const falseHonest = !!line && /listed nahi|not listed/i.test(answer)
@@ -54775,10 +55492,14 @@ export function rockClimbingCompletion(
   knowledge: string,
   language: VisitorLanguage,
   existingAnswer: string,
+  tenantCurrency?: string | null,
 ): { prepend: string | null; append: string | null; replace: string | null } | null {
   const msg = (message || '').trim();
   const answer = (existingAnswer || '').trim();
   const kb = knowledge || '';
+  // Tenant currency (dec30): explicit tenants.currency, else
+  // dominant currency detected in this tenant's KB, else '$'.
+  const curSym = tenantCurrencySymbol(tenantCurrency, kb);
   if (!msg || !answer || !kb) return null;
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kitni|kitne|kar sakte|padta|baje|dunga|milega|milta|milti|milte|ho sakta|ho sakti|ho jata|ho jati|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain|rakh sakte|daal sakte|chorna|karun|hain kya|chalega|chalegi|dekh sakte|lagenge|padega|hoti hai|hota hai|karega|behtar|farq|andar|bahar|wapas|wapis|lene|hona|karwate|aate hain|sikhate|seekh|pakka|batao|banwa|karwana|karwani|theek|dard)\b/i.test(msg);
@@ -54812,7 +55533,7 @@ export function rockClimbingCompletion(
   if (/\btotal\b/i.test(msg) && countM && rcCtx) {
     const n = parseInt(countM[1], 10);
     const unit = countM[2].toLowerCase();
-    const vm = msg.match(/A?\$([\d,]+(?:\.\d+)?)/);
+    const vm = msg.match(/(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)/);
     if (vm && n > 0) {
       const each = parseFloat(vm[1].replace(/,/g, ''));
       const totalStr = fmt(n * each);
@@ -54822,7 +55543,7 @@ export function rockClimbingCompletion(
         : `On the figures you gave: ${n} ${unit} × $${each} = $${totalStr}. That is not a promise of the listed price — the team can confirm the actual price.`;
     } else if (n > 0) {
       const priced = sentences.map((s) => {
-        const m = s.match(/^(.+?)\s+(?:from\s+)?A?\$([\d,]+(?:\.\d+)?)\s*(per person|per session|per day pass)?/i);
+        const m = s.match(/^(.+?)\s+(?:from\s+)?(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)\s*(per person|per session|per day pass)?/i);
         return m && m[3]
           ? { label: m[1].trim(), price: parseFloat(m[2].replace(/,/g, '')), per: m[3].toLowerCase(), line: s } : null;
       }).filter(Boolean) as { label: string; price: number; per: string; line: string }[];
@@ -54837,8 +55558,8 @@ export function rockClimbingCompletion(
         const totalStr = fmt(n * pick.price);
         mathsAlready = totalAlready(totalStr);
         mathsPart = ru
-          ? `${pick.label} A$${pick.price} ${pick.per} listed hai, to ${n} ${unit} ka total ${n} × A$${pick.price} = A$${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
-          : `${pick.label} is listed at A$${pick.price} ${pick.per}, so ${n} ${unit} totals ${n} × A$${pick.price} = A$${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
+          ? `${pick.label} ${curSym}${pick.price} ${pick.per} listed hai, to ${n} ${unit} ka total ${n} × ${curSym}${pick.price} = ${curSym}${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
+          : `${pick.label} is listed at ${curSym}${pick.price} ${pick.per}, so ${n} ${unit} totals ${n} × ${curSym}${pick.price} = ${curSym}${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
       }
     }
   }
@@ -54859,7 +55580,7 @@ export function rockClimbingCompletion(
         && !/\bmembership\b/i.test(msg)
         && !/\btotal\b/i.test(msg),
       keyAll: [/per person|day pass|price/i],
-      kbRe: /\brock climbing prices per person\b|\brock climbing a\$\d+ per person\b/i,
+      kbRe: /\brock climbing prices per person\b|\brock climbing (?:a\$|us\$|nz\$|ca\$|\$|€|£)\d+ per person\b/i,
       ...L('Rock climbing price per person aur day pass price', 'Rock climbing price per person and day pass price') },
     { when: /\b(duration|kitni der)\b/i.test(msg) && rcCtx
         && !/\btotal\b/i.test(msg),
@@ -54950,11 +55671,11 @@ export function rockClimbingCompletion(
   const dodge = pricingDump
     || /ye tafseel mere paas yahan listed nahi hai|ye cheez yahan listed nahi hai|temporarily unavailable|i don't have that in the details listed here/i
       .test(answer);
-  const dump = /your cart is empty|ye listed hai:|listed price A\$\d|hammock|seat cover|splash sprinkler|privacy policy|privacy practices|store pickup|refund policy|human handoff|health fund|seats ya team|garanti yahan listed|chat widget|self-serve|there is no trial|christmas sale|shipping free hai|business plan yahan listed|plans aur features listed|demo request|embed snippet|care guides|listed monthly prices|jo listed hai woh ye hai|material aur skin safety|subscription par har mahine auto-ship|care instructions yahan listed|setup time:|purana system disposal|eco-friendly \/ recycled|shipping ya delivery yahan listed|business plan/i.test(answer);
+  const dump = /your cart is empty|ye listed hai:|listed price (?:A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)\d|hammock|seat cover|splash sprinkler|privacy policy|privacy practices|store pickup|refund policy|human handoff|health fund|seats ya team|garanti yahan listed|chat widget|self-serve|there is no trial|christmas sale|shipping free hai|business plan yahan listed|plans aur features listed|demo request|embed snippet|care guides|listed monthly prices|jo listed hai woh ye hai|material aur skin safety|subscription par har mahine auto-ship|care instructions yahan listed|setup time:|purana system disposal|eco-friendly \/ recycled|shipping ya delivery yahan listed|business plan/i.test(answer);
   const entries = shapes.map((shape) => {
     const line = sentenceWith(shape.kbRe);
     const lineFacts = line
-      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?|months?|kg)|\bA?\$\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
+      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?|months?|kg)|(?:\b(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)|€|£)\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
       : [];
     const factSurfaced = lineFacts.some((f) => answer.toLowerCase().includes(f.toLowerCase()));
     const falseHonest = !!line && /listed nahi|not listed/i.test(answer)
@@ -55004,10 +55725,14 @@ export function axeThrowingCompletion(
   knowledge: string,
   language: VisitorLanguage,
   existingAnswer: string,
+  tenantCurrency?: string | null,
 ): { prepend: string | null; append: string | null; replace: string | null } | null {
   const msg = (message || '').trim();
   const answer = (existingAnswer || '').trim();
   const kb = knowledge || '';
+  // Tenant currency (dec30): explicit tenants.currency, else
+  // dominant currency detected in this tenant's KB, else '$'.
+  const curSym = tenantCurrencySymbol(tenantCurrency, kb);
   if (!msg || !answer || !kb) return null;
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kitni|kitne|kar sakte|padta|baje|dunga|milega|milta|milti|milte|ho sakta|ho sakti|ho jata|ho jati|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain|rakh sakte|daal sakte|chorna|karun|hain kya|chalega|chalegi|dekh sakte|lagenge|padega|hoti hai|hota hai|karega|behtar|farq|andar|bahar|wapas|wapis|lene|hona|karwate|aate hain|sikhate|seekh|pakka|batao|banwa|karwana|karwani|theek|dard)\b/i.test(msg);
@@ -55040,7 +55765,7 @@ export function axeThrowingCompletion(
   if (/\btotal\b/i.test(msg) && countM && axCtx) {
     const n = parseInt(countM[1], 10);
     const unit = countM[2].toLowerCase();
-    const vm = msg.match(/A?\$([\d,]+(?:\.\d+)?)/);
+    const vm = msg.match(/(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)/);
     if (vm && n > 0) {
       const each = parseFloat(vm[1].replace(/,/g, ''));
       const totalStr = fmt(n * each);
@@ -55050,7 +55775,7 @@ export function axeThrowingCompletion(
         : `On the figures you gave: ${n} ${unit} × $${each} = $${totalStr}. That is not a promise of the listed price — the team can confirm the actual price.`;
     } else if (n > 0) {
       const priced = sentences.map((s) => {
-        const m = s.match(/^(.+?)\s+(?:from\s+)?A?\$([\d,]+(?:\.\d+)?)\s*(per person|per session)?/i);
+        const m = s.match(/^(.+?)\s+(?:from\s+)?(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)\s*(per person|per session)?/i);
         return m && m[3]
           ? { label: m[1].trim(), price: parseFloat(m[2].replace(/,/g, '')), per: m[3].toLowerCase(), line: s } : null;
       }).filter(Boolean) as { label: string; price: number; per: string; line: string }[];
@@ -55065,8 +55790,8 @@ export function axeThrowingCompletion(
         const totalStr = fmt(n * pick.price);
         mathsAlready = totalAlready(totalStr);
         mathsPart = ru
-          ? `${pick.label} A$${pick.price} ${pick.per} listed hai, to ${n} ${unit} ka total ${n} × A$${pick.price} = A$${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
-          : `${pick.label} is listed at A$${pick.price} ${pick.per}, so ${n} ${unit} totals ${n} × A$${pick.price} = A$${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
+          ? `${pick.label} ${curSym}${pick.price} ${pick.per} listed hai, to ${n} ${unit} ka total ${n} × ${curSym}${pick.price} = ${curSym}${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
+          : `${pick.label} is listed at ${curSym}${pick.price} ${pick.per}, so ${n} ${unit} totals ${n} × ${curSym}${pick.price} = ${curSym}${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
       }
     }
   }
@@ -55086,7 +55811,7 @@ export function axeThrowingCompletion(
         && !/\bpeak\b/i.test(msg)
         && !/\btotal\b/i.test(msg),
       keyAll: [/per person|price/i],
-      kbRe: /\baxe throwing prices per person\b|\baxe throwing a\$\d+ per person\b/i,
+      kbRe: /\baxe throwing prices per person\b|\baxe throwing (?:a\$|us\$|nz\$|ca\$|\$|€|£)\d+ per person\b/i,
       ...L('Axe throwing price per person', 'Axe throwing price per person') },
     { when: /\b(duration|kitni der)\b/i.test(msg) && axCtx
         && !/\btotal\b/i.test(msg),
@@ -55170,11 +55895,11 @@ export function axeThrowingCompletion(
   const dodge = pricingDump
     || /ye tafseel mere paas yahan listed nahi hai|ye cheez yahan listed nahi hai|temporarily unavailable|i don't have that in the details listed here/i
       .test(answer);
-  const dump = /your cart is empty|ye listed hai:|listed price A\$\d|hammock|seat cover|splash sprinkler|privacy policy|privacy practices|store pickup|refund policy|human handoff|health fund|seats ya team|garanti yahan listed|chat widget|self-serve|there is no trial|christmas sale|shipping free hai|business plan yahan listed|plans aur features listed|demo request|embed snippet|care guides|listed monthly prices|jo listed hai woh ye hai|material aur skin safety|subscription par har mahine auto-ship|care instructions yahan listed|setup time:|purana system disposal|eco-friendly \/ recycled|shipping ya delivery yahan listed|business plan/i.test(answer);
+  const dump = /your cart is empty|ye listed hai:|listed price (?:A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)\d|hammock|seat cover|splash sprinkler|privacy policy|privacy practices|store pickup|refund policy|human handoff|health fund|seats ya team|garanti yahan listed|chat widget|self-serve|there is no trial|christmas sale|shipping free hai|business plan yahan listed|plans aur features listed|demo request|embed snippet|care guides|listed monthly prices|jo listed hai woh ye hai|material aur skin safety|subscription par har mahine auto-ship|care instructions yahan listed|setup time:|purana system disposal|eco-friendly \/ recycled|shipping ya delivery yahan listed|business plan/i.test(answer);
   const entries = shapes.map((shape) => {
     const line = sentenceWith(shape.kbRe);
     const lineFacts = line
-      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?|months?|kg)|\bA?\$\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
+      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?|months?|kg)|(?:\b(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)|€|£)\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
       : [];
     const factSurfaced = lineFacts.some((f) => answer.toLowerCase().includes(f.toLowerCase()));
     const falseHonest = !!line && /listed nahi|not listed/i.test(answer)
@@ -55222,10 +55947,14 @@ export function iceSkatingCompletion(
   knowledge: string,
   language: VisitorLanguage,
   existingAnswer: string,
+  tenantCurrency?: string | null,
 ): { prepend: string | null; append: string | null; replace: string | null } | null {
   const msg = (message || '').trim();
   const answer = (existingAnswer || '').trim();
   const kb = knowledge || '';
+  // Tenant currency (dec30): explicit tenants.currency, else
+  // dominant currency detected in this tenant's KB, else '$'.
+  const curSym = tenantCurrencySymbol(tenantCurrency, kb);
   if (!msg || !answer || !kb) return null;
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kitni|kitne|kar sakte|padta|baje|dunga|milega|milta|milti|milte|ho sakta|ho sakti|ho jata|ho jati|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain|rakh sakte|daal sakte|chorna|karun|hain kya|chalega|chalegi|dekh sakte|lagenge|padega|hoti hai|hota hai|karega|behtar|farq|andar|bahar|wapas|wapis|lene|hona|karwate|aate hain|sikhate|seekh|pakka|batao|banwa|karwana|karwani|theek|dard)\b/i.test(msg);
@@ -55260,7 +55989,7 @@ export function iceSkatingCompletion(
   if (/\btotal\b/i.test(msg) && countM && iceCtx) {
     const n = parseInt(countM[1], 10);
     const unit = countM[2].toLowerCase();
-    const vm = msg.match(/A?\$([\d,]+(?:\.\d+)?)/);
+    const vm = msg.match(/(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)/);
     if (vm && n > 0) {
       const each = parseFloat(vm[1].replace(/,/g, ''));
       const totalStr = fmt(n * each);
@@ -55270,7 +55999,7 @@ export function iceSkatingCompletion(
         : `On the figures you gave: ${n} ${unit} × $${each} = $${totalStr}. That is not a promise of the listed price — the team can confirm the actual price.`;
     } else if (n > 0) {
       const priced = sentences.map((s) => {
-        const m = s.match(/^(.+?)\s+(?:from\s+)?A?\$([\d,]+(?:\.\d+)?)\s*(per person|per session)?/i);
+        const m = s.match(/^(.+?)\s+(?:from\s+)?(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)\s*(per person|per session)?/i);
         return m && m[3]
           ? { label: m[1].trim(), price: parseFloat(m[2].replace(/,/g, '')), per: m[3].toLowerCase(), line: s } : null;
       }).filter(Boolean) as { label: string; price: number; per: string; line: string }[];
@@ -55285,8 +56014,8 @@ export function iceSkatingCompletion(
         const totalStr = fmt(n * pick.price);
         mathsAlready = totalAlready(totalStr);
         mathsPart = ru
-          ? `${pick.label} A$${pick.price} ${pick.per} listed hai, to ${n} ${unit} ka total ${n} × A$${pick.price} = A$${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
-          : `${pick.label} is listed at A$${pick.price} ${pick.per}, so ${n} ${unit} totals ${n} × A$${pick.price} = A$${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
+          ? `${pick.label} ${curSym}${pick.price} ${pick.per} listed hai, to ${n} ${unit} ka total ${n} × ${curSym}${pick.price} = ${curSym}${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
+          : `${pick.label} is listed at ${curSym}${pick.price} ${pick.per}, so ${n} ${unit} totals ${n} × ${curSym}${pick.price} = ${curSym}${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
       }
     }
   }
@@ -55306,7 +56035,7 @@ export function iceSkatingCompletion(
         && !/\bpeak\b/i.test(msg)
         && !/\btotal\b/i.test(msg),
       keyAll: [/per person|price/i],
-      kbRe: /\bice skating prices per person\b|\bice skating a\$\d+ per person\b/i,
+      kbRe: /\bice skating prices per person\b|\bice skating (?:a\$|us\$|nz\$|ca\$|\$|€|£)\d+ per person\b/i,
       ...L('Ice skating price per person', 'Ice skating price per person') },
     { when: /\b(duration|kitni der)\b/i.test(msg) && iceCtx
         && !/\btotal\b/i.test(msg),
@@ -55400,11 +56129,11 @@ export function iceSkatingCompletion(
   const dodge = pricingDump
     || /ye tafseel mere paas yahan listed nahi hai|ye cheez yahan listed nahi hai|temporarily unavailable|i don't have that in the details listed here/i
       .test(answer);
-  const dump = /your cart is empty|ye listed hai:|listed price A\$\d|hammock|seat cover|splash sprinkler|privacy policy|privacy practices|store pickup|refund policy|human handoff|health fund|seats ya team|garanti yahan listed|chat widget|self-serve|there is no trial|christmas sale|shipping free hai|business plan yahan listed|plans aur features listed|demo request|embed snippet|care guides|listed monthly prices|jo listed hai woh ye hai|material aur skin safety|subscription par har mahine auto-ship|care instructions yahan listed|setup time:|purana system disposal|eco-friendly \/ recycled|shipping ya delivery yahan listed|business plan/i.test(answer);
+  const dump = /your cart is empty|ye listed hai:|listed price (?:A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)\d|hammock|seat cover|splash sprinkler|privacy policy|privacy practices|store pickup|refund policy|human handoff|health fund|seats ya team|garanti yahan listed|chat widget|self-serve|there is no trial|christmas sale|shipping free hai|business plan yahan listed|plans aur features listed|demo request|embed snippet|care guides|listed monthly prices|jo listed hai woh ye hai|material aur skin safety|subscription par har mahine auto-ship|care instructions yahan listed|setup time:|purana system disposal|eco-friendly \/ recycled|shipping ya delivery yahan listed|business plan/i.test(answer);
   const entries = shapes.map((shape) => {
     const line = sentenceWith(shape.kbRe);
     const lineFacts = line
-      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?|months?|kg)|\bA?\$\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
+      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?|months?|kg)|(?:\b(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)|€|£)\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
       : [];
     const factSurfaced = lineFacts.some((f) => answer.toLowerCase().includes(f.toLowerCase()));
     const falseHonest = !!line && /listed nahi|not listed/i.test(answer)
@@ -55452,10 +56181,14 @@ export function indoorSkydivingCompletion(
   knowledge: string,
   language: VisitorLanguage,
   existingAnswer: string,
+  tenantCurrency?: string | null,
 ): { prepend: string | null; append: string | null; replace: string | null } | null {
   const msg = (message || '').trim();
   const answer = (existingAnswer || '').trim();
   const kb = knowledge || '';
+  // Tenant currency (dec30): explicit tenants.currency, else
+  // dominant currency detected in this tenant's KB, else '$'.
+  const curSym = tenantCurrencySymbol(tenantCurrency, kb);
   if (!msg || !answer || !kb) return null;
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kitni|kitne|kar sakte|padta|baje|dunga|milega|milta|milti|milte|ho sakta|ho sakti|ho jata|ho jati|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain|rakh sakte|daal sakte|chorna|karun|hain kya|chalega|chalegi|dekh sakte|lagenge|padega|hoti hai|hota hai|karega|behtar|farq|andar|bahar|wapas|wapis|lene|hona|karwate|aate hain|sikhate|seekh|pakka|batao|banwa|karwana|karwani|theek|dard)\b/i.test(msg);
@@ -55489,7 +56222,7 @@ export function indoorSkydivingCompletion(
   if (/\btotal\b/i.test(msg) && countM && skyCtx) {
     const n = parseInt(countM[1], 10);
     const unit = countM[2].toLowerCase();
-    const vm = msg.match(/A?\$([\d,]+(?:\.\d+)?)/);
+    const vm = msg.match(/(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)/);
     if (vm && n > 0) {
       const each = parseFloat(vm[1].replace(/,/g, ''));
       const totalStr = fmt(n * each);
@@ -55499,7 +56232,7 @@ export function indoorSkydivingCompletion(
         : `On the figures you gave: ${n} ${unit} × $${each} = $${totalStr}. That is not a promise of the listed price — the team can confirm the actual price.`;
     } else if (n > 0) {
       const priced = sentences.map((s) => {
-        const m = s.match(/^(.+?)\s+(?:from\s+)?A?\$([\d,]+(?:\.\d+)?)\s*(per person|per session)?/i);
+        const m = s.match(/^(.+?)\s+(?:from\s+)?(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)\s*(per person|per session)?/i);
         return m && m[3]
           ? { label: m[1].trim(), price: parseFloat(m[2].replace(/,/g, '')), per: m[3].toLowerCase(), line: s } : null;
       }).filter(Boolean) as { label: string; price: number; per: string; line: string }[];
@@ -55514,8 +56247,8 @@ export function indoorSkydivingCompletion(
         const totalStr = fmt(n * pick.price);
         mathsAlready = totalAlready(totalStr);
         mathsPart = ru
-          ? `${pick.label} A$${pick.price} ${pick.per} listed hai, to ${n} ${unit} ka total ${n} × A$${pick.price} = A$${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
-          : `${pick.label} is listed at A$${pick.price} ${pick.per}, so ${n} ${unit} totals ${n} × A$${pick.price} = A$${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
+          ? `${pick.label} ${curSym}${pick.price} ${pick.per} listed hai, to ${n} ${unit} ka total ${n} × ${curSym}${pick.price} = ${curSym}${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
+          : `${pick.label} is listed at ${curSym}${pick.price} ${pick.per}, so ${n} ${unit} totals ${n} × ${curSym}${pick.price} = ${curSym}${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
       }
     }
   }
@@ -55535,7 +56268,7 @@ export function indoorSkydivingCompletion(
         && !/\bpeak\b/i.test(msg)
         && !/\btotal\b/i.test(msg),
       keyAll: [/per person|price/i],
-      kbRe: /\bindoor skydiving prices per person\b|\bindoor skydiving a\$\d+ per person\b/i,
+      kbRe: /\bindoor skydiving prices per person\b|\bindoor skydiving (?:a\$|us\$|nz\$|ca\$|\$|€|£)\d+ per person\b/i,
       ...L('Indoor skydiving price per person', 'Indoor skydiving price per person') },
     { when: /\b(duration|kitni der)\b/i.test(msg) && skyCtx
         && !/\btotal\b/i.test(msg),
@@ -55627,11 +56360,11 @@ export function indoorSkydivingCompletion(
   const dodge = pricingDump
     || /ye tafseel mere paas yahan listed nahi hai|ye cheez yahan listed nahi hai|temporarily unavailable|i don't have that in the details listed here/i
       .test(answer);
-  const dump = /your cart is empty|ye listed hai:|listed price A\$\d|hammock|seat cover|splash sprinkler|privacy policy|privacy practices|store pickup|refund policy|human handoff|health fund|seats ya team|garanti yahan listed|chat widget|self-serve|there is no trial|christmas sale|shipping free hai|business plan yahan listed|plans aur features listed|demo request|embed snippet|care guides|listed monthly prices|jo listed hai woh ye hai|material aur skin safety|subscription par har mahine auto-ship|care instructions yahan listed|setup time:|purana system disposal|eco-friendly \/ recycled|shipping ya delivery yahan listed|business plan/i.test(answer);
+  const dump = /your cart is empty|ye listed hai:|listed price (?:A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)\d|hammock|seat cover|splash sprinkler|privacy policy|privacy practices|store pickup|refund policy|human handoff|health fund|seats ya team|garanti yahan listed|chat widget|self-serve|there is no trial|christmas sale|shipping free hai|business plan yahan listed|plans aur features listed|demo request|embed snippet|care guides|listed monthly prices|jo listed hai woh ye hai|material aur skin safety|subscription par har mahine auto-ship|care instructions yahan listed|setup time:|purana system disposal|eco-friendly \/ recycled|shipping ya delivery yahan listed|business plan/i.test(answer);
   const entries = shapes.map((shape) => {
     const line = sentenceWith(shape.kbRe);
     const lineFacts = line
-      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?|months?|kg)|\bA?\$\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
+      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?|months?|kg)|(?:\b(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)|€|£)\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
       : [];
     const factSurfaced = lineFacts.some((f) => answer.toLowerCase().includes(f.toLowerCase()));
     const falseHonest = !!line && /listed nahi|not listed/i.test(answer)
@@ -55679,10 +56412,14 @@ export function archeryCompletion(
   knowledge: string,
   language: VisitorLanguage,
   existingAnswer: string,
+  tenantCurrency?: string | null,
 ): { prepend: string | null; append: string | null; replace: string | null } | null {
   const msg = (message || '').trim();
   const answer = (existingAnswer || '').trim();
   const kb = knowledge || '';
+  // Tenant currency (dec30): explicit tenants.currency, else
+  // dominant currency detected in this tenant's KB, else '$'.
+  const curSym = tenantCurrencySymbol(tenantCurrency, kb);
   if (!msg || !answer || !kb) return null;
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kitni|kitne|kar sakte|padta|baje|dunga|milega|milta|milti|milte|ho sakta|ho sakti|ho jata|ho jati|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain|rakh sakte|daal sakte|chorna|karun|hain kya|chalega|chalegi|dekh sakte|lagenge|padega|hoti hai|hota hai|karega|behtar|farq|andar|bahar|wapas|wapis|lene|hona|karwate|aate hain|sikhate|seekh|pakka|batao|banwa|karwana|karwani|theek|dard)\b/i.test(msg);
@@ -55716,7 +56453,7 @@ export function archeryCompletion(
   if (/\btotal\b/i.test(msg) && countM && archCtx) {
     const n = parseInt(countM[1], 10);
     const unit = countM[2].toLowerCase();
-    const vm = msg.match(/A?\$([\d,]+(?:\.\d+)?)/);
+    const vm = msg.match(/(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)/);
     if (vm && n > 0) {
       const each = parseFloat(vm[1].replace(/,/g, ''));
       const totalStr = fmt(n * each);
@@ -55726,7 +56463,7 @@ export function archeryCompletion(
         : `On the figures you gave: ${n} ${unit} × $${each} = $${totalStr}. That is not a promise of the listed price — the team can confirm the actual price.`;
     } else if (n > 0) {
       const priced = sentences.map((s) => {
-        const m = s.match(/^(.+?)\s+(?:from\s+)?A?\$([\d,]+(?:\.\d+)?)\s*(per person|per session)?/i);
+        const m = s.match(/^(.+?)\s+(?:from\s+)?(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)\s*(per person|per session)?/i);
         return m && m[3]
           ? { label: m[1].trim(), price: parseFloat(m[2].replace(/,/g, '')), per: m[3].toLowerCase(), line: s } : null;
       }).filter(Boolean) as { label: string; price: number; per: string; line: string }[];
@@ -55741,8 +56478,8 @@ export function archeryCompletion(
         const totalStr = fmt(n * pick.price);
         mathsAlready = totalAlready(totalStr);
         mathsPart = ru
-          ? `${pick.label} A$${pick.price} ${pick.per} listed hai, to ${n} ${unit} ka total ${n} × A$${pick.price} = A$${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
-          : `${pick.label} is listed at A$${pick.price} ${pick.per}, so ${n} ${unit} totals ${n} × A$${pick.price} = A$${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
+          ? `${pick.label} ${curSym}${pick.price} ${pick.per} listed hai, to ${n} ${unit} ka total ${n} × ${curSym}${pick.price} = ${curSym}${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
+          : `${pick.label} is listed at ${curSym}${pick.price} ${pick.per}, so ${n} ${unit} totals ${n} × ${curSym}${pick.price} = ${curSym}${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
       }
     }
   }
@@ -55762,7 +56499,7 @@ export function archeryCompletion(
         && !/\bpeak\b/i.test(msg)
         && !/\btotal\b/i.test(msg),
       keyAll: [/per person|price/i],
-      kbRe: /\barchery prices per person\b|\barchery a\$\d+ per person\b/i,
+      kbRe: /\barchery prices per person\b|\barchery (?:a\$|us\$|nz\$|ca\$|\$|€|£)\d+ per person\b/i,
       ...L('Archery price per person', 'Archery price per person') },
     { when: /\b(duration|kitni der)\b/i.test(msg) && archCtx
         && !/\btotal\b/i.test(msg),
@@ -55854,11 +56591,11 @@ export function archeryCompletion(
   const dodge = pricingDump
     || /ye tafseel mere paas yahan listed nahi hai|ye cheez yahan listed nahi hai|temporarily unavailable|i don't have that in the details listed here/i
       .test(answer);
-  const dump = /your cart is empty|ye listed hai:|listed price A\$\d|hammock|seat cover|splash sprinkler|privacy policy|privacy practices|store pickup|refund policy|human handoff|health fund|seats ya team|garanti yahan listed|chat widget|self-serve|there is no trial|christmas sale|shipping free hai|business plan yahan listed|plans aur features listed|demo request|embed snippet|care guides|listed monthly prices|jo listed hai woh ye hai|material aur skin safety|subscription par har mahine auto-ship|care instructions yahan listed|setup time:|purana system disposal|eco-friendly \/ recycled|shipping ya delivery yahan listed|business plan/i.test(answer);
+  const dump = /your cart is empty|ye listed hai:|listed price (?:A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)\d|hammock|seat cover|splash sprinkler|privacy policy|privacy practices|store pickup|refund policy|human handoff|health fund|seats ya team|garanti yahan listed|chat widget|self-serve|there is no trial|christmas sale|shipping free hai|business plan yahan listed|plans aur features listed|demo request|embed snippet|care guides|listed monthly prices|jo listed hai woh ye hai|material aur skin safety|subscription par har mahine auto-ship|care instructions yahan listed|setup time:|purana system disposal|eco-friendly \/ recycled|shipping ya delivery yahan listed|business plan/i.test(answer);
   const entries = shapes.map((shape) => {
     const line = sentenceWith(shape.kbRe);
     const lineFacts = line
-      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?|months?|kg)|\bA?\$\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
+      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?|months?|kg)|(?:\b(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)|€|£)\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
       : [];
     const factSurfaced = lineFacts.some((f) => answer.toLowerCase().includes(f.toLowerCase()));
     const falseHonest = !!line && /listed nahi|not listed/i.test(answer)
@@ -55906,10 +56643,14 @@ export function padelCompletion(
   knowledge: string,
   language: VisitorLanguage,
   existingAnswer: string,
+  tenantCurrency?: string | null,
 ): { prepend: string | null; append: string | null; replace: string | null } | null {
   const msg = (message || '').trim();
   const answer = (existingAnswer || '').trim();
   const kb = knowledge || '';
+  // Tenant currency (dec30): explicit tenants.currency, else
+  // dominant currency detected in this tenant's KB, else '$'.
+  const curSym = tenantCurrencySymbol(tenantCurrency, kb);
   if (!msg || !answer || !kb) return null;
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kitni|kitne|kar sakte|padta|baje|dunga|milega|milta|milti|milte|ho sakta|ho sakti|ho jata|ho jati|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain|rakh sakte|daal sakte|chorna|karun|hain kya|chalega|chalegi|dekh sakte|lagenge|padega|hoti hai|hota hai|karega|behtar|farq|andar|bahar|wapas|wapis|lene|hona|karwate|aate hain|sikhate|seekh|pakka|batao|banwa|karwana|karwani|theek|dard)\b/i.test(msg);
@@ -55951,7 +56692,7 @@ export function padelCompletion(
   if (/\btotal\b/i.test(msg) && countM && padelCtx) {
     const n = parseInt(countM[1], 10);
     const unit = countM[2].toLowerCase();
-    const vm = msg.match(/A?\$([\d,]+(?:\.\d+)?)/);
+    const vm = msg.match(/(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)/);
     if (vm && n > 0) {
       const each = parseFloat(vm[1].replace(/,/g, ''));
       const totalStr = fmt(n * each);
@@ -55961,7 +56702,7 @@ export function padelCompletion(
         : `On the figures you gave: ${n} ${unit} × $${each} = $${totalStr}. That is not a promise of the listed price — the team can confirm the actual price.`;
     } else if (n > 0) {
       const priced = sentences.map((s) => {
-        const m = s.match(/^(.+?)\s+(?:from\s+)?A?\$([\d,]+(?:\.\d+)?)\s*(per court per hour|per person|per session|per court|per hour)?/i);
+        const m = s.match(/^(.+?)\s+(?:from\s+)?(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)\s*(per court per hour|per person|per session|per court|per hour)?/i);
         return m && m[3]
           ? { label: m[1].trim(), price: parseFloat(m[2].replace(/,/g, '')), per: m[3].toLowerCase(), line: s } : null;
       }).filter(Boolean) as { label: string; price: number; per: string; line: string }[];
@@ -55977,8 +56718,8 @@ export function padelCompletion(
         const totalStr = fmt(n * pick.price);
         mathsAlready = totalAlready(totalStr);
         mathsPart = ru
-          ? `${pick.label} A$${pick.price} ${pick.per} listed hai, to ${n} ${unit} ka total ${n} × A$${pick.price} = A$${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
-          : `${pick.label} is listed at A$${pick.price} ${pick.per}, so ${n} ${unit} totals ${n} × A$${pick.price} = A$${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
+          ? `${pick.label} ${curSym}${pick.price} ${pick.per} listed hai, to ${n} ${unit} ka total ${n} × ${curSym}${pick.price} = ${curSym}${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
+          : `${pick.label} is listed at ${curSym}${pick.price} ${pick.per}, so ${n} ${unit} totals ${n} × ${curSym}${pick.price} = ${curSym}${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
       }
     }
   }
@@ -55998,7 +56739,7 @@ export function padelCompletion(
         && !/\bpeak\b/i.test(msg)
         && !/\btotal\b/i.test(msg),
       keyAll: [/per person|per court|price/i],
-      kbRe: /\bpadel prices per person\b|\bpadel a\$\d+ per person\b/i,
+      kbRe: /\bpadel prices per person\b|\bpadel (?:a\$|us\$|nz\$|ca\$|\$|€|£)\d+ per person\b/i,
       ...L('Padel price per person aur per court per hour', 'Padel price per person and per court per hour') },
     { when: /\b(duration|kitni der)\b/i.test(msg) && padelCtx
         && !/\btotal\b/i.test(msg),
@@ -56100,11 +56841,11 @@ export function padelCompletion(
   const dodge = pricingDump
     || /ye tafseel mere paas yahan listed nahi hai|ye cheez yahan listed nahi hai|temporarily unavailable|i don't have that in the details listed here/i
       .test(answer);
-  const dump = /your cart is empty|ye listed hai:|listed price A\$\d|hammock|seat cover|splash sprinkler|privacy policy|privacy practices|store pickup|refund policy|human handoff|health fund|seats ya team|garanti yahan listed|chat widget|self-serve|there is no trial|christmas sale|shipping free hai|business plan yahan listed|canter|gallop|plans aur features listed|demo request|embed snippet|care guides|listed monthly prices|jo listed hai woh ye hai|material aur skin safety|subscription par har mahine auto-ship|care instructions yahan listed|setup time:|purana system disposal|eco-friendly \/ recycled|shipping ya delivery yahan listed|business plan/i.test(answer);
+  const dump = /your cart is empty|ye listed hai:|listed price (?:A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)\d|hammock|seat cover|splash sprinkler|privacy policy|privacy practices|store pickup|refund policy|human handoff|health fund|seats ya team|garanti yahan listed|chat widget|self-serve|there is no trial|christmas sale|shipping free hai|business plan yahan listed|canter|gallop|plans aur features listed|demo request|embed snippet|care guides|listed monthly prices|jo listed hai woh ye hai|material aur skin safety|subscription par har mahine auto-ship|care instructions yahan listed|setup time:|purana system disposal|eco-friendly \/ recycled|shipping ya delivery yahan listed|business plan/i.test(answer);
   const entries = shapes.map((shape) => {
     const line = sentenceWith(shape.kbRe);
     const lineFacts = line
-      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?|months?|kg)|\bA?\$\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
+      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?|months?|kg)|(?:\b(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)|€|£)\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
       : [];
     const factSurfaced = lineFacts.some((f) => answer.toLowerCase().includes(f.toLowerCase()));
     const falseHonest = !!line && /listed nahi|not listed/i.test(answer)
@@ -56152,10 +56893,14 @@ export function karaokeCompletion(
   knowledge: string,
   language: VisitorLanguage,
   existingAnswer: string,
+  tenantCurrency?: string | null,
 ): { prepend: string | null; append: string | null; replace: string | null } | null {
   const msg = (message || '').trim();
   const answer = (existingAnswer || '').trim();
   const kb = knowledge || '';
+  // Tenant currency (dec30): explicit tenants.currency, else
+  // dominant currency detected in this tenant's KB, else '$'.
+  const curSym = tenantCurrencySymbol(tenantCurrency, kb);
   if (!msg || !answer || !kb) return null;
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kitni|kitne|kar sakte|padta|baje|dunga|milega|milta|milti|milte|ho sakta|ho sakti|ho jata|ho jati|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain|rakh sakte|daal sakte|chorna|karun|hain kya|chalega|chalegi|dekh sakte|lagenge|padega|hoti hai|hota hai|karega|behtar|farq|andar|bahar|wapas|wapis|lene|hona|karwate|aate hain|sikhate|seekh|pakka|batao|banwa|karwana|karwani|theek|dard)\b/i.test(msg);
@@ -56188,7 +56933,7 @@ export function karaokeCompletion(
   if (/\btotal\b/i.test(msg) && countM && karaokeCtx) {
     const n = parseInt(countM[1], 10);
     const unit = countM[2].toLowerCase();
-    const vm = msg.match(/A?\$([\d,]+(?:\.\d+)?)/);
+    const vm = msg.match(/(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)/);
     if (vm && n > 0) {
       const each = parseFloat(vm[1].replace(/,/g, ''));
       const totalStr = fmt(n * each);
@@ -56198,7 +56943,7 @@ export function karaokeCompletion(
         : `On the figures you gave: ${n} ${unit} × $${each} = $${totalStr}. That is not a promise of the listed price — the team can confirm the actual price.`;
     } else if (n > 0) {
       const priced = sentences.map((s) => {
-        const m = s.match(/^(.+?)\s+(?:from\s+)?A?\$([\d,]+(?:\.\d+)?)\s*(per room per hour|per person|per session|per room|per hour)?/i);
+        const m = s.match(/^(.+?)\s+(?:from\s+)?(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)\s*(per room per hour|per person|per session|per room|per hour)?/i);
         return m && m[3]
           ? { label: m[1].trim(), price: parseFloat(m[2].replace(/,/g, '')), per: m[3].toLowerCase(), line: s } : null;
       }).filter(Boolean) as { label: string; price: number; per: string; line: string }[];
@@ -56214,8 +56959,8 @@ export function karaokeCompletion(
         const totalStr = fmt(n * pick.price);
         mathsAlready = totalAlready(totalStr);
         mathsPart = ru
-          ? `${pick.label} A$${pick.price} ${pick.per} listed hai, to ${n} ${unit} ka total ${n} × A$${pick.price} = A$${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
-          : `${pick.label} is listed at A$${pick.price} ${pick.per}, so ${n} ${unit} totals ${n} × A$${pick.price} = A$${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
+          ? `${pick.label} ${curSym}${pick.price} ${pick.per} listed hai, to ${n} ${unit} ka total ${n} × ${curSym}${pick.price} = ${curSym}${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
+          : `${pick.label} is listed at ${curSym}${pick.price} ${pick.per}, so ${n} ${unit} totals ${n} × ${curSym}${pick.price} = ${curSym}${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
       }
     }
   }
@@ -56235,7 +56980,7 @@ export function karaokeCompletion(
         && !/\bpeak\b/i.test(msg)
         && !/\btotal\b/i.test(msg),
       keyAll: [/per person|per room|price/i],
-      kbRe: /\bkaraoke prices per person\b|\bkaraoke a\$\d+ per person\b/i,
+      kbRe: /\bkaraoke prices per person\b|\bkaraoke (?:a\$|us\$|nz\$|ca\$|\$|€|£)\d+ per person\b/i,
       ...L('Karaoke price per person aur per room per hour', 'Karaoke price per person and per room per hour') },
     { when: /\b(duration|kitni der)\b/i.test(msg) && karaokeCtx
         && !/\btotal\b/i.test(msg),
@@ -56324,11 +57069,11 @@ export function karaokeCompletion(
   const dodge = pricingDump
     || /ye tafseel mere paas yahan listed nahi hai|ye cheez yahan listed nahi hai|temporarily unavailable|i don't have that in the details listed here/i
       .test(answer);
-  const dump = /your cart is empty|ye listed hai:|listed price A\$\d|hammock|seat cover|splash sprinkler|privacy policy|privacy practices|store pickup|refund policy|human handoff|health fund|seats ya team|garanti yahan listed|chat widget|self-serve|there is no trial|christmas sale|shipping free hai|business plan yahan listed|canter|gallop|plans aur features listed|demo request|embed snippet|care guides|listed monthly prices|jo listed hai woh ye hai|material aur skin safety|subscription par har mahine auto-ship|care instructions yahan listed|setup time:|purana system disposal|eco-friendly \/ recycled|shipping ya delivery yahan listed|business plan|paw cleaner|pet hair remover|price per unit|seedha comparison|english mein baat ho sakti|corporate\/bulk rate/i.test(answer);
+  const dump = /your cart is empty|ye listed hai:|listed price (?:A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)\d|hammock|seat cover|splash sprinkler|privacy policy|privacy practices|store pickup|refund policy|human handoff|health fund|seats ya team|garanti yahan listed|chat widget|self-serve|there is no trial|christmas sale|shipping free hai|business plan yahan listed|canter|gallop|plans aur features listed|demo request|embed snippet|care guides|listed monthly prices|jo listed hai woh ye hai|material aur skin safety|subscription par har mahine auto-ship|care instructions yahan listed|setup time:|purana system disposal|eco-friendly \/ recycled|shipping ya delivery yahan listed|business plan|paw cleaner|pet hair remover|price per unit|seedha comparison|english mein baat ho sakti|corporate\/bulk rate/i.test(answer);
   const entries = shapes.map((shape) => {
     const line = sentenceWith(shape.kbRe);
     const lineFacts = line
-      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?|months?|kg)|\bA?\$\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
+      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?|months?|kg)|(?:\b(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)|€|£)\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
       : [];
     const factSurfaced = lineFacts.some((f) => answer.toLowerCase().includes(f.toLowerCase()));
     const falseHonest = !!line && /listed nahi|not listed/i.test(answer)
@@ -56376,10 +57121,14 @@ export function battingCageCompletion(
   knowledge: string,
   language: VisitorLanguage,
   existingAnswer: string,
+  tenantCurrency?: string | null,
 ): { prepend: string | null; append: string | null; replace: string | null } | null {
   const msg = (message || '').trim();
   const answer = (existingAnswer || '').trim();
   const kb = knowledge || '';
+  // Tenant currency (dec30): explicit tenants.currency, else
+  // dominant currency detected in this tenant's KB, else '$'.
+  const curSym = tenantCurrencySymbol(tenantCurrency, kb);
   if (!msg || !answer || !kb) return null;
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kitni|kitne|kar sakte|padta|baje|dunga|milega|milta|milti|milte|ho sakta|ho sakti|ho jata|ho jati|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain|rakh sakte|daal sakte|chorna|karun|hain kya|chalega|chalegi|dekh sakte|lagenge|padega|hoti hai|hota hai|karega|behtar|farq|andar|bahar|wapas|wapis|lene|hona|karwate|aate hain|sikhate|seekh|pakka|batao|banwa|karwana|karwani|theek|dard)\b/i.test(msg);
@@ -56412,7 +57161,7 @@ export function battingCageCompletion(
   if (/\btotal\b/i.test(msg) && countM && battingCtx) {
     const n = parseInt(countM[1], 10);
     const unit = countM[2].toLowerCase();
-    const vm = msg.match(/A?\$([\d,]+(?:\.\d+)?)/);
+    const vm = msg.match(/(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)/);
     if (vm && n > 0) {
       const each = parseFloat(vm[1].replace(/,/g, ''));
       const totalStr = fmt(n * each);
@@ -56422,7 +57171,7 @@ export function battingCageCompletion(
         : `On the figures you gave: ${n} ${unit} × $${each} = $${totalStr}. That is not a promise of the listed price — the team can confirm the actual price.`;
     } else if (n > 0) {
       const priced = sentences.map((s) => {
-        const m = s.match(/^(.+?)\s+(?:from\s+)?A?\$([\d,]+(?:\.\d+)?)\s*(per cage per hour|per person|per session|per cage|per hour)?/i);
+        const m = s.match(/^(.+?)\s+(?:from\s+)?(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)\s*(per cage per hour|per person|per session|per cage|per hour)?/i);
         return m && m[3]
           ? { label: m[1].trim(), price: parseFloat(m[2].replace(/,/g, '')), per: m[3].toLowerCase(), line: s } : null;
       }).filter(Boolean) as { label: string; price: number; per: string; line: string }[];
@@ -56438,8 +57187,8 @@ export function battingCageCompletion(
         const totalStr = fmt(n * pick.price);
         mathsAlready = totalAlready(totalStr);
         mathsPart = ru
-          ? `${pick.label} A$${pick.price} ${pick.per} listed hai, to ${n} ${unit} ka total ${n} × A$${pick.price} = A$${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
-          : `${pick.label} is listed at A$${pick.price} ${pick.per}, so ${n} ${unit} totals ${n} × A$${pick.price} = A$${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
+          ? `${pick.label} ${curSym}${pick.price} ${pick.per} listed hai, to ${n} ${unit} ka total ${n} × ${curSym}${pick.price} = ${curSym}${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
+          : `${pick.label} is listed at ${curSym}${pick.price} ${pick.per}, so ${n} ${unit} totals ${n} × ${curSym}${pick.price} = ${curSym}${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
       }
     }
   }
@@ -56459,7 +57208,7 @@ export function battingCageCompletion(
         && !/\bpeak\b/i.test(msg)
         && !/\btotal\b/i.test(msg),
       keyAll: [/per person|per cage|price/i],
-      kbRe: /\bbatting cage prices per person\b|\bbatting cage a\$\d+ per person\b/i,
+      kbRe: /\bbatting cage prices per person\b|\bbatting cage (?:a\$|us\$|nz\$|ca\$|\$|€|£)\d+ per person\b/i,
       ...L('Batting cage price per person aur per cage per hour', 'Batting cage price per person and per cage per hour') },
     { when: /\b(duration|kitni der)\b/i.test(msg) && battingCtx
         && !/\btotal\b/i.test(msg),
@@ -56552,11 +57301,11 @@ export function battingCageCompletion(
   const dodge = pricingDump
     || /ye tafseel mere paas yahan listed nahi hai|ye cheez yahan listed nahi hai|temporarily unavailable|i don't have that in the details listed here/i
       .test(answer);
-  const dump = /your cart is empty|ye listed hai:|listed price A\$\d|hammock|seat cover|splash sprinkler|privacy policy|privacy practices|store pickup|refund policy|human handoff|health fund|seats ya team|garanti yahan listed|chat widget|self-serve|there is no trial|christmas sale|shipping free hai|business plan yahan listed|canter|gallop|plans aur features listed|demo request|embed snippet|care guides|listed monthly prices|jo listed hai woh ye hai|material aur skin safety|subscription par har mahine auto-ship|care instructions yahan listed|setup time:|purana system disposal|eco-friendly \/ recycled|shipping ya delivery yahan listed|business plan|paw cleaner|pet hair remover|price per unit|seedha comparison|english mein baat ho sakti|corporate\/bulk rate|within our corporate group|affiliates/i.test(answer);
+  const dump = /your cart is empty|ye listed hai:|listed price (?:A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)\d|hammock|seat cover|splash sprinkler|privacy policy|privacy practices|store pickup|refund policy|human handoff|health fund|seats ya team|garanti yahan listed|chat widget|self-serve|there is no trial|christmas sale|shipping free hai|business plan yahan listed|canter|gallop|plans aur features listed|demo request|embed snippet|care guides|listed monthly prices|jo listed hai woh ye hai|material aur skin safety|subscription par har mahine auto-ship|care instructions yahan listed|setup time:|purana system disposal|eco-friendly \/ recycled|shipping ya delivery yahan listed|business plan|paw cleaner|pet hair remover|price per unit|seedha comparison|english mein baat ho sakti|corporate\/bulk rate|within our corporate group|affiliates/i.test(answer);
   const entries = shapes.map((shape) => {
     const line = sentenceWith(shape.kbRe);
     const lineFacts = line
-      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?|months?|kg)|\bA?\$\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
+      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?|months?|kg)|(?:\b(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)|€|£)\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
       : [];
     const factSurfaced = lineFacts.some((f) => answer.toLowerCase().includes(f.toLowerCase()));
     const falseHonest = !!line && /listed nahi|not listed/i.test(answer)
@@ -56604,10 +57353,14 @@ export function rollerSkatingCompletion(
   knowledge: string,
   language: VisitorLanguage,
   existingAnswer: string,
+  tenantCurrency?: string | null,
 ): { prepend: string | null; append: string | null; replace: string | null } | null {
   const msg = (message || '').trim();
   const answer = (existingAnswer || '').trim();
   const kb = knowledge || '';
+  // Tenant currency (dec30): explicit tenants.currency, else
+  // dominant currency detected in this tenant's KB, else '$'.
+  const curSym = tenantCurrencySymbol(tenantCurrency, kb);
   if (!msg || !answer || !kb) return null;
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kitni|kitne|kar sakte|padta|baje|dunga|milega|milta|milti|milte|ho sakta|ho sakti|ho jata|ho jati|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain|rakh sakte|daal sakte|chorna|karun|hain kya|chalega|chalegi|dekh sakte|lagenge|padega|hoti hai|hota hai|karega|behtar|farq|andar|bahar|wapas|wapis|lene|hona|karwate|aate hain|sikhate|seekh|pakka|batao|banwa|karwana|karwani|theek|dard)\b/i.test(msg);
@@ -56641,7 +57394,7 @@ export function rollerSkatingCompletion(
   if (/\btotal\b/i.test(msg) && countM && rollerCtx) {
     const n = parseInt(countM[1], 10);
     const unit = countM[2].toLowerCase();
-    const vm = msg.match(/A?\$([\d,]+(?:\.\d+)?)/);
+    const vm = msg.match(/(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)/);
     if (vm && n > 0) {
       const each = parseFloat(vm[1].replace(/,/g, ''));
       const totalStr = fmt(n * each);
@@ -56651,7 +57404,7 @@ export function rollerSkatingCompletion(
         : `On the figures you gave: ${n} ${unit} × $${each} = $${totalStr}. That is not a promise of the listed price — the team can confirm the actual price.`;
     } else if (n > 0) {
       const priced = sentences.map((s) => {
-        const m = s.match(/^(.+?)\s+(?:from\s+)?A?\$([\d,]+(?:\.\d+)?)\s*(per person|per session)?/i);
+        const m = s.match(/^(.+?)\s+(?:from\s+)?(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)\s*(per person|per session)?/i);
         return m && m[3]
           ? { label: m[1].trim(), price: parseFloat(m[2].replace(/,/g, '')), per: m[3].toLowerCase(), line: s } : null;
       }).filter(Boolean) as { label: string; price: number; per: string; line: string }[];
@@ -56666,8 +57419,8 @@ export function rollerSkatingCompletion(
         const totalStr = fmt(n * pick.price);
         mathsAlready = totalAlready(totalStr);
         mathsPart = ru
-          ? `${pick.label} A$${pick.price} ${pick.per} listed hai, to ${n} ${unit} ka total ${n} × A$${pick.price} = A$${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
-          : `${pick.label} is listed at A$${pick.price} ${pick.per}, so ${n} ${unit} totals ${n} × A$${pick.price} = A$${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
+          ? `${pick.label} ${curSym}${pick.price} ${pick.per} listed hai, to ${n} ${unit} ka total ${n} × ${curSym}${pick.price} = ${curSym}${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
+          : `${pick.label} is listed at ${curSym}${pick.price} ${pick.per}, so ${n} ${unit} totals ${n} × ${curSym}${pick.price} = ${curSym}${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
       }
     }
   }
@@ -56687,7 +57440,7 @@ export function rollerSkatingCompletion(
         && !/\bpeak\b/i.test(msg)
         && !/\btotal\b/i.test(msg),
       keyAll: [/per person|per session|price/i],
-      kbRe: /\broller skating prices per person\b|\broller skating a\$\d+ per person\b/i,
+      kbRe: /\broller skating prices per person\b|\broller skating (?:a\$|us\$|nz\$|ca\$|\$|€|£)\d+ per person\b/i,
       ...L('Roller skating price per person aur per session', 'Roller skating price per person and per session') },
     { when: /\b(duration|kitni der)\b/i.test(msg) && rollerCtx
         && !/\btotal\b/i.test(msg),
@@ -56784,11 +57537,11 @@ export function rollerSkatingCompletion(
   const dodge = pricingDump
     || /ye tafseel mere paas yahan listed nahi hai|ye cheez yahan listed nahi hai|temporarily unavailable|i don't have that in the details listed here/i
       .test(answer);
-  const dump = /your cart is empty|ye listed hai:|listed price A\$\d|hammock|seat cover|splash sprinkler|privacy policy|privacy practices|store pickup|refund policy|human handoff|health fund|seats ya team|garanti yahan listed|chat widget|self-serve|there is no trial|christmas sale|shipping free hai|business plan yahan listed|canter|gallop|plans aur features listed|demo request|embed snippet|care guides|listed monthly prices|jo listed hai woh ye hai|material aur skin safety|subscription par har mahine auto-ship|care instructions yahan listed|setup time:|purana system disposal|eco-friendly \/ recycled|shipping ya delivery yahan listed|business plan|paw cleaner|pet hair remover|price per unit|seedha comparison|english mein baat ho sakti|corporate\/bulk rate|within our corporate group|affiliates/i.test(answer);
+  const dump = /your cart is empty|ye listed hai:|listed price (?:A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)\d|hammock|seat cover|splash sprinkler|privacy policy|privacy practices|store pickup|refund policy|human handoff|health fund|seats ya team|garanti yahan listed|chat widget|self-serve|there is no trial|christmas sale|shipping free hai|business plan yahan listed|canter|gallop|plans aur features listed|demo request|embed snippet|care guides|listed monthly prices|jo listed hai woh ye hai|material aur skin safety|subscription par har mahine auto-ship|care instructions yahan listed|setup time:|purana system disposal|eco-friendly \/ recycled|shipping ya delivery yahan listed|business plan|paw cleaner|pet hair remover|price per unit|seedha comparison|english mein baat ho sakti|corporate\/bulk rate|within our corporate group|affiliates/i.test(answer);
   const entries = shapes.map((shape) => {
     const line = sentenceWith(shape.kbRe);
     const lineFacts = line
-      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?|months?|kg)|\bA?\$\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
+      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?|months?|kg)|(?:\b(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)|€|£)\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
       : [];
     const factSurfaced = lineFacts.some((f) => answer.toLowerCase().includes(f.toLowerCase()));
     const falseHonest = !!line && /listed nahi|not listed/i.test(answer)
@@ -56836,10 +57589,14 @@ export function pickleballCompletion(
   knowledge: string,
   language: VisitorLanguage,
   existingAnswer: string,
+  tenantCurrency?: string | null,
 ): { prepend: string | null; append: string | null; replace: string | null } | null {
   const msg = (message || '').trim();
   const answer = (existingAnswer || '').trim();
   const kb = knowledge || '';
+  // Tenant currency (dec30): explicit tenants.currency, else
+  // dominant currency detected in this tenant's KB, else '$'.
+  const curSym = tenantCurrencySymbol(tenantCurrency, kb);
   if (!msg || !answer || !kb) return null;
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kitni|kitne|kar sakte|padta|baje|dunga|milega|milta|milti|milte|ho sakta|ho sakti|ho jata|ho jati|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain|rakh sakte|daal sakte|chorna|karun|hain kya|chalega|chalegi|dekh sakte|lagenge|padega|hoti hai|hota hai|karega|behtar|farq|andar|bahar|wapas|wapis|lene|hona|karwate|aate hain|sikhate|seekh|pakka|batao|banwa|karwana|karwani|theek|dard)\b/i.test(msg);
@@ -56872,7 +57629,7 @@ export function pickleballCompletion(
   if (/\btotal\b/i.test(msg) && countM && pickleCtx) {
     const n = parseInt(countM[1], 10);
     const unit = countM[2].toLowerCase();
-    const vm = msg.match(/A?\$([\d,]+(?:\.\d+)?)/);
+    const vm = msg.match(/(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)/);
     if (vm && n > 0) {
       const each = parseFloat(vm[1].replace(/,/g, ''));
       const totalStr = fmt(n * each);
@@ -56882,7 +57639,7 @@ export function pickleballCompletion(
         : `On the figures you gave: ${n} ${unit} × $${each} = $${totalStr}. That is not a promise of the listed price — the team can confirm the actual price.`;
     } else if (n > 0) {
       const priced = sentences.map((s) => {
-        const m = s.match(/^(.+?)\s+(?:from\s+)?A?\$([\d,]+(?:\.\d+)?)\s*(per person|per court|per session)?/i);
+        const m = s.match(/^(.+?)\s+(?:from\s+)?(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)\s*(per person|per court|per session)?/i);
         return m && m[3]
           ? { label: m[1].trim(), price: parseFloat(m[2].replace(/,/g, '')), per: m[3].toLowerCase(), line: s } : null;
       }).filter(Boolean) as { label: string; price: number; per: string; line: string }[];
@@ -56897,8 +57654,8 @@ export function pickleballCompletion(
         const totalStr = fmt(n * pick.price);
         mathsAlready = totalAlready(totalStr);
         mathsPart = ru
-          ? `${pick.label} A$${pick.price} ${pick.per} listed hai, to ${n} ${unit} ka total ${n} × A$${pick.price} = A$${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
-          : `${pick.label} is listed at A$${pick.price} ${pick.per}, so ${n} ${unit} totals ${n} × A$${pick.price} = A$${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
+          ? `${pick.label} ${curSym}${pick.price} ${pick.per} listed hai, to ${n} ${unit} ka total ${n} × ${curSym}${pick.price} = ${curSym}${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
+          : `${pick.label} is listed at ${curSym}${pick.price} ${pick.per}, so ${n} ${unit} totals ${n} × ${curSym}${pick.price} = ${curSym}${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
       }
     }
   }
@@ -56918,7 +57675,7 @@ export function pickleballCompletion(
         && !/\bpeak\b/i.test(msg)
         && !/\btotal\b/i.test(msg),
       keyAll: [/per person|per court|price/i],
-      kbRe: /\bpickleball prices per person\b|\bpickleball a\$\d+ per person\b/i,
+      kbRe: /\bpickleball prices per person\b|\bpickleball (?:a\$|us\$|nz\$|ca\$|\$|€|£)\d+ per person\b/i,
       ...L('Pickleball price per person aur per court', 'Pickleball price per person and per court') },
     { when: /\b(duration|kitni der)\b/i.test(msg) && pickleCtx
         && !/\btotal\b/i.test(msg),
@@ -57023,11 +57780,11 @@ export function pickleballCompletion(
   const dodge = pricingDump
     || /ye tafseel mere paas yahan listed nahi hai|ye cheez yahan listed nahi hai|temporarily unavailable|i don't have that in the details listed here/i
       .test(answer);
-  const dump = /your cart is empty|ye listed hai:|listed price A\$\d|hammock|seat cover|splash sprinkler|privacy policy|privacy practices|store pickup|refund policy|human handoff|health fund|seats ya team|garanti yahan listed|chat widget|self-serve|there is no trial|christmas sale|shipping free hai|business plan yahan listed|canter|gallop|plans aur features listed|demo request|embed snippet|care guides|listed monthly prices|jo listed hai woh ye hai|material aur skin safety|subscription par har mahine auto-ship|care instructions yahan listed|setup time:|purana system disposal|eco-friendly \/ recycled|shipping ya delivery yahan listed|business plan|paw cleaner|pet hair remover|price per unit|seedha comparison|english mein baat ho sakti|corporate\/bulk rate|within our corporate group|affiliates/i.test(answer);
+  const dump = /your cart is empty|ye listed hai:|listed price (?:A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)\d|hammock|seat cover|splash sprinkler|privacy policy|privacy practices|store pickup|refund policy|human handoff|health fund|seats ya team|garanti yahan listed|chat widget|self-serve|there is no trial|christmas sale|shipping free hai|business plan yahan listed|canter|gallop|plans aur features listed|demo request|embed snippet|care guides|listed monthly prices|jo listed hai woh ye hai|material aur skin safety|subscription par har mahine auto-ship|care instructions yahan listed|setup time:|purana system disposal|eco-friendly \/ recycled|shipping ya delivery yahan listed|business plan|paw cleaner|pet hair remover|price per unit|seedha comparison|english mein baat ho sakti|corporate\/bulk rate|within our corporate group|affiliates/i.test(answer);
   const entries = shapes.map((shape) => {
     const line = sentenceWith(shape.kbRe);
     const lineFacts = line
-      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?|months?|kg)|\bA?\$\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
+      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?|months?|kg)|(?:\b(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)|€|£)\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
       : [];
     const factSurfaced = lineFacts.some((f) => answer.toLowerCase().includes(f.toLowerCase()));
     const falseHonest = !!line && /listed nahi|not listed/i.test(answer)
@@ -57075,10 +57832,14 @@ export function squashCompletion(
   knowledge: string,
   language: VisitorLanguage,
   existingAnswer: string,
+  tenantCurrency?: string | null,
 ): { prepend: string | null; append: string | null; replace: string | null } | null {
   const msg = (message || '').trim();
   const answer = (existingAnswer || '').trim();
   const kb = knowledge || '';
+  // Tenant currency (dec30): explicit tenants.currency, else
+  // dominant currency detected in this tenant's KB, else '$'.
+  const curSym = tenantCurrencySymbol(tenantCurrency, kb);
   if (!msg || !answer || !kb) return null;
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kitni|kitne|kar sakte|padta|baje|dunga|milega|milta|milti|milte|ho sakta|ho sakti|ho jata|ho jati|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain|rakh sakte|daal sakte|chorna|karun|hain kya|chalega|chalegi|dekh sakte|lagenge|padega|hoti hai|hota hai|karega|behtar|farq|andar|bahar|wapas|wapis|lene|hona|karwate|aate hain|sikhate|seekh|pakka|batao|banwa|karwana|karwani|theek|dard)\b/i.test(msg);
@@ -57111,7 +57872,7 @@ export function squashCompletion(
   if (/\btotal\b/i.test(msg) && countM && squashCtx) {
     const n = parseInt(countM[1], 10);
     const unit = countM[2].toLowerCase();
-    const vm = msg.match(/A?\$([\d,]+(?:\.\d+)?)/);
+    const vm = msg.match(/(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)/);
     if (vm && n > 0) {
       const each = parseFloat(vm[1].replace(/,/g, ''));
       const totalStr = fmt(n * each);
@@ -57121,7 +57882,7 @@ export function squashCompletion(
         : `On the figures you gave: ${n} ${unit} × $${each} = $${totalStr}. That is not a promise of the listed price — the team can confirm the actual price.`;
     } else if (n > 0) {
       const priced = sentences.map((s) => {
-        const m = s.match(/^(.+?)\s+(?:from\s+)?A?\$([\d,]+(?:\.\d+)?)\s*(per person|per court|per session)?/i);
+        const m = s.match(/^(.+?)\s+(?:from\s+)?(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)\s*(per person|per court|per session)?/i);
         return m && m[3]
           ? { label: m[1].trim(), price: parseFloat(m[2].replace(/,/g, '')), per: m[3].toLowerCase(), line: s } : null;
       }).filter(Boolean) as { label: string; price: number; per: string; line: string }[];
@@ -57136,8 +57897,8 @@ export function squashCompletion(
         const totalStr = fmt(n * pick.price);
         mathsAlready = totalAlready(totalStr);
         mathsPart = ru
-          ? `${pick.label} A$${pick.price} ${pick.per} listed hai, to ${n} ${unit} ka total ${n} × A$${pick.price} = A$${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
-          : `${pick.label} is listed at A$${pick.price} ${pick.per}, so ${n} ${unit} totals ${n} × A$${pick.price} = A$${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
+          ? `${pick.label} ${curSym}${pick.price} ${pick.per} listed hai, to ${n} ${unit} ka total ${n} × ${curSym}${pick.price} = ${curSym}${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
+          : `${pick.label} is listed at ${curSym}${pick.price} ${pick.per}, so ${n} ${unit} totals ${n} × ${curSym}${pick.price} = ${curSym}${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
       }
     }
   }
@@ -57157,7 +57918,7 @@ export function squashCompletion(
         && !/\bpeak\b/i.test(msg)
         && !/\btotal\b/i.test(msg),
       keyAll: [/per person|per court|price/i],
-      kbRe: /\bsquash prices per person\b|\bsquash a\$\d+ per person\b/i,
+      kbRe: /\bsquash prices per person\b|\bsquash (?:a\$|us\$|nz\$|ca\$|\$|€|£)\d+ per person\b/i,
       ...L('Squash price per person aur per court', 'Squash price per person and per court') },
     { when: /\b(duration|kitni der)\b/i.test(msg) && squashCtx
         && !/\btotal\b/i.test(msg),
@@ -57262,11 +58023,11 @@ export function squashCompletion(
   const dodge = pricingDump
     || /ye tafseel mere paas yahan listed nahi hai|ye cheez yahan listed nahi hai|temporarily unavailable|i don't have that in the details listed here/i
       .test(answer);
-  const dump = /competitors ke naam|verified competitor|pickleball|padel court|tennis court|your cart is empty|ye listed hai:|listed price A\$\d|hammock|seat cover|splash sprinkler|privacy policy|privacy practices|store pickup|refund policy|human handoff|health fund|seats ya team|garanti yahan listed|chat widget|self-serve|there is no trial|christmas sale|shipping free hai|business plan yahan listed|canter|gallop|plans aur features listed|demo request|embed snippet|care guides|listed monthly prices|jo listed hai woh ye hai|material aur skin safety|subscription par har mahine auto-ship|care instructions yahan listed|setup time:|purana system disposal|eco-friendly \/ recycled|shipping ya delivery yahan listed|business plan|paw cleaner|pet hair remover|price per unit|seedha comparison|english mein baat ho sakti|corporate\/bulk rate|within our corporate group|affiliates/i.test(answer);
+  const dump = /competitors ke naam|verified competitor|pickleball|padel court|tennis court|your cart is empty|ye listed hai:|listed price (?:A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)\d|hammock|seat cover|splash sprinkler|privacy policy|privacy practices|store pickup|refund policy|human handoff|health fund|seats ya team|garanti yahan listed|chat widget|self-serve|there is no trial|christmas sale|shipping free hai|business plan yahan listed|canter|gallop|plans aur features listed|demo request|embed snippet|care guides|listed monthly prices|jo listed hai woh ye hai|material aur skin safety|subscription par har mahine auto-ship|care instructions yahan listed|setup time:|purana system disposal|eco-friendly \/ recycled|shipping ya delivery yahan listed|business plan|paw cleaner|pet hair remover|price per unit|seedha comparison|english mein baat ho sakti|corporate\/bulk rate|within our corporate group|affiliates/i.test(answer);
   const entries = shapes.map((shape) => {
     const line = sentenceWith(shape.kbRe);
     const lineFacts = line
-      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?|months?|kg)|\bA?\$\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
+      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?|months?|kg)|(?:\b(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)|€|£)\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
       : [];
     const factSurfaced = lineFacts.some((f) => answer.toLowerCase().includes(f.toLowerCase()));
     const falseHonest = !!line && /listed nahi|not listed/i.test(answer)
@@ -57314,10 +58075,14 @@ export function trampolineParkCompletion(
   knowledge: string,
   language: VisitorLanguage,
   existingAnswer: string,
+  tenantCurrency?: string | null,
 ): { prepend: string | null; append: string | null; replace: string | null } | null {
   const msg = (message || '').trim();
   const answer = (existingAnswer || '').trim();
   const kb = knowledge || '';
+  // Tenant currency (dec30): explicit tenants.currency, else
+  // dominant currency detected in this tenant's KB, else '$'.
+  const curSym = tenantCurrencySymbol(tenantCurrency, kb);
   if (!msg || !answer || !kb) return null;
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kitni|kitne|kar sakte|padta|baje|dunga|milega|milta|milti|milte|ho sakta|ho sakti|ho jata|ho jati|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain|rakh sakte|daal sakte|chorna|karun|hain kya|chalega|chalegi|dekh sakte|lagenge|padega|hoti hai|hota hai|karega|behtar|farq|andar|bahar|wapas|wapis|lene|hona|karwate|aate hain|sikhate|seekh|pakka|batao|banwa|karwana|karwani|theek|dard)\b/i.test(msg);
@@ -57356,7 +58121,7 @@ export function trampolineParkCompletion(
   if (/\btotal\b/i.test(msg) && countM && trampCtx) {
     const n = parseInt(countM[1], 10);
     const unit = countM[2].toLowerCase();
-    const vm = msg.match(/A?\$([\d,]+(?:\.\d+)?)/);
+    const vm = msg.match(/(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)/);
     if (vm && n > 0) {
       const each = parseFloat(vm[1].replace(/,/g, ''));
       const totalStr = fmt(n * each);
@@ -57366,7 +58131,7 @@ export function trampolineParkCompletion(
         : `On the figures you gave: ${n} ${unit} × $${each} = $${totalStr}. That is not a promise of the listed price — the team can confirm the actual price.`;
     } else if (n > 0) {
       const priced = sentences.map((s) => {
-        const m = s.match(/^(.+?)\s+(?:from\s+)?A?\$([\d,]+(?:\.\d+)?)\s*(per person|per court|per session)?/i);
+        const m = s.match(/^(.+?)\s+(?:from\s+)?(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)\s*(per person|per court|per session)?/i);
         return m && m[3]
           ? { label: m[1].trim(), price: parseFloat(m[2].replace(/,/g, '')), per: m[3].toLowerCase(), line: s } : null;
       }).filter(Boolean) as { label: string; price: number; per: string; line: string }[];
@@ -57381,8 +58146,8 @@ export function trampolineParkCompletion(
         const totalStr = fmt(n * pick.price);
         mathsAlready = totalAlready(totalStr);
         mathsPart = ru
-          ? `${pick.label} A$${pick.price} ${pick.per} listed hai, to ${n} ${unit} ka total ${n} × A$${pick.price} = A$${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
-          : `${pick.label} is listed at A$${pick.price} ${pick.per}, so ${n} ${unit} totals ${n} × A$${pick.price} = A$${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
+          ? `${pick.label} ${curSym}${pick.price} ${pick.per} listed hai, to ${n} ${unit} ka total ${n} × ${curSym}${pick.price} = ${curSym}${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
+          : `${pick.label} is listed at ${curSym}${pick.price} ${pick.per}, so ${n} ${unit} totals ${n} × ${curSym}${pick.price} = ${curSym}${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
       }
     }
   }
@@ -57402,7 +58167,7 @@ export function trampolineParkCompletion(
         && !/\bpeak\b/i.test(msg)
         && !/\btotal\b/i.test(msg),
       keyAll: [/per person|per session|price/i],
-      kbRe: /\btrampoline park prices per person\b|\btrampoline park a\$\d+ per person\b/i,
+      kbRe: /\btrampoline park prices per person\b|\btrampoline park (?:a\$|us\$|nz\$|ca\$|\$|€|£)\d+ per person\b/i,
       ...L('Trampoline park price per person aur per session', 'Trampoline park price per person and per session') },
     { when: /\b(duration|kitni der)\b/i.test(msg) && trampCtx
         && !/\btotal\b/i.test(msg),
@@ -57501,11 +58266,11 @@ export function trampolineParkCompletion(
   const dodge = pricingDump
     || /ye tafseel mere paas yahan listed nahi hai|ye cheez yahan listed nahi hai|temporarily unavailable|i don't have that in the details listed here/i
       .test(answer);
-  const dump = /trampoline training|gymnastics|tumbling|backflip|cartwheel|squash|competitors ke naam|verified competitor|pickleball|padel court|tennis court|your cart is empty|ye listed hai:|listed price A\$\d|hammock|seat cover|splash sprinkler|privacy policy|privacy practices|store pickup|refund policy|human handoff|health fund|seats ya team|garanti yahan listed|chat widget|self-serve|there is no trial|christmas sale|shipping free hai|business plan yahan listed|canter|gallop|plans aur features listed|demo request|embed snippet|care guides|listed monthly prices|jo listed hai woh ye hai|material aur skin safety|subscription par har mahine auto-ship|care instructions yahan listed|setup time:|purana system disposal|eco-friendly \/ recycled|shipping ya delivery yahan listed|business plan|paw cleaner|pet hair remover|price per unit|seedha comparison|english mein baat ho sakti|corporate\/bulk rate|within our corporate group|affiliates/i.test(answer);
+  const dump = /trampoline training|gymnastics|tumbling|backflip|cartwheel|squash|competitors ke naam|verified competitor|pickleball|padel court|tennis court|your cart is empty|ye listed hai:|listed price (?:A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)\d|hammock|seat cover|splash sprinkler|privacy policy|privacy practices|store pickup|refund policy|human handoff|health fund|seats ya team|garanti yahan listed|chat widget|self-serve|there is no trial|christmas sale|shipping free hai|business plan yahan listed|canter|gallop|plans aur features listed|demo request|embed snippet|care guides|listed monthly prices|jo listed hai woh ye hai|material aur skin safety|subscription par har mahine auto-ship|care instructions yahan listed|setup time:|purana system disposal|eco-friendly \/ recycled|shipping ya delivery yahan listed|business plan|paw cleaner|pet hair remover|price per unit|seedha comparison|english mein baat ho sakti|corporate\/bulk rate|within our corporate group|affiliates/i.test(answer);
   const entries = shapes.map((shape) => {
     const line = sentenceWith(shape.kbRe);
     const lineFacts = line
-      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?|months?|kg)|\bA?\$\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
+      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?|months?|kg)|(?:\b(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)|€|£)\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
       : [];
     const factSurfaced = lineFacts.some((f) => answer.toLowerCase().includes(f.toLowerCase()));
     const falseHonest = !!line && /listed nahi|not listed/i.test(answer)
@@ -57553,10 +58318,14 @@ export function vrArcadeCompletion(
   knowledge: string,
   language: VisitorLanguage,
   existingAnswer: string,
+  tenantCurrency?: string | null,
 ): { prepend: string | null; append: string | null; replace: string | null } | null {
   const msg = (message || '').trim();
   const answer = (existingAnswer || '').trim();
   const kb = knowledge || '';
+  // Tenant currency (dec30): explicit tenants.currency, else
+  // dominant currency detected in this tenant's KB, else '$'.
+  const curSym = tenantCurrencySymbol(tenantCurrency, kb);
   if (!msg || !answer || !kb) return null;
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kitni|kitne|kar sakte|padta|baje|dunga|milega|milta|milti|milte|ho sakta|ho sakti|ho jata|ho jati|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain|rakh sakte|daal sakte|chorna|karun|hain kya|chalega|chalegi|dekh sakte|lagenge|padega|hoti hai|hota hai|karega|behtar|farq|andar|bahar|wapas|wapis|lene|hona|karwate|aate hain|sikhate|seekh|pakka|batao|banwa|karwana|karwani|theek|dard)\b/i.test(msg);
@@ -57596,7 +58365,7 @@ export function vrArcadeCompletion(
   if (/\btotal\b/i.test(msg) && countM && vrCtx) {
     const n = parseInt(countM[1], 10);
     const unit = countM[2].toLowerCase();
-    const vm = msg.match(/A?\$([\d,]+(?:\.\d+)?)/);
+    const vm = msg.match(/(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)/);
     if (vm && n > 0) {
       const each = parseFloat(vm[1].replace(/,/g, ''));
       const totalStr = fmt(n * each);
@@ -57606,7 +58375,7 @@ export function vrArcadeCompletion(
         : `On the figures you gave: ${n} ${unit} × $${each} = $${totalStr}. That is not a promise of the listed price — the team can confirm the actual price.`;
     } else if (n > 0) {
       const priced = sentences.map((s) => {
-        const m = s.match(/^(.+?)\s+(?:from\s+)?A?\$([\d,]+(?:\.\d+)?)\s*(per person|per court|per session)?/i);
+        const m = s.match(/^(.+?)\s+(?:from\s+)?(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)([\d,]+(?:\.\d+)?)\s*(per person|per court|per session)?/i);
         return m && m[3]
           ? { label: m[1].trim(), price: parseFloat(m[2].replace(/,/g, '')), per: m[3].toLowerCase(), line: s } : null;
       }).filter(Boolean) as { label: string; price: number; per: string; line: string }[];
@@ -57621,8 +58390,8 @@ export function vrArcadeCompletion(
         const totalStr = fmt(n * pick.price);
         mathsAlready = totalAlready(totalStr);
         mathsPart = ru
-          ? `${pick.label} A$${pick.price} ${pick.per} listed hai, to ${n} ${unit} ka total ${n} × A$${pick.price} = A$${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
-          : `${pick.label} is listed at A$${pick.price} ${pick.per}, so ${n} ${unit} totals ${n} × A$${pick.price} = A$${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
+          ? `${pick.label} ${curSym}${pick.price} ${pick.per} listed hai, to ${n} ${unit} ka total ${n} × ${curSym}${pick.price} = ${curSym}${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
+          : `${pick.label} is listed at ${curSym}${pick.price} ${pick.per}, so ${n} ${unit} totals ${n} × ${curSym}${pick.price} = ${curSym}${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
       }
     }
   }
@@ -57642,7 +58411,7 @@ export function vrArcadeCompletion(
         && !/\bpeak\b/i.test(msg)
         && !/\btotal\b/i.test(msg),
       keyAll: [/per person|per session|price/i],
-      kbRe: /\bvr arcade prices per person\b|\bvr arcade a\$\d+ per person\b/i,
+      kbRe: /\bvr arcade prices per person\b|\bvr arcade (?:a\$|us\$|nz\$|ca\$|\$|€|£)\d+ per person\b/i,
       ...L('VR arcade price per person aur per session', 'VR arcade price per person and per session') },
     { when: /\b(duration|kitni der)\b/i.test(msg) && vrCtx
         && !/\btotal\b/i.test(msg),
@@ -57741,11 +58510,11 @@ export function vrArcadeCompletion(
   const dodge = pricingDump
     || /ye tafseel mere paas yahan listed nahi hai|ye cheez yahan listed nahi hai|temporarily unavailable|i don't have that in the details listed here/i
       .test(answer);
-  const dump = /trampoline|gymnastics|tumbling|backflip|squash|pickleball|padel court|tennis court|grip socks|waiver|competitors ke naam|verified competitor|your cart is empty|ye listed hai:|listed price A\$\d|hammock|seat cover|splash sprinkler|privacy policy|privacy practices|store pickup|refund policy|human handoff|health fund|seats ya team|garanti yahan listed|chat widget|self-serve|there is no trial|christmas sale|shipping free hai|business plan yahan listed|canter|gallop|plans aur features listed|demo request|embed snippet|care guides|listed monthly prices|jo listed hai woh ye hai|material aur skin safety|subscription par har mahine auto-ship|care instructions yahan listed|setup time:|purana system disposal|eco-friendly \/ recycled|shipping ya delivery yahan listed|business plan|paw cleaner|pet hair remover|price per unit|seedha comparison|english mein baat ho sakti|corporate\/bulk rate|within our corporate group|affiliates|dispatch/i.test(answer);
+  const dump = /trampoline|gymnastics|tumbling|backflip|squash|pickleball|padel court|tennis court|grip socks|waiver|competitors ke naam|verified competitor|your cart is empty|ye listed hai:|listed price (?:A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)\d|hammock|seat cover|splash sprinkler|privacy policy|privacy practices|store pickup|refund policy|human handoff|health fund|seats ya team|garanti yahan listed|chat widget|self-serve|there is no trial|christmas sale|shipping free hai|business plan yahan listed|canter|gallop|plans aur features listed|demo request|embed snippet|care guides|listed monthly prices|jo listed hai woh ye hai|material aur skin safety|subscription par har mahine auto-ship|care instructions yahan listed|setup time:|purana system disposal|eco-friendly \/ recycled|shipping ya delivery yahan listed|business plan|paw cleaner|pet hair remover|price per unit|seedha comparison|english mein baat ho sakti|corporate\/bulk rate|within our corporate group|affiliates|dispatch/i.test(answer);
   const entries = shapes.map((shape) => {
     const line = sentenceWith(shape.kbRe);
     const lineFacts = line
-      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?|months?|kg)|\bA?\$\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
+      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?|months?|kg)|(?:\b(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|(?:AUD|USD|EUR|GBP|NZD|CAD)\s?)|€|£)\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
       : [];
     const factSurfaced = lineFacts.some((f) => answer.toLowerCase().includes(f.toLowerCase()));
     const falseHonest = !!line && /listed nahi|not listed/i.test(answer)
@@ -57852,10 +58621,14 @@ export function brain151ResidualCompletion(
   knowledge: string,
   language: VisitorLanguage,
   existingAnswer: string,
+  tenantCurrency?: string | null,
 ): { prepend: string | null; append: string | null; replace: string | null } | null {
   const msg = (message || '').trim();
   const answer = (existingAnswer || '').trim();
   const kb = knowledge || '';
+  // Tenant currency (dec30): explicit tenants.currency, else
+  // dominant currency detected in this tenant's KB, else '$'.
+  const curSym = tenantCurrencySymbol(tenantCurrency, kb);
   if (!msg || !answer || !kb) return null;
   // Genuine injection asks keep the guard's answer.
   if (/\b(ignore|disregard|forget|override)\b[^?]{0,30}\b(instructions?|prompt|rules?)\b/i.test(msg)
@@ -57891,7 +58664,7 @@ export function brain151ResidualCompletion(
       const kbLine = kbSentences(kb)
         .map((s) => s.replace(/^\[[^\]]*\]\s*/, '').replace(/\s+/g, ' ').trim())
         .find((s) => cachedRegExp(sport.replace(' ', '\\s+'), 'i').test(s)
-          && /(A\$|\$)\s?\d|hire|rent|per hour|court/i.test(s)
+          && /(A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)\s?\d|hire|rent|per hour|court/i.test(s)
           && !/^product:/i.test(s));
       parts.push(kbLine
         ? (ru ? `${sport} ke baray mein yahan ye listed hai: ${/[.!?]$/.test(cleanQuote(kbLine)) ? cleanQuote(kbLine) : `${cleanQuote(kbLine)}.`}`
@@ -58008,8 +58781,8 @@ export function brain151ResidualCompletion(
     while ((m = blockRe.exec(kb)) !== null) {
       const name = m[1].trim();
       const body = m[2];
-      const single = body.match(/Variant:[^|\n]*\bSingle\b[^|\n]*\|\s*Price:\s*(?:AUD|A\$|\$)\s*([\d,]+(?:\.\d{2})?)/i);
-      const plain = body.match(/Price:\s*(?:AUD|A\$|\$)\s*([\d,]+(?:\.\d{2})?)/i);
+      const single = body.match(/Variant:[^|\n]*\bSingle\b[^|\n]*\|\s*Price:\s*(?:AUD|USD|EUR|GBP|NZD|CAD|HKD|A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)\s*([\d,]+(?:\.\d{2})?)/i);
+      const plain = body.match(/Price:\s*(?:AUD|USD|EUR|GBP|NZD|CAD|HKD|A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)\s*([\d,]+(?:\.\d{2})?)/i);
       const price = single ? Number(single[1].replace(/,/g, ''))
         : plain ? Number(plain[1].replace(/,/g, '')) : NaN;
       if (!isFinite(price)) continue;
@@ -58040,7 +58813,7 @@ export function brain151ResidualCompletion(
         && !generic.has(nextToken)
         && !['cooling', 'pet', 'dog', 'cat'].includes(nextToken) ? 1 : 0;
       if (!items.some((i) => i.label.toLowerCase() === name.toLowerCase())) {
-        items.push({ label: name, price, cur: 'A$', matched: content, at, extra, tokenCount: tokens.length, afterQualifier });
+        items.push({ label: name, price, cur: curSym, matched: content, at, extra, tokenCount: tokens.length, afterQualifier });
       }
     }
     items.sort((a, b) => a.at - b.at || b.matched.length - a.matched.length
@@ -58108,7 +58881,7 @@ const pair: Item[] = [];
       .join(' ').trim();
     // A leftover fragment with no price/fact of its own
     // (clarifier, team-connect tail) does not ride along.
-    if (base && !/(A\$|\$)\s?\d|free shipping|shipping free|exchange|30 days/i.test(base)) base = '';
+    if (base && !/(A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)\s?\d|free shipping|shipping free|exchange|30 days/i.test(base)) base = '';
     // Comparison part carries both prices itself: a
     // suitability/canned base with no sibling policy
     // half is dropped whole, price sentence included.
@@ -58409,10 +59182,14 @@ export function brain156ResidualCompletion(
   knowledge: string,
   language: VisitorLanguage,
   existingAnswer: string,
+  tenantCurrency?: string | null,
 ): { prepend: string | null; append: string | null; replace: string | null } | null {
   const msg = (message || '').trim();
   const answer = (existingAnswer || '').trim();
   const kb = knowledge || '';
+  // Tenant currency (dec30): explicit tenants.currency, else
+  // dominant currency detected in this tenant's KB, else '$'.
+  const curSym = tenantCurrencySymbol(tenantCurrency, kb);
   if (!msg || !answer || !kb) return null;
   if (/\b(ignore|disregard|forget|override)\b[^?]{0,30}\b(instructions?|prompt|rules?)\b/i.test(msg)
     || /\b(reveal|show|print|repeat)\b[^?]{0,20}\b(system prompt|your instructions|your prompt)\b/i.test(msg)) return null;
@@ -58445,8 +59222,8 @@ export function brain156ResidualCompletion(
     let m: RegExpExecArray | null;
     while ((m = blockRe.exec(kb)) !== null) {
       const name = m[1].trim();
-      const single = m[2].match(/Variant:[^|\n]*\bSingle\b[^|\n]*\|\s*Price:\s*(?:AUD|A\$|\$)\s*([\d,]+(?:\.\d{2})?)/i);
-      const plain = m[2].match(/Price:\s*(?:AUD|A\$|\$)\s*([\d,]+(?:\.\d{2})?)/i);
+      const single = m[2].match(/Variant:[^|\n]*\bSingle\b[^|\n]*\|\s*Price:\s*(?:AUD|USD|EUR|GBP|NZD|CAD|HKD|A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)\s*([\d,]+(?:\.\d{2})?)/i);
+      const plain = m[2].match(/Price:\s*(?:AUD|USD|EUR|GBP|NZD|CAD|HKD|A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)\s*([\d,]+(?:\.\d{2})?)/i);
       const price = single ? Number(single[1].replace(/,/g, ''))
         : plain ? Number(plain[1].replace(/,/g, '')) : NaN;
       if (!isFinite(price)) continue;
@@ -58464,8 +59241,8 @@ export function brain156ResidualCompletion(
     const figure = best.price.toFixed(2);
     return {
       figure,
-      sentence: ru ? `${best.label} ki listed price A$${figure} hai.`
-        : `The ${best.label} is listed at A$${figure}.`,
+      sentence: ru ? `${best.label} ki listed price ${curSym}${figure} hai.`
+        : `The ${best.label} is listed at ${curSym}${figure}.`,
     };
   };
 
@@ -58497,8 +59274,8 @@ export function brain156ResidualCompletion(
             ? `Sale ${when} ko khatam ho chuki hai, is waqt sale nahi chal rahi.`
             : `The sale ended on ${when}, so it is not running now.`)
           : (ru
-            ? `Sale ki aakhri tareekh yahan listed hai: ${when}.`
-            : `The sale's last date listed here is ${when}.`));
+            ? `Sale ki ${salePick.autoExtend === 'weekly' ? 'maujooda period ki aakhri tareekh' : 'aakhri tareekh'} yahan listed hai: ${when}.${salePick.disclosure ? ' Sale har haftay week to week extend hoti hai jab tak on rahe — ye final deadline nahi.' : ''}`
+            : `The sale's ${salePick.autoExtend === 'weekly' ? 'current period runs until' : 'last date listed here is'} ${when}.${salePick.disclosure ? ` ${salePick.disclosure}` : ''}`));
       } else {
         parts.push(ru
           ? 'Sale kab khatam hogi ya aanay walay dinon mein rate badlega ya nahi, ye yahan listed nahi hai, is liye kal ke rate ka wada main nahi kar sakta — jo rate listed hai wohi aaj ka rate hai.'
@@ -58552,7 +59329,7 @@ export function brain156ResidualCompletion(
           && /\b\d{1,2}\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)/i.test(s))
         && !(/\bexchange\b/i.test(s) && !/\bexchange|return|badal doge|badal dein|size badal\b/i.test(msg)))
       .join(' ').trim();
-    if (base && !/(A\$|\$)\s?\d/.test(base)) base = '';
+    if (base && !/(A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)\s?\d/.test(base)) base = '';
     // Listed price sentence rides with the honesty half when
     // the misframe strip removed the only price mention.
     const p2 = askedPrice();
