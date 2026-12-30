@@ -24,8 +24,9 @@ import {
  *    (requirePack null -> targeted retrieval); only the
  *    explicit pack basket substituted and blocked it.
  *    Fix: a pack-substitution answer reopens targeted pack
- *    retrieval; the honest singles total stands only when
- *    retrieval also finds no pack form.
+ *    retrieval. Phase0 (2026-12-30) supersedes the singles
+ *    substitution for this explicit basket: when retrieval
+ *    also finds no pack form, clarify/handoff ships instead.
  *
  * 2. Verifier price grounding is amount+role+currency only,
  *    never product binding: a composed/LLM reply binding the
@@ -93,11 +94,16 @@ describe('hunt1753: pack basket seeks the pack record before substituting single
     expect(out.responseText).toMatch(/159\.90/);
     expect(out.responseText).not.toMatch(/179\.85|not listed/);
   });
-  it('guard: no pack anywhere -> honest singles total stands', async () => {
+  it('guard: no pack anywhere -> phase0 clarify/handoff, no singles substitution', async () => {
+    // Phase0 fail-closed (2026-12-30 delegation) supersedes the
+    // honest-singles substitution for an explicit pack+single
+    // basket: the asked pack form is unlisted everywhere
+    // reachable, so clarify/handoff wording ships instead of a
+    // substituted singles total.
     const out = await ask(
       '2 vest pack aur 1 single vest ka total kitna hoga?', DUMP_NO_PACK, DUMP_NO_PACK);
-    expect(out.responseText).toMatch(/179\.85/);
-    expect(out.responseText).toMatch(/listed nahi hai/);
+    expect(out.responseText).not.toMatch(/179\.85/);
+    expect(out.responseText).toMatch(/exact total confirm/);
     expect(out.responseText).not.toMatch(/159\.90|44\.95/);
   });
   it('guard: full KB both corpora -> combined total unchanged', async () => {

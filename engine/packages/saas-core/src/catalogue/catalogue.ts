@@ -1,0 +1,478 @@
+// Typed catalogue — Phase 1 (2026-12-30).
+//
+// Permanent fix for the 3-vest class (see
+// goals/burflow-customer-ready-upgrade/hidden_files/
+// 3vest-permanent-solution-2026-12-30.md): price/pack facts are
+// typed rows written at SCAN time, never KB chunk text re-parsed
+// per chat turn. This module is pure (no I/O): types, the
+// scan-time typed-record parser, conflict marking, and the quote
+// function Phase 2 will call. Storage lives in catalogue-store.ts.
+//
+// Contract Phase 2 relies on:
+//   quoteFromCatalogue(rows, qty) -> cheapest EXACT combination of
+//   active rows in integer cents, with equation parts; null when
+//   no exact combination exists (caller clarifies/hands off — a
+//   single price is never a quantity answer). Conflict and stale
+//   rows never quote. Duplicate prices for one form are conflict,
+//   never a canonical guess.
+
+import { createHash } from 'crypto';
+import { normalizeProductKey } from '../services/kb-data-integrity';
+import { extractJsonLdText } from '../services/structured-data';
+
+/** 'single' | 'pack2' | 'pack3' | ... | 'service' | 'menu'. */
+export type CatalogueForm = 'single' | 'service' | 'menu' | `pack${number}`;
+
+export type CatalogueStatus = 'active' | 'conflict' | 'stale';
+
+export interface CatalogueRow {
+  id: string;
+  tenantId: string;
+  /** Stable product identity (see catalogueProductId). */
+  productId: string;
+  title: string;
+  form: CatalogueForm;
+  /** Units one row delivers, derived from form. */
+  units: number;
+  /** Size/option label with form words stripped ('XS'), or null. */
+  variant: string | null;
+  priceCents: number;
+  currency: string;
+  compareAtCents: number | null;
+  sourceUrl: string | null;
+  /** Hash of the source record text this row was parsed from. */
+  sourceHash: string;
+  observedAt: string;
+  validUntil: string | null;
+  approvedByOwner: boolean;
+  status: CatalogueStatus;
+}
+
+/** A parsed-but-not-yet-stored row (writer assigns status). */
+export type ParsedCatalogueRow = Omit<CatalogueRow, 'status'>;
+
+export function formUnits(form: CatalogueForm): number {
+  const m = /^pack(\d+)$/.exec(form);
+  return m ? Math.max(1, parseInt(m[1], 10)) : 1;
+}
+
+export function isCatalogueForm(value: string): value is CatalogueForm {
+  return value === 'single' || value === 'service' || value === 'menu'
+    || /^pack[2-9]\d*$/.test(value);
+}
+
+/**
+ * Product identity for conflict grouping: the house normalised key
+ * with marketing prefixes and pack-form words removed, so the
+ * duplicate records that broke live quotes land on ONE product:
+ * "Sale Dog Cooling Vest" (A$84.95) and "Dog Cooling Vest"
+ * (A$59.95) share an identity and conflict instead of arbitrating
+ * silently; "Dog Cooling Vest — 2-Pack" (A$49.98 per-unit) shares
+ * identity with the 2-pack variant row (A$99.95). Form carries the
+ * pack size, so identity must not.
+ */
+export function catalogueProductId(title: string): string {
+  let key = normalizeProductKey(title);
+  key = key.replace(/^(sale|shop|buy|new|best seller|limited offer)\s+/, '');
+  key = key.replace(/\b\d+\s*pack\b/g, ' ').replace(/\bpack of \d+\b/g, ' ')
+    .replace(/\b(twin|double|single)\b/g, ' ');
+  return key.replace(/\s+/g, ' ').trim() || normalizeProductKey(title);
+}
+
+// ─── Scan-time parser ────────────────────────────────────────────
+//
+// Reuses the typed-record shape the scan pipeline already emits
+// ("Product:/Variant:/Price:" lines — Shopify feed formatter,
+// JSON-LD extractor and Whop page records all produce it; the
+// chat-time compactTypedRecordBlocks reader consumes the same
+// shape). Heads cover every business type: Product/Item ->
+// commerce forms, Service/Treatment/Course -> 'service',
+// Dish -> 'menu'. JSON-LD goes through the existing
+// extractJsonLdText, which emits Product: blocks, then this same
+// parser — one record grammar, no second price parser to drift.
+
+const HEAD_RE = /^(Product|Service|Dish|Course|Treatment|Item):\s*(.+)$/i;
+
+// Same symbol map as kb-data-integrity's price records; bare
+// numbers carry NO currency here (the legacy AUD default is how
+// non-AUD tenants got mislabelled) — the caller passes the tenant
+// currency hint, otherwise the row is skipped and counted.
+const PRICE_RE = /Price:\s*(?:(A\$|US\$|NZ\$|CA\$|HK\$|€|£|₹|\$|[A-Z]{3})\s*)?(\d[\d.,]*)/i;
+const COMPARE_RE = /Compare[- ]at(?: price)?:\s*(?:(A\$|US\$|NZ\$|CA\$|HK\$|€|£|₹|\$|[A-Z]{3})\s*)?(\d[\d.,]*)/i;
+const SYMBOL_TO_CODE: Record<string, string> = {
+  'A$': 'AUD', 'US$': 'USD', 'NZ$': 'NZD', 'CA$': 'CAD', 'HK$': 'HKD',
+  '€': 'EUR', '£': 'GBP', '₹': 'INR', '$': 'USD',
+};
+
+/** Exact decimal-string -> integer cents; never via float. */
+export function decimalToCents(raw: string): number | null {
+  let s = String(raw || '').trim();
+  // European decimal comma ("59,95"); other commas are thousands.
+  if (/^\d+,\d{2}$/.test(s)) s = s.replace(',', '.');
+  else s = s.replace(/,/g, '');
+  const m = /^(\d+)(?:\.(\d{1,2}))?$/.exec(s);
+  if (!m) return null;
+  const cents = parseInt(m[1], 10) * 100
+    + (m[2] ? parseInt(m[2].padEnd(2, '0'), 10) : 0);
+  return Number.isSafeInteger(cents) ? cents : null;
+}
+
+function packFormOf(label: string): CatalogueForm | null {
+  const m = label.match(/\b(\d+)[- ]?pack\b/i) || label.match(/\bpack of (\d+)\b/i);
+  if (m) {
+    const n = parseInt(m[1], 10);
+    return n >= 2 ? (`pack${n}` as CatalogueForm) : 'single';
+  }
+  if (/\b(twin|double)[- ]pack\b/i.test(label)) return 'pack2';
+  return null;
+}
+
+/** Variant label minus form words: "XS / 2-Pack" -> "XS". */
+function cleanVariant(label: string): string | null {
+  const cleaned = label
+    .replace(/\b\d+[- ]?pack\b/gi, ' ')
+    .replace(/\bpack of \d+\b/gi, ' ')
+    .replace(/\b(twin|double)[- ]pack\b/gi, ' ')
+    .replace(/\b(single|default|default title)\b/gi, ' ')
+    .replace(/[/|·-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return cleaned || null;
+}
+
+export interface ParseCatalogueOptions {
+  tenantId: string;
+  /** Tenant currency for bare-number prices; no hint = skip row. */
+  currencyHint?: string;
+  sourceUrl?: string;
+  observedAt?: string;
+  validUntil?: string | null;
+}
+
+export interface ParseCatalogueResult {
+  rows: ParsedCatalogueRow[];
+  /** Priced records dropped (no currency, range-only, bad price). */
+  skipped: number;
+}
+
+function rowId(parts: Array<string | number | null>): string {
+  return createHash('sha256').update(parts.join('|')).digest('hex').slice(0, 32);
+}
+
+export function parseCatalogueRecords(
+  text: string,
+  opts: ParseCatalogueOptions,
+): ParseCatalogueResult {
+  const observedAt = opts.observedAt ?? new Date().toISOString();
+  const hint = opts.currencyHint?.trim().toUpperCase();
+  const currencyHint = hint && /^[A-Z]{3}$/.test(hint) ? hint : undefined;
+  const rows: ParsedCatalogueRow[] = [];
+  let skipped = 0;
+
+  const blocks = String(text || '')
+    .split(/(?=^(?:Product|Service|Dish|Course|Treatment|Item):\s)/im)
+    .filter((b) => HEAD_RE.test(b.trim().split('\n')[0] || ''));
+
+  for (const block of blocks) {
+    const head = block.trim().split('\n')[0].match(HEAD_RE);
+    if (!head) continue;
+    const kind = head[1].toLowerCase();
+    const title = head[2].trim().slice(0, 300);
+    if (!title) continue;
+    const productId = catalogueProductId(title);
+    const url = block.match(/^URL:\s*(\S+)$/im)?.[1]?.trim() || opts.sourceUrl || null;
+    const sourceHash = createHash('sha256').update(block.trim()).digest('hex');
+    const baseForm: CatalogueForm = kind === 'dish' ? 'menu'
+      : kind === 'product' || kind === 'item' ? 'single' : 'service';
+
+    const emit = (
+      form: CatalogueForm,
+      variant: string | null,
+      priceToken: string | undefined,
+      priceRaw: string,
+      compareRaw: string | undefined,
+      compareToken: string | undefined,
+    ): void => {
+      const currency = priceToken
+        ? SYMBOL_TO_CODE[priceToken.toUpperCase()] || priceToken.toUpperCase()
+        : currencyHint;
+      const priceCents = decimalToCents(priceRaw);
+      if (!currency || priceCents === null || priceCents <= 0) { skipped++; return; }
+      const compareAtCents = compareRaw
+        ? decimalToCents(compareRaw) : null;
+      rows.push({
+        id: rowId([opts.tenantId, productId, form, variant, currency, priceCents, url]),
+        tenantId: opts.tenantId,
+        productId,
+        title,
+        form,
+        units: formUnits(form),
+        variant,
+        priceCents,
+        currency,
+        // A compare-at at/below the price is not a was-price.
+        compareAtCents: compareAtCents !== null && compareAtCents > priceCents
+          && (!compareToken
+            || (SYMBOL_TO_CODE[compareToken.toUpperCase()] || compareToken.toUpperCase()) === currency)
+          ? compareAtCents : null,
+        sourceUrl: url,
+        sourceHash,
+        observedAt,
+        validUntil: opts.validUntil ?? null,
+        approvedByOwner: false,
+      });
+    };
+
+    let variantRows = 0;
+    for (const line of block.split('\n')) {
+      const variant = line.match(/Variant:\s*([^|]+?)\s*(?:\||$)/i);
+      if (!variant) continue;
+      const price = line.match(PRICE_RE);
+      if (!price) continue;
+      const compare = line.match(COMPARE_RE);
+      // Variant label wins for form; a pack named only in the
+      // title ("Vest 2-Pack", variant Default) is the form.
+      const form = baseForm !== 'single' ? baseForm
+        : packFormOf(variant[1]) ?? packFormOf(title) ?? 'single';
+      emit(form, cleanVariant(variant[1]), price[1], price[2],
+        compare?.[2], compare?.[1]);
+      variantRows++;
+    }
+    if (variantRows > 0) continue;
+
+    // Headline-only record. A range headline is not a quotable
+    // price — skipped, never the low end quoted as settled.
+    const headline = block.match(
+      /^Price:\s*(?:(A\$|US\$|NZ\$|CA\$|HK\$|€|£|₹|\$|[A-Z]{3})\s*)?(\d[\d.,]*)\s*$/im);
+    if (headline) {
+      const form = baseForm !== 'single' ? baseForm
+        : packFormOf(title) ?? 'single';
+      const compare = block.match(COMPARE_RE);
+      emit(form, null, headline[1], headline[2], compare?.[2], compare?.[1]);
+    } else if (/^Price:/im.test(block)) {
+      skipped++;
+    }
+  }
+  return { rows, skipped };
+}
+
+/**
+ * JSON-LD structured prices -> catalogue rows, via the existing
+ * extractJsonLdText (schema.org Product/Offer -> Product: blocks)
+ * and the same typed-record parser. Scan time only.
+ */
+export function parseCatalogueJsonLd(
+  html: string,
+  opts: ParseCatalogueOptions,
+): ParseCatalogueResult {
+  return parseCatalogueRecords(extractJsonLdText(html), opts);
+}
+
+// ─── Conflict marking ────────────────────────────────────────────
+
+export interface CatalogueConflict {
+  productId: string;
+  title: string;
+  form: CatalogueForm;
+  currency: string;
+  /** The disagreeing prices, cheapest first. */
+  pricesCents: number[];
+  rowIds: string[];
+}
+
+/**
+ * Two rows conflict when they claim the same product+form+currency
+ * at different prices AND their variants overlap (same variant, or
+ * either is variant-less). Size variants at genuinely different
+ * prices (XS 59.95 / XL 64.95) do not conflict; a variant-less
+ * duplicate ("Sale ... 84.95") conflicts with every sized row of
+ * that form — that is exactly the live duplicate shape.
+ * Owner-approved rows are resolved truth: they stay active and
+ * only the disagreeing unapproved rows are marked conflict.
+ */
+export function markCatalogueConflicts<T extends ParsedCatalogueRow & { status?: CatalogueStatus }>(
+  rows: T[],
+): { rows: Array<T & { status: CatalogueStatus }>; conflicts: CatalogueConflict[] } {
+  const conflictIds = new Set<string>();
+  const conflicts: CatalogueConflict[] = [];
+  const groups = new Map<string, T[]>();
+  for (const r of rows) {
+    const key = `${r.tenantId}|${r.productId}|${r.form}|${r.currency}`;
+    groups.set(key, [...(groups.get(key) || []), r]);
+  }
+  for (const group of groups.values()) {
+    const approvedPrices = new Set(
+      group.filter((r) => r.approvedByOwner).map((r) => r.priceCents));
+    let groupConflict = false;
+    for (let i = 0; i < group.length; i++) {
+      for (let j = i + 1; j < group.length; j++) {
+        const a = group[i];
+        const b = group[j];
+        if (a.priceCents === b.priceCents) continue;
+        const variantsOverlap = a.variant === null || b.variant === null
+          || a.variant.toLowerCase() === b.variant.toLowerCase();
+        if (!variantsOverlap) continue;
+        groupConflict = true;
+        // Approved row wins its price; the other side conflicts.
+        if (approvedPrices.has(a.priceCents) && !approvedPrices.has(b.priceCents)) {
+          conflictIds.add(b.id);
+        } else if (approvedPrices.has(b.priceCents) && !approvedPrices.has(a.priceCents)) {
+          conflictIds.add(a.id);
+        } else if (approvedPrices.size === 0) {
+          conflictIds.add(a.id);
+          conflictIds.add(b.id);
+        }
+        // Two approved rows disagreeing: owner data error, both
+        // stay active and the conflict is still reported below.
+      }
+    }
+    if (groupConflict) {
+      conflicts.push({
+        productId: group[0].productId,
+        title: group[0].title,
+        form: group[0].form,
+        currency: group[0].currency,
+        pricesCents: [...new Set(group.map((r) => r.priceCents))].sort((x, y) => x - y),
+        rowIds: group.map((r) => r.id),
+      });
+    }
+  }
+  return {
+    rows: rows.map((r) => ({
+      ...r,
+      status: (r.status === 'stale' ? 'stale'
+        : conflictIds.has(r.id) ? 'conflict' : 'active') as CatalogueStatus,
+    })),
+    conflicts,
+  };
+}
+
+// ─── Quote ───────────────────────────────────────────────────────
+
+export interface CatalogueQuotePart {
+  rowId: string;
+  title: string;
+  form: CatalogueForm;
+  variant: string | null;
+  unitsEach: number;
+  count: number;
+  priceCentsEach: number;
+  subtotalCents: number;
+}
+
+export interface CatalogueQuote {
+  productId: string;
+  qty: number;
+  totalCents: number;
+  currency: string;
+  parts: CatalogueQuotePart[];
+  /** "A$99.95 + A$59.95 = A$159.90" — verifier-bindable. */
+  equation: string;
+  totalText: string;
+}
+
+const CURRENCY_SYMBOL: Record<string, string> = {
+  AUD: 'A$', USD: 'US$', NZD: 'NZ$', CAD: 'CA$', HKD: 'HK$',
+  EUR: '€', GBP: '£', INR: '₹',
+};
+
+export function formatCatalogueCents(currency: string, cents: number): string {
+  const symbol = CURRENCY_SYMBOL[currency];
+  const amount = (cents / 100).toFixed(2);
+  return symbol ? `${symbol}${amount}` : `${currency} ${amount}`;
+}
+
+export interface QuoteOptions {
+  /** Restrict to one product; required when rows span products. */
+  productId?: string;
+  currency?: string;
+  /** Bind a size/option: variant-less rows still qualify. */
+  variant?: string;
+  /** Rows past validUntil are excluded as of this instant. */
+  now?: string;
+}
+
+/**
+ * Cheapest EXACT combination of active catalogue rows for `qty`
+ * units, integer cents. Conflict/stale/expired rows never quote.
+ * Returns null when no exact combination exists or the rows are
+ * ambiguous across products/currencies — Phase 2 clarifies or
+ * hands off; it never falls back to a single price.
+ */
+export function quoteFromCatalogue(
+  rows: CatalogueRow[],
+  qty: number,
+  opts: QuoteOptions = {},
+): CatalogueQuote | null {
+  if (!Number.isInteger(qty) || qty < 1 || qty > 1000) return null;
+  const now = opts.now ?? new Date().toISOString();
+  const usable = rows.filter((r) => r.status === 'active'
+    && Number.isInteger(r.priceCents) && r.priceCents >= 0
+    && r.units >= 1 && r.units <= qty
+    && (!r.validUntil || r.validUntil >= now)
+    && (!opts.productId || r.productId === opts.productId)
+    && (!opts.currency || r.currency === opts.currency)
+    && (!opts.variant || r.variant === null
+      || r.variant.toLowerCase() === opts.variant.toLowerCase()));
+  if (!usable.length) return null;
+  // Ambiguity is a clarify, not a guess: one product, one
+  // currency, one tenant per quote.
+  if (new Set(usable.map((r) => r.productId)).size > 1) return null;
+  if (new Set(usable.map((r) => r.currency)).size > 1) return null;
+  if (new Set(usable.map((r) => r.tenantId)).size > 1) return null;
+
+  // Cheapest active row per unit-size (same-price duplicates and
+  // size variants collapse; conflict rows already excluded, so a
+  // cheaper duplicate here is a genuinely listed form).
+  const byUnits = new Map<number, CatalogueRow>();
+  for (const r of usable) {
+    const cur = byUnits.get(r.units);
+    if (!cur || r.priceCents < cur.priceCents) byUnits.set(r.units, r);
+  }
+  const forms = [...byUnits.values()].sort((a, b) => b.units - a.units);
+
+  const best: Array<{ cost: number; parts: CatalogueRow[] } | null> =
+    Array.from({ length: qty + 1 }, () => null);
+  best[0] = { cost: 0, parts: [] };
+  for (let n = 1; n <= qty; n++) {
+    for (const f of forms) {
+      const prev = best[n - f.units];
+      if (!prev) continue;
+      const cand = { cost: prev.cost + f.priceCents, parts: [...prev.parts, f] };
+      if (!best[n] || cand.cost < best[n]!.cost
+        || (cand.cost === best[n]!.cost && cand.parts.length < best[n]!.parts.length)) {
+        best[n] = cand;
+      }
+    }
+  }
+  const combo = best[qty];
+  if (!combo) return null;
+
+  const grouped = new Map<string, CatalogueQuotePart>();
+  for (const r of combo.parts) {
+    const g = grouped.get(r.id) || {
+      rowId: r.id, title: r.title, form: r.form, variant: r.variant,
+      unitsEach: r.units, count: 0, priceCentsEach: r.priceCents, subtotalCents: 0,
+    };
+    g.count++;
+    g.subtotalCents += r.priceCents;
+    grouped.set(r.id, g);
+  }
+  const parts = [...grouped.values()].sort((a, b) => b.unitsEach - a.unitsEach);
+  const currency = usable[0].currency;
+  const totalText = formatCatalogueCents(currency, combo.cost);
+  const equation = parts.length === 1 && parts[0].count === 1
+    ? totalText
+    : `${parts.map((p) => p.count > 1
+        ? `${p.count} × ${formatCatalogueCents(currency, p.priceCentsEach)}`
+        : formatCatalogueCents(currency, p.priceCentsEach)).join(' + ')} = ${totalText}`;
+  return {
+    productId: usable[0].productId,
+    qty,
+    totalCents: combo.cost,
+    currency,
+    parts,
+    equation,
+    totalText,
+  };
+}

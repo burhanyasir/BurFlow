@@ -90,7 +90,7 @@ import {
   buildComparisonAnswer, buildTotalsAnswer, buildSizeAnswer, buildObjectionAnswer, bindNamedCards,
   qualificationPrompt, detectSalesIntent, ProductCard, Citation,
   isComboBundle, isWrongSizeAsk, isReturnPolicyAsk, parseRequestedQuantity, buildQuantityAnswer,
-  ensureQuantityTotal, correctNamedPriceHeadline, buildWrongSizeExchangeAnswer, buildReturnPolicyAnswer, returnPolicyNotListedReply, vagueBestProductReply, barePriceAskReply, featuresReply, catalogueListReply, isCatalogueListAsk, isGenericOverviewAsk, absentOfferingExistenceReply, unlistedPolicyItemReply, assemblyServiceReply, installSetupReply, bookingHowToReply, planDetailReply, planLimitReply, planComparisonReply, productPriceSizeReply, deliveryEstimateReply, sizedProductPriceReply, shippingHalfReply, verticalCapabilityReply, followUpFeatureReply, namedSinglePriceReply, warrantyReply, paymentMethodReply, saasRefundReply, planChangeReply, leadCaptureReply, clientCountReply, singlePlanPriceReply, postOrderAddressChangeReply, mechanismSuitabilityReply, compatibilitySuitabilityReply, sizeChartReply, orderTrackingReply, productCareReply, ageSuitabilityReply, allergenReply, assemblyNeedReply, assemblyChargeReply, includedContentsReply, giftShippingReply, storeScopeReply, saasStoreScopeReply, dealsReply, brain0553TypedReply, composePlanPricingReply, planRatesRecommendReply, saasCapabilityReply, burflowProductKnowledge, aiIdentityReply, competitorComparisonReply, freePlanDurationReply, subscriptionCancelReply, languageSupportReply, staffLanguageReply, unlistedSizeReply, normalizeUrduScript, isMultiItemTotalAsk,
+  ensureQuantityTotal, isQuantityTotalClarifyReply, correctNamedPriceHeadline, buildWrongSizeExchangeAnswer, buildReturnPolicyAnswer, returnPolicyNotListedReply, vagueBestProductReply, barePriceAskReply, featuresReply, catalogueListReply, isCatalogueListAsk, isGenericOverviewAsk, absentOfferingExistenceReply, unlistedPolicyItemReply, assemblyServiceReply, installSetupReply, bookingHowToReply, planDetailReply, planLimitReply, planComparisonReply, productPriceSizeReply, deliveryEstimateReply, sizedProductPriceReply, shippingHalfReply, verticalCapabilityReply, followUpFeatureReply, namedSinglePriceReply, warrantyReply, paymentMethodReply, saasRefundReply, planChangeReply, leadCaptureReply, clientCountReply, singlePlanPriceReply, postOrderAddressChangeReply, mechanismSuitabilityReply, compatibilitySuitabilityReply, sizeChartReply, orderTrackingReply, productCareReply, ageSuitabilityReply, allergenReply, assemblyNeedReply, assemblyChargeReply, includedContentsReply, giftShippingReply, storeScopeReply, saasStoreScopeReply, dealsReply, brain0553TypedReply, composePlanPricingReply, planRatesRecommendReply, saasCapabilityReply, burflowProductKnowledge, aiIdentityReply, competitorComparisonReply, freePlanDurationReply, subscriptionCancelReply, languageSupportReply, staffLanguageReply, unlistedSizeReply, normalizeUrduScript, isMultiItemTotalAsk,
   termInText, kbLines, cleanDisplayTitle, decodeHtmlEntities, buildProductOrderFlow, isProductOrderIntent, ProductOrderFlow, OrderContext,
   buildPackDisambiguationAnswer, buildStatedFactsRecall, extractStatedFacts,
   singleVariantPrice, mergeProductCard, packSizeOfCard, parseNegatedIntent, buildPetHeatReply, parseShippingScope, negatedProductSwitchReply, petAgeSpeciesSafetyReply, medicalClaimReply, haggleReply, originReply, bundlePriceReply, privacyDataReply, sellForMeReply,
@@ -5440,7 +5440,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
   // substitution answer reopens the gate: the honest singles
   // total stands only when retrieval also finds no pack form.
   const packSubstitution1753 = !!advancedAnswer && /\bpack\b/i.test(message)
-    && /(?:\d+[- ]?pack|pack form)[^.]{0,30}(?:listed nahi|not listed)|units ka listed total|listed total for \d+ units|listed unit total/i
+    && /(?:\d+[- ]?pack|pack form)[^.]{0,30}(?:listed nahi|not listed)|units ka listed total|listed total for \d+ units|listed unit total|exact total confirm|confirm the exact total/i
       .test(advancedAnswer);
   if (tenantOwnKnowledge && (quantityAsk || multiItemAsk)
     && (!advancedAnswer || packSubstitution1753)
@@ -6053,8 +6053,10 @@ buyingIntentDetected: memory.buyingIntentDetected,
           const rescuePackVal = parseFloat(found.price.replace(/[^\d.]/g, ''));
           if (rescueSingleVal !== null && Number.isFinite(rescueSingleVal)
             && Number.isFinite(rescuePackVal)
-            && rescuePackVal >= rescueSingleVal * quantityAsk - 0.001) {
-            // Not cheaper: keep the existing (singles) answer.
+            && (rescuePackVal >= rescueSingleVal * quantityAsk - 0.001
+              || rescuePackVal < rescueSingleVal - 0.001)) {
+            // Not cheaper, or a per-unit duplicate record below
+            // the single: keep the existing answer.
           } else {
           advancedAnswer = visitorLanguage === 'roman-urdu'
             ? `${qtyNamesRu[quantityAsk] || quantityAsk} ka total ${found.price} hai — ye ${productName ? `${productName} ` : ''}${quantityAsk}-pack hai.`
@@ -6782,6 +6784,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
   const isQuantityReply = (!!quantityAsk || multiItemAsk) && !!advancedAnswer
     && enrichedResponse === advancedAnswer
     && /\d+\.\d{2}/.test(enrichedResponse);
+  const isQuantityClarifyReply = isQuantityTotalClarifyReply(enrichedResponse);
   // Totals2153 deterministic difference/add-on total is grounded
   // by construction (bound listed prices + shown equation); the
   // derived difference/total must not read as ungrounded speech.
@@ -6882,10 +6885,19 @@ buyingIntentDetected: memory.buyingIntentDetected,
                   new RegExp(`\\b${f}\\b`, 'i').test(c.title)
                   && !new RegExp(`\\b${f}(?:e?s)?\\b`, 'i').test(message)));
             const productName = boundCard ? cleanDisplayTitle(boundCard.title) : '';
+            // Phase0: a rescued pack amount below the evidenced
+            // single is the per-unit duplicate record — the
+            // clarify/handoff answer stands instead.
+            const rescueSingle = boundCard ? singleVariantPrice(boundCard) : null;
+            const rescueSingleVal = rescueSingle
+              ? parseFloat(rescueSingle.replace(/[^\d.]/g, '')) : null;
+            if (rescueSingleVal === null || !Number.isFinite(rescueSingleVal)
+              || parseFloat(amount) >= rescueSingleVal - 0.001) {
             rescued = visitorLanguage === 'roman-urdu'
               ? `${qtyNamesRu[quantityAsk] || quantityAsk} ka total ${currency}${amount} hai — ye ${productName ? `${productName} ` : ''}${quantityAsk}-pack hai.`
               : `${qtyNamesEn[quantityAsk] || quantityAsk} would be ${currency}${amount} in total — that's the ${productName ? `${productName} ` : ''}${quantityAsk}-pack.`;
             groundingKnowledge = `${groundingKnowledge}\n${corpusText}`;
+            }
           }
         }
         if (rescued && !['harness', 'bandana', 'hammock', 'fountain',
@@ -6910,7 +6922,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
   const isPrivacyReply132 = !!privacyReplyText132
     && (enrichedResponse === privacyReplyText132
       || enrichedResponse.includes(privacyReplyText132.slice(0, 60)));
-  if (tenantOwnKnowledge && !isOrderFlowReply && !isFillerReply && !isQuantityReply && !isTotalsReply2153 && !isBarePriceReply && !isBrain21Reply && !isScopeReply && !isSwitchReply && !isPrivacyReply132) {
+  if (tenantOwnKnowledge && !isOrderFlowReply && !isFillerReply && !isQuantityReply && !isQuantityClarifyReply && !isTotalsReply2153 && !isBarePriceReply && !isBrain21Reply && !isScopeReply && !isSwitchReply && !isPrivacyReply132) {
     const preVerifyResponse = enrichedResponse;
     enrichedResponse = replaceUngroundedPlatformSpeech(enrichedResponse, groundingKnowledge);
     if (enrichedResponse === OUT_OF_KNOWLEDGE_REPLY && preVerifyResponse !== OUT_OF_KNOWLEDGE_REPLY) {
@@ -7015,9 +7027,10 @@ funnelStage: ciResult.funnelStage,
     buttonCTR: Object.fromEntries(Object.entries(telemetrySnapshot.byButton).map(([buttonId, record]) => [buttonId, record.ctr])),
   };
 
-  if (!isOrderFlowReply && !isFillerReply && !isQuantityReply && !isTotalsReply2153 && !isBarePriceReply && !isBrain21Reply && !isScopeReply && !isSwitchReply) enrichedResponse = replaceUngroundedPlatformSpeech(enrichedResponse, groundingKnowledge);
+  if (!isOrderFlowReply && !isFillerReply && !isQuantityReply && !isQuantityTotalClarifyReply(enrichedResponse) && !isTotalsReply2153 && !isBarePriceReply && !isBrain21Reply && !isScopeReply && !isSwitchReply) enrichedResponse = replaceUngroundedPlatformSpeech(enrichedResponse, groundingKnowledge);
   // Natural qualification on buying intent: one question, once.
   const qualify = tenantOwnBusiness && !declineReply && !orderFlow
+    && !isQuantityTotalClarifyReply(enrichedResponse)
     ? qualificationPrompt(message, historyTexts, visitorLanguage, capability) : null;
   if (qualify && enrichedResponse !== OUT_OF_KNOWLEDGE_REPLY
       && !enrichedResponse.includes(qualify.slice(0, 24))) {
@@ -10215,6 +10228,19 @@ funnelStage: ciResult.funnelStage,
     } catch { clarify = null; }
     enrichedResponse = clarify
       || outOfKnowledgeReply(visitorLanguage, declineVertical(capability), message);
+  }
+
+  // Phase0 fail-closed, final word: completion passes above can
+  // append a single-price sentence beside a clarify/handoff.
+  // Re-run the quantity guard on the exact shipped text in that
+  // shape so the clarify never ships with a single price beside
+  // it (a general re-guard here re-totalled yearly-plan maths).
+  if (tenantOwnKnowledge && (quantityAsk || multiItemAsk)
+    && isQuantityTotalClarifyReply(enrichedResponse)) {
+    enrichedResponse = ensureQuantityTotal(
+      enrichedResponse, routingMessage, allCards, visitorLanguage,
+      anchorHistoryTexts,
+      { requirePack: true, knowledge: quantityKnowledge() });
   }
 
   return {
