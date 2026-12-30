@@ -629,7 +629,7 @@ export interface ApiKeyUsageStats {
 }
 
 // ─── Webhooks ─────────────────────────────────────────────────
-export type WebhookEvent = 'conversation.created' | 'conversation.completed' | 'escalation.created' | 'unanswered.created' | 'feedback.received' | 'lead.captured' | 'lead.qualified';
+export type WebhookEvent = 'conversation.created' | 'conversation.completed' | 'escalation.created' | 'unanswered.created' | 'feedback.received' | 'lead.captured' | 'lead.qualified' | 'booking.requested' | 'handoff.requested';
 
 export interface Webhook {
   id: string;

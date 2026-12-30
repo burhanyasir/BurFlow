@@ -1,6 +1,6 @@
 import type { AsyncSqlDatabase, SqlDatabase } from './types';
 import { User, Tenant, TenantApiKey, Conversation, Message, ConversationMessageSummary, UsageRecord, TenantSettings, KnowledgeBase, KbDocument, OnboardingProgress, OnboardingStatus, WidgetConfig, RefreshToken, AnalyticsEvent, Subscription, SubscriptionPlan, Invoice, Payment, BillingEvent, PaddleCustomer, UnansweredQuestion, UnansweredQuestionCluster, KnowledgeSuggestion, CitationAnalytics, ConversationInsights, UnansweredQuestionStats, UsageAlert, TeamMember, Invitation, ActivityEvent, AuditLogEntry, EnhancedApiKey, ApiKeyPermission, ApiKeyUsageStats, Webhook, WebhookDelivery, UptimeHistory, SecurityStatus, Incident, ComplianceDocument, DpaDocument, Subprocessor, TopicResponseTemplate, TeamRole, WebhookEvent, SecurityStatusType, IncidentSeverity, IncidentStatus, Lead, QualificationStatus, BuyingIntentLevel, LeadSource, SessionState, SessionNote, WebsiteScan, ScannedPage, ScanStatus, ScanCrawlMode, ScanSchedule, ScannedPageStatus } from '../types';
-import { generateId, hashPassword, generateApiKey, slugify, hashToken, isApiKeyExpired, normalizeApiKeyExpiry } from '../auth';
+import { generateId, hashPassword, generateApiKey, generateApiKeyAsync, isValidBcryptHash, slugify, hashToken, isApiKeyExpired, normalizeApiKeyExpiry } from '../auth';
 import { randomBytes } from 'crypto';
 
 const DEFAULT_SETTINGS: TenantSettings = {
@@ -61,10 +61,18 @@ export class UserRepository {
   // in-flight links (1h reset / 24h verification) keep working until
   // they expire; every new write is hashed, so plaintext ages out.
 
-  create(data: { email: string; password: string; name: string; verificationToken?: string; verificationTokenExpiry?: string }): User {
+  create(data: { email: string; password: string; name: string; verificationToken?: string; verificationTokenExpiry?: string; passwordHash?: string }): User {
     const id = generateId();
     const now = new Date().toISOString();
-    const passwordHash = hashPassword(data.password);
+    // freeze-dec30: request-path callers pre-hash with
+    // hashPasswordAsync so signup never freezes the loop on sync
+    // bcrypt; a supplied hash must be a real bcrypt hash or the
+    // sentinel shape, never plaintext silently stored.
+    const passwordHash = data.passwordHash !== undefined
+      ? (isValidBcryptHash(data.passwordHash) || data.passwordHash.startsWith('!no-password!')
+        ? data.passwordHash
+        : (() => { throw new Error('passwordHash must be a bcrypt hash or no-password sentinel'); })())
+      : hashPassword(data.password);
     this.db.prepare(
       'INSERT INTO users (id, email, password_hash, name, verification_token, verification_token_expiry, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
     ).run(id, data.email.trim().toLowerCase(), passwordHash, data.name, data.verificationToken ? hashToken(data.verificationToken) : null, data.verificationTokenExpiry || null, now, now);
@@ -3946,6 +3954,15 @@ export class EnhancedApiKeyRepository {
   }
 
   create(tenantId: string, label: string, role: string, createdBy: string, expiresAt?: string, permissions?: ApiKeyPermission[]): { key: string; record: EnhancedApiKey } {
+    return this.createWithGeneratedKey(tenantId, label, role, createdBy, expiresAt, permissions, null);
+  }
+
+  /** freeze-dec30: same create, key hashed off the sync bcrypt path. */
+  async createAsync(tenantId: string, label: string, role: string, createdBy: string, expiresAt?: string, permissions?: ApiKeyPermission[]): Promise<{ key: string; record: EnhancedApiKey }> {
+    return this.createWithGeneratedKey(tenantId, label, role, createdBy, expiresAt, permissions, await generateApiKeyAsync());
+  }
+
+  private createWithGeneratedKey(tenantId: string, label: string, role: string, createdBy: string, expiresAt: string | undefined, permissions: ApiKeyPermission[] | undefined, generated: { raw: string; prefix: string; hash: string; salt: string } | null): { key: string; record: EnhancedApiKey } {
     if (this.countActiveByTenant(tenantId) >= MAX_API_KEYS_PER_TENANT) {
       throw new ResourceLimitError(
         `A workspace can have at most ${MAX_API_KEYS_PER_TENANT} active API keys. Revoke one before creating another.`,
@@ -3958,7 +3975,7 @@ export class EnhancedApiKeyRepository {
     // Normalize/validate first — an unparseable expiry throws instead of
     // minting a never-expiring key.
     const normalizedExpiry = normalizeApiKeyExpiry(expiresAt);
-    const { raw, prefix, hash, salt } = generateApiKey();
+    const { raw, prefix, hash, salt } = generated ?? generateApiKey();
     this.db.prepare(
       'INSERT INTO tenant_api_keys (id, tenant_id, label, key_prefix, key_hash, salt, role, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
     ).run(id, tenantId, label, prefix, hash, salt, role, normalizedExpiry, now);
@@ -3995,14 +4012,25 @@ export class EnhancedApiKeyRepository {
     return rows.map(r => this.mapRow(r));
   }
 
+  /** freeze-dec30: same rotate, key hashed off the sync bcrypt path. */
+  async rotateAsync(id: string, tenantId: string): Promise<{ key: string; record: EnhancedApiKey } | null> {
+    const existing = this.findById(id, tenantId);
+    if (!existing || existing.tenantId !== tenantId || existing.revokedAt || isApiKeyExpired(existing.expiresAt)) return null;
+    return this.rotateWithGeneratedKey(id, tenantId, await generateApiKeyAsync());
+  }
+
   rotate(id: string, tenantId: string): { key: string; record: EnhancedApiKey } | null {
+    return this.rotateWithGeneratedKey(id, tenantId, null);
+  }
+
+  private rotateWithGeneratedKey(id: string, tenantId: string, generated: { raw: string; prefix: string; hash: string; salt: string } | null): { key: string; record: EnhancedApiKey } | null {
     const existing = this.findById(id, tenantId);
     // A revoked or expired key stays dead: rotation must not resurrect it
     // (the old UPDATE left revoked_at/expires_at untouched yet returned a
     // fresh secret, handing the caller a key that could never — or, before
     // expiry enforcement, always — authenticate). Issue a new key instead.
     if (!existing || existing.tenantId !== tenantId || existing.revokedAt || isApiKeyExpired(existing.expiresAt)) return null;
-    const { raw, prefix, hash, salt } = generateApiKey();
+    const { raw, prefix, hash, salt } = generated ?? generateApiKey();
     const now = new Date().toISOString();
     const result = this.db.prepare(
       'UPDATE tenant_api_keys SET key_prefix = ?, key_hash = ?, salt = ?, updated_at = ? WHERE id = ? AND tenant_id = ? AND revoked_at IS NULL'

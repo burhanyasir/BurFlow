@@ -57,6 +57,8 @@ export {
 export type { LeadUpsertData, LeadUpsertOutcome } from './db/repositories';
 export {
   hashPassword, comparePassword, hasUsablePassword, isValidBcryptHash, unusablePasswordHash,
+  hashPasswordAsync, comparePasswordAsync, generateApiKeyAsync, verifyApiKeyAsync,
+  asyncBcryptStats, ASYNC_BCRYPT_MAX_CONCURRENT,
   NO_PASSWORD_HASH_PREFIX, generateToken, verifyToken,
   generateApiKey, verifyApiKey, generateId, slugify,
   generateVerificationToken, generateResetToken, isExpired,
@@ -110,10 +112,12 @@ export type {
 } from './catalogue/catalogue';
 export {
   ensureCatalogueSchema, writeCatalogueScan, getCatalogueRows,
-  quoteTenantProduct,
+  quoteTenantProduct, syncCatalogueFromTexts, listCatalogueConflicts,
+  approveCataloguePrice, dismissCatalogueRow,
 } from './catalogue/catalogue-store';
 export type {
-  CatalogueScanResult, GetCatalogueRowsOptions,
+  CatalogueScanResult, GetCatalogueRowsOptions, CatalogueTextSource,
+  CatalogueConflictGroup,
 } from './catalogue/catalogue-store';
 export { assertPublicUrl, resolvePublicUrl, createPublicUrlResolver, isPrivateHostname, isPrivateIpAddress, isAllowedUrlPort, isAllowedRedirectTarget, SsrfBlockedError } from './services/ssrf-guard';
 export type { AssertPublicUrlOptions, DnsLookupAll, ResolvedPublicUrl, PublicUrlResolver } from './services/ssrf-guard';

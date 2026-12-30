@@ -2752,7 +2752,7 @@ export class ChatWidget {
     mono.className = 'cw-logo cw-logo-monogram';
     mono.setAttribute('aria-hidden', 'true');
     mono.textContent = (String(this.headerTitleText() || '').trim()[0] || 'B').toUpperCase();
-    mono.style.cssText = 'width:30px;height:30px;border-radius:50%;flex-shrink:0;display:grid;place-items:center;background:#fff;color:var(--cw-primary-color,#006248);font-size:14px;font-weight:800;border:1px solid rgba(255,255,255,0.25);box-sizing:border-box;';
+    mono.style.cssText = 'width:30px;height:30px;border-radius:8px;flex-shrink:0;display:grid;place-items:center;background:#fff;color:var(--cw-primary-color,#006248);font-size:14px;font-weight:800;border:1px solid rgba(255,255,255,0.25);box-sizing:border-box;';
     return mono;
   }
 
@@ -2766,7 +2766,8 @@ export class ChatWidget {
 
     const info = document.createElement('div');
     info.style.cssText = 'display:flex;align-items:center;gap:9px;min-width:0;';
-    // Avatar slot always present, same 30px circle every tenant:
+    // Avatar slot always present, same 30px rounded-square every tenant
+    // (matches homepage Logo rx=32/160; circle crop distorted it — Burhan 2026-12-30):
     // tenant logo when configured/scanned, else a monogram initial
     // (BurFlow homepage tenant had no logoUrl, so its header sat
     // bare beside WagBreeze's logo — Burhan 2026-12-30).
@@ -2776,7 +2777,7 @@ export class ChatWidget {
       logo.className = 'cw-logo';
       logo.alt = '';
       capImageReferrer(logo);
-      logo.style.cssText = 'width:30px;height:30px;border-radius:50%;object-fit:cover;flex-shrink:0;background:#fff;border:1px solid rgba(255,255,255,0.25);';
+      logo.style.cssText = 'width:30px;height:30px;border-radius:8px;object-fit:contain;flex-shrink:0;background:#fff;border:1px solid rgba(255,255,255,0.25);';
       logo.addEventListener('error', () => logo.replaceWith(this.headerMonogram()));
       logo.src = logoUrl;
       info.appendChild(logo);
@@ -3206,7 +3207,13 @@ export class ChatWidget {
     const messageInput = this.handoffEl.querySelector('.cw-handoff-message') as HTMLTextAreaElement | null;
     const submitBtn = this.handoffEl.querySelector('.cw-handoff-submit') as HTMLButtonElement | null;
     const email = emailInput?.value.trim();
-    if (!email || !email.includes('@')) {
+    // No form blocking (fast-track 2026-12-30): human handoff is
+    // never gated on an email. Phone-only or message-only submits;
+    // only a malformed email, or a completely empty form, errors.
+    // The API already treats email as optional.
+    const hasPhone = Boolean(phoneInput?.value.trim());
+    const hasMessage = Boolean(messageInput?.value.trim());
+    if ((email && !email.includes('@')) || (!email && !hasPhone && !hasMessage)) {
       // Colour alone is not an error message: announce it, mark the field
       // invalid and put focus back on it.
       if (emailInput) {
@@ -3266,7 +3273,7 @@ export class ChatWidget {
       const res = await fetch(`${this.config.apiUrl}/api/widget/handoff`, {
         method: 'POST',
         headers,
-        body: JSON.stringify({ sessionId, visitorEmail: email, phone, message }),
+        body: JSON.stringify({ sessionId, ...(email ? { visitorEmail: email } : {}), phone, message }),
         signal: controller?.signal,
       });
       // fe1832: success only on the endpoint's JSON answer — a 200
@@ -3588,7 +3595,9 @@ export class ChatWidget {
       const sent = (await readOkJson(res)).kind === 'json';
       if (isCurrentConversation()) {
         assistantMsg.content = sent ? t('human.sent', this.config.locale) : t('human.failure', this.config.locale);
-        if (sent) this.maybeShowHandoffForm({ explicit: true });
+        // Lead capture either way: a failed handoff must still
+        // leave a complete contact path, never a dead end.
+        this.maybeShowHandoffForm({ explicit: true });
       }
       if (!sent) console.warn(`[BurFlow Widget] Talk to Human failed: HTTP ${res.status}`);
     } catch (err: any) {
@@ -3597,6 +3606,7 @@ export class ChatWidget {
       console.warn('[BurFlow Widget] Talk to Human error: request failed.');
       if (isCurrentConversation()) {
         assistantMsg.content = t('human.network_error', this.config.locale);
+        this.maybeShowHandoffForm({ explicit: true });
       }
     } finally {
       // lat2232: cleared only once the request settles, so a fast
@@ -5692,19 +5702,31 @@ export class ChatWidget {
    * welcome bubble under a fresh id, and the merge-before-write union
    * (saveMessages) plus cross-tab sync kept both copies — history
    * restore then showed the greeting again after the answer. The
-   * kept greeting is the first welcome-flagged bubble, or the leading
-   * assistant bubble of a legacy transcript (pre-flag); later bubbles
-   * are dropped when welcome-flagged or when they exactly repeat the
+   * kept greeting is the EARLIEST greeting candidate — the leading
+   * assistant bubble of a legacy transcript (pre-flag) or the first
+   * welcome-flagged bubble, whichever comes first. Preferring the
+   * flagged copy kept a newer greeting (changed copy/locale, minted
+   * on restart or by another tab) beside the legacy leading one,
+   * because the legacy text no longer matched it. Later bubbles are
+   * dropped when welcome-flagged or when they exactly repeat the
    * kept greeting's text (legacy copies carry no flag). A genuine
-   * answer never equals the greeting verbatim.
+   * answer never equals the greeting verbatim, and a welcome bubble
+   * is only ever minted into an empty conversation, so a flagged
+   * greeting after the first visitor turn is always a stray restart
+   * copy — dropped even when no earlier greeting survives.
    */
   private static dedupeGreetings(list: ChatMessage[]): ChatMessage[] {
     const isGreetingShape = (m: ChatMessage) => m.role === 'assistant' && !m.sender;
-    const kept = list.find((m) => m.welcome && isGreetingShape(m))
-      || (list[0] && isGreetingShape(list[0]) ? list[0] : undefined);
-    if (!kept) return list;
-    return list.filter((m) => m === kept
-      || !(isGreetingShape(m) && (m.welcome || m.content === kept.content)));
+    const firstUser = list.findIndex((m) => m.role === 'user');
+    const kept = list.find((m, i) => isGreetingShape(m)
+      && (m.welcome || i === 0)
+      && (firstUser === -1 || i < firstUser));
+    return list.filter((m, i) => {
+      if (m === kept) return true;
+      if (!isGreetingShape(m)) return true;
+      if (m.welcome && firstUser !== -1 && i > firstUser) return false;
+      return !(kept && (m.welcome || m.content === kept.content));
+    });
   }
 
   private parseStoredMessages(raw: string | null): ChatMessage[] {
@@ -5925,6 +5947,11 @@ export class ChatWidget {
       if (localWelcome && this.messages.length > 1
         && msg.role === 'assistant' && !msg.sender
         && (msg.welcome || msg.content === localWelcome.content)) continue;
+      // Fasttrack: a flagged greeting syncing into a conversation
+      // that already has visitor turns is a stray restart copy even
+      // when this tab never kept its own greeting (trimmed/legacy).
+      if (msg.welcome && msg.role === 'assistant' && !msg.sender
+        && this.messages.some((m) => m.role === 'user')) continue;
       // fe0253: this tab minted its own lone welcome before the
       // other tab's stored welcome arrived (reset adoption race, or
       // two tabs mounting together) — adopt the stored bubble in
@@ -6309,7 +6336,7 @@ export class ChatWidget {
           // the 'Logo' fallback was unlocalized chrome.
           logo.alt = '';
           capImageReferrer(logo);
-          logo.style.cssText = 'width:30px;height:30px;border-radius:50%;object-fit:cover;flex-shrink:0;background:#fff;border:1px solid rgba(255,255,255,0.25);';
+          logo.style.cssText = 'width:30px;height:30px;border-radius:8px;object-fit:contain;flex-shrink:0;background:#fff;border:1px solid rgba(255,255,255,0.25);';
           info.insertBefore(logo, info.firstChild);
           this.headerLogoEl = logo;
         }

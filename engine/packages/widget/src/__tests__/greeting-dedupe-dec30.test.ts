@@ -104,3 +104,30 @@ describe('greeting dedupe on history restore', () => {
     expect(w.getMessages().map((m) => m.content)).toEqual([GREETING, 'vest price?', 'A$59.95.']);
   });
 });
+
+describe('greeting dedupe returning visitor / restart (fasttrack)', () => {
+  it('legacy leading greeting + newer flagged greeting with changed copy restores one', () => {
+    const t = Date.now() - 60_000;
+    seedSession('sess-1', [
+      { id: 'g-old', role: 'assistant', content: 'Welcome to WagBreeze!', timestamp: t },
+      { id: 'u1', role: 'user', content: 'vest price?', timestamp: t + 1 },
+      { id: 'a1', role: 'assistant', content: 'A$59.95.', timestamp: t + 2 },
+      { id: 'g-new', role: 'assistant', content: GREETING, timestamp: t + 3, welcome: true },
+    ]);
+    const w = mountTenant('tenant-x');
+    w.toggle();
+    expect(w.getMessages().map((m) => m.content)).toEqual(['Welcome to WagBreeze!', 'vest price?', 'A$59.95.']);
+  });
+
+  it('restart greeting appended after an answer with no earlier greeting is dropped', () => {
+    const t = Date.now() - 60_000;
+    seedSession('sess-1', [
+      { id: 'u1', role: 'user', content: 'vest price?', timestamp: t },
+      { id: 'a1', role: 'assistant', content: 'A$59.95.', timestamp: t + 1 },
+      { id: 'g-restart', role: 'assistant', content: GREETING, timestamp: t + 2, welcome: true },
+    ]);
+    const w = mountTenant('tenant-x');
+    w.toggle();
+    expect(w.getMessages().map((m) => m.content)).toEqual(['vest price?', 'A$59.95.']);
+  });
+});
