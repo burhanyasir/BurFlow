@@ -1,0 +1,13 @@
+-- Migration 026: tenant currency (slice A, dec30).
+--
+-- tenants.currency is the ISO 4217 code the tenant's prices are
+-- denominated in (AUD/EUR/GBP/USD/...), set by the owner. Nullable
+-- with NO default on purpose: existing tenants (WagBreeze, the
+-- homepage widget, demos) keep resolving their currency from the
+-- dominant explicit currency detected in their own knowledge at
+-- answer time, so this migration alone changes no visitor-facing
+-- answer. Once set, the explicit field wins over KB detection and
+-- answer templates format amounts in it instead of the previously
+-- hardcoded A$.
+-- Idempotent so a partially-applied/manual schema re-migrates safely.
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS currency TEXT;

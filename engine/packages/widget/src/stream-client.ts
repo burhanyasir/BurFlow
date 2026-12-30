@@ -98,6 +98,58 @@ export const RATE_LIMITED_CODE = 'RATE_LIMITED';
 export const RATE_LIMITED_MESSAGE =
   "You're sending messages a bit too fast — please wait a moment and tap Try again.";
 
+// Always-200 unavailable fallback (saas-api sendChatFallback, slice B
+// reason codes): the server answers a failed turn with isFallback +
+// a coarse safe code (rate_limited / timeout / warming_up /
+// temporarily_unavailable) + traceId, detailed reason logged
+// server-side only. The widget used to render that payload as a
+// normal answer — generic English bubble, no Try again, no retry,
+// no local fallback. Decline-last wiring: treat it as a failed
+// attempt, run the retry ladder, then settle reason-aware copy.
+// Raw/internal codes (provider-429, database, anything an upstream
+// error embedded) are bucketed, never shown to the visitor.
+export const CHAT_FALLBACK_RESPONSE =
+  "I couldn't check that just now — please try again in a moment, or message the team via the contact page.";
+export const UNAVAILABLE_WARMING_UP_MESSAGE =
+  "I'm still starting up — please wait a few seconds and tap Try again.";
+export const UNAVAILABLE_TIMEOUT_MESSAGE =
+  "That took longer than usual — please tap Try again.";
+export const UNAVAILABLE_GENERIC_MESSAGE =
+  "Sorry, that did not go through — please tap Try again.";
+export type SafeUnavailableCode =
+  | 'rate_limited' | 'timeout' | 'warming_up' | 'temporarily_unavailable';
+const SAFE_UNAVAILABLE_CODES: readonly string[] = [
+  'rate_limited', 'timeout', 'warming_up', 'temporarily_unavailable',
+];
+export function safeUnavailableCode(code: unknown): SafeUnavailableCode {
+  return typeof code === 'string' && SAFE_UNAVAILABLE_CODES.includes(code)
+    ? code as SafeUnavailableCode
+    : 'temporarily_unavailable';
+}
+export function unavailableMessage(code: unknown): string {
+  switch (safeUnavailableCode(code)) {
+    case 'rate_limited': return RATE_LIMITED_MESSAGE;
+    case 'timeout': return UNAVAILABLE_TIMEOUT_MESSAGE;
+    case 'warming_up': return UNAVAILABLE_WARMING_UP_MESSAGE;
+    default: return UNAVAILABLE_GENERIC_MESSAGE;
+  }
+}
+/** True only for the server's unavailable fallback, never for a
+ *  grounded degraded answer (isFallback with real tenant text and
+ *  no safe code/strategy — that answer must reach the visitor). */
+export function isUnavailableFallback(data: any): boolean {
+  if (!data || data.isFallback !== true) return false;
+  if (typeof data.code === 'string' && SAFE_UNAVAILABLE_CODES.includes(data.code)) return true;
+  if (typeof data.unavailableReason === 'string'
+    && SAFE_UNAVAILABLE_CODES.includes(data.unavailableReason)) return true;
+  if (data.strategy === 'error_fallback' || data.strategy === 'deadline_fallback') return true;
+  const text = data.response || data.fullContent || '';
+  return text === CHAT_FALLBACK_RESPONSE;
+}
+export function fallbackCodeOf(data: any): SafeUnavailableCode {
+  return safeUnavailableCode(data?.code ?? data?.unavailableReason);
+}
+
 /** Server-advised wait from a 429 body/header, in ms (0 = none). */
 export function parseRetryAfterMs(
   headers: { get?: (name: string) => string | null } | undefined,
@@ -211,6 +263,8 @@ export async function streamChat(options: StreamClientOptions): Promise<void> {
   // Last server error code seen (e.g. CHAT_BUSY), so the final
   // onError can render honest busy copy after the ladder exhausts.
   let lastErrorCode: string | undefined;
+  // Wiring dec30: last safe unavailable code from a 200 fallback.
+  let lastUnavailableCode: SafeUnavailableCode | undefined;
   // Ops2253: last HTTP status + server-advised 429 wait deadline,
   // so the ladder can honour Retry-After instead of retrying
   // inside the rate-limit window.
@@ -255,6 +309,13 @@ export async function streamChat(options: StreamClientOptions): Promise<void> {
       }
       const data = await res.json();
       if (!data?.response) return { ok: false };
+      if (isUnavailableFallback(data)) {
+        // Decline-last: a 200 fallback is a failed attempt, not an
+        // answer. Record only the coarse safe code; the ladder
+        // retries and the final settle is reason-aware.
+        lastUnavailableCode = fallbackCodeOf(data);
+        return { ok: false, code: lastUnavailableCode };
+      }
       if (data.humanTakeover) options.onHumanTakeover?.();
       if (options.onUiState) {
         options.onUiState(data.uiState, data.cta, data.suggestedOptions, data.quickReplies, data.productCards, data.citations);
@@ -319,6 +380,7 @@ export async function streamChat(options: StreamClientOptions): Promise<void> {
       if (await pollInProgress()) return;
       if (!signal?.aborted) {
         onError(isTerminalCode(lastErrorCode) ? terminalCodeMessage(lastErrorCode)
+          : lastUnavailableCode ? unavailableMessage(lastUnavailableCode)
           : lastStatusCode === 429 && lastErrorCode !== CHAT_TURN_IN_PROGRESS_CODE
             ? RATE_LIMITED_MESSAGE
             : errorMsg);
@@ -393,6 +455,7 @@ export async function streamChat(options: StreamClientOptions): Promise<void> {
       // is a rate limit, not generic unavailable (ops2253).
       onError(lastErrorCode === CHAT_BUSY_CODE ? CHAT_BUSY_MESSAGE
         : isTerminalCode(lastErrorCode) ? terminalCodeMessage(lastErrorCode)
+        : lastUnavailableCode ? unavailableMessage(lastUnavailableCode)
         : lastStatusCode === 429 && lastErrorCode !== CHAT_TURN_IN_PROGRESS_CODE
           ? RATE_LIMITED_MESSAGE
           : errorMsg);
@@ -475,6 +538,12 @@ export async function streamChat(options: StreamClientOptions): Promise<void> {
   if (contentType.includes('application/json')) {
     try {
       const data = await response.json();
+      if (isUnavailableFallback(data)) {
+        lastUnavailableCode = fallbackCodeOf(data);
+        cleanupTimeout();
+        await fail(unavailableMessage(lastUnavailableCode));
+        return;
+      }
       if (data.humanTakeover) {
         options.onHumanTakeover?.();
       }
@@ -564,6 +633,14 @@ export async function streamChat(options: StreamClientOptions): Promise<void> {
               break;
             case 'complete':
               if (completeCalled) break;
+              if (isUnavailableFallback(event)) {
+                // Token already streamed the generic text; chat-ui
+                // clears that exact bubble. Ladder first (decline-
+                // last), reason-aware settle only if it exhausts.
+                lastUnavailableCode = fallbackCodeOf(event);
+                await fail(unavailableMessage(lastUnavailableCode));
+                return;
+              }
               if (options.onUiState && (event.suggestedOptions || event.uiState || event.cta || event.quickReplies || event.productCards)) {
                 options.onUiState(event.uiState, event.cta, event.suggestedOptions, event.quickReplies, event.productCards, event.citations);
               }

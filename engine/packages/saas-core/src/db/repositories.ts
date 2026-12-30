@@ -259,7 +259,7 @@ export class TenantRepository {
 
   private static readonly LIST_IDS_SQL = 'SELECT id FROM tenants';
 
-  create(data: { name: string; ownerId: string; parentTenantId?: string; customDomain?: string; website?: string; industry?: string; notificationEmail?: string }): Tenant {
+  create(data: { name: string; ownerId: string; parentTenantId?: string; customDomain?: string; website?: string; industry?: string; notificationEmail?: string; currency?: string | null }): Tenant {
     if (this.countByOwner(data.ownerId) >= MAX_WORKSPACES_PER_OWNER) {
       throw new ResourceLimitError(
         `An account can own at most ${MAX_WORKSPACES_PER_OWNER} workspaces. Delete an unused workspace before creating another.`,
@@ -276,12 +276,12 @@ export class TenantRepository {
    * provisioning on Google sign-in, where concurrent first sign-ins
    * previously each created a duplicate workspace.
    */
-  createIdempotent(data: { id: string; name: string; ownerId: string; notificationEmail?: string }): { tenant: Tenant; created: boolean } {
+  createIdempotent(data: { id: string; name: string; ownerId: string; notificationEmail?: string; currency?: string | null }): { tenant: Tenant; created: boolean } {
     return this.insertTenant(data, data.id, true);
   }
 
   private insertTenant(
-    data: { name: string; ownerId: string; parentTenantId?: string; customDomain?: string; website?: string; industry?: string; notificationEmail?: string },
+    data: { name: string; ownerId: string; parentTenantId?: string; customDomain?: string; website?: string; industry?: string; notificationEmail?: string; currency?: string | null },
     id: string,
     idempotent: boolean,
   ): { tenant: Tenant; created: boolean } {
@@ -303,8 +303,8 @@ export class TenantRepository {
       },
     };
     const result = this.db.prepare(
-      `INSERT INTO tenants (id, name, slug, owner_id, trial_ends_at, settings, parent_tenant_id, custom_domain, notification_email, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)${idempotent ? ' ON CONFLICT (id) DO NOTHING' : ''}`
-    ).run(id, data.name, slug, data.ownerId, trialEnds, JSON.stringify(settings), data.parentTenantId || null, data.customDomain || null, data.notificationEmail || null, now, now);
+      `INSERT INTO tenants (id, name, slug, owner_id, trial_ends_at, settings, parent_tenant_id, custom_domain, notification_email, currency, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)${idempotent ? ' ON CONFLICT (id) DO NOTHING' : ''}`
+    ).run(id, data.name, slug, data.ownerId, trialEnds, JSON.stringify(settings), data.parentTenantId || null, data.customDomain || null, data.notificationEmail || null, TenantRepository.normalizeCurrency(data.currency), now, now);
     return { tenant: this.findById(id)!, created: result.changes > 0 };
   }
 
@@ -524,7 +524,7 @@ export class TenantRepository {
     return { tenants: rows.map(r => this.mapRow(r)), total };
   }
 
-  update(id: string, data: Partial<Pick<Tenant, 'name' | 'plan' | 'subscriptionStatus' | 'settings' | 'notificationEmail'>> & { paddleCustomerId?: string | null; stripeCustomerId?: string | null; stripeSubscriptionId?: string | null; subscriptionPeriodEnd?: string | null }): Tenant | null {
+  update(id: string, data: Partial<Pick<Tenant, 'name' | 'plan' | 'subscriptionStatus' | 'settings' | 'notificationEmail' | 'currency'>> & { paddleCustomerId?: string | null; stripeCustomerId?: string | null; stripeSubscriptionId?: string | null; subscriptionPeriodEnd?: string | null }): Tenant | null {
     const sets: string[] = [];
     const vals: any[] = [];
     if (data.name !== undefined) { sets.push('name = ?'); vals.push(data.name); }
@@ -532,6 +532,7 @@ export class TenantRepository {
     if (data.subscriptionStatus !== undefined) { sets.push('subscription_status = ?'); vals.push(data.subscriptionStatus); }
     if (data.settings !== undefined) { sets.push('settings = ?'); vals.push(JSON.stringify(data.settings)); }
     if (data.notificationEmail !== undefined) { sets.push('notification_email = ?'); vals.push(data.notificationEmail || null); }
+    if (data.currency !== undefined) { sets.push('currency = ?'); vals.push(TenantRepository.normalizeCurrency(data.currency)); }
     if (data.paddleCustomerId !== undefined) { sets.push('paddle_customer_id = ?'); vals.push(data.paddleCustomerId); }
     if (data.stripeCustomerId !== undefined) { sets.push('stripe_customer_id = ?'); vals.push(data.stripeCustomerId); }
     if (data.stripeSubscriptionId !== undefined) { sets.push('stripe_subscription_id = ?'); vals.push(data.stripeSubscriptionId); }
@@ -672,8 +673,21 @@ export class TenantRepository {
       customDomain: row.custom_domain || undefined,
       whiteLabelBranding: row.white_label_branding ? JSON.parse(row.white_label_branding) : undefined,
       notificationEmail: row.notification_email || undefined,
+      currency: row.currency || null,
       createdAt: row.created_at, updatedAt: row.updated_at,
     };
+  }
+
+  /**
+   * Stored form of tenants.currency: uppercase ISO code, or null
+   * (unset -> KB detection at answer time). Route validation uses
+   * the canonical core-types table; this guard only keeps garbage
+   * out of the column if a caller bypasses the route.
+   */
+  static normalizeCurrency(currency: string | null | undefined): string | null {
+    if (typeof currency !== 'string') return null;
+    const code = currency.trim().toUpperCase();
+    return /^[A-Z]{3}$/.test(code) ? code : null;
   }
 }
 
@@ -1171,8 +1185,10 @@ export class ConversationRepository {
 
   /**
    * Transitions the session state machine for a conversation.
-   * 'human_takeover' records the assigned agent + takeover timestamp;
-   * any other state clears the assignment and takeover timestamp.
+   * 'human_takeover' records the assigned agent + takeover timestamp
+   * (and last_takeover_at, dash1253); any other state clears the
+   * assignment and current takeover timestamp but keeps
+   * last_takeover_at, so historical handoff counts survive release.
    */
   setSessionState(id: string, state: SessionState, agentId?: string, tenantId?: string): Conversation | null {
     const now = new Date().toISOString();
@@ -1180,8 +1196,8 @@ export class ConversationRepository {
     const tail = tenantId ? [tenantId] : [];
     if (state === 'human_takeover') {
       this.db.prepare(
-        `UPDATE conversations SET session_state = ?, assigned_agent_id = ?, takeover_at = ? WHERE id = ?${scope}`
-      ).run(state, agentId || null, now, id, ...tail);
+        `UPDATE conversations SET session_state = ?, assigned_agent_id = ?, takeover_at = ?, last_takeover_at = ? WHERE id = ?${scope}`
+      ).run(state, agentId || null, now, now, id, ...tail);
     } else {
       this.db.prepare(
         `UPDATE conversations SET session_state = ?, assigned_agent_id = NULL, takeover_at = NULL WHERE id = ?${scope}`
@@ -1299,6 +1315,7 @@ export class ConversationRepository {
       sessionState: row.session_state || 'ai_managed',
       assignedAgentId: row.assigned_agent_id || undefined,
       takeoverAt: row.takeover_at || undefined,
+      lastTakeoverAt: row.last_takeover_at || undefined,
       flagged: !!row.flagged,
       archived: !!row.archived,
       tags: row.tags ? JSON.parse(row.tags) : [],
@@ -6366,25 +6383,34 @@ export class KbChunkRepository {
    * no sale: it was removed/ended). Yearless stored dates match a
    * yeared incoming date on month/day. Returns chunks changed.
    */
-  purgeSupersededSaleChunks(tenantId: string, keepScores: number[] | null): number {
+  purgeSupersededSaleChunks(
+    tenantId: string, keepScores: number[] | null, keepAutoExtend = true,
+  ): number {
     const MONTHS: Record<string, number> = { jan:1,feb:2,mar:3,apr:4,may:5,jun:6,jul:7,aug:8,sep:9,sept:9,oct:10,nov:11,dec:12 };
-    const scores = (text: string) => { const out: number[] = []; const re = /\bsale ends?\s+(?:on\s+)?(\d{1,2})\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*(?:\s+((?:19|20)\d{2}))?|\bsale ends?\s+(?:on\s+)?(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\s+(\d{1,2})(?:,?\s+((?:19|20)\d{2}))?/gi; let m: RegExpExecArray | null; while ((m = re.exec(text)) !== null) { const day=m[1]?+m[1]:+m[5]; const mon=MONTHS[(m[2]||m[4]).toLowerCase()]; const yr=m[3]?+m[3]:m[6]?+m[6]:0; if(day&&mon) out.push(yr*10000+mon*100+day); } for (const sm of text.matchAll(/Sale ends at:\s*(\d{4})-(\d{2})-(\d{2})/gi)) out.push(+sm[1]*10000+(+sm[2])*100+(+sm[3])); return out; };
+    const scores = (text: string) => { const out: number[] = []; const re = /\b(?:sale|current period) ends?\s+(?:on\s+)?(\d{1,2})\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*(?:\s+((?:19|20)\d{2}))?|\b(?:sale|current period) ends?\s+(?:on\s+)?(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\s+(\d{1,2})(?:,?\s+((?:19|20)\d{2}))?/gi; let m: RegExpExecArray | null; while ((m = re.exec(text)) !== null) { const day=m[1]?+m[1]:+m[5]; const mon=MONTHS[(m[2]||m[4]).toLowerCase()]; const yr=m[3]?+m[3]:m[6]?+m[6]:0; if(day&&mon) out.push(yr*10000+mon*100+day); } for (const sm of text.matchAll(/Sale ends at:\s*(\d{4})-(\d{2})-(\d{2})/gi)) out.push(+sm[1]*10000+(+sm[2])*100+(+sm[3])); return out; };
     const isKept = (score: number) => keepScores !== null && keepScores.some((k) =>
       k === score || k % 10000 === score % 10000 && (k < 10000 || score < 10000));
     let changed = 0;
     try {
-      const rows = this.db.prepare(`SELECT id, content FROM kb_chunks WHERE tenant_id = ? AND (LOWER(content) LIKE '%sale end%' OR LOWER(content) LIKE '%sale ends at:%')`).all(tenantId) as Array<{id:string;content:string}>;
+      const rows = this.db.prepare(`SELECT id, content FROM kb_chunks WHERE tenant_id = ? AND (LOWER(content) LIKE '%sale end%' OR LOWER(content) LIKE '%sale ends at:%' OR LOWER(content) LIKE '%current period end%' OR LOWER(content) LIKE '%sale auto-extends%')`).all(tenantId) as Array<{id:string;content:string}>;
       for (const row of rows) {
         const rowScores = scores(row.content);
-        if (!rowScores.length || rowScores.every(isKept)) continue;
+        // Same anchor date, extension withdrawn on the fresh crawl:
+        // the stored roll must die too, or the KB keeps the sale
+        // alive weekly after the owner stopped publishing it.
+        const stripAuto = !keepAutoExtend && /sale auto-extends|week[- ]to[- ]week/i.test(row.content);
+        if ((!rowScores.length || rowScores.every(isKept)) && !stripAuto) continue;
         const keptSaleRemains = rowScores.some(isKept);
         const cleaned = row.content.split(/(?<=[.!?])\s+|\n+/).filter((sent) => {
           const sc = scores(sent);
           if (sc.length && sc.every((x) => !isKept(x))) return false;
           // Orphan structured fields of a fully superseded sale.
-          if (!keptSaleRemains && /^Sale (starts at|ends at|timezone):/i.test(sent.trim())) return false;
+          if (!keptSaleRemains && /^Sale (starts at|ends at|timezone|auto-extends)/i.test(sent.trim())) return false;
+          if (stripAuto && /^Sale auto-extends/i.test(sent.trim())) return false;
           return true;
-        }).join('\n').trim();
+        }).map((sent) => stripAuto
+          ? sent.replace(/[,\s—-]*(?:extended|auto-extends|renewed|rolls over)\s+week[- ]to[- ]week(?:\s+while it remains on)?/i, '')
+          : sent).join('\n').trim();
         if (cleaned === row.content.trim()) continue;
         if (cleaned.length < 20) this.db.prepare('DELETE FROM kb_chunks WHERE id = ? AND tenant_id = ?').run(row.id, tenantId);
         else this.db.prepare('UPDATE kb_chunks SET content = ? WHERE id = ? AND tenant_id = ?').run(cleaned, row.id, tenantId);
@@ -6409,7 +6435,7 @@ export class KbChunkRepository {
     assertTenantId(tenantId);
     if (!incomingMax) return 0;
     const MONTHS: Record<string, number> = { jan:1,feb:2,mar:3,apr:4,may:5,jun:6,jul:7,aug:8,sep:9,sept:9,oct:10,nov:11,dec:12 };
-    const scores = (text: string) => { const out: number[] = []; const re = /\bsale ends?\s+(?:on\s+)?(\d{1,2})\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*(?:\s+((?:19|20)\d{2}))?|\bsale ends?\s+(?:on\s+)?(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\s+(\d{1,2})(?:,?\s+((?:19|20)\d{2}))?/gi; let m: RegExpExecArray | null; while ((m = re.exec(text)) !== null) { const day=m[1]?+m[1]:+m[5]; const mon=MONTHS[(m[2]||m[4]).toLowerCase()]; const yr=m[3]?+m[3]:m[6]?+m[6]:0; if(day&&mon) out.push(yr*10000+mon*100+day); } return out; };
+    const scores = (text: string) => { const out: number[] = []; const re = /\b(?:sale|current period) ends?\s+(?:on\s+)?(\d{1,2})\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*(?:\s+((?:19|20)\d{2}))?|\b(?:sale|current period) ends?\s+(?:on\s+)?(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\s+(\d{1,2})(?:,?\s+((?:19|20)\d{2}))?/gi; let m: RegExpExecArray | null; while ((m = re.exec(text)) !== null) { const day=m[1]?+m[1]:+m[5]; const mon=MONTHS[(m[2]||m[4]).toLowerCase()]; const yr=m[3]?+m[3]:m[6]?+m[6]:0; if(day&&mon) out.push(yr*10000+mon*100+day); } return out; };
     const isStale = (s: number) => (incomingMax < 300 && s >= 1100 && s < 10000) ? true : (s < 300 && incomingMax >= 1100 && incomingMax < 10000) ? false : s < incomingMax;
     let changed = 0;
     try {

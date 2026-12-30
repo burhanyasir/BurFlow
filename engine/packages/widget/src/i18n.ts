@@ -15,6 +15,7 @@ export type TranslationKey =
   | 'bubble.unread_one'
   | 'bubble.unread_many'
   | 'header.subtitle'
+  | 'header.ai_disclosure'
   | 'header.close'
   | 'input.send'
   | 'input.label'
@@ -56,6 +57,8 @@ export type TranslationKey =
   | 'error.rate_limited'
   | 'error.quota'
   | 'error.chat_unavailable'
+  | 'error.warming_up'
+  | 'error.timeout'
   | 'error.stream'
   | 'welcome.title'
   | 'welcome.meta'
@@ -202,6 +205,7 @@ const en: Record<string, string> = {
   'bubble.label': 'Talk to sales',
   'bubble.aria': 'Open sales agent',
   'header.subtitle': 'AI sales agent · Online',
+  'header.ai_disclosure': 'AI assistant',
   'header.close': 'Close chat',
   'input.send': 'Send message',
   'input.label': 'Type your message',
@@ -250,6 +254,11 @@ const en: Record<string, string> = {
   // Terminal widget gate (paused / domain not allowed, ops2053):
   // no Try-again promise, no owner-setting leak.
   'error.chat_unavailable': "This chat isn't available on this website right now. Please contact the business directly.",
+  // English only for now; other locales fall back via t().
+  // Slice-B safe reason codes (warming_up / timeout) — coarse
+  // visitor meaning only, internal reason stays in server logs.
+  'error.warming_up': "I'm still starting up — please wait a few seconds and tap Try again.",
+  'error.timeout': "That took longer than usual — please tap Try again.",
   'error.stream': 'Connection error. Please try again.',
   'welcome.title': 'HOW CAN I HELP?',
   'welcome.meta': 'Pick a topic or type your question',
@@ -419,6 +428,7 @@ const es: Record<string, string> = {
   'bubble.label': 'Chatea con nosotros',
   'bubble.aria': 'Abrir chat',
   'header.subtitle': 'Asistente de IA \u00b7 En l\u00ednea',
+  'header.ai_disclosure': 'Asistente de IA',
   'header.close': 'Cerrar chat',
   'input.send': 'Enviar mensaje',
   'input.footer': 'Respuestas de esta web \u00b7 Impulsado por <b>BurFlow</b>',
@@ -791,6 +801,7 @@ const fr: Record<string, string> = {
   'bubble.label': 'Discutez avec nous',
   'bubble.aria': 'Ouvrir le chat',
   'header.subtitle': 'Assistant IA \u00b7 En ligne',
+  'header.ai_disclosure': 'Assistant IA',
   'header.close': 'Fermer le chat',
   'input.send': 'Envoyer le message',
   'input.footer': 'R\u00e9ponses de ce site \u00b7 Propuls\u00e9 par <b>BurFlow</b>',
@@ -977,6 +988,7 @@ const de: Record<string, string> = {
   'bubble.label': 'Chat mit uns',
   'bubble.aria': 'Chat \u00f6ffnen',
   'header.subtitle': 'KI-Assistent \u00b7 Online',
+  'header.ai_disclosure': 'KI-Assistent',
   'header.close': 'Chat schlie\u00dfen',
   'input.send': 'Nachricht senden',
   'input.footer': 'Antworten von dieser Website \u00b7 Bereitgestellt von <b>BurFlow</b>',
@@ -1163,6 +1175,7 @@ const it: Record<string, string> = {
   'bubble.label': 'Chatta con noi',
   'bubble.aria': 'Apri la chat',
   'header.subtitle': 'Assistente IA \u00b7 Online',
+  'header.ai_disclosure': 'Assistente IA',
   'header.close': 'Chiudi chat',
   'input.send': 'Invia messaggio',
   'input.footer': 'Risposte da questo sito \u00b7 Potenziato da <b>BurFlow</b>',
@@ -1349,6 +1362,7 @@ const pt: Record<string, string> = {
   'bubble.label': 'Converse connosco',
   'bubble.aria': 'Abrir chat',
   'header.subtitle': 'Assistente IA \u00b7 Online',
+  'header.ai_disclosure': 'Assistente IA',
   'header.close': 'Fechar chat',
   'input.send': 'Enviar mensagem',
   'input.footer': 'Respostas deste site \u00b7 Desenvolvido com <b>BurFlow</b>',
@@ -4658,6 +4672,7 @@ const ar: Record<string, string> = {
   'bubble.label': 'تحدث إلى المبيعات',
   'bubble.aria': 'فتح وكيل المبيعات',
   'header.subtitle': 'وكيل مبيعات بالذكاء الاصطناعي · متصل',
+  'header.ai_disclosure': 'مساعد بالذكاء الاصطناعي',
   'header.close': 'إغلاق المحادثة',
   'input.send': 'إرسال الرسالة',
   'input.label': 'اكتب رسالتك',
@@ -4844,6 +4859,7 @@ const ur: Record<string, string> = {
   'bubble.label': 'سیلز سے بات کریں',
   'bubble.aria': 'سیلز ایجنٹ کھولیں',
   'header.subtitle': 'AI سیلز ایجنٹ · آن لائن',
+  'header.ai_disclosure': 'AI اسسٹنٹ',
   'header.close': 'چیٹ بند کریں',
   'input.send': 'پیغام بھیجیں',
   'input.label': 'اپنا پیغام لکھیں',

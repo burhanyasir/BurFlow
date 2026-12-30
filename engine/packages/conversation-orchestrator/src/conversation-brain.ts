@@ -95,9 +95,10 @@ import {
   buildPackDisambiguationAnswer, buildStatedFactsRecall, extractStatedFacts,
   singleVariantPrice, mergeProductCard, packSizeOfCard, parseNegatedIntent, buildPetHeatReply, parseShippingScope, negatedProductSwitchReply, petAgeSpeciesSafetyReply, medicalClaimReply, haggleReply, originReply, bundlePriceReply, privacyDataReply, sellForMeReply,
   isIntentChangeToPricing, everydayParaphraseReply, verticalTypedReply, ambiguousBindingReply, supportHoursReply, supportResponseReply, venueWifiReply, petBringReply, venueParkingReply,
-  categoryMissCompletion, compoundTwoQuestionCompletion, grandTotalWithDeliveryCompletion, minimumOrderQuantityCompletion, taxExclusiveTotalCompletion, spendThresholdGiftCompletion, conditionalConsequenceCompletion, variantStockCompletion, comparisonCompletion, objectionTrustCompletion, verticalDetailCompletion, postPurchaseAccountCompletion, giftBulkCorporateCompletion, suitabilitySafetyCareCompletion, paymentTermsCompletion, multiTurnCorrectionCompletion, verticalOutcomeTermsCompletion, postPurchaseResidualCompletion, privacySecurityCompletion, serviceTermsCompletion, accessibilityInclusionCompletion, environmentSustainabilityCompletion, childcarePetTradesCompletion, realEstateAutoTravelCompletion, educationFitnessSalonCompletion, cleaningRemovalistEventsCompletion, legalAccountingFinanceCompletion, alliedHealthCompletion, tradesSpecificCompletion, homeImprovementCompletion, hireSkipStorageCompletion, funeralPhotoFloristCompletion, homeCareSupportMealsCompletion, smashWindscreenTowDetailingCompletion, insuranceBrokerAdviserCompletion, pharmacyChemistCompletion, drivingSchoolCompletion, swimSchoolCompletion, martialArtsCompletion, musicLessonsCompletion, danceStudioCompletion, gymnasticsCompletion, tennisCompletion, horseRidingCompletion, codingCompletion, childcareResidualCompletion, artClassesCompletion, migrationAgentCompletion, carRentalCompletion, cookingClassesCompletion, chessClassesCompletion, tattooStudioCompletion, escapeRoomCompletion, dryCleaningCompletion, locksmithCompletion, acupunctureCompletion, coworkingCompletion, surfLessonsCompletion, bowlingEntertainmentCompletion, goKartPaintballCompletion, rockClimbingCompletion, axeThrowingCompletion, iceSkatingCompletion, indoorSkydivingCompletion, archeryCompletion, padelCompletion, karaokeCompletion, battingCageCompletion, rollerSkatingCompletion, pickleballCompletion, squashCompletion, trampolineParkCompletion, vrArcadeCompletion, brain151ResidualCompletion, brain152ResidualCompletion, brain156ResidualCompletion, brain159ResidualCompletion,
+  categoryMissCompletion, compoundTwoQuestionCompletion, grandTotalWithDeliveryCompletion, minimumOrderQuantityCompletion, taxExclusiveTotalCompletion, spendThresholdGiftCompletion, eligibilityLimitCompletion, conditionalConsequenceCompletion, variantStockCompletion, comparisonCompletion, objectionTrustCompletion, verticalDetailCompletion, postPurchaseAccountCompletion, giftBulkCorporateCompletion, suitabilitySafetyCareCompletion, paymentTermsCompletion, multiTurnCorrectionCompletion, verticalOutcomeTermsCompletion, postPurchaseResidualCompletion, privacySecurityCompletion, serviceTermsCompletion, accessibilityInclusionCompletion, environmentSustainabilityCompletion, childcarePetTradesCompletion, realEstateAutoTravelCompletion, educationFitnessSalonCompletion, cleaningRemovalistEventsCompletion, legalAccountingFinanceCompletion, alliedHealthCompletion, tradesSpecificCompletion, homeImprovementCompletion, hireSkipStorageCompletion, funeralPhotoFloristCompletion, homeCareSupportMealsCompletion, smashWindscreenTowDetailingCompletion, insuranceBrokerAdviserCompletion, pharmacyChemistCompletion, drivingSchoolCompletion, swimSchoolCompletion, martialArtsCompletion, musicLessonsCompletion, danceStudioCompletion, gymnasticsCompletion, tennisCompletion, horseRidingCompletion, codingCompletion, childcareResidualCompletion, artClassesCompletion, migrationAgentCompletion, carRentalCompletion, cookingClassesCompletion, chessClassesCompletion, tattooStudioCompletion, escapeRoomCompletion, dryCleaningCompletion, locksmithCompletion, acupunctureCompletion, coworkingCompletion, surfLessonsCompletion, bowlingEntertainmentCompletion, goKartPaintballCompletion, rockClimbingCompletion, axeThrowingCompletion, iceSkatingCompletion, indoorSkydivingCompletion, archeryCompletion, padelCompletion, karaokeCompletion, battingCageCompletion, rollerSkatingCompletion, pickleballCompletion, squashCompletion, trampolineParkCompletion, vrArcadeCompletion, brain151ResidualCompletion, brain152ResidualCompletion, brain156ResidualCompletion, brain159ResidualCompletion,
 } from './advanced-sales';
 import { filterToolPageKnowledge } from './tool-chunks';
+import { tenantCurrencySymbol } from '@conversation-engine/core-types';
 import {
   llmFirstEnabled, classifyRoute, boundContext, verifyNumericClaims,
   llmFirstCacheKey, llmFirstCacheGet, llmFirstCacheSet,
@@ -567,6 +568,13 @@ export interface BrainInput {
   clickedButtonIds?: string[];
   ignoredButtonIds?: string[];
   tenantId?: string;
+  /**
+   * Tenant's explicit currency (tenants.currency, ISO code). Answer
+   * templates format amounts in it; absent/null falls back to the
+   * dominant currency detected in this tenant's knowledge, then a
+   * bare '$' — never a hardcoded A$ (slice A dec30).
+   */
+  tenantCurrency?: string | null;
   knowledgeBaseProvider?: KnowledgeBaseProvider;
   /**
    * Tenant-level CTA/business profile (derived from the widget config's
@@ -2328,8 +2336,16 @@ logActiveProvider();
 const ANSWER_TEMPERATURE = 0;
 
 const anthropicApiKey = usableBrainApiKey(process.env.ANTHROPIC_API_KEY, 'anthropic');
+// maxRetries 0 on every SDK client below (lat1253): the ladder in
+// callLLMWithFallback owns fallback (6s first provider + 2s reserve
+// inside an 8s global budget). The SDK default maxRetries=2 instead
+// slept on retry-after (sleep not abort-aware) and re-asked the
+// SAME rate-limited provider up to twice, burning the first
+// provider's whole budget before the fallback account — which
+// could answer immediately — was reached in its 2s reserve. A
+// 429/5xx must fail fast into the ladder.
 const anthropicClient = anthropicApiKey
-  ? new Anthropic({ apiKey: anthropicApiKey, timeout: 8000 })
+  ? new Anthropic({ apiKey: anthropicApiKey, timeout: 8000, maxRetries: 0 })
   : null;
 
 // Provider 2: Gemini Account 1
@@ -2347,7 +2363,7 @@ const geminiClient2 = geminiApiKey2
 // Provider 4: Groq (Llama) — OpenAI-compatible
 const groqApiKey = usableBrainApiKey(process.env.GROQ_API_KEY, 'groq');
 const groqClient = groqApiKey
-  ? new Groq({ apiKey: groqApiKey, timeout: 8000 }) // SDK default base URL is https://api.groq.com/openai/v1
+  ? new Groq({ apiKey: groqApiKey, timeout: 8000, maxRetries: 0 }) // SDK default base URL is https://api.groq.com/openai/v1
   : null;
 
 // Provider 5: xAI Grok — OpenAI-compatible (fetch, no SDK dependency)
@@ -2361,25 +2377,25 @@ const openrouterApiKey = usableBrainApiKey(process.env.OPENROUTER_API_KEY, 'open
 // Provider 6: Groq Account 2
 const groqApiKey2 = usableBrainApiKey(process.env.GROQ_API_KEY_2, 'groq');
 const groqClient2 = groqApiKey2
-  ? new Groq({ apiKey: groqApiKey2, timeout: 8000 }) // SDK default base URL is https://api.groq.com/openai/v1
+  ? new Groq({ apiKey: groqApiKey2, timeout: 8000, maxRetries: 0 }) // SDK default base URL is https://api.groq.com/openai/v1
   : null;
 
 // Provider 7: Groq Account 3
 const groqApiKey3 = usableBrainApiKey(process.env.GROQ_API_KEY_3, 'groq');
 const groqClient3 = groqApiKey3
-  ? new Groq({ apiKey: groqApiKey3, timeout: 8000 }) // SDK default base URL is https://api.groq.com/openai/v1
+  ? new Groq({ apiKey: groqApiKey3, timeout: 8000, maxRetries: 0 }) // SDK default base URL is https://api.groq.com/openai/v1
   : null;
 
 // Provider 8: Groq Account 4
 const groqApiKey4 = usableBrainApiKey(process.env.GROQ_API_KEY_4, 'groq');
 const groqClient4 = groqApiKey4
-  ? new Groq({ apiKey: groqApiKey4, timeout: 8000 }) // SDK default base URL is https://api.groq.com/openai/v1
+  ? new Groq({ apiKey: groqApiKey4, timeout: 8000, maxRetries: 0 }) // SDK default base URL is https://api.groq.com/openai/v1
   : null;
 
 // Provider 9: Groq Account 5
 const groqApiKey5 = usableBrainApiKey(process.env.GROQ_API_KEY_5, 'groq');
 const groqClient5 = groqApiKey5
-  ? new Groq({ apiKey: groqApiKey5, timeout: 8000 }) // SDK default base URL is https://api.groq.com/openai/v1
+  ? new Groq({ apiKey: groqApiKey5, timeout: 8000, maxRetries: 0 }) // SDK default base URL is https://api.groq.com/openai/v1
   : null;
 
 async function callAnthropic(systemPrompt: string, messages: Anthropic.MessageParam[], signal: AbortSignal): Promise<string> {
@@ -5984,10 +6000,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
             && !new RegExp(`\\b${f}(?:e?s)?\\b`, 'i').test(message))) continue;
           const raw = m[1].replace(/\s+/g, '');
           const currency = (raw.match(/^(A\$|US\$|NZ\$|CA\$|\$|€|£)/) || [])[1]
-            || (/\bAUD\b|A\$/.test(corpus) ? 'A$'
-              : /\bUSD\b|US\$/.test(corpus) ? 'US$'
-              : /\bNZD\b|NZ\$/.test(corpus) ? 'NZ$'
-              : /\bCAD\b|CA\$/.test(corpus) ? 'CA$' : '$');
+            || tenantCurrencySymbol(input.tenantCurrency, corpus);
           const amount = raw.replace(/^(A\$|US\$|NZ\$|CA\$|\$|€|£)/, '');
           const seen = foundPrices.get(amount);
           foundPrices.set(amount, { count: (seen?.count || 0) + 1, currency });
@@ -6839,9 +6852,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
           if (prices.size > 0) {
             const [amount] = [...prices.entries()]
               .sort((a, b) => b[1] - a[1])[0];
-            const currency = /\bAUD\b|A\$/.test(corpusText) ? 'A$'
-              : /\bUSD\b|US\$/.test(corpusText) ? 'US$'
-              : /\bNZD\b|NZ\$/.test(corpusText) ? 'NZ$' : '$';
+            const currency = tenantCurrencySymbol(input.tenantCurrency, corpusText);
             const qtyNamesEn = ['', '', 'Two', 'Three', 'Four', 'Five',
               'Six', 'Seven', 'Eight', 'Nine', 'Ten'];
             const qtyNamesRu = ['', '', 'Do', 'Teen', 'Char', 'Paanch',
@@ -7101,7 +7112,7 @@ funnelStage: ciResult.funnelStage,
         routingMessage,
         `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
         visitorLanguage,
-        enrichedResponse);
+        enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
         enrichedResponse = completion.replace;
         declineReply = null;
@@ -7124,7 +7135,7 @@ funnelStage: ciResult.funnelStage,
         routingMessage,
         `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
         visitorLanguage,
-        enrichedResponse);
+        enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
         enrichedResponse = completion.replace;
         declineReply = null;
@@ -7196,7 +7207,7 @@ funnelStage: ciResult.funnelStage,
         routingMessage,
         `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
         visitorLanguage,
-        enrichedResponse);
+        enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
         enrichedResponse = completion.replace;
         declineReply = null;
@@ -7220,7 +7231,7 @@ funnelStage: ciResult.funnelStage,
         routingMessage,
         `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
         visitorLanguage,
-        enrichedResponse);
+        enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
         enrichedResponse = completion.replace;
         declineReply = null;
@@ -7245,7 +7256,7 @@ funnelStage: ciResult.funnelStage,
         routingMessage,
         `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
         visitorLanguage,
-        enrichedResponse);
+        enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
         enrichedResponse = completion.replace;
         declineReply = null;
@@ -7271,7 +7282,7 @@ funnelStage: ciResult.funnelStage,
         })),
         `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
         visitorLanguage,
-        enrichedResponse);
+        enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
         enrichedResponse = completion.replace;
         declineReply = null;
@@ -7298,7 +7309,7 @@ funnelStage: ciResult.funnelStage,
         routingMessage,
         `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
         visitorLanguage,
-        enrichedResponse);
+        enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
         enrichedResponse = completion.replace;
         declineReply = null;
@@ -7371,7 +7382,7 @@ funnelStage: ciResult.funnelStage,
         routingMessage,
         `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
         visitorLanguage,
-        enrichedResponse);
+        enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
         enrichedResponse = completion.replace;
         declineReply = null;
@@ -7450,7 +7461,7 @@ funnelStage: ciResult.funnelStage,
         routingMessage,
         `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
         visitorLanguage,
-        enrichedResponse);
+        enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
         enrichedResponse = completion.replace;
         declineReply = null;
@@ -7480,7 +7491,7 @@ funnelStage: ciResult.funnelStage,
         routingMessage,
         `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
         visitorLanguage,
-        enrichedResponse);
+        enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
         enrichedResponse = completion.replace;
         declineReply = null;
@@ -7548,7 +7559,7 @@ funnelStage: ciResult.funnelStage,
         routingMessage,
         `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
         visitorLanguage,
-        enrichedResponse);
+        enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
         applyCrossVerticalReplace(completion.replace);
       } else if (completion?.append
@@ -7576,7 +7587,7 @@ funnelStage: ciResult.funnelStage,
         routingMessage,
         `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
         visitorLanguage,
-        enrichedResponse);
+        enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
         applyCrossVerticalReplace(completion.replace);
       } else if (completion?.append
@@ -7605,7 +7616,7 @@ funnelStage: ciResult.funnelStage,
         routingMessage,
         `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
         visitorLanguage,
-        enrichedResponse);
+        enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
         applyCrossVerticalReplace(completion.replace);
       } else if (completion?.append
@@ -7631,7 +7642,7 @@ funnelStage: ciResult.funnelStage,
         routingMessage,
         `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
         visitorLanguage,
-        enrichedResponse);
+        enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
         applyCrossVerticalReplace(completion.replace);
       } else if (completion?.append
@@ -7656,7 +7667,7 @@ funnelStage: ciResult.funnelStage,
         routingMessage,
         `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
         visitorLanguage,
-        enrichedResponse);
+        enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
         applyCrossVerticalReplace(completion.replace);
       } else if (completion?.append
@@ -7684,7 +7695,7 @@ funnelStage: ciResult.funnelStage,
         routingMessage,
         `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
         visitorLanguage,
-        enrichedResponse);
+        enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
         applyCrossVerticalReplace(completion.replace);
       } else if (completion?.append
@@ -7709,7 +7720,7 @@ funnelStage: ciResult.funnelStage,
         routingMessage,
         `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
         visitorLanguage,
-        enrichedResponse);
+        enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
         applyCrossVerticalReplace(completion.replace);
       } else if (completion?.append
@@ -7733,7 +7744,7 @@ funnelStage: ciResult.funnelStage,
         routingMessage,
         `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
         visitorLanguage,
-        enrichedResponse);
+        enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
         applyCrossVerticalReplace(completion.replace);
       } else if (completion?.append
@@ -7758,7 +7769,7 @@ funnelStage: ciResult.funnelStage,
         routingMessage,
         `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
         visitorLanguage,
-        enrichedResponse);
+        enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
         applyCrossVerticalReplace(completion.replace);
       } else if (completion?.append
@@ -7783,7 +7794,7 @@ funnelStage: ciResult.funnelStage,
         routingMessage,
         `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
         visitorLanguage,
-        enrichedResponse);
+        enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
         applyCrossVerticalReplace(completion.replace);
       } else if (completion?.append
@@ -7809,7 +7820,7 @@ funnelStage: ciResult.funnelStage,
         routingMessage,
         `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
         visitorLanguage,
-        enrichedResponse);
+        enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
         applyCrossVerticalReplace(completion.replace);
       } else if (completion?.append
@@ -7834,7 +7845,7 @@ funnelStage: ciResult.funnelStage,
         routingMessage,
         `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
         visitorLanguage,
-        enrichedResponse);
+        enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
         applyCrossVerticalReplace(completion.replace);
       } else if (completion?.append
@@ -7963,7 +7974,7 @@ funnelStage: ciResult.funnelStage,
         routingMessage,
         `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
         visitorLanguage,
-        enrichedResponse);
+        enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
         // Brain105 hijack strip: manual/guide ya car
         // logbook-service jumla driving sawal par merge
@@ -7996,7 +8007,7 @@ funnelStage: ciResult.funnelStage,
         routingMessage,
         `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
         visitorLanguage,
-        enrichedResponse);
+        enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
         // Brain106 hijack strip: vest-swimming/hammock/
         // sprinkler dump jumla swim-school sawal par merge
@@ -8030,7 +8041,7 @@ funnelStage: ciResult.funnelStage,
         routingMessage,
         `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
         visitorLanguage,
-        enrichedResponse);
+        enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
         // Brain107 hijack strip: hammock/sprinkler dump
         // jumla martial-arts sawal par merge mein na
@@ -8062,7 +8073,7 @@ funnelStage: ciResult.funnelStage,
         routingMessage,
         `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
         visitorLanguage,
-        enrichedResponse);
+        enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
         // Brain108 hijack strip: hammock/sprinkler/privacy
         // dump jumla music-lessons sawal par merge mein na
@@ -8094,7 +8105,7 @@ funnelStage: ciResult.funnelStage,
         routingMessage,
         `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
         visitorLanguage,
-        enrichedResponse);
+        enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
         // Brain109 hijack strip: hammock/sprinkler/privacy
         // dump jumla dance-studio sawal par merge mein na
@@ -8128,7 +8139,7 @@ funnelStage: ciResult.funnelStage,
         routingMessage,
         `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
         visitorLanguage,
-        enrichedResponse);
+        enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
         // Brain110 hijack strip: hammock/sprinkler/privacy/
         // competitor/martial-arts/swim-squad dump jumla
@@ -8165,7 +8176,7 @@ funnelStage: ciResult.funnelStage,
         routingMessage,
         `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
         visitorLanguage,
-        enrichedResponse);
+        enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
         // Brain111 hijack strip: hammock/sprinkler/privacy/
         // competitor/swim-squad/christmas/widget dump jumla
@@ -8203,7 +8214,7 @@ funnelStage: ciResult.funnelStage,
         routingMessage,
         `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
         visitorLanguage,
-        enrichedResponse);
+        enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
         // Brain112 hijack strip: hammock/sprinkler/privacy/
         // competitor/neighbour-vertical (swim/tennis/gym/
@@ -8250,7 +8261,7 @@ funnelStage: ciResult.funnelStage,
         routingMessage,
         `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
         visitorLanguage,
-        enrichedResponse);
+        enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
         // Brain113 hijack strip: hammock/sprinkler/privacy/
         // competitor/moulds/coding-skill-install (embed
@@ -8295,7 +8306,7 @@ funnelStage: ciResult.funnelStage,
         routingMessage,
         `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
         visitorLanguage,
-        enrichedResponse);
+        enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
         // Brain114 hijack strip: hammock/sprinkler/privacy/
         // competitor/moulds/care-guides/neighbour-vertical
@@ -8338,7 +8349,7 @@ funnelStage: ciResult.funnelStage,
         routingMessage,
         `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
         visitorLanguage,
-        enrichedResponse);
+        enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
         // Brain115 hijack strip: hammock/sprinkler/privacy/
         // competitor/moulds/house-painting wall-primer/
@@ -8384,7 +8395,7 @@ funnelStage: ciResult.funnelStage,
         routingMessage,
         `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
         visitorLanguage,
-        enrichedResponse);
+        enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
         // Brain116 hijack strip: hammock/sprinkler/
         // privacy/competitor/moulds/loyalty-points/
@@ -8434,7 +8445,7 @@ funnelStage: ciResult.funnelStage,
         routingMessage,
         `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
         visitorLanguage,
-        enrichedResponse);
+        enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
         // Brain117 hijack strip: hammock/seat-cover/
         // shipping/refund-policy/store-pickup/human-
@@ -8486,7 +8497,7 @@ funnelStage: ciResult.funnelStage,
         routingMessage,
         `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
         visitorLanguage,
-        enrichedResponse);
+        enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
         // Brain118 hijack strip: hammock/seat-cover/
         // shipping/refund-policy/store-pickup/human-
@@ -8536,7 +8547,7 @@ funnelStage: ciResult.funnelStage,
         routingMessage,
         `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
         visitorLanguage,
-        enrichedResponse);
+        enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
         // Brain119 hijack strip: hammock/seat-cover/
         // shipping/refund-policy/store-pickup/human-
@@ -8588,7 +8599,7 @@ funnelStage: ciResult.funnelStage,
         routingMessage,
         `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
         visitorLanguage,
-        enrichedResponse);
+        enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
         // Brain120 hijack strip: hammock/seat-cover/
         // shipping/refund-policy/store-pickup/human-
@@ -8640,7 +8651,7 @@ funnelStage: ciResult.funnelStage,
         routingMessage,
         `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
         visitorLanguage,
-        enrichedResponse);
+        enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
         // Brain121 hijack strip: hammock/seat-cover/
         // shipping/refund-policy/store-pickup/human-
@@ -8691,7 +8702,7 @@ funnelStage: ciResult.funnelStage,
         routingMessage,
         `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
         visitorLanguage,
-        enrichedResponse);
+        enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
         // Brain122 hijack strip: hammock/seat-cover/
         // shipping/refund-policy/store-pickup/human-
@@ -8743,7 +8754,7 @@ funnelStage: ciResult.funnelStage,
         routingMessage,
         `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
         visitorLanguage,
-        enrichedResponse);
+        enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
         // Brain123 hijack strip: hammock/seat-cover/
         // shipping/refund-policy/store-pickup/human-
@@ -8796,7 +8807,7 @@ funnelStage: ciResult.funnelStage,
         routingMessage,
         `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
         visitorLanguage,
-        enrichedResponse);
+        enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
         // Brain124 hijack strip: hammock/seat-cover/
         // shipping/refund-policy/store-pickup/human-
@@ -8853,7 +8864,7 @@ funnelStage: ciResult.funnelStage,
         routingMessage,
         `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
         visitorLanguage,
-        enrichedResponse);
+        enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
         // Brain125 hijack strip: hammock/seat-cover/
         // shipping/refund-policy/store-pickup/human-
@@ -8909,7 +8920,7 @@ funnelStage: ciResult.funnelStage,
         routingMessage,
         `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
         visitorLanguage,
-        enrichedResponse);
+        enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
         // Brain126 hijack strip: hammock/seat-cover/
         // shipping/refund-policy/store-pickup/human-
@@ -8963,7 +8974,7 @@ funnelStage: ciResult.funnelStage,
         routingMessage,
         `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
         visitorLanguage,
-        enrichedResponse);
+        enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
         // Brain127 hijack strip: hammock/seat-cover/
         // shipping/refund-policy/store-pickup/human-
@@ -9019,7 +9030,7 @@ funnelStage: ciResult.funnelStage,
         routingMessage,
         `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
         visitorLanguage,
-        enrichedResponse);
+        enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
         // Brain128 hijack strip: Brain127 jaisa —
         // hammock/seat-cover/shipping/refund-policy/
@@ -9074,7 +9085,7 @@ funnelStage: ciResult.funnelStage,
         routingMessage,
         `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
         visitorLanguage,
-        enrichedResponse);
+        enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
         // Brain129 hijack strip: Brain128 jaisa —
         // hammock/seat-cover/shipping/refund-policy/
@@ -9127,7 +9138,7 @@ funnelStage: ciResult.funnelStage,
         routingMessage,
         `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
         visitorLanguage,
-        enrichedResponse);
+        enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
         // Brain130 hijack strip: Brain129 jaisa —
         // hammock/seat-cover/shipping/refund-policy/
@@ -9180,7 +9191,7 @@ funnelStage: ciResult.funnelStage,
         routingMessage,
         `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
         visitorLanguage,
-        enrichedResponse);
+        enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
         // Brain131 hijack strip: Brain130 jaisa —
         // hammock/seat-cover/shipping/refund-policy/
@@ -9234,7 +9245,7 @@ funnelStage: ciResult.funnelStage,
         routingMessage,
         `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
         visitorLanguage,
-        enrichedResponse);
+        enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
         // Brain133 hijack strip: Brain131 jaisa —
         // hammock/seat-cover/shipping/refund-policy/
@@ -9287,7 +9298,7 @@ funnelStage: ciResult.funnelStage,
         routingMessage,
         `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
         visitorLanguage,
-        enrichedResponse);
+        enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
         // Brain134 hijack strip: Brain133 jaisa —
         // hammock/seat-cover/shipping/refund-policy/
@@ -9343,7 +9354,7 @@ funnelStage: ciResult.funnelStage,
         routingMessage,
         `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
         visitorLanguage,
-        enrichedResponse);
+        enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
         // Brain136 hijack strip: Brain134 jaisa —
         // hammock/seat-cover/shipping/refund-policy/
@@ -9399,7 +9410,7 @@ funnelStage: ciResult.funnelStage,
         routingMessage,
         `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
         visitorLanguage,
-        enrichedResponse);
+        enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
         // Brain137 hijack strip: Brain136 jaisa —
         // hammock/seat-cover/shipping/refund-policy/
@@ -9456,7 +9467,7 @@ funnelStage: ciResult.funnelStage,
         routingMessage,
         `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
         visitorLanguage,
-        enrichedResponse);
+        enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
         // Brain139 hijack strip: Brain137 jaisa —
         // hammock/seat-cover/shipping/refund-policy/
@@ -9516,7 +9527,7 @@ funnelStage: ciResult.funnelStage,
         routingMessage,
         `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
         visitorLanguage,
-        enrichedResponse);
+        enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
         // Brain140 hijack strip: Brain139 jaisa —
         // hammock/seat-cover/shipping/refund-policy/
@@ -9575,7 +9586,7 @@ funnelStage: ciResult.funnelStage,
         routingMessage,
         `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
         visitorLanguage,
-        enrichedResponse);
+        enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
         // Brain141 hijack strip: Brain140 jaisa —
         // hammock/seat-cover/shipping/refund-policy/
@@ -9634,7 +9645,7 @@ funnelStage: ciResult.funnelStage,
         routingMessage,
         `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
         visitorLanguage,
-        enrichedResponse);
+        enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
         // Brain142 hijack strip: Brain141 jaisa —
         // hammock/seat-cover/shipping/refund-policy/
@@ -9698,7 +9709,7 @@ funnelStage: ciResult.funnelStage,
         routingMessage,
         `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
         visitorLanguage,
-        enrichedResponse);
+        enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
         // Brain145 hijack strip: Brain142 jaisa —
         // gymnastics trampoline-training/tumbling/
@@ -9761,7 +9772,7 @@ funnelStage: ciResult.funnelStage,
         routingMessage,
         `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
         visitorLanguage,
-        enrichedResponse);
+        enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
         // Brain147 hijack strip: trampoline/gymnastics/
         // grip-socks/waiver/hammock/seat-cover/
@@ -9837,7 +9848,7 @@ funnelStage: ciResult.funnelStage,
         routingMessage,
         `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
         visitorLanguage,
-        enrichedResponse);
+        enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
         enrichedResponse = completion.replace;
         declineReply = null;
@@ -9879,7 +9890,7 @@ funnelStage: ciResult.funnelStage,
         routingMessage,
         `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
         visitorLanguage,
-        enrichedResponse);
+        enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
         enrichedResponse = completion.replace;
         declineReply = null;
@@ -9992,6 +10003,26 @@ funnelStage: ciResult.funnelStage,
         visitorLanguage,
         enrichedResponse);
       if (completion?.append
+        && !enrichedResponse.includes(completion.append.slice(0, 40))) {
+        enrichedResponse = `${enrichedResponse} ${completion.append}`;
+      }
+    } catch {}
+  }
+  // Brain1153: a listed age range / weight maximum concludes
+  // from the visitor's stated age/weight — never a canned or
+  // false "not listed" decline beside a listed limit.
+  if (tenantOwnKnowledge && !fillerReply && !ambiguousReply
+    && !clinicSafetyReply(message, visitorLanguage)) {
+    try {
+      const completion = eligibilityLimitCompletion(
+        routingMessage,
+        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        visitorLanguage,
+        enrichedResponse);
+      if (completion?.replace) {
+        enrichedResponse = completion.replace;
+        declineReply = null;
+      } else if (completion?.append
         && !enrichedResponse.includes(completion.append.slice(0, 40))) {
         enrichedResponse = `${enrichedResponse} ${completion.append}`;
       }
@@ -10283,11 +10314,12 @@ export function buildTimeoutFallback(input: BrainInput): BrainOutput {
         applyCompletion(minimumOrderQuantityCompletion(input.message, kbAll, lang, answer));
         applyCompletion(taxExclusiveTotalCompletion(input.message, kbAll, lang, answer));
         applyCompletion(spendThresholdGiftCompletion(input.message, kbAll, lang, answer));
-        applyCompletion(objectionTrustCompletion(input.message, kbAll, lang, answer));
+        applyCompletion(eligibilityLimitCompletion(input.message, kbAll, lang, answer));
+        applyCompletion(objectionTrustCompletion(input.message, kbAll, lang, answer, input.tenantCurrency));
         applyCompletion(privacySecurityCompletion(input.message, kbAll, lang, answer));
-        applyCompletion(brain151ResidualCompletion(input.message, kbAll, lang, answer));
+        applyCompletion(brain151ResidualCompletion(input.message, kbAll, lang, answer, input.tenantCurrency));
         applyCompletion(brain152ResidualCompletion(input.message, kbAll, lang, answer));
-        applyCompletion(brain156ResidualCompletion(input.message, kbAll, lang, answer));
+        applyCompletion(brain156ResidualCompletion(input.message, kbAll, lang, answer, input.tenantCurrency));
         applyCompletion(brain159ResidualCompletion(input.message, kbAll, lang, answer));
       }
       if (answer && answer.length >= 30

@@ -3,9 +3,6 @@ import { GeneratorInput, ProviderConfig, GeneratorOutput, StreamChunk } from '..
 import { buildPromptMessages } from '../prompt-builder';
 import { resolveLlmBaseUrl } from '@conversation-engine/core-types';
 
-const MAX_RETRIES = 3;
-const BASE_DELAY_MS = 200;
-
 function parseOutput(content: string, fallbackResponse: string): GeneratorOutput {
   const fallback: GeneratorOutput = {
     response: content || fallbackResponse,
@@ -47,56 +44,51 @@ export class OpenAIAdapter implements ModelAdapter {
     const messages = buildPromptMessages(input);
     const apiKey = config.apiKey || process.env.LLM_API_KEY || '';
     const baseUrl = resolveLlmBaseUrl(config.baseUrl, this.baseUrl)!;
-    let lastError: Error | null = null;
-    let retries = 0;
 
-    for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
-      if (signal?.aborted) throw Object.assign(new Error('Request aborted'), { code: 'ERR_LLM_TIMEOUT' });
-      try {
-        const start = performance.now();
-        const body = { model: config.model, messages, temperature: config.temperature, max_tokens: config.maxTokens };
-        const response = await fetch(`${baseUrl}/chat/completions`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${apiKey}` },
-          body: JSON.stringify(body),
-          signal,
-        });
-        const latencyMs = Math.round(performance.now() - start);
+    // No adapter-level retry (lat1353): ResponseGenerator owns retry
+    // with backoff, exactly as it does for the Anthropic/OpenRouter/
+    // Local adapters, which all fail fast. This adapter previously
+    // retried 429/5xx up to 3 more times with ZERO backoff (the
+    // `continue` branches bypassed the sleep in the catch) inside the
+    // generator's own retry loop — up to 12 fetches hammering an
+    // already-overloaded provider before the honest fallback served.
+    // Fail fast with the retryable code and let the one owning layer
+    // decide whether/when to re-ask.
+    if (signal?.aborted) throw Object.assign(new Error('Request aborted'), { code: 'ERR_LLM_TIMEOUT' });
+    const start = performance.now();
+    const body = { model: config.model, messages, temperature: config.temperature, max_tokens: config.maxTokens };
+    const response = await fetch(`${baseUrl}/chat/completions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${apiKey}` },
+      body: JSON.stringify(body),
+      signal,
+    });
+    const latencyMs = Math.round(performance.now() - start);
 
-        if (!response.ok) {
-          const errorBody = await response.text().catch(() => '');
-          if (response.status === 429) { lastError = Object.assign(new Error(`Rate limited: ${errorBody}`), { code: 'ERR_LLM_OVERLOADED' }); retries++; continue; }
-          if (response.status >= 500) { lastError = Object.assign(new Error(`Server error: ${errorBody}`), { code: 'ERR_LLM_PROVIDER_UNAVAILABLE' }); retries++; continue; }
-          throw Object.assign(new Error(`Request failed: ${errorBody}`), { code: 'ERR_LLM_INFERENCE_FAILURE' });
-        }
-
-        const data = await response.json() as any;
-        const choice = data.choices?.[0];
-        if (!choice) throw Object.assign(new Error('No choices in response'), { code: 'ERR_LLM_INFERENCE_FAILURE' });
-
-        const content = choice.message?.content || '';
-        const output = parseOutput(content, input.currentCta.primaryCTA || '');
-
-        output.usage = data.usage ? {
-          promptTokens: data.usage.prompt_tokens,
-          completionTokens: data.usage.completion_tokens,
-          totalTokens: data.usage.total_tokens,
-          provider: 'openai',
-          model: config.model,
-          latencyMs,
-        } : { promptTokens: 0, completionTokens: 0, totalTokens: 0, provider: 'openai', model: config.model, latencyMs };
-
-        return output;
-      } catch (err: any) {
-        if (err.code === 'ERR_LLM_OVERLOADED' && attempt < MAX_RETRIES) {
-          await sleep(BASE_DELAY_MS * Math.pow(2, attempt), signal);
-          retries++;
-          continue;
-        }
-        throw err;
-      }
+    if (!response.ok) {
+      const errorBody = await response.text().catch(() => '');
+      if (response.status === 429) throw Object.assign(new Error(`Rate limited: ${errorBody}`), { code: 'ERR_LLM_OVERLOADED' });
+      if (response.status >= 500) throw Object.assign(new Error(`Server error: ${errorBody}`), { code: 'ERR_LLM_PROVIDER_UNAVAILABLE' });
+      throw Object.assign(new Error(`Request failed: ${errorBody}`), { code: 'ERR_LLM_INFERENCE_FAILURE' });
     }
-    throw lastError || new Error('Max retries exceeded');
+
+    const data = await response.json() as any;
+    const choice = data.choices?.[0];
+    if (!choice) throw Object.assign(new Error('No choices in response'), { code: 'ERR_LLM_INFERENCE_FAILURE' });
+
+    const content = choice.message?.content || '';
+    const output = parseOutput(content, input.currentCta.primaryCTA || '');
+
+    output.usage = data.usage ? {
+      promptTokens: data.usage.prompt_tokens,
+      completionTokens: data.usage.completion_tokens,
+      totalTokens: data.usage.total_tokens,
+      provider: 'openai',
+      model: config.model,
+      latencyMs,
+    } : { promptTokens: 0, completionTokens: 0, totalTokens: 0, provider: 'openai', model: config.model, latencyMs };
+
+    return output;
   }
 
   async *generateStream(input: GeneratorInput, config: ProviderConfig, signal?: AbortSignal): AsyncIterable<StreamChunk> {
@@ -145,10 +137,3 @@ export class OpenAIAdapter implements ModelAdapter {
   }
 }
 
-function sleep(ms: number, signal?: AbortSignal): Promise<void> {
-  return new Promise((resolve, reject) => {
-    if (signal?.aborted) { reject(Object.assign(new Error('Aborted'), { code: 'ERR_LLM_TIMEOUT' })); return; }
-    const timer = setTimeout(resolve, ms);
-    signal?.addEventListener('abort', () => { clearTimeout(timer); reject(Object.assign(new Error('Aborted'), { code: 'ERR_LLM_TIMEOUT' })); }, { once: true });
-  });
-}

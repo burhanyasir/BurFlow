@@ -66,6 +66,20 @@ export function isQuotaExemptDemoTenant(
   tenant?: { id?: string; slug?: string } | null,
   env: NodeJS.ProcessEnv = process.env,
 ): boolean {
+  // Operator-explicit list (2026-12-30): the six live demo tenants are
+  // ordinary tenant rows and prod ALLOW_DEMO_SEED=false (demo seed must
+  // stay off), so the hardcoded-set exemption below is unreachable in
+  // production and the demos quota-die on the free plan. The operator
+  // names BurFlow's own demo tenants by exact id/slug in server env —
+  // same trust level as HOMEPAGE_WIDGET_TENANT_ID. Slug shape still
+  // confers nothing; visitor input is never consulted; the demo daily
+  // cap in quota-guard still bounds spend.
+  const listed = (env.DEMO_QUOTA_EXEMPT_TENANTS || '')
+    .split(',').map((v) => v.trim()).filter(Boolean);
+  if (listed.length > 0
+    && [tenantId, tenant?.id, tenant?.slug].some((v) => !!v && listed.includes(v))) {
+    return true;
+  }
   if (!isDemoSeedAllowed(env)) return false;
   return isDemoTenantId(tenantId) || isDemoTenantId(tenant?.id) || isDemoTenantId(tenant?.slug);
 }

@@ -7,7 +7,7 @@ import {
   getPlanConfig, effectivePlanId, isUnlimited,
 } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
-import { computeInsightOverview, computeInsightTrends } from '../services/conversation-intel';
+import { computeInsightOverview, computeInsightTrends, insightTrendWindows } from '../services/conversation-intel';
 import { resolveTenantBusinessKind } from '../services/order-feed';
 import { validateUUID, requireJsonObject, isValidEntityId } from '../middleware/validate';
 import { adminOrOwner } from '../middleware/roles';
@@ -277,8 +277,15 @@ export function createActivationRoutes(
       // honesty flags beside them — the old bare array had nowhere
       // to say the previous period was capped away (sup0432). The
       // dashboard accepts both shapes during rollout.
+      // dash1353: each period is half the requested window, so
+      // ship the exact window lengths beside the rows — the page
+      // labelled them only "this period / previous" beside 30-day
+      // notes the half-window counts could never reconcile with.
+      const windows = insightTrendWindows(days);
       res.json({
         trends: computeInsightTrends(entries, days, db ? resolveTenantBusinessKind(db, req.tenantId!) : 'unknown'),
+        currentPeriodDays: windows.currentDays,
+        previousPeriodDays: windows.previousDays,
         scannedConversations: entries.length, totalConversations: total, sampled, truncated, messageCappedConversations, perConversationMessageLimit,
       });
     } catch (err: any) {
@@ -320,8 +327,8 @@ export function createActivationRoutes(
 
       // Live queue depth, not an escalation total (dash0953):
       // countTakeovers counts conversations currently in
-      // human_takeover, and release clears takeover_at, so no
-      // escalation history exists to total. Ship it under its
+      // human_takeover; release clears takeover_at (last_takeover_at
+      // keeps the history for period counts, dash1253). Ship it under its
       // real name instead of `humanEscalations`, which read as a
       // period/all-time count that went down as chats resolved.
       const currentHumanTakeovers = conversationRepo.countTakeovers(tenantId);
@@ -387,18 +394,30 @@ export function createActivationRoutes(
       // percent are conversation-based like the current meter — they
       // used to be the record's messages limit / messages percent,
       // which did not describe the conversation count beside them.
-      // No per-period conversation limit is stored, so the canonical
-      // limit for the tenant's current plan applies.
+      // dash1453: no per-period conversation limit is stored
+      // (usage_records has no plan column; subscriptions keep only
+      // the current row), so the current plan's limit is only a
+      // fact about the current period. Stamping it on past months
+      // re-judged them after every upgrade/downgrade — a month
+      // that blew the Free limit read "Within limit" once the
+      // tenant reached Pro. Only the current period (same UTC
+      // month convention as getCurrentMonthConversations) carries
+      // quota/percent; every other period ships explicit nulls,
+      // and currentPeriod names the one row the quota belongs to.
       const tenant = tenantRepo.findById(req.tenantId!);
       const sub = subRepo.findByTenant(req.tenantId!);
       const quota = getPlanConfig(effectivePlanId(sub)).conversationLimit;
+      const currentPeriod = new Date().toISOString().slice(0, 7);
       const history = result.records.map(record => {
         const conversations = usageRepo.countByMonth(req.tenantId!, record.period);
+        const isCurrent = record.period === currentPeriod;
         return {
           month: record.period,
           conversations,
-          quota,
-          percent: isUnlimited(quota) || quota <= 0 ? 0 : Math.round((conversations / quota) * 1000) / 10,
+          quota: isCurrent ? quota : null,
+          percent: !isCurrent
+            ? null
+            : isUnlimited(quota) || quota <= 0 ? 0 : Math.round((conversations / quota) * 1000) / 10,
         };
       });
       // dash1153-dec29: listByTenant pages the newest 12 months;
@@ -406,7 +425,7 @@ export function createActivationRoutes(
       // this for billing/owner, this route was missed) so the
       // Insights history can disclose the cut instead of reading
       // as complete past 12 months.
-      res.json({ history, totalMonths: result.total });
+      res.json({ history, totalMonths: result.total, currentPeriod });
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'Usage history failed');
       res.status(500).json({ error: 'Failed to fetch usage history' });

@@ -162,8 +162,17 @@ export function isPrivateHostname(hostname: string): boolean {
   if (!lower) return true;
   if (lower === 'localhost' || lower.endsWith('.localhost') || lower.endsWith('.local')) return true;
   if (lower.endsWith('.internal') || lower.endsWith('.intranet') || lower.endsWith('.home.arpa')) return true;
+  // security157: local-only suffixes routers hand out (.lan/.home/
+  // .corp/.localdomain — none delegated in public DNS) and dotless
+  // single-label names (nas, router, intranet) resolve only through
+  // the viewer's/server's LAN resolver or search domains, so they are
+  // intranet targets exactly like .local. A public hostname is a
+  // dotted FQDN.
+  if (lower.endsWith('.lan') || lower.endsWith('.home')
+    || lower.endsWith('.corp') || lower.endsWith('.localdomain')) return true;
   const bare = lower.replace(/^\[|\]$/g, '');
   if (isIP(bare)) return isPrivateIpAddress(bare);
+  if (!bare.includes('.')) return true;
   return false;
 }
 

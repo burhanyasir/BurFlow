@@ -100,6 +100,53 @@ function scanOpeningTags(html: string, name: string): ScannedTag[] {
   return tags;
 }
 
+/**
+ * Ops 1553: an href attribute value in any valid HTML spelling —
+ * quoted, single-quoted, unquoted (minifiers emit <a href=/x> by
+ * default) or spaced around '='. Quoted-only matching never queued
+ * a minified site's links. The lookbehind keeps data-href out.
+ * Unquoted values end at whitespace or >; '=' stays (query strings).
+ */
+function hrefAttrValue(attrs: string): string | null {
+  const m = attrs.match(/(?<![-\w])href\s*=\s*(?:["']([^"']+)["']|([^\s"'<>`]+))/i);
+  return m ? (m[1] ?? m[2]) : null;
+}
+
+/**
+ * Ops 1453: the document base URL (mirror of saas-core scanner).
+ * Browsers resolve relative URLs against the first <base href>, so
+ * ignoring it queued page-relative paths (404) for links a visitor
+ * reaches fine and the live child never entered knowledge. Only a
+ * same-site base is honoured (identical host or www/apex pair, same
+ * port, no https->http downgrade); a foreign base is ignored and
+ * links resolve against the page, so a base can never pull relative
+ * links off the crawled site.
+ */
+function documentBaseUrl(html: string, pageBase: string): string {
+  for (const tag of scanOpeningTags(html, 'base')) {
+    const m = tag.attrs.match(/\bhref\s*=\s*["']([^"']*)["']/i)
+      ?? tag.attrs.match(/\bhref\s*=\s*([^\s>]+)/i);
+    if (!m) continue;
+    try {
+      const page = new URL(pageBase);
+      const resolved = new URL(m[1].trim().replace(/&amp;/gi, '&'), page);
+      resolved.hash = '';
+      resolved.username = '';
+      resolved.password = '';
+      const hostKey = (h: string) => h.toLowerCase().replace(/^www\./, '');
+      const sameSite = (resolved.protocol === 'http:' || resolved.protocol === 'https:')
+        && !(page.protocol === 'https:' && resolved.protocol !== 'https:')
+        && resolved.port === page.port
+        && hostKey(resolved.hostname) === hostKey(page.hostname);
+      if (sameSite && resolved.toString().length <= CRAWLER_MAX_URL_CHARS) {
+        return resolved.toString();
+      }
+    } catch { /* malformed base: resolve against the page */ }
+    return pageBase;
+  }
+  return pageBase;
+}
+
 /** Drop every tag, keep the text (linear `<[^>]+>` replacement). */
 function stripTags(html: string, replacement = ''): string {
   const parts: string[] = [];
@@ -168,12 +215,20 @@ function stripHtmlLinear(html: string): string {
     const text = stripTags(block.inner, ' ')
       .replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&')
       .replace(/\s+/g, ' ').trim();
-    const m = text.match(/[^.!?\n]{0,60}?\bsale ends?\b[^.!?\n]{0,90}/i);
+    const m = text.match(/[^.!?\n]{0,60}?\b(?:sale|current period) ends?\b[^.!?\n]{0,90}/i);
     if (m && /\b\d{1,2}\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\b|\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\s+\d{1,2}\b|\b\d{4}-\d{2}-\d{2}\b/i.test(m[0])) {
-      const sentence = m[0].replace(/^[^A-Za-z]+/, '')
+      let sentence = m[0].replace(/^[^A-Za-z]+/, '')
         .replace(/(\b(?:AEDT|AEST|ACDT|ACST|AWST|UTC|GMT|EST|EDT|PST|PDT)\b).*$/i, '$1')
         .replace(/\s+\b(?:Home|Shop|About|Contact|Search|Account|Cart|Menu)\b.*$/, '')
         .trim();
+      // Weekly auto-extend clause can sit after the timezone the
+      // truncation above cuts at — preserve the published opt-in
+      // (canonical clause) or the roll is silently lost on rescan.
+      const weeklyClause = /\b(?:auto[- ]?extends?|extended|extends|renewed|rolls? over)\b[^.!?\n]{0,40}?\b(?:week[- ]to[- ]week|weekly|every week)\b/i;
+      if (weeklyClause.test(m[0]) && !weeklyClause.test(sentence)
+        && !/\b(?:not|never|won'?t|will not)\b[^.!?\n]{0,30}\bextend/i.test(m[0])) {
+        sentence = `${sentence} — extended week to week while it remains on`;
+      }
       if (sentence && !saleRecords.includes(sentence)) saleRecords.push(sentence);
     }
   }
@@ -243,6 +298,10 @@ function stripHtmlLinear(html: string): string {
     const abs = Math.abs(offset);
     lines.push(`Sale ends at: ${year}-${pad(month)}-${pad(day)}T${pad(hour)}:${pad(minute)}:00${sign}${pad(Math.floor(abs))}:${pad(Math.round((abs % 1) * 60))}`);
     if (tz) lines.push(`Sale timezone: ${tz}`);
+    if (/\b(?:auto[- ]?extends?|extended|extends|renewed|rolls? over)\b[^.!?\n]{0,40}?\b(?:week[- ]to[- ]week|weekly|every week)\b/i.test(sentence)
+      && !/\b(?:not|never|won'?t|will not)\b[^.!?\n]{0,30}\bextend/i.test(sentence)) {
+      lines.push('Sale auto-extends: weekly');
+    }
     return lines.join('\n');
   };
   return fresh.length
@@ -1782,7 +1841,7 @@ export class WebsiteCrawler implements WebCrawler {
 
         if (item.depth < maxDepth) {
           const links = this.extractLinks(result.body, item.url);
-          const navLinks = this.extractNavLinks(result.body);
+          const navLinks = this.extractNavLinks(result.body, item.url);
           for (const link of links) {
             try {
               const linkHost = new URL(link).hostname;
@@ -1900,17 +1959,18 @@ export class WebsiteCrawler implements WebCrawler {
   }
 
   private extractLinks(html: string, baseUrl: string): string[] {
+    const docBase = documentBaseUrl(html, baseUrl);
     const links: string[] = [];
     const seenLinks = new Set<string>();
     for (const tag of scanOpeningTags(html, 'a')) {
       if (links.length >= CRAWLER_MAX_LINKS_PER_PAGE) break;
-      const hrefMatch = tag.attrs.match(/href=["']([^"']+)["']/i);
-      if (!hrefMatch) continue;
-      const href = hrefMatch[1].replace(/&amp;/gi, '&');
+      const hrefValue = hrefAttrValue(tag.attrs);
+      if (!hrefValue) continue;
+      const href = hrefValue.replace(/&amp;/gi, '&');
       if (/^(mailto:|tel:|javascript:|#)/.test(href)) continue;
       if (/\.(pdf|zip|png|jpg|jpeg|gif|svg|ico|css|js|woff|woff2|ttf|eot)$/i.test(href)) continue;
       try {
-        const absolute = new URL(href, baseUrl).href;
+        const absolute = new URL(href, docBase).href;
         if (absolute.length > CRAWLER_MAX_URL_CHARS) continue;
         if (absolute.startsWith('http') && !seenLinks.has(absolute)) {
           seenLinks.add(absolute);
@@ -1921,15 +1981,16 @@ export class WebsiteCrawler implements WebCrawler {
     return links;
   }
 
-  private extractNavLinks(html: string): Set<string> {
+  private extractNavLinks(html: string, baseUrl: string): Set<string> {
+    const docBase = documentBaseUrl(html, baseUrl);
     const navLinks = new Set<string>();
     for (const block of scanTagBlocks(html, new Set(['nav', 'header']))) {
       for (const tag of scanOpeningTags(block.inner, 'a')) {
         if (navLinks.size >= CRAWLER_MAX_LINKS_PER_PAGE) break;
-        const hrefMatch = tag.attrs.match(/href=["']([^"']+)["']/i);
-        if (!hrefMatch) continue;
+        const hrefValue = hrefAttrValue(tag.attrs);
+        if (!hrefValue) continue;
         try {
-          const path = new URL(hrefMatch[1], 'http://x').pathname;
+          const path = new URL(hrefValue.replace(/&amp;/gi, '&'), docBase).pathname;
           if (path.length > CRAWLER_MAX_URL_CHARS) continue;
           navLinks.add(path);
         } catch {}

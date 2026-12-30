@@ -11,12 +11,16 @@ import { extractJsonLdText, formatShopifyProducts, linearRemoveHtmlComments, lin
 
 export { extractJsonLdText, formatShopifyProducts } from './structured-data';
 import { resolvePublicUrl, isPrivateHostname, isAllowedRedirectTarget } from './ssrf-guard';
-import { formatSalePolicyRecord, saleKeepScores, parseProductPriceRecords, detectPriceConflicts, formatPriceConflictAlert, evaluateShrinkGuard } from './kb-data-integrity';
+import { formatSalePolicyRecord, saleKeepScores, parseSaleAutoExtend, parseProductPriceRecords, detectPriceConflicts, formatPriceConflictAlert, evaluateShrinkGuard } from './kb-data-integrity';
 import { fetchPublicUrl } from './safe-fetch';
 import type { DnsLookupAll } from './ssrf-guard';
 
 export interface CrawlPage {
   url: string;
+  /** Ops 1353: the queued URL when it redirected to `url` (the final
+   *  URL the content came from). Update mode uses it to recognise a
+   *  page already known under its alias. */
+  requestedUrl?: string;
   title: string;
   text: string;
   depth: number;
@@ -133,7 +137,13 @@ const NON_HTML_EXTENSIONS = /\.(pdf|png|jpe?g|gif|svg|webp|ico|zip|tar|gz|7z|mp3
 // on unclosed-tag pages up to the 5MB scanner body cap.
 const STRIP_TAG_NAMES = new Set(['script', 'style', 'noscript', 'iframe', 'svg', 'nav', 'footer', 'header', 'form', 'template']);
 const BLOCK_TAGS = /<\/(p|div|h1|h2|h3|h4|h5|h6|li|section|article|tr|br|blockquote)\s*>/gi;
-const LINK_PATTERN = /href\s*=\s*["']([^"']+)["']/gi;
+// Ops 1553: unquoted attribute values are valid HTML and minifiers
+// emit them by default (<a href=/shipping>); quoted-only matching
+// never queued a minified site's links, so its pages were absent on
+// rescan, diffed 'deleted' and swept (silent-absence class). The
+// lookbehind keeps data-href (not a navigation link) out. Unquoted
+// values end at whitespace or >; '=' stays (query strings: ?a=1).
+const LINK_PATTERN = /(?<![-\w])href\s*=\s*(?:["']([^"']+)["']|([^\s"'<>`]+))/gi;
 const MULTI_WHITESPACE = /\s+/g;
 
 // S4: Prompt-injection patterns — strip or neutralize during ingestion
@@ -193,11 +203,18 @@ export function cleanHtml(html: string): string {
   for (const inner of saleSources) {
     {
       const text = linearStripTags(inner).replace(/&nbsp;/gi, ' ').replace(/&amp;/gi, '&').replace(MULTI_WHITESPACE, ' ').trim();
-      for (const m of text.matchAll(/[^.!?\n]{0,60}?\bsale ends?\b[^.!?\n]{0,90}/gi)) {
+      for (const m of text.matchAll(/[^.!?\n]{0,60}?\b(?:sale|current period) ends?\b[^.!?\n]{0,90}/gi)) {
       if (/\b\d{1,2}\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\b|\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\s+\d{1,2}\b/i.test(m[0])) {
-        const s = m[0].replace(/^[^A-Za-z]+/, '')
+        let s = m[0].replace(/^[^A-Za-z]+/, '')
           .replace(/(\b(?:AEDT|AEST|ACDT|ACST|AWST|UTC|GMT|EST|EDT|PST|PDT)\b).*$/i, '$1')
           .replace(/\s+\b(?:Home|Shop|About|Contact|Search|Account|Cart|Menu)\b.*$/, '').trim();
+        // Preserve a published weekly auto-extend clause that sat
+        // after the timezone cut (see knowledge-pipeline mirror).
+        const weeklyClause = /\b(?:auto[- ]?extends?|extended|extends|renewed|rolls? over)\b[^.!?\n]{0,40}?\b(?:week[- ]to[- ]week|weekly|every week)\b/i;
+        if (weeklyClause.test(m[0]) && !weeklyClause.test(s)
+          && !/\b(?:not|never|won'?t|will not)\b[^.!?\n]{0,30}\bextend/i.test(m[0])) {
+          s = `${s} — extended week to week while it remains on`;
+        }
         if (s && !saleSentences.includes(s)) saleSentences.push(s);
       }
       }
@@ -255,6 +272,57 @@ export const MAX_TOTAL_CHUNKS = 8_000;
 export const MAX_CHUNKS_PER_PAGE = 500;
 export const DEFAULT_MAX_CONCURRENT_SCANS = 3;
 
+/**
+ * Ops 1453: the document base URL. Browsers resolve every relative
+ * URL on a page against the first <base href>, not the page URL, so
+ * ignoring it queued page-relative paths (404 = proven gone) for
+ * links a visitor reaches fine, and the still-live child was absent
+ * on rescan, diffed 'deleted' and swept (silent-absence class
+ * ops0853-1353, mechanism: document base). The base href itself was
+ * also queued as if it were a link. Only a same-site base is
+ * honoured (www/apex and http->https upgrade, per isSameSiteUrl): a
+ * foreign or downgrade base is ignored and links resolve against
+ * the page, so a base can never pull relative links off the scanned
+ * site. Returns the effective base plus the spans of every <base>
+ * tag so their hrefs are never queued as links. Linear scan.
+ */
+function documentBase(html: string, pageBase: string): { base: string; baseTagSpans: Array<[number, number]> } {
+  const spans: Array<[number, number]> = [];
+  let effective = pageBase;
+  let decided = false;
+  const lower = html.toLowerCase();
+  let i = 0;
+  while (i < html.length) {
+    const lt = lower.indexOf('<base', i);
+    if (lt === -1) break;
+    const after = html[lt + 5];
+    if (after !== undefined && !/[\s/>]/.test(after)) { i = lt + 5; continue; }
+    const gt = html.indexOf('>', lt + 5);
+    if (gt === -1) break;
+    spans.push([lt, gt + 1]);
+    if (!decided) {
+      const tag = html.slice(lt, gt + 1);
+      const m = tag.match(/\bhref\s*=\s*["']([^"']*)["']/i)
+        ?? tag.match(/\bhref\s*=\s*([^\s>]+)/i);
+      if (m) {
+        decided = true;
+        try {
+          const page = new URL(pageBase);
+          const resolved = new URL(m[1].trim().replace(/&amp;/gi, '&'), page);
+          resolved.hash = '';
+          resolved.username = '';
+          resolved.password = '';
+          if (resolved.toString().length <= MAX_CRAWL_URL_CHARS && isSameSiteUrl(resolved, page)) {
+            effective = resolved.toString();
+          }
+        } catch { /* malformed base: resolve against the page */ }
+      }
+    }
+    i = gt + 1;
+  }
+  return { base: effective, baseTagSpans: spans };
+}
+
 export function extractLinks(
   html: string,
   base: string,
@@ -263,17 +331,23 @@ export function extractLinks(
 ): string[] {
   const links: string[] = [];
   const seenLinks = new Set<string>();
+  const doc = documentBase(html, base);
+  let spanIdx = 0;
   let match: RegExpExecArray | null;
   LINK_PATTERN.lastIndex = 0;
   while ((match = LINK_PATTERN.exec(html)) !== null) {
+    // A <base> href is a resolution directive, not a link (ops 1453).
+    while (spanIdx < doc.baseTagSpans.length && doc.baseTagSpans[spanIdx][1] <= match.index) spanIdx += 1;
+    const span = doc.baseTagSpans[spanIdx];
+    if (span && match.index >= span[0] && match.index < span[1]) continue;
     // Ops 1053: with no dropped-link listener keep the old fast
     // break; with one, keep scanning the (already size-capped) body
     // so links cut by the cap are reported instead of silent.
     if (links.length >= limit && !opts?.onDropped) break;
-    const raw = match[1].trim().replace(/&amp;/gi, '&');
+    const raw = (match[1] ?? match[2]).trim().replace(/&amp;/gi, '&');
     if (!raw || raw.startsWith('javascript:') || raw.startsWith('mailto:') || raw.startsWith('tel:') || raw.startsWith('#')) continue;
     try {
-      const resolved = new URL(raw, base);
+      const resolved = new URL(raw, doc.base);
       resolved.hash = '';
       const href = resolved.toString();
       if (href.length > MAX_CRAWL_URL_CHARS) continue;
@@ -302,6 +376,24 @@ export function isSameSiteHost(url: URL, root: URL): boolean {
 
 export function isSameOrigin(url: URL, root: URL): boolean {
   return url.host === root.host && url.protocol === root.protocol;
+}
+
+/**
+ * Same site for following links/seeds (ops 1253): www/apex pair and
+ * an http->https upgrade are the scanned site — the same identity
+ * baseline scoping (scanHostKey), child-sitemap fetches and the
+ * redirect guard already use. Strict-origin filtering silently
+ * dropped every absolute www nav link (and www sitemap loc) when
+ * the owner entered the apex root: a "completed" homepage-only
+ * scan, and previously crawled pages purged after a nav switch to
+ * absolute www URLs. An https->http downgrade, a subdomain, a
+ * foreign host or a different port is still not this site.
+ */
+export function isSameSiteUrl(url: URL, root: URL): boolean {
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return false;
+  if (root.protocol === 'https:' && url.protocol !== 'https:') return false;
+  if (url.port !== root.port) return false;
+  return isSameSiteHost(url, root);
 }
 
 export function isPrivateHost(hostname: string): boolean {
@@ -902,7 +994,7 @@ export class WebsiteScannerService {
       .filter((u) => {
         try {
           const parsed = new URL(u);
-          return isSameOrigin(parsed, root) && !NON_HTML_EXTENSIONS.test(parsed.pathname);
+          return isSameSiteUrl(parsed, root) && !NON_HTML_EXTENSIONS.test(parsed.pathname);
         } catch { return false; }
       })
       .sort((a, b) => this.urlPriority(b) - this.urlPriority(a));
@@ -981,6 +1073,13 @@ export class WebsiteScannerService {
     // swept when the links ahead of it answered 404, the queue cap
     // was not hit and the crawl stayed under pageLimit.
     const linkCapDroppedBaseline = new Set<string>();
+    // Ops 1153: same class at the depth boundary — links on a page
+    // at depth == maxDepth were never extracted, so a restructure
+    // nesting a baseline page one level deeper left it unqueued
+    // though still linked, diffed 'deleted' and swept with no
+    // warning. Boundary links are now read (never queued) and
+    // baseline pages among them block the sweep below.
+    const depthCapDroppedBaseline = new Set<string>();
     const enqueue = (url: string, depth: number) => {
       if (url.length > MAX_CRAWL_URL_CHARS) return;
       if (seen.has(url)) return;
@@ -1071,8 +1170,20 @@ export class WebsiteScannerService {
           }
           const visible = cleanHtml(html);
           const structured = extractJsonLdText(html);
+          // Ops 1353: a redirected page's identity is its final URL,
+          // not the queued alias. Storing the alias and resolving
+          // relative links against it queued wrong paths (404 =
+          // proven gone), so a section move behind a redirect
+          // (/guides 301 -> /help/, relative "shipping") left the
+          // still-live /help/shipping absent, diffed 'deleted' and
+          // swept with no warning; linking both alias and final URL
+          // also stored the same page twice. The redirect guard has
+          // already proven the final URL is this same site.
+          const pageUrl = result.finalUrl ?? item.url;
+          if (pageUrl !== item.url) seen.add(pageUrl);
           const page: CrawlPage = {
-            url: item.url,
+            url: pageUrl,
+            ...(pageUrl !== item.url ? { requestedUrl: item.url } : {}),
             title: extractTitle(html),
             text: structured
               ? (visible ? `${visible}\n\n${structured}` : structured)
@@ -1085,23 +1196,33 @@ export class WebsiteScannerService {
             ...(result.bodyTruncated ? { textTruncated: true } : {}),
           };
           if (result.bodyTruncated) bodyTruncatedPages += 1;
-          if (item.depth < scan.maxDepth) {
-            for (const link of extractLinks(html, item.url, MAX_LINKS_PER_PAGE, {
-              onDropped: (href) => {
-                let parsed: URL;
-                try { parsed = new URL(href); } catch { return; }
-                if (!isSameOrigin(parsed, root)) return;
-                if (NON_HTML_EXTENSIONS.test(parsed.pathname)) return;
-                const normalized = normalizeCrawlUrl(parsed.toString());
-                if (ensureBaselineUrls().has(normalized)) linkCapDroppedBaseline.add(normalized);
-              },
-            })) {
+          // Ops 1153: at the depth boundary, still read the links
+          // (the body is already in hand) so a baseline page linked
+          // only from here is recorded instead of silently absent;
+          // nothing past the boundary is queued.
+          const atDepthLimit = item.depth >= scan.maxDepth;
+          for (const link of extractLinks(html, pageUrl, MAX_LINKS_PER_PAGE, {
+            onDropped: (href) => {
               let parsed: URL;
-              try { parsed = new URL(link); } catch { continue; }
-              if (!isSameOrigin(parsed, root)) continue;
-              if (NON_HTML_EXTENSIONS.test(parsed.pathname)) continue;
-              enqueue(parsed.toString(), item.depth + 1);
+              try { parsed = new URL(href); } catch { return; }
+              if (!isSameSiteUrl(parsed, root)) return;
+              if (NON_HTML_EXTENSIONS.test(parsed.pathname)) return;
+              const normalized = normalizeCrawlUrl(parsed.toString());
+              if (ensureBaselineUrls().has(normalized)) {
+                (atDepthLimit ? depthCapDroppedBaseline : linkCapDroppedBaseline).add(normalized);
+              }
+            },
+          })) {
+            let parsed: URL;
+            try { parsed = new URL(link); } catch { continue; }
+            if (!isSameSiteUrl(parsed, root)) continue;
+            if (NON_HTML_EXTENSIONS.test(parsed.pathname)) continue;
+            if (atDepthLimit) {
+              const normalized = normalizeCrawlUrl(parsed.toString());
+              if (ensureBaselineUrls().has(normalized)) depthCapDroppedBaseline.add(normalized);
+              continue;
             }
+            enqueue(parsed.toString(), item.depth + 1);
           }
           return page;
         } catch (err) {
@@ -1218,6 +1339,23 @@ export class WebsiteScannerService {
       }
     }
 
+    // Ops 1153: depth-cap absence proves nothing either. Block
+    // the sweep only when a baseline page linked from a boundary
+    // page is missing from this crawl; a page also seeded by the
+    // sitemap (crawled anyway) or genuinely unlinked does not
+    // block, and a first scan stays silent.
+    if (depthCapDroppedBaseline.size > 0) {
+      const crawledUrls = new Set(pages.map((pg) => normalizeCrawlUrl(pg.url)));
+      if ([...depthCapDroppedBaseline].some((u) => !crawledUrls.has(u))) {
+        truncated = true;
+        warnings.push(
+          'Some previously scanned pages are now linked deeper than the crawl depth limit ' +
+          'for this scan, so they could not be read; previous page knowledge was kept ' +
+          'for pages beyond the crawl depth limit and they will be retried on the next scan.',
+        );
+      }
+    }
+
     if (pages.length === 0) {
       const sample = Array.from(failures.entries()).slice(0, 3)
         .map(([url, reason]) => `${url}: ${reason}`).join('; ');
@@ -1288,8 +1426,15 @@ export class WebsiteScannerService {
       const existing = this.deps.pageRepo.listLatestByTenant(scan.tenantId);
       const existingUrls = new Set(existing.map(p => p.url));
       // Product records always refresh (prices change); pages only when
-      // already known, matching update-mode semantics.
-      const kept = pages.filter(p => existingUrls.has(p.url) || /^Product:/m.test(p.text));
+      // already known, matching update-mode semantics. Ops 1353: a page
+      // known under its redirect alias is already known — keep it under
+      // the alias identity update mode has always refreshed, instead of
+      // dropping the refresh (or minting a duplicate final-URL page).
+      const kept = pages
+        .map(p => (!existingUrls.has(p.url) && p.requestedUrl && existingUrls.has(p.requestedUrl)
+          ? { ...p, url: p.requestedUrl }
+          : p))
+        .filter(p => existingUrls.has(p.url) || /^Product:/m.test(p.text));
       return { pages: kept, warnings, discovered: seen.size, failures: failures.size, gone: goneCount, truncated };
     }
 
@@ -1322,7 +1467,7 @@ export class WebsiteScannerService {
     acceptJson = false,
     acceptXml = false,
     deadlineAt?: number,
-  ): Promise<{ text: string | null; status?: number; bodyTruncated?: boolean }> {
+  ): Promise<{ text: string | null; status?: number; bodyTruncated?: boolean; finalUrl?: string }> {
     const MAX_REDIRECTS = 5;
     const MAX_RESPONSE_BYTES = 5 * 1024 * 1024; // 5MB
     let currentUrl = url;
@@ -1436,6 +1581,7 @@ export class WebsiteScannerService {
             text: full.slice(0, cap),
             status: res.status,
             bodyTruncated: full.length > cap,
+            finalUrl: currentUrl,
           };
         }
         const chunks: Uint8Array[] = [];
@@ -1466,6 +1612,7 @@ export class WebsiteScannerService {
           text: decoded.slice(0, cap),
           status: res.status,
           bodyTruncated,
+          finalUrl: currentUrl,
         };
       } catch {
         return { text: null };
@@ -1756,10 +1903,13 @@ export class WebsiteScannerService {
     // or (complete crawl, no sale found) removed entirely.
     try {
       const incomingScores = saleKeepScores(pages.map((pg) => pg.text));
+      const incomingAutoExtend = pages.some(
+        (pg) => parseSaleAutoExtend(pg.text).autoExtend === 'weekly');
       const purged = incomingScores.length > 0
-        ? this.deps.chunkRepo.purgeSupersededSaleChunks(scan.tenantId, incomingScores)
+        ? this.deps.chunkRepo.purgeSupersededSaleChunks(
+          scan.tenantId, incomingScores, incomingAutoExtend)
         : opts.completeCrawl
-          ? this.deps.chunkRepo.purgeSupersededSaleChunks(scan.tenantId, null)
+          ? this.deps.chunkRepo.purgeSupersededSaleChunks(scan.tenantId, null, false)
           : 0;
       if (purged > 0) {
         try { this.deps.onKnowledgeChanged?.(scan.tenantId); } catch { /* TTL */ }

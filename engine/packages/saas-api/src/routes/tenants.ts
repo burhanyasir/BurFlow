@@ -1,7 +1,7 @@
 import { Router, Request, Response } from 'express';
 import { TenantRepository, UserRepository, WidgetConfigRepository, ApiKeyRepository, generateToken, ResourceLimitError, isPrivateHostname, isAllowedUrlPort } from '@conversation-engine/saas-core';
 import type { SqlDatabase, AsyncSqlDatabase } from '@conversation-engine/saas-core';
-import { canonicalBusinessType } from '@conversation-engine/conversation-orchestrator';
+import { canonicalBusinessType, normalizeTenantCurrency } from '@conversation-engine/conversation-orchestrator';
 import { purgeTenantKnowledgePipeline } from '../utils/knowledge-indexing';
 import { clearTenantDeletionCaches } from '../utils/tenant-deletion-caches';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
@@ -183,7 +183,7 @@ export function createTenantRoutes(tenantRepo: TenantRepository, userRepo: UserR
     try {
       if (!req.user) return res.status(401).json({ error: 'Not authenticated' });
       const tenants = tenantRepo.findByOwner(req.user.sub);
-      res.json({ tenants: tenants.map(t => ({ id: t.id, name: t.name, slug: t.slug, plan: t.plan, subscriptionStatus: t.subscriptionStatus, createdAt: t.createdAt, ...tenantBusiness(t) })) });
+      res.json({ tenants: tenants.map(t => ({ id: t.id, name: t.name, slug: t.slug, plan: t.plan, subscriptionStatus: t.subscriptionStatus, currency: t.currency ?? null, createdAt: t.createdAt, ...tenantBusiness(t) })) });
     } catch (err: any) {
       createContextLogger(baseLogger).error({ err }, 'List tenants failed');
       res.status(500).json({ error: 'Failed to list tenants' });
@@ -200,7 +200,7 @@ export function createTenantRoutes(tenantRepo: TenantRepository, userRepo: UserR
       const tenant = tenantRepo.findById(req.params.id);
       if (!tenant) return res.status(404).json({ error: 'Tenant not found' });
       if (tenant.ownerId !== req.user.sub) return res.status(403).json({ error: 'Access denied' });
-      res.json({ tenant: { id: tenant.id, name: tenant.name, slug: tenant.slug, plan: tenant.plan, subscriptionStatus: tenant.subscriptionStatus, settings: tenant.settings, createdAt: tenant.createdAt, ...tenantBusiness(tenant) } });
+      res.json({ tenant: { id: tenant.id, name: tenant.name, slug: tenant.slug, plan: tenant.plan, subscriptionStatus: tenant.subscriptionStatus, currency: tenant.currency ?? null, settings: tenant.settings, createdAt: tenant.createdAt, ...tenantBusiness(tenant) } });
     } catch (err: any) {
       createContextLogger(baseLogger).error({ err }, 'Get tenant failed');
       res.status(500).json({ error: 'Failed to get tenant' });
@@ -210,7 +210,7 @@ export function createTenantRoutes(tenantRepo: TenantRepository, userRepo: UserR
   router.post('/', requireJsonObject, (req: Request, res: Response) => {
     try {
       if (!req.user) return res.status(401).json({ error: 'Not authenticated' });
-      const { name, website, industry } = req.body;
+      const { name, website, industry, currency } = req.body;
 
       const errors = [
         validateRequiredString(name, 'name', { maxLength: NAME_MAX }),
@@ -221,6 +221,13 @@ export function createTenantRoutes(tenantRepo: TenantRepository, userRepo: UserR
       const normalizedWebsite = normalizeWebsite(website);
       if (website && !normalizedWebsite) {
         errors.push({ field: 'website', message: 'website must be a valid website URL' } as any);
+      }
+      // Tenant currency (slice A dec30): optional ISO code; absent =
+      // KB detection at answer time. Invalid is a 400, never stored.
+      const normalizedCurrency = currency === undefined || currency === null
+        ? null : normalizeTenantCurrency(currency);
+      if (currency !== undefined && currency !== null && !normalizedCurrency) {
+        errors.push({ field: 'currency', message: 'currency must be a supported ISO 4217 code (e.g. AUD, EUR, GBP, USD)' } as any);
       }
 
       if (errors.length > 0) return validationError(res, errors as any);
@@ -233,6 +240,7 @@ export function createTenantRoutes(tenantRepo: TenantRepository, userRepo: UserR
         industry: typeof industry === 'string' && industry.trim() ? industry.trim() : undefined,
         // Lead alerts go to the owner until they configure another address.
         notificationEmail: owner?.email || req.user.email,
+        currency: normalizedCurrency,
       });
       // Seed the widget allowlist from the workspace website before
       // any snippet is shown (onboarding Step 2 -> embed step), and
@@ -265,7 +273,7 @@ export function createTenantRoutes(tenantRepo: TenantRepository, userRepo: UserR
           }, jwtSecret)
         : undefined;
       res.status(201).json({
-        tenant: { id: tenant.id, name: tenant.name, slug: tenant.slug, plan: tenant.plan, ...tenantBusiness(tenant) },
+        tenant: { id: tenant.id, name: tenant.name, slug: tenant.slug, plan: tenant.plan, currency: tenant.currency ?? null, ...tenantBusiness(tenant) },
         ...(token ? { token } : {}),
       });
     } catch (err: any) {
@@ -295,7 +303,7 @@ export function createTenantRoutes(tenantRepo: TenantRepository, userRepo: UserR
       const dbRole = await roleForUser(tenant.id, req.user.sub);
       if (dbRole !== 'owner' && dbRole !== 'admin') return res.status(403).json({ error: 'Access denied' });
 
-      const { name, settings, website, industry } = req.body;
+      const { name, settings, website, industry, currency } = req.body;
       // Pre-hijack gate (security47): settings.slackWebhookUrl is the
       // lead notifier's fallback target (Settings > Notifications), the
       // twin of the widget-config Slack target that already requires a
@@ -356,6 +364,13 @@ export function createTenantRoutes(tenantRepo: TenantRepository, userRepo: UserR
       if (website && !normalizedWebsite) {
         errors.push({ field: 'website', message: 'website must be a valid website URL' } as any);
       }
+      // Tenant currency: absent = untouched, null = clear back to KB
+      // detection, string = supported ISO code or 400.
+      const normalizedCurrency = currency === undefined || currency === null
+        ? null : normalizeTenantCurrency(currency);
+      if (currency !== undefined && currency !== null && !normalizedCurrency) {
+        errors.push({ field: 'currency', message: 'currency must be a supported ISO 4217 code (e.g. AUD, EUR, GBP, USD)' } as any);
+      }
       const brandingError = brandingSettingsError(settings);
       if (brandingError) {
         errors.push({ field: 'settings.branding', message: brandingError } as any);
@@ -382,7 +397,7 @@ export function createTenantRoutes(tenantRepo: TenantRepository, userRepo: UserR
         };
       }
 
-      const updated = tenantRepo.update(tenant.id, { name, settings: nextSettings });
+      const updated = tenantRepo.update(tenant.id, { name, settings: nextSettings, ...(currency !== undefined ? { currency: normalizedCurrency } : {}) });
       if (!updated) return res.status(500).json({ error: 'Failed to update tenant' });
       // Onboarding saveWorkspace lands here with the website: seed its
       // domains before the embed step shows the snippet. Only when the
@@ -403,7 +418,8 @@ export function createTenantRoutes(tenantRepo: TenantRepository, userRepo: UserR
         } catch { /* seeding is best-effort; owner editor can fix it */ }
       }
       applyExplicitIndustry(tenant.id, industry);
-      res.json({ tenant: { id: updated.id, name: updated.name, settings: updated.settings, ...tenantBusiness(updated) } });
+      if (currency !== undefined) invalidateTenantCache(tenant.id);
+      res.json({ tenant: { id: updated.id, name: updated.name, currency: updated.currency ?? null, settings: updated.settings, ...tenantBusiness(updated) } });
     } catch (err: any) {
       createContextLogger(baseLogger).error({ err }, 'Update tenant failed');
       res.status(500).json({ error: 'Failed to update tenant' });

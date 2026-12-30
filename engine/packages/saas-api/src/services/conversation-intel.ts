@@ -50,6 +50,15 @@ export interface EnrichedSession {
   objections: string[];
 }
 
+/** Ever handed to a human (dash1253): currently held, or handed
+ *  back/closed after a takeover. Release clears takeoverAt, so
+ *  lastTakeoverAt is the historical record; counting current-held
+ *  only made owner handoff numbers drop as chats were handled. */
+export function wasHandedToHuman(conversation: Conversation): boolean {
+  return conversation.sessionState === 'human_takeover'
+    || !!conversation.takeoverAt || !!conversation.lastTakeoverAt;
+}
+
 export interface AnalyticsEntry {
   conversation: Conversation;
   messages: Message[];
@@ -406,6 +415,34 @@ export interface InsightTrend {
    * way). Both periods zero is an honest 0.
    */
   change: number | null;
+  /**
+   * What currentPeriod/previousPeriod measure (dash1353): the
+   * intent-rate row is a percent (50 = 50%) and avg turns an
+   * average, but the table rendered every row as a bare count
+   * beside real counts. The unit ships with the row so the page
+   * never has to guess it from the metric name.
+   */
+  unit: 'count' | 'percent' | 'average';
+  /**
+   * True when an increase is bad news (dash1353): human handoffs
+   * rising rendered green like every other row, so the one row
+   * where up is bad read as good news.
+   */
+  lowerIsBetter: boolean;
+}
+
+/**
+ * The two windows computeInsightTrends actually compares
+ * (dash1353): each period is half the requested window — 15d vs
+ * 15d at the default days=30, uneven halves on odd windows — but
+ * the page called them only "this period / previous" beside
+ * 30-day notes the counts could never reconcile with. Shared by
+ * the computation and the route payload so the shipped label can
+ * never drift from the split.
+ */
+export function insightTrendWindows(days: number): { currentDays: number; previousDays: number } {
+  const currentDays = Math.floor(days / 2);
+  return { currentDays, previousDays: days - currentDays };
 }
 
 function pctChange(cur: number, prev: number): number | null {
@@ -434,7 +471,7 @@ export function computeInsightOverview(entries: AnalyticsEntry[], days = 30, kin
     messages += e.messages.length;
     turns += intel.turnCount;
     if (intel.buyingIntentDetected) intent += 1;
-    if (e.conversation.sessionState === 'human_takeover' || e.conversation.takeoverAt) handoffs += 1;
+    if (wasHandedToHuman(e.conversation)) handoffs += 1;
     stageCounts[intel.funnelStage] = (stageCounts[intel.funnelStage] || 0) + 1;
     for (const o of intel.objections) objectionCounts[o] = (objectionCounts[o] || 0) + 1;
   }
@@ -517,7 +554,7 @@ export function computeInsightOverview(entries: AnalyticsEntry[], days = 30, kin
  */
 export function computeInsightTrends(entries: AnalyticsEntry[], days = 30, kind: BusinessKind = 'unknown'): InsightTrend[] {
   const now = Date.now();
-  const currentStart = now - Math.floor(days / 2) * 86_400_000;
+  const currentStart = now - insightTrendWindows(days).currentDays * 86_400_000;
   const previousStart = now - days * 86_400_000;
   const split = (pred: (t: number) => boolean) => entries.filter(e => pred(new Date(e.conversation.startedAt).getTime()));
   const current = split(t => t >= currentStart && t <= now);
@@ -533,7 +570,7 @@ export function computeInsightTrends(entries: AnalyticsEntry[], days = 30, kind:
       messages += e.messages.length;
       turns += intel.turnCount;
       if (intel.buyingIntentDetected) intent += 1;
-      if (e.conversation.sessionState === 'human_takeover' || e.conversation.takeoverAt) handoffs += 1;
+      if (wasHandedToHuman(e.conversation)) handoffs += 1;
     }
     return { n: list.length, messages, turns, intent, handoffs };
   };
@@ -548,11 +585,11 @@ export function computeInsightTrends(entries: AnalyticsEntry[], days = 30, kind:
   const pIntent = pct(p.intent, p.n);
 
   return [
-    { metric: 'Conversations', currentPeriod: c.n, previousPeriod: p.n, change: pctChange(c.n, p.n) },
-    { metric: 'Messages', currentPeriod: c.messages, previousPeriod: p.messages, change: pctChange(c.messages, p.messages) },
-    { metric: 'Avg turns per conversation', currentPeriod: cAvgTurns, previousPeriod: pAvgTurns, change: pctChange(cAvgTurns, pAvgTurns) },
-    { metric: `${intentWordForKind(kind)[0].toUpperCase()}${intentWordForKind(kind).slice(1)} intent rate`, currentPeriod: cIntent, previousPeriod: pIntent, change: pctChange(cIntent, pIntent) },
-    { metric: 'Human handoffs', currentPeriod: c.handoffs, previousPeriod: p.handoffs, change: pctChange(c.handoffs, p.handoffs) },
+    { metric: 'Conversations', currentPeriod: c.n, previousPeriod: p.n, change: pctChange(c.n, p.n), unit: 'count', lowerIsBetter: false },
+    { metric: 'Messages', currentPeriod: c.messages, previousPeriod: p.messages, change: pctChange(c.messages, p.messages), unit: 'count', lowerIsBetter: false },
+    { metric: 'Avg turns per conversation', currentPeriod: cAvgTurns, previousPeriod: pAvgTurns, change: pctChange(cAvgTurns, pAvgTurns), unit: 'average', lowerIsBetter: false },
+    { metric: `${intentWordForKind(kind)[0].toUpperCase()}${intentWordForKind(kind).slice(1)} intent rate`, currentPeriod: cIntent, previousPeriod: pIntent, change: pctChange(cIntent, pIntent), unit: 'percent', lowerIsBetter: false },
+    { metric: 'Human handoffs', currentPeriod: c.handoffs, previousPeriod: p.handoffs, change: pctChange(c.handoffs, p.handoffs), unit: 'count', lowerIsBetter: true },
   ];
 }
 
@@ -573,7 +610,7 @@ export function aggregateAnalytics(entries: AnalyticsEntry[]): TenantAnalyticsPa
     const intel = computeConversationIntel(conversation, messages, lead);
     totalTurns += intel.turnCount;
     if (intel.buyingIntentDetected) buyingIntentCount++;
-    if (conversation.sessionState === 'human_takeover' || conversation.takeoverAt) handoffCount++;
+    if (wasHandedToHuman(conversation)) handoffCount++;
     if (conversation.status === 'escalated') escalationCount++;
     // Qualified needs evidence: a lead with contact details or a
     // qualified status/score, or a substantive multi-turn flow. A

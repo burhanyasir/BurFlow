@@ -32,7 +32,7 @@ import { isAdmin } from '../../lib/rbac';
 import { fetchWithAuth } from '../../lib/api-client';
 import { fetchActionInbox, useBackoffPolling, type ActionInbox, type ActionKind } from '../../hooks/useConversationIntelligence';
 import { SingleFlight } from '../../lib/poll-guard-core';
-import { useBusinessKind, showsBooking, shouldShowBookingRow, customersLabel, bookingRequestLabel, bookingRequestsLabel, peopleNoun, type BusinessKind } from '../../lib/business-kind';
+import { useBusinessKind, showsBooking, shouldShowBookingRow, customersLabel, bookingRequestLabel, bookingRequestsLabel, peopleNoun, waitingPeopleBadgeText, inboxTruncatedOlderPhrase, type BusinessKind } from '../../lib/business-kind';
 import { useFocusTrap } from '../../hooks/useFocusTrap';
 import { useBodyScrollLock } from '../../hooks/useBodyScrollLock';
 import { nextMenuIndex, menuOpenFocusIndex, menuRehomeIndex } from '../../hooks/menuKeyboardCore';
@@ -305,7 +305,7 @@ function ActionInboxBell({
           ) : visibleItems.length === 0 ? (
             <p className="px-4 py-6 text-center text-sm text-muted-foreground">
               {truncated
-                ? 'Nothing waiting in your newest leads only — older booking requests and follow-ups past the scan limit may not be included here.'
+                ? `Nothing waiting in your newest leads only — ${inboxTruncatedOlderPhrase(kind, bookingVisible)} past the scan limit may not be included here.`
                 : bookingVisible
                   ? `All caught up — nothing needs you right now. ${peopleNoun(kind) === 'visitors' ? 'Visitors' : 'Customers'} waiting for a person, ${bookingRequestsLabel(kind).toLowerCase()}, unanswered questions and follow-ups will appear here.`
                   : 'All caught up — nothing needs you right now. Customers waiting for you and questions to answer will appear here.'}
@@ -339,7 +339,7 @@ function ActionInboxBell({
           {inbox && (total > visibleItems.length || truncated) && (
             <p className="border-t border-hairline px-4 py-2 text-center text-[11px] text-muted-foreground">
               Showing {visibleItems.length} of {truncated ? `at least ${total}` : total}
-              {truncated && ' — counts cover your newest leads only, older booking requests and follow-ups may not be included.'}
+              {truncated && ` — counts cover your newest leads only, ${inboxTruncatedOlderPhrase(kind, bookingVisible)} may not be included.`}
             </p>
           )}
         </div>
@@ -393,7 +393,7 @@ function navForKind(kind: BusinessKind, bookingVisible = showsBooking(kind)): { 
           ? (n) => kind === 'saas'
               ? `${n} demo request${n === 1 ? '' : 's'} waiting`
               : `${n} booking request${n === 1 ? '' : 's'} waiting`
-          : (n) => `${n} customer${n === 1 ? '' : 's'} waiting for you`,
+          : (n) => waitingPeopleBadgeText(kind, n),
       },
       { to: '/dashboard/conversations', label: 'Chats', icon: MessageSquare },
       { to: '/dashboard/analytics', label: 'Results', icon: BarChart3 },
@@ -409,7 +409,7 @@ function navForKind(kind: BusinessKind, bookingVisible = showsBooking(kind)): { 
         // badges Customers above — badging it here too would show the
         // same people twice (and inflate the More total).
         badgeKind: booking ? 'handoff' : undefined,
-        badgeText: (n) => `${n} customer${n === 1 ? '' : 's'} waiting for you`,
+        badgeText: (n) => waitingPeopleBadgeText(kind, n),
       },
       {
         to: '/dashboard/followups', label: 'Follow-ups', icon: Clock, admin: true,

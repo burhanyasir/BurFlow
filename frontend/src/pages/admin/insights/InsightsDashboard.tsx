@@ -5,7 +5,7 @@ import { DashboardLayout } from '../../../components/dashboard';
 import { PageHead, DashButton, Panel, StatCard } from '../../../components/dash/ui';
 import { fetchWithAuth } from '../../../lib/api-client';
 import { progressAttrs } from '../../../hooks/progressCore';
-import { conversationScanCoverageNote, usageHistoryCoverageNote, type ConversationScanCoverage } from '../../../lib/visitor-insights-core';
+import { conversationScanCoverageNote, usageHistoryCoverageNote, usageHistoryQuotaView, insightTrendPeriodLabel, insightTrendValueLabel, insightTrendChangeTone, type ConversationScanCoverage } from '../../../lib/visitor-insights-core';
 
 interface UsageCurrent {
   currentMonthConversations: number;
@@ -18,8 +18,11 @@ interface UsageCurrent {
 interface UsageHistoryItem {
   month: string;
   conversations: number;
-  quota: number;
-  percent: number;
+  // dash1453: only the current period carries the current plan's
+  // quota/percent; past months ship null (their limit at the time
+  // is recorded nowhere).
+  quota: number | null;
+  percent: number | null;
 }
 
 interface InsightItem {
@@ -37,6 +40,11 @@ interface TrendItem {
   // null = previous period was zero; growth from zero has no
   // percent, so the server refuses it instead of inventing +100%.
   change: number | null;
+  // dash1353: what the period values measure (the intent rate is
+  // a percent, not a count) and whether an increase is bad news
+  // (human handoffs). Absent on a legacy payload.
+  unit?: 'count' | 'percent' | 'average';
+  lowerIsBetter?: boolean;
 }
 
 type Section = 'usage' | 'history' | 'insights' | 'trends';
@@ -111,14 +119,19 @@ function severityTone(severity: string): 'success' | 'warning' | 'error' | 'info
   }
 }
 
-function ChangeDisplay({ value }: { value: number | null }) {
+function ChangeDisplay({ value, lowerIsBetter }: { value: number | null; lowerIsBetter?: boolean }) {
+  // dash1353: tone follows the row's polarity — more human
+  // handoffs is not good news, "New" included.
+  const toneClass = {
+    success: 'text-success-500', error: 'text-error-500', muted: 'text-muted-foreground',
+  }[insightTrendChangeTone(value, lowerIsBetter)];
   if (value === null) {
-    return <span className="text-sm font-medium text-success-500">New</span>;
+    return <span className={`text-sm font-medium ${toneClass}`}>New</span>;
   }
   if (typeof value !== 'number' || !Number.isFinite(value)) {
     return <span className="text-sm font-medium text-muted-foreground">—</span>;
   }
-  const tone = value > 0 ? 'text-success-500' : value < 0 ? 'text-error-500' : 'text-muted-foreground';
+  const tone = toneClass;
   const arrow = value > 0 ? '↑' : value < 0 ? '↓' : '→';
   return (
     <span className={`inline-flex items-center gap-0.5 text-sm font-medium tabular-nums ${tone}`}>
@@ -142,8 +155,13 @@ export default function InsightsDashboard() {
   const [usage, setUsage] = useState<UsageCurrent | null>(null);
   const [history, setHistory] = useState<UsageHistoryItem[]>([]);
   const [historyTotalMonths, setHistoryTotalMonths] = useState<number | undefined>(undefined);
+  // dash1453: the one period the shipped quota belongs to.
+  const [historyCurrentPeriod, setHistoryCurrentPeriod] = useState<string | undefined>(undefined);
   const [insights, setInsights] = useState<InsightItem[]>([]);
   const [trends, setTrends] = useState<TrendItem[]>([]);
+  // dash1353: shipped window lengths ("Last 15 days compared
+  // with the 15 days before"); null on a legacy payload.
+  const [trendPeriod, setTrendPeriod] = useState<string | null>(null);
   const [scanCoverage, setScanCoverage] = useState<ConversationScanCoverage | null>(null);
   const [loading, setLoading] = useState(true);
   const [errors, setErrors] = useState<Partial<Record<Section, string>>>({});
@@ -178,9 +196,11 @@ export default function InsightsDashboard() {
       // its rows, with no total invented for the coverage note.
       setHistory(Array.isArray(historyBody) ? historyBody : historyBody.history || []);
       setHistoryTotalMonths(Array.isArray(historyBody) ? undefined : historyBody.totalMonths);
+      setHistoryCurrentPeriod(Array.isArray(historyBody) ? undefined : historyBody.currentPeriod);
     } else {
       setHistory([]);
       setHistoryTotalMonths(undefined);
+      setHistoryCurrentPeriod(undefined);
       nextErrors.history = 'Usage history could not be loaded.';
     }
 
@@ -225,8 +245,12 @@ export default function InsightsDashboard() {
       const data = trendsData;
       mergeCoverage(data);
       setTrends(Array.isArray(data) ? data : data.trends || []);
+      setTrendPeriod(Array.isArray(data)
+        ? null
+        : insightTrendPeriodLabel(data.currentPeriodDays, data.previousPeriodDays));
     } else {
       setTrends([]);
+      setTrendPeriod(null);
       nextErrors.trends = 'How things are changing could not be loaded.';
     }
 
@@ -340,16 +364,19 @@ export default function InsightsDashboard() {
                 <>
                   <ul className="space-y-3 md:hidden">
                     {history.map((item, i) => {
-                      const pctValue = item.percent ?? (item.quota > 0 ? (item.conversations / item.quota) * 100 : 0);
-                      const statusLabel = pctValue >= 100 ? 'Over limit' : pctValue >= 80 ? 'Near limit' : 'Within limit';
+                      const quotaView = usageHistoryQuotaView(item, historyCurrentPeriod);
                       return (
                         <li key={item.month || i} className="rounded-2xl border border-hairline bg-surface-2/60 p-4">
                           <div className="flex items-center justify-between gap-3">
                             <p className="text-sm font-semibold">{item.month}</p>
-                            <Chip label={statusLabel} tone={usageTone(pctValue)} />
+                            {quotaView.statusLabel && quotaView.statusTone && (
+                              <Chip label={quotaView.statusLabel} tone={quotaView.statusTone} />
+                            )}
                           </div>
                           <p className="mt-2 text-sm tabular-nums text-muted-foreground">
-                            {item.conversations.toLocaleString()} of {item.quota.toLocaleString()} conversations · {pctValue.toFixed(1)}% of monthly limit
+                            {quotaView.quotaLabel
+                              ? `${item.conversations.toLocaleString()} of ${quotaView.quotaLabel} conversations · ${quotaView.percentLabel} of monthly limit`
+                              : `${item.conversations.toLocaleString()} conversations`}
                           </p>
                         </li>
                       );
@@ -369,16 +396,17 @@ export default function InsightsDashboard() {
                       </thead>
                       <tbody>
                         {history.map((item, i) => {
-                          const pctValue = item.percent ?? (item.quota > 0 ? (item.conversations / item.quota) * 100 : 0);
-                          const statusLabel = pctValue >= 100 ? 'Over limit' : pctValue >= 80 ? 'Near limit' : 'Within limit';
+                          const quotaView = usageHistoryQuotaView(item, historyCurrentPeriod);
                           return (
                             <tr key={item.month || i} className="border-b border-hairline/60 transition-colors hover:bg-surface-2/60">
                               <td className="px-3 py-2.5 font-medium">{item.month}</td>
                               <td className="px-3 py-2.5 text-right tabular-nums text-muted-foreground">{item.conversations.toLocaleString()}</td>
-                              <td className="px-3 py-2.5 text-right tabular-nums text-muted-foreground">{item.quota.toLocaleString()}</td>
-                              <td className="px-3 py-2.5 text-right tabular-nums text-muted-foreground">{pctValue.toFixed(1)}%</td>
+                              <td className="px-3 py-2.5 text-right tabular-nums text-muted-foreground">{quotaView.quotaLabel ?? '—'}</td>
+                              <td className="px-3 py-2.5 text-right tabular-nums text-muted-foreground">{quotaView.percentLabel ?? '—'}</td>
                               <td className="px-3 py-2.5 text-right">
-                                <Chip label={statusLabel} tone={usageTone(pctValue)} />
+                                {quotaView.statusLabel && quotaView.statusTone
+                                  ? <Chip label={quotaView.statusLabel} tone={quotaView.statusTone} />
+                                  : <span className="text-muted-foreground">—</span>}
                               </td>
                             </tr>
                           );
@@ -386,6 +414,11 @@ export default function InsightsDashboard() {
                       </tbody>
                     </table>
                   </div>
+                  {historyCurrentPeriod && history.some((item) => item.month !== historyCurrentPeriod) && (
+                    <p className="mt-3 text-xs text-muted-foreground">
+                      The monthly limit is shown for the current month only — the limit in force in earlier months isn&apos;t recorded, so past months show conversations only.
+                    </p>
+                  )}
                   {usageHistoryCoverageNote(history.length, historyTotalMonths) && (
                     <p className="mt-3 text-xs text-muted-foreground">{usageHistoryCoverageNote(history.length, historyTotalMonths)}</p>
                   )}
@@ -426,6 +459,9 @@ export default function InsightsDashboard() {
 
           <Panel>
             <h2 className="text-lg font-bold tracking-tight">How things are changing</h2>
+            {trendPeriod && !errors.trends && trends.length > 0 && (
+              <p className="mt-0.5 text-sm text-muted-foreground">{trendPeriod}</p>
+            )}
             <div className="mt-5">
               {errors.trends ? (
                 <SectionError message={errors.trends} onRetry={loadData} />
@@ -440,10 +476,10 @@ export default function InsightsDashboard() {
                       <li key={item.metric || i} className="rounded-2xl border border-hairline bg-surface-2/60 p-4">
                         <div className="flex items-center justify-between gap-3">
                           <p className="text-sm font-semibold">{plainWords(item.metric)}</p>
-                          <ChangeDisplay value={item.change} />
+                          <ChangeDisplay value={item.change} lowerIsBetter={item.lowerIsBetter} />
                         </div>
                         <p className="mt-2 text-sm tabular-nums text-muted-foreground">
-                          {item.currentPeriod.toLocaleString()} this period · {item.previousPeriod.toLocaleString()} previous
+                          {insightTrendValueLabel(item.currentPeriod, item.unit)} this period · {insightTrendValueLabel(item.previousPeriod, item.unit)} previous
                         </p>
                       </li>
                     ))}
@@ -463,9 +499,9 @@ export default function InsightsDashboard() {
                         {trends.map((item, i) => (
                           <tr key={item.metric || i} className="border-b border-hairline/60 transition-colors hover:bg-surface-2/60">
                             <td className="px-3 py-2.5 font-medium">{plainWords(item.metric)}</td>
-                            <td className="px-3 py-2.5 text-right tabular-nums text-muted-foreground">{item.currentPeriod.toLocaleString()}</td>
-                            <td className="px-3 py-2.5 text-right tabular-nums text-muted-foreground">{item.previousPeriod.toLocaleString()}</td>
-                            <td className="px-3 py-2.5 text-right"><ChangeDisplay value={item.change} /></td>
+                            <td className="px-3 py-2.5 text-right tabular-nums text-muted-foreground">{insightTrendValueLabel(item.currentPeriod, item.unit)}</td>
+                            <td className="px-3 py-2.5 text-right tabular-nums text-muted-foreground">{insightTrendValueLabel(item.previousPeriod, item.unit)}</td>
+                            <td className="px-3 py-2.5 text-right"><ChangeDisplay value={item.change} lowerIsBetter={item.lowerIsBetter} /></td>
                           </tr>
                         ))}
                       </tbody>

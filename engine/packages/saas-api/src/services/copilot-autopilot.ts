@@ -1,5 +1,5 @@
 import type { Conversation, ConversationMessageSummary, Lead, Message, WidgetConfig } from '@conversation-engine/saas-core';
-import { computeConversationIntel, deriveFollowUpReason, isFollowUpExcluded, isClosedPipelineLead } from './conversation-intel';
+import { computeConversationIntel, deriveFollowUpReason, isFollowUpExcluded, isClosedPipelineLead, wasHandedToHuman } from './conversation-intel';
 
 /**
  * Batch 5: agent copilot drafts, SLA + presence, follow-up autopilot,
@@ -868,7 +868,7 @@ export function buildRoiReport(input: {
       return new Date(at).getTime() >= cutoff;
     });
   });
-  const handoffs = entries.filter((e) => e.conversation.sessionState === 'human_takeover' || e.conversation.takeoverAt);
+  const handoffs = entries.filter((e) => wasHandedToHuman(e.conversation));
   const sla = computeSla(entries, DEFAULT_AUTOPILOT_CONFIG.sla, now);
   const queued = summary ? summary.queuedCount
     : input.leads.filter((l) => autopilotStateOf(l).status === 'queued').length;

@@ -149,6 +149,10 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
   private chunkCache = new Map<string, { chunks: TenantChunk[]; ts: number }>();
   private topicCache = new Map<string, { rows: any[]; ts: number }>();
   private queryEmbeddingCache = new Map<string, { vector: number[] | null; ts: number }>();
+  /** lat1153: one in-flight provider fetch per exact query — concurrent
+   *  identical questions (chip spam, many visitors asking "price?")
+   *  join it instead of each firing their own embedding request. */
+  private queryEmbeddingInflight = new Map<string, Promise<number[] | null>>();
   /** Query-specific relevance-prefiltered corpora, keyed tenant+terms. */
   private relevantChunkCache = new Map<string, { chunks: TenantChunk[]; ts: number }>();
   private dumpCache = new Map<string, { text: string; ts: number }>();
@@ -298,6 +302,11 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
    *  of these maps may grow without limit over a long-lived process. */
   private static MAX_CACHED_TENANTS = 100;
   private static MAX_QUERY_EMBEDDINGS = 500;
+  /** lat1153: query-embedding wait bound (keyword ranking answers
+   *  alone past it) and the short negative-cache window after a
+   *  failed/timed-out embed of the same exact query. */
+  private static QUERY_EMBED_TIMEOUT_MS = 800;
+  private static QUERY_EMBED_NEGATIVE_TTL_MS = 30_000;
 
   private isToolChunk(chunk: TenantChunk): boolean {
     let verdict = this.toolChunkVerdicts.get(chunk);
@@ -1042,26 +1051,57 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
     const cacheKey = createHash('sha256')
       .update(`${process.env.EMBEDDING_MODEL || ''}\n${embeddedText}`).digest('hex');
     const cached = this.queryEmbeddingCache.get(cacheKey);
-    if (cached && Date.now() - cached.ts < this.CACHE_TTL) return cached.vector;
+    if (cached) {
+      const ageMs = Date.now() - cached.ts;
+      if (cached.vector && ageMs < this.CACHE_TTL) return cached.vector;
+      // lat1153 negative cache: a recent failure for this exact query
+      // answers keyword-only immediately instead of every repeat turn
+      // paying the full timeout wait while the provider is slow/down.
+      // Short window only, so provider recovery is picked up quickly;
+      // other queries are unaffected.
+      if (!cached.vector && ageMs < DbKnowledgeBaseProvider.QUERY_EMBED_NEGATIVE_TTL_MS) return null;
+    }
+    const inflight = this.queryEmbeddingInflight.get(cacheKey);
+    if (inflight) return inflight;
     const embed = embeddingProviderFromEnv();
-    let vector: number[] | null = null;
-    if (embed) {
+    if (!embed) return null;
+    const attempt = (async (): Promise<number[] | null> => {
+      let vector: number[] | null = null;
+      // Query embedding is an enhancement, never a gate: keyword ranking
+      // answers alone, so cap the wait at 800ms. The provider fetch has a
+      // 30s timeout sized for indexing batches — awaiting it here held
+      // the session lock and queued the visitor's next message behind it.
+      // lat1153: expiry aborts the fetch itself; the old race only
+      // abandoned it, leaving the socket/quota held for 30s per turn
+      // with the eventual result discarded uncached.
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), DbKnowledgeBaseProvider.QUERY_EMBED_TIMEOUT_MS);
       try {
-        // Query embedding is an enhancement, never a gate: keyword ranking
-        // answers alone, so cap the wait at 2.5s. The provider fetch has a
-        // 30s timeout sized for indexing batches — awaiting it here held
-        // the session lock and queued the visitor's next message behind it.
         const [v] = await Promise.race([
-          embed([embeddedText]),
-          new Promise<never>((_, reject) => setTimeout(() => reject(new Error('query embedding timeout')), 800)),
+          embed([embeddedText], controller.signal),
+          new Promise<never>((_resolve, reject) => {
+            controller.signal.addEventListener('abort', () => reject(new Error('query embedding timeout')), { once: true });
+          }),
         ]);
         vector = Array.isArray(v) && v.length > 0 ? v : null;
       } catch (err) {
         console.error('[KnowledgeLookup] Query embedding failed; keyword ranking only:', err);
+      } finally {
+        clearTimeout(timer);
+      }
+      // Cache success for CACHE_TTL and failure for the short negative
+      // window (checked above); both bounded by the same cap.
+      this.setCapped(this.queryEmbeddingCache, cacheKey, { vector, ts: Date.now() }, DbKnowledgeBaseProvider.MAX_QUERY_EMBEDDINGS);
+      return vector;
+    })();
+    this.queryEmbeddingInflight.set(cacheKey, attempt);
+    try {
+      return await attempt;
+    } finally {
+      if (this.queryEmbeddingInflight.get(cacheKey) === attempt) {
+        this.queryEmbeddingInflight.delete(cacheKey);
       }
     }
-    if (vector) this.setCapped(this.queryEmbeddingCache, cacheKey, { vector, ts: Date.now() }, DbKnowledgeBaseProvider.MAX_QUERY_EMBEDDINGS);
-    return vector;
   }
 
   /**

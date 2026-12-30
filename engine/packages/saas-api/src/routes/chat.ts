@@ -27,6 +27,12 @@ import {
   resolveCapabilityProfile,
   detectCrisis,
   guardModelOutput,
+  classifyUnavailable,
+  logUnavailable,
+  safeUnavailableClientCode,
+  guardBundleAnswer,
+  suppressedFactKeys,
+  type UnavailableReason,
 } from '@conversation-engine/conversation-orchestrator';
 import { executePipeline, getState } from '../orchestrator';
 import { DEFAULT_TENANT_POLICY } from '../orchestrator/types';
@@ -42,6 +48,7 @@ import { registerTenantDeletionCacheClearer } from '../utils/tenant-deletion-cac
 import { recordChatTurn, recordChatPersistenceDegraded } from '../utils/chat-turn-stats';
 import { recordStageTiming } from '../utils/stage-timing';
 import { shouldAlertSpend } from '../utils/spend-alert';
+import { isQuotaExemptDemoTenant } from '../middleware/auth';
 import { detectDbQuestion, answerFromSyncedRecords } from '../services/db-connector';
 import type { DataSourceStore } from '../services/db-connector';
 
@@ -237,32 +244,74 @@ function getCachedStarterOptions(
  * through the pool instead of freezing the event loop on the sync
  * bridge once a minute per tenant.
  */
+// Lat1553: in-flight dedupe for the two async per-tenant caches
+// above. A cold/expired miss used to dispatch one identical pool
+// query per concurrent turn (cold wake / 60s expiry stampede); the
+// pre-brain race only abandons the wait, so the duplicates kept
+// occupying scarce pool slots after their turns degraded. Concurrent
+// misses for one tenant now share a single read; the entry clears
+// on settle, failures still degrade to stale/null for every waiter
+// and are retried by the next turn (never cached).
+const starterOptionsInFlight = new Map<string, Promise<string[]>>();
+const widgetConfigInFlight = new Map<string, Promise<any>>();
+
 async function getCachedStarterOptionsAsync(
   getStarterOptionsAsync: (tenantId: string) => Promise<string[] | undefined>,
   tenantId: string,
 ): Promise<string[]> {
   const cached = starterOptionsCache.get(tenantId);
   if (cached && Date.now() - cached.ts < 60_000) return cached.options;
-  try {
-    const options = await getStarterOptionsAsync(tenantId) || [];
-    if (starterOptionsCache.size >= 1000) starterOptionsCache.clear();
-    starterOptionsCache.set(tenantId, { options, ts: Date.now() });
-    return options;
-  } catch {
-    return cached?.options || [];
-  }
+  const inFlight = starterOptionsInFlight.get(tenantId);
+  if (inFlight) return inFlight;
+  // A read that settles synchronously (sync throw) must not be
+  // registered: its finally already ran, so nothing would clear it
+  // and the settled value would bypass the 60s expiry forever.
+  let settled = false;
+  let read: Promise<string[]> | undefined;
+  read = (async (): Promise<string[]> => {
+    try {
+      const options = await getStarterOptionsAsync(tenantId) || [];
+      if (starterOptionsCache.size >= 1000) starterOptionsCache.clear();
+      starterOptionsCache.set(tenantId, { options, ts: Date.now() });
+      return options;
+    } catch {
+      return cached?.options || [];
+    } finally {
+      settled = true;
+      if (starterOptionsInFlight.get(tenantId) === read) {
+        starterOptionsInFlight.delete(tenantId);
+      }
+    }
+  })();
+  if (!settled) starterOptionsInFlight.set(tenantId, read);
+  return read;
 }
 
 async function getCachedWidgetConfig(repo: WidgetConfigRepository, tenantId: string, asyncDb?: AsyncSqlDatabase | null): Promise<any> {
   const cached = widgetConfigCache.get(tenantId);
   if (cached && Date.now() - cached.ts < 60_000) return cached.wc;
-  try {
-    const wc = asyncDb ? await repo.getAsync(asyncDb, tenantId) : repo.get(tenantId);
-    widgetConfigCache.set(tenantId, { wc, ts: Date.now() });
-    return wc;
-  } catch {
-    return cached?.wc ?? null;
-  }
+  const inFlight = widgetConfigInFlight.get(tenantId);
+  if (inFlight) return inFlight;
+  // Sync repo.get path settles before registration — same guard as
+  // starter options above, or the settled read would never clear.
+  let settled = false;
+  let read: Promise<any> | undefined;
+  read = (async (): Promise<any> => {
+    try {
+      const wc = asyncDb ? await repo.getAsync(asyncDb, tenantId) : repo.get(tenantId);
+      widgetConfigCache.set(tenantId, { wc, ts: Date.now() });
+      return wc;
+    } catch {
+      return cached?.wc ?? null;
+    } finally {
+      settled = true;
+      if (widgetConfigInFlight.get(tenantId) === read) {
+        widgetConfigInFlight.delete(tenantId);
+      }
+    }
+  })();
+  if (!settled) widgetConfigInFlight.set(tenantId, read);
+  return read;
 }
 
 function writeSseEvent(res: Response, event: Record<string, any>) {
@@ -278,12 +327,36 @@ function chunkText(text: string, size = 24): string[] {
   return chunks;
 }
 
-/** Always-200 honest fallback for a visitor turn (JSON or SSE). */
+/**
+ * Always-200 honest fallback for a visitor turn (JSON or SSE).
+ * Slice B: every unavailable bubble carries a reason code — the
+ * detailed internal reason (provider-429, database, cold-start…)
+ * goes to the server log + logUnavailable ring only; the client
+ * sees the coarse safe code (rate_limited / timeout / warming_up /
+ * temporarily_unavailable) plus traceId for support correlation.
+ * The upstream error message itself never reaches the client, so
+ * nothing it embedded (keys, hosts, SQL) can leak in the body.
+ */
 function sendChatFallback(
   res: Response,
-  opts: { sse: boolean; sessionId?: string; conversationId?: string; strategy?: string; latencyMs?: number },
+  opts: {
+    sse: boolean; sessionId?: string; conversationId?: string;
+    strategy?: string; latencyMs?: number;
+    reason?: UnavailableReason; traceId?: string; tenantId?: string;
+  },
 ) {
   if (res.writableEnded) return res;
+  const reason: UnavailableReason = opts.reason || 'unknown';
+  const clientCode = safeUnavailableClientCode(reason);
+  logUnavailable({
+    reason,
+    requestId: opts.traceId || opts.sessionId || 'unknown',
+    tenantId: opts.tenantId || 'unknown',
+  });
+  createContextLogger(logger).warn(
+    { event: 'chat_unavailable', reason, clientCode, traceId: opts.traceId, tenantId: opts.tenantId },
+    'Chat unavailable — honest fallback sent',
+  );
   // Ops 1553: a visitor just got the unavailable bubble — count it
   // where a monitor can see it (/health/detailed checks.chat), not
   // only in the error log above the call site.
@@ -303,6 +376,9 @@ function sendChatFallback(
       turnId: opts.sessionId,
       suggestedOptions: CHAT_FALLBACK_SUGGESTED_OPTIONS,
       isFallback: true,
+      code: clientCode,
+      unavailableReason: clientCode,
+      traceId: opts.traceId,
     });
     writeSseEvent(res, { type: 'done', finishReason: 'stop' });
     return res.end();
@@ -325,6 +401,9 @@ function sendChatFallback(
     suggestedOptions: CHAT_FALLBACK_SUGGESTED_OPTIONS,
     productCards: [],
     isFallback: true,
+    code: clientCode,
+    unavailableReason: clientCode,
+    traceId: opts.traceId,
   });
 }
 
@@ -369,6 +448,8 @@ registerTenantDeletionCacheClearer((tenantId) => {
   widgetConfigCache.delete(tenantId);
   planCostCache.delete(tenantId);
   starterOptionsCache.delete(tenantId);
+  widgetConfigInFlight.delete(tenantId);
+  starterOptionsInFlight.delete(tenantId);
   const prefix = `${tenantId}:`;
   for (const key of bookingDrafts.keys()) {
     if (key.startsWith(prefix)) bookingDrafts.delete(key);
@@ -1039,7 +1120,10 @@ export function createChatRoutes(
       if (shouldAlertSpend(tenantId!, period, currentCost, SPEND_CAP_USD)) {
         console.warn(`[Chat] SPEND CAP 80% ALERT — tenant=${tenantId} period=${period} cost=$${currentCost.toFixed(2)} cap=$${SPEND_CAP_USD}`);
       }
-      if (currentCost >= SPEND_CAP_USD) {
+      // Demo exemption must cover the spend cap too: quota-guard
+      // exempting a demo tenant is worthless if this free-plan $10
+      // cap still 429s it (2026-12-30). Daily demo cap still bounds.
+      if (currentCost >= SPEND_CAP_USD && !isQuotaExemptDemoTenant(tenantId, (req as any).tenant)) {
         console.warn(`[Chat] SPEND CAP REACHED — tenant=${tenantId} cost=$${currentCost.toFixed(2)} cap=$${SPEND_CAP_USD}`);
         // Month-terminal like the conversation quota (quota1153):
         // without a code the widget read this 429 as a transient
@@ -1743,11 +1827,15 @@ export function createChatRoutes(
           conversationId: conversation.id,
           strategy: 'deadline_fallback',
           latencyMs: Date.now() - startTime,
+          reason: 'provider-timeout',
+          traceId,
+          tenantId: tenantId!,
         });
       }
       const CHAT_DEADLINE_MS = Math.min(pipelineDeadlineMs, remainingTurnMs);
       const pipelineStartedAt = Date.now();
       let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
+      let pipelineError: unknown = null;
       const pipelineResult = await Promise.race([
         executePipeline({
         message: normalizedText,
@@ -1756,6 +1844,10 @@ export function createChatRoutes(
         brainFunction: brainFn,
         knowledgeBaseProvider: kb,
         businessProfile,
+        // Explicit tenant currency (tenants.currency) attached by
+        // requireTenant's already-loaded row — no extra query. Null
+        // = brain falls back to KB detection (slice A dec30).
+        tenantCurrency: (req as any).tenant?.currency ?? null,
         // Defense-in-depth: if an agent took over between the route-level
         // guard above and pipeline execution, the pipeline skips the LLM.
         isHumanTookOver: !aiManaged,
@@ -1780,6 +1872,9 @@ export function createChatRoutes(
       ]).catch((err: any) => {
         // Any orchestrator/LLM/DB throw or deadline expiry: log the real
         // error server-side, answer the visitor with the 200 fallback.
+        // Slice B: keep the error for reason classification below —
+        // only the coarse client code leaves the server.
+        pipelineError = err;
         createContextLogger(logger).error({ err, traceId }, 'Chat pipeline failed — returning honest fallback');
         return null;
       }).finally(() => {
@@ -1802,6 +1897,9 @@ export function createChatRoutes(
           conversationId: conversation.id,
           strategy: 'deadline_fallback',
           latencyMs: Date.now() - startTime,
+          reason: pipelineError ? classifyUnavailable(pipelineError) : 'unknown',
+          traceId,
+          tenantId: tenantId!,
         });
       }
 
@@ -1818,6 +1916,40 @@ export function createChatRoutes(
         (pipelineResult as any).citations = [];
         (pipelineResult as any).cta = null;
       }
+
+      // Slice B bundle prove-or-suppress (#5) + fact-change (#6) on
+      // the live answer path: a quoted price is one bundle with the
+      // VAT treatment / sale date / condition it asserts. Any part
+      // unproven in this tenant's own knowledge — or suppressed by
+      // a pending scan/upload fact change — suppresses the whole
+      // quote instead of shipping a partial total. Only gates when
+      // the tenant KB text is available to prove against; a KB read
+      // failure never fails the turn. Tenants that must always
+      // state VAT opt in via businessProfile.requireVatBundle.
+      try {
+        const kbText = ((kb as KnowledgeBaseProvider).getBusinessKnowledge?.(tenantId!) || '').slice(0, 60_000);
+        if (kbText) {
+          const bundle = guardBundleAnswer({
+            answer: String((pipelineResult as any).response || ''),
+            question: normalizedText,
+            kb: kbText,
+            requireVat: (businessProfile as any)?.requireVatBundle === true,
+            suppressedFacts: suppressedFactKeys(tenantId!),
+          });
+          if (!bundle.ok) {
+            createContextLogger(logger).warn(
+              { event: 'bundle_suppressed', missing: bundle.missing, traceId, tenantId },
+              'Bundle prove-or-suppress: unproven quote suppressed',
+            );
+            (pipelineResult as any).response = bundle.message;
+            (pipelineResult as any).suggestedOptions = [];
+            (pipelineResult as any).quickReplies = [];
+            (pipelineResult as any).productCards = [];
+            (pipelineResult as any).citations = [];
+            (pipelineResult as any).cta = null;
+          }
+        }
+      } catch { /* bundle gate is best-effort, never fails the turn */ }
 
       const {
         response: finalResponse,
@@ -2048,6 +2180,9 @@ export function createChatRoutes(
           conversationId: fallbackConversationId,
           strategy: 'error_fallback',
           latencyMs: Date.now() - startTime,
+          reason: classifyUnavailable(err),
+          traceId,
+          tenantId: req.tenantId,
         });
       } catch {
         try { return res.end(); } catch { return res; }

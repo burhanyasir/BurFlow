@@ -74,7 +74,7 @@ export { SessionHandoffService, TAKEOVER_ACKNOWLEDGEMENT } from './services/sess
 export { AnalyticsService } from './services/analytics';
 export {
   WebsiteScannerService, computeNextScanAt, hashContent, cleanHtml, extractJsonLdText,
-  chunkText, extractLinks, isSameOrigin, validateRootUrl, extractTitle,
+  chunkText, extractLinks, isSameOrigin, isSameSiteUrl, validateRootUrl, extractTitle,
   sanitizeCrawledContent, mergeDuplicatePages, scanHostKey, MAX_CRAWL_URL_CHARS,
 } from './services/website-scanner';
 export type {
@@ -85,6 +85,8 @@ export { BrandExtractor } from './services/brand-extractor';
 export { linearRemoveHtmlComments } from './services/structured-data';
 export {
   parseSaleRecords, saleStatusAt, pickSaleRecord, formatSalePolicyRecord, saleEndScores, saleKeepScores,
+  effectiveSaleWindow, formatSaleAutoExtendLines, parseSaleAutoExtend,
+  formatSaleDateText, formatSaleTimeText, honestSaleWording,
   parseProductPriceRecords, detectPriceConflicts, dedupeProductPriceRecords,
   formatPriceConflictAlert, normalizeProductKey, evaluateShrinkGuard,
   verifyRescanToken, lastSyncedAt,
@@ -92,6 +94,7 @@ export {
 export type {
   SaleRecord, SaleStatus, ProductPriceRecord, PriceConflict,
   DedupedProductRow, ShrinkGuardVerdict,
+  SaleAutoExtend, EffectiveSaleWindow, SaleWindowInput,
 } from './services/kb-data-integrity';
 export { assertPublicUrl, resolvePublicUrl, createPublicUrlResolver, isPrivateHostname, isPrivateIpAddress, isAllowedUrlPort, isAllowedRedirectTarget, SsrfBlockedError } from './services/ssrf-guard';
 export type { AssertPublicUrlOptions, DnsLookupAll, ResolvedPublicUrl, PublicUrlResolver } from './services/ssrf-guard';

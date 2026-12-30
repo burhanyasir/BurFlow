@@ -38,6 +38,15 @@ export function isSafeImageUrl(value: unknown): value is string {
   const clean = value.trim();
   if (!clean) return false;
   if (/^data:image\/(png|jpeg|gif|webp);base64,[a-z0-9+/=\s]+$/i.test(clean)) return true;
+  // security156: refuse ASCII control characters in any other image
+  // URL. The WHATWG URL parser strips tab/CR/LF anywhere in the input
+  // before parsing, so `/<TAB>/192.168.1.1/logo.png` passed the
+  // single-slash root-relative check below yet parsed in the browser
+  // as protocol-relative `//192.168.1.1/logo.png` — the security132
+  // intranet probe with the slashes smuggled apart. The guard must
+  // judge the same string the browser parses (the widget sanitizer
+  // already refuses control characters outright).
+  if (/[\u0000-\u001f\u007f]/.test(clean)) return false;
   if (clean.startsWith('/') && !clean.startsWith('//') && !clean.includes('\\')) return true;
   let url: URL;
   try { url = new URL(clean); } catch { return false; }

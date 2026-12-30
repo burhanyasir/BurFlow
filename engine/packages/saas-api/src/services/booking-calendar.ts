@@ -225,7 +225,12 @@ export function bookingEventLines(booking: CalendarBooking, now: Date = new Date
   const dtEnd = tz ? `DTEND;TZID=${tz}:${formatFloating(end)}` : `DTEND:${formatFloating(end)}`;
   const lines = [
     'BEGIN:VEVENT',
-    `UID:${booking.id}@burflow`,
+    // security154: the id is read back from stored lead metadata, so
+    // a legacy/imported/other-writer row can carry CRLF — unescaped
+    // it broke out of the UID line and forged whole VEVENTs in the
+    // staff calendar export. Escape like SUMMARY/DESCRIPTION;
+    // ordinary server-minted ids are unchanged.
+    `UID:${escapeIcsText(String(booking.id ?? ''))}@burflow`,
     `DTSTAMP:${formatUtc(now)}`,
     dtStart,
     dtEnd,
