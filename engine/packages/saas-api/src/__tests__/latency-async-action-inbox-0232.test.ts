@@ -119,7 +119,7 @@ describe('lat0232 action-inbox bell rides async pool', () => {
     const viaAsync = await getActionInboxAsync(asyncDb, TENANT, { now: NOW });
     const viaSync = getActionInbox(makeSyncDb(), TENANT, { now: NOW });
     expect(viaAsync).toEqual(viaSync);
-    expect(viaAsync.counts).toEqual({ handoff: 1, booking: 2, unanswered: 1, followup: 1 });
+    expect(viaAsync.counts).toEqual({ handoff: 1, booking: 2, unanswered: 1, followup: 1, order: 0 });
     expect(viaAsync.total).toBe(5);
     expect(viaAsync.truncated).toBe(false);
     // booking kind (clinic): hot-lead wording is booking, not buying

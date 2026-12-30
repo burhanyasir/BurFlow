@@ -40,7 +40,20 @@ import { dispatchLeadWebhook, dispatchLeadWebhookAsync } from '../services/webho
 import { dispatchLeadNotifications, LeadNotificationConfig } from '../services/lead-notifier';
 import { advanceBooking, bookingSummary, bookingKindForBusinessType, bookingCtaLabel, bookingCardLabel, BookingDraft, detectEmergency, EMERGENCY_REPLY, detectDiagnosisRequest, DIAGNOSIS_REPLY, DIAGNOSIS_REPLY_NO_BOOKING, storeBookingBlockedReply, mismatchedBookingBlockedReply, STORE_BOOKING_BLOCKED_OPTIONS } from '../services/booking';
 import { consentRecord, isStopMessage, STOP_REPLY } from '../services/booking-lifecycle';
-import { seedBookingCrm } from '../services/lead-crm';
+import { seedBookingCrm, crmOf } from '../services/lead-crm';
+import { classifyBusinessKind } from '../services/order-feed';
+import {
+  advanceQuiz, assignRoundRobin, detectOrderAction, detectQuizIntent,
+  detectRecommendIntent, extractContact, extractOrderId, hashOrderId,
+  hashSessionKey, loadEligibleAssignees, lookupOrder, orderStatusReply,
+  parseBudgetCents, quizKindForBusinessKind, recommendFromCatalogue,
+  recommendationsReply, recordOrderActionRequest, zeroPartyProfile,
+  type FeatureDb, type OrderAction, type QuizDraft, type Recommendation,
+} from '../services/commerce-booking-features';
+import {
+  getCatalogueRows, markCatalogueConflicts, parseCatalogueRecords,
+  type CatalogueRow,
+} from '@conversation-engine/saas-core';
 import { isValidTimezone } from '../services/booking-calendar';
 import { checkSlot, requestsFromLeads } from '../services/booking-slots';
 import { randomUUID } from 'crypto';
@@ -441,6 +454,11 @@ export interface LeadCaptureOptions {
    */
   catalogueRows?: (tenantId: string) =>
     Promise<CatalogueLiveRow[]> | CatalogueLiveRow[];
+  /** Sync DB handle for competitor-parity features (order lookup,
+   *  catalogue recommendations, round-robin assignment). Optional:
+   *  absent, order asks become owner-visible requests and
+   *  recommendations read the typed records in tenant knowledge. */
+  featureDb?: FeatureDb;
   dataSourceStore?: InstanceType<typeof DataSourceStore> | {
     listSyncedRecords: (tenantId: string, limit?: number) => Promise<any> | any;
     listSyncedRecordsAsync?: (
@@ -455,6 +473,12 @@ export interface LeadCaptureOptions {
 // visitor gives a name/contact, so a restart can restore it from the
 // lead; the map covers the turns before any contact detail exists.
 const bookingDrafts = new Map<string, { draft: BookingDraft; ts: number }>();
+// Quiz drafts + pending order-action asks, same tenant:session keying
+// and TTL discipline as booking drafts; both also persist on the lead.
+const quizDrafts = new Map<string, { draft: QuizDraft; ts: number }>();
+const pendingOrderActions = new Map<string, {
+  action: OrderAction; orderId?: string; contact?: string; ts: number;
+}>();
 // security97: tenant deletion drops the chat-side per-tenant caches
 // and in-progress booking drafts (visitor name/contact, 2h TTL) — a
 // same-id re-bootstrap must not inherit the deleted tenant's drafts.
@@ -467,6 +491,12 @@ registerTenantDeletionCacheClearer((tenantId) => {
   const prefix = `${tenantId}:`;
   for (const key of bookingDrafts.keys()) {
     if (key.startsWith(prefix)) bookingDrafts.delete(key);
+  }
+  for (const key of quizDrafts.keys()) {
+    if (key.startsWith(prefix)) quizDrafts.delete(key);
+  }
+  for (const key of pendingOrderActions.keys()) {
+    if (key.startsWith(prefix)) pendingOrderActions.delete(key);
   }
 });
 const BOOKING_DRAFT_TTL_MS = 2 * 60 * 60 * 1000;
@@ -1302,7 +1332,7 @@ export function createChatRoutes(
             profile.domain = profile.domain || wc.allowedDomains[0];
           }
           let knowledge = '';
-          if (/\b(book|booking|appointment|demo|table|reservation|reserve|schedule|viewing|counselling|counseling|consultation|diagnose|medicine|prescribe)\b/i.test(normalizedText)
+          if (/\b(book|booking|appointment|demo|table|reservation|reserve|schedule|viewing|counselling|counseling|consultation|diagnose|medicine|prescribe|order|quiz|recommend)\b/i.test(normalizedText)
             || getBookingDraft(tenantId!, convSessionId)) {
             try {
               knowledge = ((kb as KnowledgeBaseProvider).getBusinessKnowledge?.(tenantId!) || '').slice(0, 30000);
@@ -1470,6 +1500,311 @@ export function createChatRoutes(
         return res.json(blockedPayload);
       }
 
+      // ─── Competitor-parity features (slice E) ─────────────────
+      // Gorgias order actions + Rep recommendations (store/unknown
+      // only), Octane quiz/zero-party (per-kind questions). Drift
+      // round-robin routing lives in the booking flow below. Every
+      // reply is grounded: order state from the store feed, products
+      // from the typed catalogue, quiz answers stored verbatim.
+      {
+        const featureKind = classifyBusinessKind(bookingBusinessType);
+        const storeLike = featureKind === 'store' || featureKind === 'unknown';
+        const featureKey = `${tenantId}:${convSessionId}`;
+        const pendingOrder = (() => {
+          const entry = pendingOrderActions.get(featureKey);
+          if (entry && Date.now() - entry.ts < BOOKING_DRAFT_TTL_MS) return entry;
+          if (entry) pendingOrderActions.delete(featureKey);
+          return null;
+        })();
+        let quizDraft: QuizDraft | null = (() => {
+          const entry = quizDrafts.get(featureKey);
+          if (entry && Date.now() - entry.ts < BOOKING_DRAFT_TTL_MS) return entry.draft;
+          if (entry) quizDrafts.delete(featureKey);
+          return null;
+        })();
+        const orderIntent = storeLike ? detectOrderAction(normalizedText) : null;
+        const quizTurnWanted = Boolean(quizDraft) || detectQuizIntent(normalizedText);
+        const recommendWanted = storeLike && !quizDraft && detectRecommendIntent(normalizedText)
+          && !detectQuizIntent(normalizedText);
+        // A bare order id / contact answering our pending order ask.
+        const pendingAnswer = storeLike && pendingOrder && !orderIntent
+          && Boolean(extractOrderId(normalizedText) || extractContact(normalizedText)
+            || /^[#A-Za-z0-9-]{3,64}$/.test(normalizedText.trim()));
+
+        if (orderIntent || pendingAnswer || quizTurnWanted || recommendWanted) {
+          const catalogueRows = (): CatalogueRow[] => {
+            if (leadOptions?.featureDb) {
+              try {
+                const rows = getCatalogueRows(leadOptions.featureDb as any, tenantId!, { status: 'active', limit: 500 });
+                if (rows.length) return rows;
+              } catch { /* fall through to typed knowledge records */ }
+            }
+            try {
+              const knowledge = ((kb as KnowledgeBaseProvider).getBusinessKnowledge?.(tenantId!) || '').slice(0, 60000);
+              const parsed = parseCatalogueRecords(knowledge, { tenantId: tenantId! });
+              return markCatalogueConflicts(parsed.rows).rows;
+            } catch { return []; }
+          };
+          const persistLeadMetadata = async (
+            patch: Record<string, unknown>,
+            contact?: { email?: string; phone?: string },
+          ): Promise<any> => {
+            if (!leadOptions?.leadRepo) return null;
+            try {
+              const prior = await pbFindLead(tenantId!, convSessionId);
+              const metadata = { ...((prior?.metadata as any) || {}), ...patch };
+              const result = await pbUpsertLead({
+                tenantId: tenantId!, sessionId: convSessionId, conversationId: conversation.id,
+                ...(contact?.email ? { email: contact.email } : {}),
+                ...(contact?.phone ? { phone: contact.phone } : {}),
+                metadata,
+              } as any);
+              return result?.lead || prior;
+            } catch (err: any) {
+              createContextLogger(logger).error({ err, traceId }, 'Feature lead persistence failed');
+              return null;
+            }
+          };
+          const respondFeature = async (input: {
+            reply: string; strategy: string; options?: string[];
+            productCards?: any[]; extra?: Record<string, unknown>; score?: number;
+          }) => {
+            const options = input.options || [];
+            const payload = {
+              response: input.reply,
+              sessionId: convSessionId,
+              conversationId: conversation.id,
+              strategy: input.strategy,
+              mood: 'neutral',
+              trustScore: 0,
+              buyingIntentScore: input.score ?? 0,
+              stage: 'discovery',
+              composition: {},
+              policy: {},
+              latencyMs: Date.now() - startTime,
+              quickReplies: options,
+              uiState: { state: 'idle' },
+              cta: null,
+              suggestedOptions: options,
+              productCards: input.productCards || [],
+              ...(input.extra || {}),
+            };
+            if (!persistenceDegraded) {
+              try {
+                await pbCreateMessage({
+                  conversationId: conversation.id, tenantId: tenantId!, role: 'assistant',
+                  content: input.reply, sequenceNumber: conversation.messageCount + 2,
+                });
+                await pbIncrementMessageCount(conversation.id, 2, tenantId);
+              } catch { /* answer still returned */ }
+            }
+            try { await pbIncrementUsageMessages(tenantId!, period); } catch { /* non-critical */ }
+            if (stream && !String(req.headers.accept || '').includes('application/json')) {
+              res.setHeader('Content-Type', 'text/event-stream');
+              res.setHeader('Cache-Control', 'no-cache');
+              res.setHeader('Connection', 'keep-alive');
+              res.setHeader('X-Accel-Buffering', 'no');
+              res.flushHeaders?.();
+              writeSseEvent(res, { type: 'token', content: input.reply });
+              writeSseEvent(res, { type: 'ui_state', ...payload });
+              writeSseEvent(res, { type: 'complete', fullContent: input.reply, turnId: convSessionId, suggestedOptions: options, productCards: payload.productCards });
+              writeSseEvent(res, { type: 'done', finishReason: 'stop' });
+              return res.end();
+            }
+            return res.json(payload);
+          };
+          const cardsOf = (recs: Recommendation[]) => recs.map((r) => ({
+            title: r.title, price: r.price,
+            ...(r.compareAtPrice ? { compareAtPrice: r.compareAtPrice } : {}),
+            ...(r.url ? { url: r.url } : {}),
+            ...(r.variant ? { variants: [r.variant] } : {}),
+          }));
+
+          // ── Gorgias: order status / cancel / refund request ──
+          if (orderIntent || pendingAnswer) {
+            const action: OrderAction = orderIntent?.action || pendingOrder!.action;
+            const orderId = orderIntent?.orderId || pendingOrder?.orderId
+              || extractOrderId(normalizedText)
+              || (/^[#A-Za-z0-9-]{3,64}$/.test(normalizedText.trim())
+                ? normalizedText.trim().replace(/^#/, '') : undefined);
+            const contact = orderIntent?.contact || pendingOrder?.contact
+              || extractContact(normalizedText);
+            if (!orderId) {
+              pendingOrderActions.set(featureKey, { action, contact, ts: Date.now() });
+              const ask = action === 'status'
+                ? 'I can check that for you. What is your order number? It is on your confirmation (for example #1234).'
+                : `I can pass a ${action === 'cancel_request' ? 'cancellation' : 'refund'} request to the team. What is your order number? It is on your confirmation (for example #1234).`;
+              return respondFeature({
+                reply: ask, strategy: 'order_action', options: [],
+                extra: { orderAction: { action, status: 'awaiting_order_id' } },
+              });
+            }
+            const lookup = leadOptions?.featureDb
+              ? lookupOrder(leadOptions.featureDb, tenantId!, orderId)
+              : { found: false as const };
+            const sessionLead = leadOptions?.leadRepo
+              ? await pbFindLead(tenantId!, convSessionId).catch(() => null) : null;
+            const verified = Boolean(lookup.found && (
+              (lookup.linkedLeadId && sessionLead && lookup.linkedLeadId === sessionLead.id)
+              || (lookup.linkedSessionHash
+                && lookup.linkedSessionHash === hashSessionKey(tenantId!, convSessionId))));
+            const alreadyFinal = verified && lookup.found
+              && ((action === 'cancel_request' && lookup.status === 'cancelled')
+                || (action === 'refund_request' && lookup.status === 'refunded'));
+            if (action === 'status' && verified && lookup.found) {
+              pendingOrderActions.delete(featureKey);
+              return respondFeature({
+                reply: orderStatusReply(orderId, lookup), strategy: 'order_status',
+                options: ['Cancel my order', 'Talk to the team'], score: 40,
+                extra: { orderAction: { action, orderId, status: lookup.status, verified: true } },
+              });
+            }
+            if (alreadyFinal) {
+              pendingOrderActions.delete(featureKey);
+              return respondFeature({
+                reply: `Order ${orderId} is already recorded as ${lookup.status}, so there is nothing further to request. If that looks wrong, tell me and I will flag it for the team.`,
+                strategy: 'order_action', options: ['Talk to the team'],
+                extra: { orderAction: { action, orderId, status: lookup.status, verified: true } },
+              });
+            }
+            // Unverified, not found, or a cancel/refund: record an
+            // owner-visible request behind chat. Never disclose an
+            // unverified order's state, never claim a cancel is done.
+            if (!contact && !sessionLead?.email && !sessionLead?.phone) {
+              pendingOrderActions.set(featureKey, { action, orderId, ts: Date.now() });
+              return respondFeature({
+                reply: `Thanks — I have order ${orderId}. So the team can verify it is yours and reply, what email or phone number did you use for the order?`,
+                strategy: 'order_action', options: [],
+                extra: { orderAction: { action, orderId, status: 'awaiting_contact' } },
+              });
+            }
+            pendingOrderActions.delete(featureKey);
+            const priorRequests: any[] = Array.isArray((sessionLead?.metadata as any)?.orderRequests)
+              ? (sessionLead!.metadata as any).orderRequests : [];
+            const duplicate = priorRequests.some((r: any) => r
+              && r.action === action && r.orderHash === hashOrderId(tenantId!, orderId)
+              && r.status === 'requested'
+              && Date.now() - new Date(r.requestedAt || 0).getTime() < 15 * 60 * 1000);
+            const request = {
+              id: randomUUID(), action, orderId,
+              orderHash: hashOrderId(tenantId!, orderId),
+              contact: contact || sessionLead?.email || sessionLead?.phone || null,
+              status: 'requested', requestedAt: new Date().toISOString(),
+              // Owner-only honesty: was the order in the feed at all?
+              orderFoundInFeed: Boolean(lookup.found),
+            };
+            const saved = duplicate ? sessionLead : await persistLeadMetadata(
+              { orderRequests: [...priorRequests, request] },
+              contact?.includes('@') ? { email: contact } : contact ? { phone: contact } : undefined,
+            );
+            if (leadOptions?.featureDb && !duplicate) {
+              try {
+                recordOrderActionRequest(leadOptions.featureDb, tenantId!, {
+                  action, orderId, contactProvided: Boolean(request.contact),
+                });
+              } catch { /* lead record is the owner-visible source */ }
+            }
+            if (!saved && !duplicate) {
+              return respondFeature({
+                reply: 'I could not save that request just now, so nothing has been sent yet. Please try again in a moment, or contact the team directly.',
+                strategy: 'order_action', options: ['Talk to the team'],
+                extra: { orderAction: { action, orderId, status: 'not_saved' } },
+              });
+            }
+            const reply = duplicate
+              ? `That ${action === 'status' ? 'order check' : action === 'cancel_request' ? 'cancellation request' : 'refund request'} for order ${orderId} is already with the team — no need to send it again. They will reply to ${request.contact}.`
+              : action === 'status'
+                ? `I have passed order ${orderId} to the team to verify and check in the store system — I can't confirm its status here until they verify it is yours. They will reply to ${request.contact}.`
+                : `Your ${action === 'cancel_request' ? 'cancellation' : 'refund'} request for order ${orderId} is with the team. It is a request, not confirmed yet — the team will verify the order and reply to ${request.contact} to confirm what happens next.`;
+            return respondFeature({
+              reply, strategy: 'order_action', options: ['Talk to the team'], score: 60,
+              extra: { orderAction: { action, orderId, status: 'requested', duplicate } },
+            });
+          }
+
+          // ── Octane: quiz / zero-party capture ──
+          if (quizTurnWanted) {
+            const quizKind = quizKindForBusinessKind(featureKind);
+            const turn = advanceQuiz(quizDraft, normalizedText, quizKind);
+            if (turn && !turn.escaped) {
+              if (turn.cancelled || turn.complete) quizDrafts.delete(featureKey);
+              else quizDrafts.set(featureKey, { draft: turn.draft, ts: Date.now() });
+              if (!turn.complete) {
+                await persistLeadMetadata({
+                  quizDraft: turn.cancelled ? { ...turn.draft, status: 'cancelled' } : turn.draft,
+                });
+                return respondFeature({
+                  reply: turn.reply, strategy: 'quiz', options: turn.suggestedOptions,
+                  extra: { quiz: { kind: quizKind, step: turn.draft.step, status: turn.draft.status } },
+                });
+              }
+              // Complete: zero-party profile saved verbatim, then a
+              // grounded recommendation (store/booking catalogue) or
+              // the per-vertical next step (SaaS demo).
+              const answers = turn.draft.answers;
+              await persistLeadMetadata({
+                quizDraft: turn.draft, zeroParty: zeroPartyProfile(turn.draft),
+              });
+              if (quizKind === 'saas') {
+                const summary = [answers.goal, answers.teamSize, answers.preference]
+                  .filter(Boolean).join(' · ');
+                return respondFeature({
+                  reply: `Thanks — saved${summary ? `: ${summary}` : ''}. The team can tailor a demo to that. Want to book one?`,
+                  strategy: 'quiz_complete', options: ['Book a demo', 'View Pricing'], score: 70,
+                  extra: { quiz: { kind: quizKind, status: 'complete', answers } },
+                });
+              }
+              const query = [answers.goal, answers.preference].filter(Boolean).join(' ');
+              const recs = recommendFromCatalogue(catalogueRows(), {
+                query,
+                budgetCents: parseBudgetCents(answers.budget || ''),
+                forms: quizKind === 'booking' ? ['service', 'menu', 'single'] : undefined,
+              });
+              if (recs.length) {
+                return respondFeature({
+                  reply: `Thanks — saved your answers. ${recommendationsReply(recs, featureKind)}`,
+                  strategy: 'quiz_complete', options: ['Talk to the team'],
+                  productCards: cardsOf(recs), score: 70,
+                  extra: { quiz: { kind: quizKind, status: 'complete', answers }, recommendations: recs },
+                });
+              }
+              const nextOptions = quizKind === 'booking'
+                ? [bookingCtaLabel(bookingKindForBusinessType(bookingBusinessType) as any) || 'Book an appointment', 'Talk to the team']
+                : ['Best sellers?', 'Check a price', 'Talk to the team'];
+              return respondFeature({
+                reply: 'Thanks — saved your answers. I don\'t have a catalogue match I can honestly recommend from those answers, so I won\'t guess one. The team can point you to the right option.',
+                strategy: 'quiz_complete', options: nextOptions, score: 60,
+                extra: { quiz: { kind: quizKind, status: 'complete', answers }, recommendations: [] },
+              });
+            }
+            // Escaped quiz: clear state, fall through to booking/pipeline.
+            quizDrafts.delete(featureKey);
+            await persistLeadMetadata({ quizDraft: { ...turn!.draft, status: 'cancelled' } });
+          }
+
+          // ── Rep: catalogue recommendations ──
+          if (recommendWanted) {
+            const recs = recommendFromCatalogue(catalogueRows(), {
+              query: normalizedText,
+              budgetCents: parseBudgetCents(normalizedText),
+            });
+            if (!recs.length) {
+              return respondFeature({
+                reply: 'I don\'t have a catalogue item I can honestly recommend for that yet, so I won\'t invent one. Tell me what it is for and your budget, or take the quick quiz and I will match from the catalogue.',
+                strategy: 'recommendation', options: ['Take the quiz', 'Check a price', 'Talk to the team'],
+                extra: { recommendations: [] },
+              });
+            }
+            return respondFeature({
+              reply: recommendationsReply(recs, featureKind),
+              strategy: 'recommendation', options: ['Take the quiz', 'Talk to the team'],
+              productCards: cardsOf(recs), score: 60,
+              extra: { recommendations: recs },
+            });
+          }
+        }
+      }
+
       // ─── Booking-request flow ────────────────────────────────
       // Demo / appointment / table / viewing / counselling intent is
       // handled deterministically
@@ -1563,12 +1898,48 @@ export function createChatRoutes(
               const bookingRequests = turn.complete && !duplicateRequest
                 && !priorRequests.some((r: any) => r?.id === draft.id)
                 ? [...priorRequests, draft] : priorRequests;
-              const metadata: Record<string, unknown> = { booking: duplicateOf || draft, bookingRequests, message: bookingSummary(draft), ...(turn.complete ? consentRecord('booking_request') : {}) };
+              // Drift-style round-robin routing: a completed request
+              // is assigned to the least-loaded eligible team member
+              // (owner/admin/support_agent). A lead that already has
+              // a CRM owner keeps that owner. Assignment rides on the
+              // draft + lead metadata/CRM so the dashboard shows who
+              // owns the follow-up; no calendar availability is claimed.
+              let assignedTo: { userId: string; name: string; role: string; email?: string } | null = null;
+              if (turn.complete && !duplicateRequest && leadOptions?.featureDb) {
+                try {
+                  const priorCrm = crmOf({ metadata: (prior?.metadata as any) || {}, qualificationStatus: 'unqualified' } as Lead);
+                  if (priorCrm.assignedToUserId) {
+                    const member = loadEligibleAssignees(leadOptions.featureDb, tenantId!)
+                      .find((m) => m.userId === priorCrm.assignedToUserId);
+                    assignedTo = member
+                      ? { userId: member.userId, name: member.name, role: member.role, email: member.email }
+                      : { userId: priorCrm.assignedToUserId, name: 'your team contact', role: 'support_agent', email: priorCrm.assignedToEmail || undefined };
+                  } else {
+                    const picked = assignRoundRobin(leadOptions.featureDb, tenantId!);
+                    if (picked) assignedTo = { userId: picked.userId, name: picked.name, role: picked.role, email: picked.email };
+                  }
+                  if (assignedTo) {
+                    draft.assignedTo = { userId: assignedTo.userId, name: assignedTo.name, role: assignedTo.role };
+                  }
+                } catch (err: any) {
+                  createContextLogger(logger).error({ err, traceId }, 'Round-robin assignment failed');
+                }
+              }
+              const metadata: Record<string, unknown> = { booking: duplicateOf || draft, bookingRequests, message: bookingSummary(draft), ...(turn.complete ? consentRecord('booking_request') : {}), ...(assignedTo ? { assignment: { userId: assignedTo.userId, name: assignedTo.name, role: assignedTo.role, method: 'round_robin', assignedAt: new Date().toISOString(), bookingId: draft.id } } : {}) };
               // CRM seeding on a completed (non-duplicate) request:
               // stage/tags/follow-up/activity, merge-only over any
               // team state already on the lead.
               if (turn.complete && !duplicateRequest) {
-                metadata.crm = seedBookingCrm((prior?.metadata as any) || null, draft);
+                const seeded = seedBookingCrm((prior?.metadata as any) || null, draft);
+                if (assignedTo && !seeded.assignedToUserId) {
+                  seeded.assignedToUserId = assignedTo.userId;
+                  seeded.assignedToEmail = assignedTo.email || null;
+                  seeded.activity = [...seeded.activity, {
+                    type: 'assigned' as const, at: new Date().toISOString(), by: null,
+                    detail: `Round-robin assigned to ${assignedTo.name} (${assignedTo.role})`,
+                  }].slice(-50);
+                }
+                metadata.crm = seeded;
               }
               if (leadOptions?.leadService) {
                 const result = await pbUpsertLeadViaService({
@@ -1615,6 +1986,9 @@ export function createChatRoutes(
           if (turn.complete && savedLead && duplicateRequest) {
             reply = `That ${draft.kind || 'booking'} request for ${draft.date} at ${draft.time} is already with the team — no need to send it again. ` +
               `It is still a request, not a confirmed booking yet; the team will contact you at ${draft.contact} to confirm or suggest another time.`;
+          }
+          if (turn.complete && savedLead && !duplicateRequest && draft.assignedTo) {
+            reply += ` I've assigned this to ${draft.assignedTo.name}, who will follow up to confirm.`;
           }
           if (turn.complete && savedLead && !duplicateRequest) {
             try {
@@ -1677,6 +2051,9 @@ export function createChatRoutes(
               service: draft.service || null, partySize: draft.partySize || null,
               timezone: draft.timezone || null,
               qualification: draft.qualification || null,
+              assignedTo: draft.assignedTo
+                ? { userId: draft.assignedTo.userId, name: draft.assignedTo.name, role: draft.assignedTo.role }
+                : null,
             },
           };
           if (stream && !String(req.headers.accept || '').includes('application/json')) {

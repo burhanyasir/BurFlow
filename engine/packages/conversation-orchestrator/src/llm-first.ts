@@ -31,6 +31,7 @@ import {
   answerCacheKey, classifyIntent, derivedAmountGrounded, greetingReply,
   normalizeQuestion,
 } from './answer-core';
+import { guardrailCandidate } from './guardrails';
 
 export function llmFirstEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   const v = (env.BURFLOW_LLM_FIRST || '').trim();
@@ -45,6 +46,7 @@ export type ExactRouteReason =
   | 'plan-pricing'
   | 'policy-date'
   | 'capture-flow'
+  | 'guardrail'
   | 'safety';
 
 export interface RouteDecision {
@@ -71,6 +73,16 @@ export function classifyRoute(rawMessage: string): RouteDecision {
   // price word omitted ("3 vests?", "teen vest?") is exact quantity
   // maths, and a features/how-it-works intent is general even when a
   // facet word (included/effective) rides along.
+  // Guardrail shapes (invented discount/code/price maths, out-of-
+  // scope tasks) never reach the model: the brain's explicit
+  // guardrail intercept refuses them in the visitor's language.
+  // Candidate check is shape-only; a listed offer still answers via
+  // the deterministic chain, never via freehand model maths.
+  if (guardrailCandidate(String(rawMessage || ''))
+    && /\b(?:discount|promo|coupon|code|off|riayat|chhoot|homework|assignment|essay|resume|translate|poem|story)\b/i.test(m)) {
+    return { route: 'exact', reason: 'guardrail' };
+  }
+
   const intent = classifyIntent(String(rawMessage || ''));
   if (intent.intent === 'quantity-total') {
     return { route: 'exact', reason: 'quantity-total' };

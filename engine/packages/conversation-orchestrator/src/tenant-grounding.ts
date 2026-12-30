@@ -3,6 +3,7 @@ import { analyzeFreeShipping, conditionalFreeReturnRecord, conditionalFreeReturn
 export { stemWord, termInText } from './advanced-sales';
 import { INSTRUCTION_HIERARCHY, quarantineUntrusted, sanitizeProfileField, hasInstructionInjection } from './prompt-guard';
 import { filterToolPageKnowledge } from './tool-chunks';
+import { GUARDRAIL_PROMPT_BLOCK } from './guardrails';
 
 export const OUT_OF_KNOWLEDGE_REPLY =
   "I don't have that in the details listed here, so I won't guess. Ask me about what's listed — prices, products or policies — or I can connect you with the team if you'd like.";
@@ -264,6 +265,8 @@ CRITICAL RULES:
 6. Only suggest booking if the visitor asks or the business goal calls for it.
 7. Be warm and helpful, not pushy.
 8. IMPORTANT: Always respond in the same language the visitor writes in. If they write in Spanish, respond in Spanish. If they write in French, respond in French. Match their language throughout the conversation.
+
+${GUARDRAIL_PROMPT_BLOCK}
 
 QUICK REPLY OPTIONS RULES:
 - Return exactly 5 short, highly relevant quick reply options (2-4 words each).

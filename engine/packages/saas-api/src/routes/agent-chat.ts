@@ -1,8 +1,9 @@
 import { Router, Request, Response } from 'express';
 import {
   ConversationRepository, MessageRepository, LeadRepository, HandoffRequestRepository,
-  SessionHandoffService, Lead, HandoffRequest,
+  SessionHandoffService, Lead, HandoffRequest, TeamMemberRepository, INBOX_PRIORITIES,
 } from '@conversation-engine/saas-core';
+import { randomUUID } from 'crypto';
 import { createLogger } from '@conversation-engine/logger';
 import { MESSAGE_MAX, validateUUID } from '../middleware/validate';
 import { takeoverEvents, writeSseEvent, openSessionEventStream, sendEventStreamLimitExceeded } from '../services/takeover-events';
@@ -130,6 +131,7 @@ export function createAgentChatRoutes(
   handoff: SessionHandoffService,
   leadRepo?: LeadRepository,
   handoffReqRepo?: HandoffRequestRepository,
+  teamMemberRepo?: TeamMemberRepository,
 ): Router {
   const router = Router();
 
@@ -137,7 +139,29 @@ export function createAgentChatRoutes(
   // Inbox reads expose visitor identity/transcripts: viewers are blocked.
   router.get('/', staffOrAbove(), (req: Request, res: Response) => {
     const tenantId = req.tenantId!;
-    const conversations = conversationRepo.listActiveByTenant(tenantId, 100);
+    // Shared-inbox queue filters (Crisp-style): mine / unassigned /
+    // urgent / snoozed / waiting. Unknown values fall back to all —
+    // a stale dashboard build must not empty the inbox.
+    const filter = typeof req.query.filter === 'string' ? req.query.filter : 'all';
+    const nowMs = Date.now();
+    const conversations = conversationRepo.listActiveByTenant(tenantId, 100)
+      .filter((c) => !c.resolvedAt)
+      .filter((c) => {
+        const snoozed = !!c.snoozedUntil && Date.parse(c.snoozedUntil) > nowMs;
+        switch (filter) {
+          case 'mine': return c.assignedAgentId === req.user!.sub;
+          case 'unassigned': return !c.assignedAgentId;
+          case 'urgent': return c.priority === 'urgent' || c.priority === 'high';
+          case 'snoozed': return snoozed;
+          case 'waiting': return !snoozed;
+          default: return true;
+        }
+      })
+      .sort((a, b) => {
+        const rank = (c: typeof a) => INBOX_PRIORITIES.indexOf(c.priority || 'normal');
+        return rank(b) - rank(a)
+          || Date.parse(b.lastActivityAt || b.startedAt) - Date.parse(a.lastActivityAt || a.startedAt);
+      });
     const sessions = conversations.map((c) => {
       const lead: Lead | null = leadRepo?.findBySession(tenantId, c.sessionId) ?? null;
       const handoffReq: HandoffRequest | null = handoffReqRepo?.findBySession(tenantId, c.sessionId) ?? null;
@@ -173,6 +197,11 @@ export function createAgentChatRoutes(
         lastActivityAt: c.lastActivityAt || c.startedAt,
         pendingHandoff,
         needsTakeover,
+        priority: c.priority || 'normal',
+        tags: c.tags || [],
+        snoozedUntil: c.snoozedUntil,
+        snoozed: !!c.snoozedUntil && Date.parse(c.snoozedUntil) > nowMs,
+        noteCount: c.notes?.length || 0,
       };
     });
     return res.json({ sessions, total: sessions.length });
@@ -470,6 +499,166 @@ export function createAgentChatRoutes(
       sequenceNumber: message.sequenceNumber,
       createdAt: message.createdAt,
       sender: 'agent',
+    });
+  });
+
+
+  // ─── Shared inbox / CRM basics (Crisp-style) ─────────────────────
+  // Triage, internal notes, resolve/reopen and the contact profile
+  // live on the same conversation row the takeover flow uses — one
+  // inbox, no second store to drift.
+
+  function loadConversation(req: Request, res: Response) {
+    const err = validateUUID(req.params.id, 'id');
+    if (err) { res.status(400).json({ error: err.message, field: err.field }); return null; }
+    const conversation = conversationRepo.findById(req.params.id, req.tenantId);
+    if (!conversation || conversation.tenantId !== req.tenantId) {
+      res.status(404).json({ error: 'Session not found' });
+      return null;
+    }
+    return conversation;
+  }
+
+  // PATCH /api/sessions/:id/inbox — priority / tags / assign / snooze.
+  router.patch('/:id/inbox', staffOrAbove(), (req: Request, res: Response) => {
+    const conversation = loadConversation(req, res);
+    if (!conversation) return;
+    const body = (typeof req.body === 'object' && req.body !== null ? req.body : {}) as Record<string, unknown>;
+    const patch: any = {};
+    if (body.priority !== undefined) {
+      if (typeof body.priority !== 'string' || !INBOX_PRIORITIES.includes(body.priority as any)) {
+        return res.status(400).json({ error: `priority must be one of: ${INBOX_PRIORITIES.join(', ')}` });
+      }
+      patch.priority = body.priority;
+    }
+    if (body.tags !== undefined) {
+      if (!Array.isArray(body.tags) || body.tags.some((t) => typeof t !== 'string')) {
+        return res.status(400).json({ error: 'tags must be an array of strings' });
+      }
+      patch.tags = [...new Set(body.tags.map((t: string) => t.trim()).filter(Boolean))];
+    }
+    if (body.assignedAgentId !== undefined) {
+      if (body.assignedAgentId !== null && typeof body.assignedAgentId !== 'string') {
+        return res.status(400).json({ error: 'assignedAgentId must be a string or null' });
+      }
+      const assignee = body.assignedAgentId as string | null;
+      if (assignee && assignee !== req.user!.sub && teamMemberRepo
+        && !teamMemberRepo.findByTenantAndUser(req.tenantId!, assignee)) {
+        return res.status(400).json({ error: 'assignedAgentId is not a member of this workspace' });
+      }
+      patch.assignedAgentId = assignee;
+    }
+    if (body.snoozedUntil !== undefined) {
+      if (body.snoozedUntil !== null
+        && (typeof body.snoozedUntil !== 'string' || !Number.isFinite(Date.parse(body.snoozedUntil)))) {
+        return res.status(400).json({ error: 'snoozedUntil must be an ISO date or null' });
+      }
+      patch.snoozedUntil = body.snoozedUntil;
+    }
+    if (Object.keys(patch).length === 0) {
+      return res.status(400).json({ error: 'Nothing to update: send priority, tags, assignedAgentId or snoozedUntil' });
+    }
+    const updated = conversationRepo.updateSessionMeta(conversation.id, patch, req.tenantId!);
+    return res.json({
+      conversationId: conversation.id,
+      priority: updated?.priority || 'normal',
+      tags: updated?.tags || [],
+      assignedAgentId: updated?.assignedAgentId,
+      snoozedUntil: updated?.snoozedUntil,
+    });
+  });
+
+  // POST /api/sessions/:id/notes — internal note, never visitor-visible
+  // (stored on the conversation, not as a message).
+  router.post('/:id/notes', staffOrAbove(), (req: Request, res: Response) => {
+    const conversation = loadConversation(req, res);
+    if (!conversation) return;
+    const body = (typeof req.body === 'object' && req.body !== null ? req.body : {}) as { content?: unknown };
+    if (typeof body.content !== 'string' || !body.content.trim()) {
+      return res.status(400).json({ error: 'content must be a non-empty string' });
+    }
+    const note = {
+      id: randomUUID(),
+      authorId: req.user!.sub,
+      authorName: (req.user as any)?.name || (req.user as any)?.email || 'Agent',
+      content: body.content.trim().slice(0, 4000),
+      createdAt: new Date().toISOString(),
+    };
+    const updated = conversationRepo.updateSessionMeta(
+      conversation.id, { notes: [...(conversation.notes || []), note] }, req.tenantId!);
+    return res.status(201).json({ note, notes: updated?.notes || [] });
+  });
+
+  router.get('/:id/notes', staffOrAbove(), (req: Request, res: Response) => {
+    const conversation = loadConversation(req, res);
+    if (!conversation) return;
+    return res.json({ notes: conversation.notes || [] });
+  });
+
+  // POST /api/sessions/:id/resolve — stamp who closed it (human here;
+  // the AI stamp is reserved for automated close paths) and end it.
+  router.post('/:id/resolve', staffOrAbove(), (req: Request, res: Response) => {
+    const conversation = loadConversation(req, res);
+    if (!conversation) return;
+    if (conversation.resolvedAt) {
+      return res.json({ conversationId: conversation.id, resolvedAt: conversation.resolvedAt, resolution: conversation.resolution, alreadyResolved: true });
+    }
+    const now = new Date().toISOString();
+    conversationRepo.updateStatus(conversation.id, 'ended', req.tenantId!);
+    const updated = conversationRepo.updateSessionMeta(conversation.id, {
+      resolvedAt: now, resolution: 'human', resolvedBy: req.user!.sub, snoozedUntil: null,
+    }, req.tenantId!);
+    const handoffReq = handoffReqRepo?.findBySession(req.tenantId!, conversation.sessionId);
+    if (handoffReq && handoffReq.status === 'pending') {
+      handoffReqRepo!.resolve(handoffReq.id, req.tenantId!, req.user!.sub);
+    }
+    takeoverEvents.untrackAgentSession(req.user!.sub, conversation.id);
+    return res.json({
+      conversationId: conversation.id,
+      resolvedAt: updated?.resolvedAt || now,
+      resolution: 'human',
+      resolvedBy: req.user!.sub,
+    });
+  });
+
+  // POST /api/sessions/:id/reopen — back into the waiting queue.
+  router.post('/:id/reopen', staffOrAbove(), (req: Request, res: Response) => {
+    const conversation = loadConversation(req, res);
+    if (!conversation) return;
+    conversationRepo.updateStatus(conversation.id, 'active', req.tenantId!);
+    const updated = conversationRepo.updateSessionMeta(conversation.id, {
+      resolvedAt: null, resolution: null, resolvedBy: null,
+    }, req.tenantId!);
+    return res.json({ conversationId: conversation.id, status: updated?.status || 'active', resolvedAt: null });
+  });
+
+  // GET /api/sessions/:id/contact — CRM profile beside the thread:
+  // captured lead + this visitor's conversation history in-tenant.
+  router.get('/:id/contact', staffOrAbove(), (req: Request, res: Response) => {
+    const conversation = loadConversation(req, res);
+    if (!conversation) return;
+    const lead = leadRepo?.findBySession(req.tenantId!, conversation.sessionId) ?? null;
+    const history = conversationRepo.listByTenant(req.tenantId!, 1, 200, undefined, conversation.sessionId, { includeLastMessage: false })
+      .conversations.filter((c) => c.sessionId === conversation.sessionId);
+    return res.json({
+      contact: lead ? {
+        leadId: lead.id, name: lead.name, email: lead.email, phone: lead.phone,
+        company: lead.company, leadScore: lead.leadScore,
+        qualificationStatus: lead.qualificationStatus, buyingIntent: lead.buyingIntent,
+        source: lead.source, createdAt: lead.createdAt,
+      } : null,
+      conversation: {
+        id: conversation.id, startedAt: conversation.startedAt,
+        messageCount: conversation.messageCount, priority: conversation.priority || 'normal',
+        tags: conversation.tags || [], assignedAgentId: conversation.assignedAgentId,
+        resolvedAt: conversation.resolvedAt, resolution: conversation.resolution,
+      },
+      history: {
+        conversations: history.length,
+        resolved: history.filter((c) => c.resolvedAt).length,
+        firstSeenAt: history.length
+          ? history.map((c) => c.startedAt).sort()[0] : conversation.startedAt,
+      },
     });
   });
 

@@ -93,6 +93,7 @@ import { createOrderFeedRoutes } from './routes/order-feed';
 import { createHealthRoutes } from './routes/health';
 import { createSitemapRoutes } from './routes/sitemap';
 import { createAgentChatRoutes } from './routes/agent-chat';
+import { createInboxWorkflowRoutes } from './routes/inbox-workflows';
 import { createWebsiteScannerRoutes, createRescanTriggerRoutes } from './routes/website-scanner';
 import { createCatalogueRoutes } from './routes/catalogue';
 import { createAgencyRoutes } from './routes/agency';
@@ -821,6 +822,12 @@ app.patch('/api/conversations/:id/resolve', auth, tenantGuard, staffOrAbove(), (
       return res.status(404).json({ error: 'Conversation not found' });
     }
     conversationRepo.updateStatus(conv.id, 'ended', tenantId);
+    if (!conv.resolvedAt) {
+      conversationRepo.updateSessionMeta(conv.id, {
+        resolvedAt: new Date().toISOString(), resolution: 'human',
+        resolvedBy: req.user?.sub || 'owner', snoozedUntil: null,
+      }, tenantId);
+    }
     const handoff = handoffRepo.findBySession(tenantId, conv.sessionId);
     if (handoff && handoff.status === 'pending') {
       handoffRepo.resolve(handoff.id, tenantId, req.user?.sub || 'owner');
@@ -946,10 +953,13 @@ app.use('/api/chat', createChatMountBudget(), createChatMountIpLimiter(), create
   dataSourceStore,
   catalogueRows: (tenantId: string) =>
     getCatalogueRows(db, tenantId, { limit: 1000 }),
+  featureDb: db,
 }, sessionHandoff, unansweredRepo, widgetConfigRepo, subRepo, asyncDb));
 // Whop is the sole billing provider.
 app.use('/api/webhooks/whop', createWhopWebhookRoutes({ subRepo, tenantRepo, userRepo, invoiceRepo, paymentRepo, eventRepo, customerRepo }));
-app.use('/api/sessions', auth, tenantGuard, createAgentChatRoutes(conversationRepo, messageRepo, sessionHandoff, leadRepo, handoffRepo));
+app.use('/api/sessions', auth, tenantGuard, createAgentChatRoutes(conversationRepo, messageRepo, sessionHandoff, leadRepo, handoffRepo, teamMemberRepo));
+// Inbox workflow rules (Intercom-style triage automation).
+app.use('/api/inbox-workflows', auth, tenantGuard, createInboxWorkflowRoutes({ db, conversationRepo, leadRepo, teamMemberRepo }));
 app.use('/api/billing', createRateLimit({ windowMs: 60_000, max: 60 }));
 app.use('/api/billing', auth, tenantGuard, createBillingRoutes(subRepo, tenantRepo, invoiceRepo, paymentRepo, eventRepo, conversationRepo, usageRepo, docRepo, asyncDb));
 // Dedicated admin limiter: the dashboard polls sessions + analytics every 15s
@@ -1163,7 +1173,7 @@ app.use('/api/analytics', createRateLimit({ windowMs: 60_000, max: 300, keyFn: (
 app.use('/api/analytics', auth, tenantGuard, createAnalyticsRoutes(analyticsService, db));
 
 // Copilot drafts, SLA + presence, follow-up autopilot, channel hub, ROI reports
-const autopilotDeps = { tenantRepo, conversationRepo, messageRepo, leadRepo, widgetConfigRepo, db, userRepo, asyncDb };
+const autopilotDeps = { tenantRepo, conversationRepo, messageRepo, leadRepo, widgetConfigRepo, db, userRepo, asyncDb, clusterRepo };
 app.use('/api/autopilot', createRateLimit({ windowMs: 60_000, max: 300, keyFn: (req) => `autopilot:${req.ip || 'unknown'}` }));
 app.use('/api/autopilot', auth, tenantGuard, createCopilotAutopilotRoutes(autopilotDeps));
 

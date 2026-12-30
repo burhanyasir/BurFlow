@@ -130,7 +130,7 @@ describe('unified action inbox', () => {
 
     const res = await request('GET', '/api/admin/action-inbox', undefined, tokenA);
     expect(res.status).toBe(200);
-    expect(res.body.counts).toEqual({ handoff: 1, booking: 1, unanswered: 1, followup: 1 });
+    expect(res.body.counts).toEqual({ handoff: 1, booking: 1, unanswered: 1, followup: 1, order: 0 });
     expect(res.body.total).toBe(4);
     const kinds = res.body.items.map((i: any) => i.kind);
     expect(kinds.slice(0, 2).sort()).toEqual(['booking', 'handoff']); // high priority first

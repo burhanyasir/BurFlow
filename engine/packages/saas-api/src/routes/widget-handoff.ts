@@ -59,7 +59,7 @@ export function createWidgetHandoffHandler(deps: WidgetHandoffDeps) {
     try {
       const tenantId = req.tenantId;
       if (!tenantId) return res.status(401).json({ error: 'Tenant context required' });
-      const { sessionId, visitorEmail, email, phone, name, message } = req.body || {};
+      const { sessionId, visitorEmail, email, phone, name, message, preferredDate, preferredTime } = req.body || {};
       if (!sessionId || typeof sessionId !== 'string' || sessionId.length > 200) {
         return res.status(400).json({ error: 'sessionId is required' });
       }
@@ -72,6 +72,34 @@ export function createWidgetHandoffHandler(deps: WidgetHandoffDeps) {
       const contactPhone = typeof phone === 'string' && phone.trim() ? phone.trim().slice(0, 40) : undefined;
       const contactName = typeof name === 'string' && name.trim() ? name.trim().slice(0, 120) : undefined;
       const note = typeof message === 'string' && message.trim() ? message.trim().slice(0, 2000) : undefined;
+      // Lead/booking form preferred slot (slice A): a booking request
+      // behind the chat, never a confirmed booking. Strict shapes;
+      // a malformed or past date is a 400 so the form keeps the
+      // typed values instead of silently dropping the slot.
+      let slotDate: string | undefined;
+      if (preferredDate !== undefined && preferredDate !== null && preferredDate !== '') {
+        if (typeof preferredDate !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(preferredDate)
+          || Number.isNaN(Date.parse(`${preferredDate}T00:00:00Z`))
+          || new Date(`${preferredDate}T00:00:00Z`).toISOString().slice(0, 10) !== preferredDate) {
+          return res.status(400).json({ error: 'preferredDate must be a valid yyyy-mm-dd date' });
+        }
+        if (preferredDate < new Date().toISOString().slice(0, 10)) {
+          return res.status(400).json({ error: 'preferredDate must not be in the past' });
+        }
+        slotDate = preferredDate;
+      }
+      let slotTime: string | undefined;
+      if (preferredTime !== undefined && preferredTime !== null && preferredTime !== '') {
+        if (typeof preferredTime !== 'string' || !/^([01]\d|2[0-3]):[0-5]\d$/.test(preferredTime)) {
+          return res.status(400).json({ error: 'preferredTime must be HH:MM' });
+        }
+        slotTime = preferredTime;
+      }
+      // Contact is email OR phone (form parity): neither is a 400,
+      // not a contactless handoff row nobody can reply to.
+      if (!contactEmail && !contactPhone) {
+        return res.status(400).json({ error: 'An email address or phone number is required' });
+      }
 
       // Lat2253: the handoff mount is stamped with the shared
       // mount budget (index.ts) and the auth/origin stages race
@@ -96,6 +124,8 @@ export function createWidgetHandoffHandler(deps: WidgetHandoffDeps) {
           phone: contactPhone,
           name: contactName,
           message: note,
+          preferredDate: slotDate,
+          preferredTime: slotTime,
         },
       );
 

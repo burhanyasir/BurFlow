@@ -2,7 +2,11 @@ import { Router, Request, Response } from 'express';
 import {
   TenantRepository, ConversationRepository, MessageRepository, LeadRepository,
   WidgetConfigRepository, Lead, UserRepository, ConversationMessageSummary,
+  UnansweredQuestionClusterRepository,
 } from '@conversation-engine/saas-core';
+import {
+  buildKnowledgeGapDigest, renderKnowledgeGapDigestText,
+} from '../services/weekly-digest';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { staffOrAbove, adminOrOwner } from '../middleware/roles';
 import type { AsyncSqlDatabase } from '@conversation-engine/saas-core';
@@ -71,6 +75,9 @@ export interface AutopilotDeps {
   db?: any;
   /** Pre-hijack plant gate (security48); production wires it. */
   userRepo?: UserRepository;
+  /** Knowledge-gap clusters for the weekly digest section of the
+   *  scheduled report email. Absent = report text unchanged. */
+  clusterRepo?: UnansweredQuestionClusterRepository;
   sendEmail?: (payload: EmailPayload) => Promise<boolean | void>;
   whatsappConfiguredFor?: (tenantId: string) => boolean;
   asyncDb?: AsyncSqlDatabase | null;
@@ -559,7 +566,26 @@ async function sendRoiReport(deps: AutopilotDeps, tenantId: string, now = new Da
     includeBookings: includeBookingsFor(deps, tenantId), bookingRequestsLabel: bookingRequestsLabelFor(deps, tenantId),
     truncated: scan.truncated,
   });
-  const text = renderRoiReportText(report, tenant?.name || 'your workspace');
+  let text = renderRoiReportText(report, tenant?.name || 'your workspace');
+  // Weekly digest (comp-b): the scheduled report carries the
+  // knowledge gaps the agent could not answer, clustered, so the
+  // owner fixes them without opening the dashboard. A gap-read
+  // failure must not lose the report itself — log and send the
+  // measured ROI section alone.
+  if (deps.clusterRepo) {
+    try {
+      const period = config.roi.periodDays <= 1 ? 'today'
+        : config.roi.periodDays <= 7 ? 'week' : 'month';
+      const clusters = deps.clusterRepo.listByTenant(tenantId, 50, 0, period);
+      const digest = buildKnowledgeGapDigest(clusters, {
+        truncated: clusters.length >= 50,
+      });
+      text += `\n${renderKnowledgeGapDigestText(digest, config.roi.periodDays)}`;
+    } catch (err) {
+      createContextLogger(logger).error(
+        { err, tenantId }, 'Knowledge-gap digest section failed; sending report without it');
+    }
+  }
   // Flood ceiling (security77): manual runs cap per tenant
   // (security60) and scheduled runs are cadence-gated, but minted
   // tenants multiply both against admin-chosen recipients. Claim

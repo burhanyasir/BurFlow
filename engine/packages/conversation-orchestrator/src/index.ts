@@ -28,6 +28,8 @@ export {
   paidLlmEnabled, resolveTierModel, RouteLogger, languageViaLlmInstruction, serverWrittenFacts,
 } from './llm-routing';
 export type { RoutePlan, RoutingTier, RoutingProvider, LadderFailure, LadderAction, RouteLogRecord } from './llm-routing';
+export { guardrailCandidate, explicitGuardrailReply, GUARDRAIL_PROMPT_BLOCK } from './guardrails';
+export type { GuardrailKind, GuardrailResult } from './guardrails';
 export * from './answer-core';
 export * from './quote-engine';
 export { detectCrisis, CRISIS_REPLY_EN, CRISIS_REPLY_ROMAN_URDU, CRISIS_REPLY_URDU } from './crisis-intercept';
