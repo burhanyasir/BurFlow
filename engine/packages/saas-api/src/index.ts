@@ -36,7 +36,7 @@ import {
 } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger, metrics } from '@conversation-engine/logger';
 import { authMiddleware, publicChatAuth, serverToServerAuth, requireAllowedOrigin, guardPublicWidgetRoutes, isDemoSeedAllowed, isQuotaExemptDemoTenant } from './middleware/auth';
-import { createRateLimit, isGlobalRateLimitExempt, loginIpEmailKey, loginEmailKey, hasEmailBody, signupGlobalRateLimit } from './middleware/rate-limit';
+import { createRateLimit, isGlobalRateLimitExempt, loginIpEmailKey, loginEmailKey, hasEmailBody, signupGlobalRateLimit, loginGlobalRateLimit } from './middleware/rate-limit';
 import { requireTenant, enforceTenantAccess } from './middleware/tenant';
 import { staffOrAbove, adminOrOwner } from './middleware/roles';
 import { requireVerifiedForPersistence } from './middleware/verified-persistence';
@@ -677,6 +677,11 @@ app.use('/api/owner/auth/login', createRateLimit({ windowMs: 900000, max: 10, ke
 app.use('/api/owner/auth/login', createRateLimit({
   windowMs: 900000, max: 25, keyFn: loginEmailKey('owner-login'), skip: (req) => !hasEmailBody(req),
 }));
+// Shared global ceiling across both login surfaces (hunt1953 H2):
+// per-IP/per-email buckets alone let rotating IP+email pairs burn
+// unbounded sync bcrypt compares on the event loop.
+app.use('/api/auth/login', loginGlobalRateLimit);
+app.use('/api/owner/auth/login', loginGlobalRateLimit);
 app.use('/api/auth/register', createRateLimit({ windowMs: 900000, max: 10 }));
 app.use('/api/auth/signup', createRateLimit({ windowMs: 900000, max: 10 }));
 // Shared global ceiling across both signup aliases (security71):

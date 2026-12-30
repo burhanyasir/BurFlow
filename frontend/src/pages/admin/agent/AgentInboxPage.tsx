@@ -9,7 +9,7 @@ import { Avatar } from '../../../components/ui/Avatar';
 import { Skeleton } from '../../../components/ui/Skeleton';
 import { useToast } from '../../../components/ui/Toast';
 import { useAuth } from '../../../lib/auth-context';
-import { isSessionMine, isSessionHeldByOther, agentSessionStateLabel } from '../../../lib/agent-inbox-core';
+import { isSessionMine, isSessionHeldByOther, agentSessionStateLabel, messagesForConversation } from '../../../lib/agent-inbox-core';
 import { SingleFlight } from '../../../lib/poll-guard-core';
 import { Inbox, MessageSquare } from 'lucide-react';
 import {
@@ -51,7 +51,12 @@ export default function AgentInboxPage() {
 
   const [sessions, setSessions] = useState<AgentSession[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [messages, setMessages] = useState<SessionMessage[]>([]);
+  // Thread + its error are keyed by conversationId (dash1953): the
+  // pane renders only the selected visitor's messages, so a failed
+  // load can never show the previous visitor's words under the new
+  // visitor's name, and a failed first load is an error, not empty.
+  const [thread, setThread] = useState<{ conversationId: string; messages: SessionMessage[] } | null>(null);
+  const [threadError, setThreadError] = useState<{ conversationId: string; message: string } | null>(null);
   const [filter, setFilter] = useState<FilterTab>('all');
   const [loading, setLoading] = useState(true);
   const [threadLoading, setThreadLoading] = useState(false);
@@ -110,11 +115,20 @@ export default function AgentInboxPage() {
     threadLatestRef.current = conversationId;
     return pollGuardRef.current.run(`thread:${conversationId}`, async () => {
       try {
-        const thread = await fetchMessages(conversationId);
+        const loaded = await fetchMessages(conversationId);
         // A newer selection was requested meanwhile: its load owns
         // the pane, this slow response must not overwrite it.
-        if (threadLatestRef.current === conversationId) setMessages(thread.messages);
-      } catch {}
+        if (threadLatestRef.current === conversationId) {
+          setThread({ conversationId, messages: loaded.messages });
+          setThreadError(prev => (prev?.conversationId === conversationId ? null : prev));
+        }
+      } catch (err: any) {
+        // Keep any already-loaded thread for THIS visitor visible
+        // beside the error; never fall back to another visitor's.
+        if (threadLatestRef.current === conversationId) {
+          setThreadError({ conversationId, message: err?.message || 'This chat could not be loaded.' });
+        }
+      }
     });
   }, []);
 
@@ -142,15 +156,23 @@ export default function AgentInboxPage() {
 
   useEffect(() => {
     threadEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages]);
+  }, [thread]);
 
   const selectSession = async (session: AgentSession) => {
+    // New visitor: drop the previous thread, its error and any draft
+    // written for them before the header switches (dash1953).
+    if (session.id !== selectedId) {
+      setThread(null);
+      setThreadError(null);
+      setDraft('');
+    }
     setSelectedId(session.id);
     setThreadLoading(true);
     try {
       await refreshThread(session.id);
     } finally {
-      setThreadLoading(false);
+      // A slow earlier selection must not clear the newer one's spinner.
+      if (threadLatestRef.current === session.id) setThreadLoading(false);
     }
   };
 
@@ -192,16 +214,18 @@ export default function AgentInboxPage() {
     setSending(true);
     try {
       const sent = await sendAgentMessage(selectedId, content);
-      setMessages(prev => [...prev, {
-        id: sent.id,
-        conversationId: sent.conversationId,
-        tenantId: '',
-        role: sent.role,
-        content: sent.content,
-        sequenceNumber: sent.sequenceNumber,
-        createdAt: sent.createdAt,
-        sender: 'agent',
-      }]);
+      setThread(prev => (prev?.conversationId === selectedId
+        ? { conversationId: selectedId, messages: [...prev.messages, {
+            id: sent.id,
+            conversationId: sent.conversationId,
+            tenantId: '',
+            role: sent.role,
+            content: sent.content,
+            sequenceNumber: sent.sequenceNumber,
+            createdAt: sent.createdAt,
+            sender: 'agent' as const,
+          }] }
+        : prev));
       setDraft('');
       refreshSessions();
     } catch (err: any) {
@@ -212,6 +236,9 @@ export default function AgentInboxPage() {
   };
 
   const selected = sessions.find(s => s.id === selectedId) || null;
+  const visibleMessages = messagesForConversation(thread?.messages ?? [], selectedId);
+  const threadLoadedForSelected = thread?.conversationId === selectedId;
+  const visibleThreadError = threadError?.conversationId === selectedId ? threadError : null;
 
   const visibleSessions = sessions.filter(s => {
     if (filter === 'needs') return s.needsTakeover;
@@ -347,7 +374,7 @@ export default function AgentInboxPage() {
               <div className="px-4 py-4 border-b border-hairline bg-surface flex flex-wrap items-center justify-between gap-3 sm:px-5">
                 <div className="flex items-center gap-3 min-w-0">
                   <button
-                    onClick={() => setSelectedId(null)}
+                    onClick={() => { setSelectedId(null); setThread(null); setThreadError(null); setDraft(''); }}
                     className="inline-flex min-h-11 shrink-0 items-center rounded-full border border-hairline bg-surface px-3 text-xs font-semibold text-foreground/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary md:hidden"
                     aria-label="Back to chat list"
                   >
@@ -384,14 +411,20 @@ export default function AgentInboxPage() {
 
               {/* Thread */}
               <div className="flex-1 overflow-y-auto px-4 py-4 space-y-3 sm:px-5">
-                {threadLoading ? (
+                {visibleThreadError && (
+                  <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-error-300/40 bg-error-300/20 px-4 py-3 text-xs font-medium text-error-500">
+                    <span>This chat could not be loaded: {visibleThreadError.message}</span>
+                    <DashButton variant="ghost" onClick={() => selectedId && refreshThread(selectedId)}>Retry</DashButton>
+                  </div>
+                )}
+                {threadLoading && !threadLoadedForSelected ? (
                   <div className="space-y-3">
                     {Array.from({ length: 3 }).map((_, i) => <Skeleton key={i} variant="card" />)}
                   </div>
-                ) : messages.length === 0 ? (
+                ) : threadLoadedForSelected && visibleMessages.length === 0 ? (
                   <EmptyState icon={<MessageSquare className="size-6" />} title="No messages yet" body="No messages in this chat yet." />
                 ) : (
-                  messages.map(m => {
+                  visibleMessages.map(m => {
                     const isAgent = m.sender === 'agent';
                     const isUser = m.role === 'user';
                     return (

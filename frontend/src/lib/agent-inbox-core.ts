@@ -46,3 +46,17 @@ export function agentSessionStateLabel(
   }
   return 'Agent is replying';
 }
+
+/**
+ * Thread keying (dash1953, hunt-1853 H2): messages belong to exactly
+ * one conversation. The pane must render only the selected visitor's
+ * messages — a failed load for visitor B must never show visitor A's
+ * words under B's name while takeover/composer act on B.
+ */
+export function messagesForConversation<T extends { conversationId: string }>(
+  messages: readonly T[],
+  conversationId: string | null | undefined,
+): T[] {
+  if (!conversationId) return [];
+  return messages.filter((m) => m.conversationId === conversationId);
+}

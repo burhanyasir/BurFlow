@@ -393,7 +393,11 @@ export default function KnowledgeDashboard() {
     );
   }
 
-  if (loading && !monitoring) {
+  // Auth still resolving: role unknown, and loadDocs has already
+  // flipped `loading` false for the not-yet-known role — without this
+  // gate the render falls through to the full page (false empty state
+  // + scanner button) until auth settles (dash1953, hunt-1853 M1).
+  if (authLoading || (loading && !monitoring)) {
     return (
       <DashboardLayout>
         <div className="space-y-6">

@@ -93,16 +93,74 @@ export function catalogueProductId(title: string): string {
 
 const HEAD_RE = /^(Product|Service|Dish|Course|Treatment|Item):\s*(.+)$/i;
 
-// Same symbol map as kb-data-integrity's price records; bare
-// numbers carry NO currency here (the legacy AUD default is how
-// non-AUD tenants got mislabelled) — the caller passes the tenant
-// currency hint, otherwise the row is skipped and counted.
-const PRICE_RE = /Price:\s*(?:(A\$|US\$|NZ\$|CA\$|HK\$|€|£|₹|\$|[A-Z]{3})\s*)?(\d[\d.,]*)/i;
-const COMPARE_RE = /Compare[- ]at(?: price)?:\s*(?:(A\$|US\$|NZ\$|CA\$|HK\$|€|£|₹|\$|[A-Z]{3})\s*)?(\d[\d.,]*)/i;
+// Currency identity is validated, never minted (hunt-1853 H4):
+// a 3-letter token beside a price is a currency ONLY if it is a
+// real ISO 4217 code — "Price: was 84.95" / "Price: per 59.95"
+// used to become quotable rows in currencies WAS/PER. Known
+// symbols map to their code; a bare '$' proves no currency
+// (AUD/USD/NZD/CAD catalogues all list it), so it resolves via
+// the tenant currency hint or the row is skipped+counted, same
+// as a bare number. Keep this list identical to quote-engine.ts.
+export const ISO_4217_CODES: ReadonlySet<string> = new Set((
+  'AED AFN ALL AMD ANG AOA ARS AUD AWG AZN BAM BBD BDT BGN BHD BIF BMD BND '
+  + 'BOB BRL BSD BTN BWP BYN BZD CAD CDF CHF CLP CNY COP CRC CUP CVE CZK '
+  + 'DJF DKK DOP DZD EGP ERN ETB EUR FJD FKP GBP GEL GHS GIP GMD GNF GTQ '
+  + 'GYD HKD HNL HTG HUF IDR ILS INR IQD IRR ISK JMD JOD JPY KES KGS KHR '
+  + 'KMF KPW KRW KWD KYD KZT LAK LBP LKR LRD LSL LYD MAD MDL MGA MKD MMK '
+  + 'MNT MOP MRU MUR MVR MWK MXN MYR MZN NAD NGN NIO NOK NPR NZD OMR PAB '
+  + 'PEN PGK PHP PKR PLN PYG QAR RON RSD RUB RWF SAR SBD SCR SDG SEK SGD '
+  + 'SHP SLE SOS SRD SSP STN SYP SZL THB TJS TMT TND TOP TRY TTD TWD TZS '
+  + 'UAH UGX USD UYU UZS VES VND VUV WST XAF XCD XOF XPF YER ZAR ZMW ZWG'
+).split(' '));
+
+const PRICE_TOKEN = String.raw`A\$|US\$|NZ\$|CA\$|HK\$|S\$|€|£|₹|¥|\$|[A-Za-z]{3}`;
+const PRICE_RE = new RegExp(
+  String.raw`Price:\s*(?:(${PRICE_TOKEN})\s*)?(\d[\d.,]*)(?:\s+([A-Za-z]{3})(?![A-Za-z]))?`, 'i');
+const COMPARE_RE = new RegExp(
+  String.raw`Compare[- ]at(?: price)?:\s*(?:(${PRICE_TOKEN})\s*)?(\d[\d.,]*)(?:\s+([A-Za-z]{3})(?![A-Za-z]))?`, 'i');
 const SYMBOL_TO_CODE: Record<string, string> = {
   'A$': 'AUD', 'US$': 'USD', 'NZ$': 'NZD', 'CA$': 'CAD', 'HK$': 'HKD',
-  '€': 'EUR', '£': 'GBP', '₹': 'INR', '$': 'USD',
+  'S$': 'SGD', '€': 'EUR', '£': 'GBP', '₹': 'INR', '¥': 'JPY',
 };
+
+/**
+ * Resolve the currency a price token pair claims, or null when it
+ * claims none we can honour (caller skips+counts the row):
+ *  - known symbol -> its ISO code; bare '$' -> tenant hint;
+ *  - 3-letter prefix -> the code only if ISO 4217, else null
+ *    (a was/per price must not fall back to the hint either —
+ *    the number is not a current price);
+ *  - suffix code ("59.95 AUD") denominates when no prefix does,
+ *    and must agree with a prefix; an all-caps non-ISO suffix is
+ *    a claimed-but-unknown currency (null), a lowercase non-ISO
+ *    suffix is prose ("59.95 per unit") and is ignored;
+ *  - no token at all -> tenant hint.
+ */
+function resolvePriceCurrency(
+  prefixToken: string | undefined,
+  suffixToken: string | undefined,
+  currencyHint: string | undefined,
+): string | null {
+  let currency: string | null = null;
+  if (prefixToken) {
+    const symbol = SYMBOL_TO_CODE[prefixToken.toUpperCase()];
+    if (symbol) currency = symbol;
+    else if (prefixToken === '$') currency = currencyHint ?? null;
+    else if (ISO_4217_CODES.has(prefixToken.toUpperCase())) {
+      currency = prefixToken.toUpperCase();
+    } else return null;
+  }
+  if (suffixToken) {
+    const upper = suffixToken.toUpperCase();
+    if (ISO_4217_CODES.has(upper)) {
+      if (currency && currency !== upper) return null;
+      currency = upper;
+    } else if (suffixToken === upper) {
+      return null;
+    }
+  }
+  return currency ?? currencyHint ?? null;
+}
 
 /** Exact decimal-string -> integer cents; never via float. */
 export function decimalToCents(raw: string): number | null {
@@ -165,7 +223,7 @@ export function parseCatalogueRecords(
 ): ParseCatalogueResult {
   const observedAt = opts.observedAt ?? new Date().toISOString();
   const hint = opts.currencyHint?.trim().toUpperCase();
-  const currencyHint = hint && /^[A-Z]{3}$/.test(hint) ? hint : undefined;
+  const currencyHint = hint && ISO_4217_CODES.has(hint) ? hint : undefined;
   const rows: ParsedCatalogueRow[] = [];
   let skipped = 0;
 
@@ -190,15 +248,17 @@ export function parseCatalogueRecords(
       variant: string | null,
       priceToken: string | undefined,
       priceRaw: string,
+      priceSuffix: string | undefined,
       compareRaw: string | undefined,
       compareToken: string | undefined,
+      compareSuffix: string | undefined,
     ): void => {
-      const currency = priceToken
-        ? SYMBOL_TO_CODE[priceToken.toUpperCase()] || priceToken.toUpperCase()
-        : currencyHint;
+      const currency = resolvePriceCurrency(priceToken, priceSuffix, currencyHint);
       const priceCents = decimalToCents(priceRaw);
       if (!currency || priceCents === null || priceCents <= 0) { skipped++; return; }
-      const compareAtCents = compareRaw
+      const compareCurrency = compareRaw
+        ? resolvePriceCurrency(compareToken, compareSuffix, currencyHint) : null;
+      const compareAtCents = compareRaw && compareCurrency === currency
         ? decimalToCents(compareRaw) : null;
       rows.push({
         id: rowId([opts.tenantId, productId, form, variant, currency, priceCents, url]),
@@ -212,8 +272,6 @@ export function parseCatalogueRecords(
         currency,
         // A compare-at at/below the price is not a was-price.
         compareAtCents: compareAtCents !== null && compareAtCents > priceCents
-          && (!compareToken
-            || (SYMBOL_TO_CODE[compareToken.toUpperCase()] || compareToken.toUpperCase()) === currency)
           ? compareAtCents : null,
         sourceUrl: url,
         sourceHash,
@@ -234,21 +292,22 @@ export function parseCatalogueRecords(
       // title ("Vest 2-Pack", variant Default) is the form.
       const form = baseForm !== 'single' ? baseForm
         : packFormOf(variant[1]) ?? packFormOf(title) ?? 'single';
-      emit(form, cleanVariant(variant[1]), price[1], price[2],
-        compare?.[2], compare?.[1]);
+      emit(form, cleanVariant(variant[1]), price[1], price[2], price[3],
+        compare?.[2], compare?.[1], compare?.[3]);
       variantRows++;
     }
     if (variantRows > 0) continue;
 
     // Headline-only record. A range headline is not a quotable
     // price — skipped, never the low end quoted as settled.
-    const headline = block.match(
-      /^Price:\s*(?:(A\$|US\$|NZ\$|CA\$|HK\$|€|£|₹|\$|[A-Z]{3})\s*)?(\d[\d.,]*)\s*$/im);
+    const headline = block.match(new RegExp(
+      String.raw`^Price:\s*(?:(${PRICE_TOKEN})\s*)?(\d[\d.,]*)(?:\s+([A-Za-z]{3}))?\s*$`, 'im'));
     if (headline) {
       const form = baseForm !== 'single' ? baseForm
         : packFormOf(title) ?? 'single';
       const compare = block.match(COMPARE_RE);
-      emit(form, null, headline[1], headline[2], compare?.[2], compare?.[1]);
+      emit(form, null, headline[1], headline[2], headline[3],
+        compare?.[2], compare?.[1], compare?.[3]);
     } else if (/^Price:/im.test(block)) {
       skipped++;
     }
@@ -373,7 +432,7 @@ export interface CatalogueQuote {
 
 const CURRENCY_SYMBOL: Record<string, string> = {
   AUD: 'A$', USD: 'US$', NZD: 'NZ$', CAD: 'CA$', HKD: 'HK$',
-  EUR: '€', GBP: '£', INR: '₹',
+  SGD: 'S$', EUR: '€', GBP: '£', INR: '₹', JPY: '¥',
 };
 
 export function formatCatalogueCents(currency: string, cents: number): string {
@@ -407,6 +466,9 @@ export function quoteFromCatalogue(
   if (!Number.isInteger(qty) || qty < 1 || qty > 1000) return null;
   const now = opts.now ?? new Date().toISOString();
   const usable = rows.filter((r) => r.status === 'active'
+    // A row denominated in a non-ISO "currency" (legacy WAS/PER
+    // rows minted before H4 validation) never quotes.
+    && ISO_4217_CODES.has(r.currency)
     && Number.isInteger(r.priceCents) && r.priceCents >= 0
     && r.units >= 1 && r.units <= qty
     && (!r.validUntil || r.validUntil >= now)

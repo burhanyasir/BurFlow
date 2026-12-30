@@ -141,13 +141,22 @@ export function writeCatalogueScan(
         source_hash = excluded.source_hash,
         observed_at = excluded.observed_at,
         valid_until = excluded.valid_until,
-        updated_at = excluded.updated_at`);
+        updated_at = excluded.updated_at
+      WHERE tenant_catalogue.tenant_id = excluded.tenant_id`);
     for (const r of parsed) {
-      upsert.run(
+      // Tenant predicate on conflict (hunt1953 M1): without it, a
+      // write reusing another tenant's row id overwrote that
+      // tenant's title/valid_until — isolation rested on id secrecy.
+      // With it, a cross-tenant conflict updates zero rows; that is
+      // an error (whole batch rolls back), never a silent write.
+      const result = upsert.run(
         r.id, r.tenantId, r.productId, r.title, r.form, r.variant,
         r.priceCents, r.currency, r.compareAtCents, r.sourceUrl,
         r.sourceHash, r.observedAt, r.validUntil,
         bool(r.approvedByOwner), now, now);
+      if (!result || result.changes === 0) {
+        throw new Error('catalogue row id belongs to another tenant — refusing cross-tenant write');
+      }
     }
 
     if (productIds.length) {

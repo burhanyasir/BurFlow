@@ -93,6 +93,10 @@ export function generateApiKey(): { raw: string; prefix: string; hash: string; s
 }
 
 export function verifyApiKey(rawKey: string, storedHash: string): boolean {
+  // Same guard as comparePassword (hunt1953 H2): a malformed stored
+  // hash must return false, never reach bcrypt — compareSync throws
+  // on an out-of-range cost, turning API-key auth into a 500.
+  if (!isValidBcryptHash(storedHash)) return false;
   return bcrypt.compareSync(rawKey, storedHash);
 }
 
