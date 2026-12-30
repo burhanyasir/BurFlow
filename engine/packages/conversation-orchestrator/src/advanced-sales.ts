@@ -538,7 +538,7 @@ export interface ProductCard {
 }
 
 const URL_RE = /https?:\/\/[^\s)"'<>]+/gi;
-const IMAGE_RE = /https?:\/\/[^\s)"'<>]+\.(?:png|jpe?g|webp|gif)(?:\?[^\s)"'<>]*)?/i;
+const IMAGE_RE = /https?:\/\/[^\s)"'<>]+\.(?:png|jpe?g|webp|gif|avif)(?:\?[^\s)"'<>]*)?/i;
 
 function cleanUrl(raw: string): string {
   return raw.replace(/[.,;:]+$/, '');
@@ -3272,8 +3272,11 @@ function parseProductCards(knowledge: string, limit = 4): ProductCard[] {
       // never rides the card.
       continue;
     }
-    const img = line.match(IMAGE_RE);
-    if (img && !current.imageUrl) current.imageUrl = cleanUrl(img[0]);
+    // Explicit labelled Image: line binds even when the CDN URL
+    // has no file extension (Shopify/Whop signed paths).
+    const labelledImg = line.match(/^Image:\s*(https?:\/\/\S+)/i);
+    const img = labelledImg || line.match(IMAGE_RE);
+    if (img && !current.imageUrl) current.imageUrl = cleanUrl(img[1] || img[0]);
     const url = line.match(/^(?:URL|Link):\s*(https?:\/\/\S+)/i)
       || (!img ? line.match(/https?:\/\/[^\s)"'<>]*\/products\/[^\s)"'<>]+/i) : null);
     if (url && !current.url) current.url = cleanUrl(url[1] || url[0]);
