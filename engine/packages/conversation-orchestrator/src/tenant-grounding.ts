@@ -1102,6 +1102,78 @@ function phoneGrounded(digits: string, kb: string): boolean {
  * grounded sentences are kept; an answer that was only dump/leak
  * sanitizes to '' and the caller declines honestly.
  */
+/**
+ * Fixship2042 stale sale-date clause: a sentence asserting a
+ * sale/offer end on a date already past is stale-prone — the
+ * sale may have been extended and the rescan not yet landed
+ * (live: KB "ends 22 Dec", answer "22 Dec ko khatam ho chuki
+ * hai, sale nahi chal rahi" while the sale ran to 31 Dec).
+ * Such a sentence is stripped from any composed answer (LLM
+ * or deterministic); the remaining grounded sentences stand.
+ * A future listed end, and an end date within a 36h timezone
+ * grace window, are never stripped. Yearless dates resolve to
+ * the occurrence closest to now (7 Jan asked on 30 Dec is the
+ * upcoming one, not last year's).
+ */
+export function isStaleSaleDateSentence(
+  sentence: string,
+  now: Date = new Date(),
+): boolean {
+  const s = String(sentence || '');
+  if (!/\b(sale|offer|discount|promo)\b/i.test(s)) return false;
+  if (!/\b(end|ended|ends|ending|expire|expired|expiry|khatam|until|till|tak|last date|last day)\b/i.test(s)) {
+    return false;
+  }
+  const MONTHS: Record<string, number> = {
+    jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7,
+    aug: 8, sep: 9, sept: 9, oct: 10, nov: 11, dec: 12,
+    january: 1, february: 2, march: 3, april: 4, june: 6,
+    july: 7, august: 8, september: 9, october: 10,
+    november: 11, december: 12,
+  };
+  const MONTH_RE = Object.keys(MONTHS).join('|');
+  const dates: Array<{ day: number; month: number; year: number }> = [];
+  for (const m of s.matchAll(new RegExp(
+    `\\b(\\d{1,2})(?:st|nd|rd|th)?\\s+(${MONTH_RE})\\b(?:,?\\s+((?:19|20)\\d{2}))?`, 'gi'))) {
+    dates.push({
+      day: parseInt(m[1], 10),
+      month: MONTHS[m[2].toLowerCase()],
+      year: m[3] ? parseInt(m[3], 10) : 0,
+    });
+  }
+  for (const m of s.matchAll(new RegExp(
+    `\\b(${MONTH_RE})\\s+(\\d{1,2})(?:st|nd|rd|th)?\\b(?:,?\\s+((?:19|20)\\d{2}))?`, 'gi'))) {
+    dates.push({
+      day: parseInt(m[2], 10),
+      month: MONTHS[m[1].toLowerCase()],
+      year: m[3] ? parseInt(m[3], 10) : 0,
+    });
+  }
+  for (const m of s.matchAll(/\b((?:19|20)\d{2})-(\d{1,2})-(\d{1,2})\b/g)) {
+    dates.push({
+      year: parseInt(m[1], 10),
+      month: parseInt(m[2], 10),
+      day: parseInt(m[3], 10),
+    });
+  }
+  const GRACE_MS = 36 * 3_600_000;
+  return dates.some(({ day, month, year }) => {
+    if (!day || !month || day > 31 || month > 12) return false;
+    let resolvedYear = year;
+    if (!resolvedYear) {
+      const thisYear = now.getUTCFullYear();
+      let bestDist = Infinity;
+      for (const cand of [thisYear - 1, thisYear, thisYear + 1]) {
+        const dist = Math.abs(
+          Date.UTC(cand, month - 1, day) - now.getTime());
+        if (dist < bestDist) { bestDist = dist; resolvedYear = cand; }
+      }
+    }
+    return Date.UTC(resolvedYear, month - 1, day) + GRACE_MS
+      <= now.getTime();
+  });
+}
+
 export function sanitizeComposedAnswer(reply: string, knowledge: string): string {
   const kb = knowledge || '';
   let out = cleanChunkText(reply || '');
@@ -1138,6 +1210,9 @@ export function sanitizeComposedAnswer(reply: string, knowledge: string): string
     if (!deliberatePrivacyQuote && !deliberateFacetQuote
       && LEGAL_BOILERPLATE_RE.test(sentence)) return true;
     if (isStockAssertion(sentence)) return true;
+    // Fixship2042: expired sale-end date sentence = stale
+    // shape, strip it whichever path composed it.
+    if (isStaleSaleDateSentence(sentence)) return true;
     for (const m of sentence.matchAll(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g)) {
       if (!exactTokenInKb(m[0], kb) || isForeignContact(m[0], kb)) return true;
     }

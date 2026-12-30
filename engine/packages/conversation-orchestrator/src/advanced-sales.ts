@@ -12114,9 +12114,14 @@ export function dealsReply(
   }
   const bits: string[] = [];
   if (salePick?.status === 'ended') {
-    return `The ${saleName || 'sale'} ended on ${salePick.date.replace(/\s+/g, ' ')}`
-      + `${salePick.time ? `, ${salePick.time}` : ''}, so it is not running now. `
-      + 'The prices listed on the product pages are the current ones — want me to check an item for you?';
+    // Fixship2042 stale-date suppress: an expired KB sale date
+    // is stale-prone (sale extended, rescan pending — live
+    // "22 Dec ko khatam ho chuki hai" while the sale ran to
+    // 31 Dec). Never quote the expired date or assert the
+    // sale ended/not running from it; the current end is
+    // unconfirmed here and listed prices are current.
+    return `I can't confirm from the listed sale date whether the ${saleName || 'sale'} is still on — the end date listed here has passed and may not have been updated. `
+      + 'The prices listed on the product pages are the current ones — want me to check an item for you, or have the team confirm the sale dates?';
   }
   if (saleName) bits.push(`Yes — the ${saleName} is on${saleEnd ? ` (${saleEnd.replace(/\s+/g, ' ')})` : ''}.`);
   else bits.push('Yes — there are sale prices listed right now.');
@@ -13922,22 +13927,70 @@ export function namedSinglePriceReply(
       if (terms[i] === 'consultation') terms[i] = 'advisory';
     }
   }
-  const scored = pool.map((card) => {
+  // Fixship2042: a generic FORM noun ("strategy session",
+  // "implant session", "margherita serving") names the unit
+  // form, not a second product term the title must hit. The
+  // quantity path already treats session/appointment as
+  // non-naming (namingStop), so "2 strategy session total"
+  // quoted US$300 live while the single ask declined: terms
+  // were [strategy, session], the Strategy Consultation card
+  // hit 1 of 2 with no head hit, and the ratio bar nulled it.
+  // Strip form nouns (never when they are all the visitor
+  // named) and let the distinctive term(s) bind — but only
+  // when they cover exactly one priced base (full coverage,
+  // or one distinctive term); a shared term ("cooling
+  // session" -> vest + mat) keeps the ambiguity list below,
+  // and a modifier-only neighbour with a non-generic head
+  // ("laptop session" -> Laptop Stand) keeps the clarify.
+  const FORM_NOUN = new Set(['session', 'appointment', 'treatment',
+    'lesson', 'class', 'visit', 'serving', 'portion', 'plate',
+    'piece', 'unit', 'slot']);
+  const strippedFormNouns = terms.filter((t) => FORM_NOUN.has(t));
+  if (strippedFormNouns.length
+    && strippedFormNouns.length < terms.length) {
+    const kept = terms.filter((t) => !FORM_NOUN.has(t));
+    terms.splice(0, terms.length, ...kept);
+  } else {
+    strippedFormNouns.length = 0;
+  }
+  const rawScored = pool.map((card) => {
     const title = titleTerms(card.title).map(stemTerm);
     const hits = terms.filter((t) =>
       title.some((tt) => fuzzyTermMatch(t, tt))).length;
     const head = headTermOf(card.title);
     const headHit = !!head && terms.some((t) => fuzzyTermMatch(t, head));
     return { card, hits, headHit };
-  }).filter((x) => x.hits >= 1 && (x.headHit || x.hits >= 2
-    || terms.length === 1));
+  });
+  const maxRawHits = Math.max(0, ...rawScored.map((x) => x.hits));
+  const formBindUnique = strippedFormNouns.length > 0
+    && maxRawHits >= 1
+    && (terms.length === 1 || maxRawHits === terms.length)
+    && new Set(rawScored.filter((x) => x.hits === maxRawHits)
+      .map((x) => baseProductTitle(x.card.title))).size === 1;
+  const scored = rawScored.filter((x) => x.hits >= 1
+    && (x.headHit || x.hits >= 2 || terms.length === 1
+      || (formBindUnique && x.hits === maxRawHits)));
   if (!scored.length) return null;
   // TypedBind1553 head-noun mismatch: one named term, modifier-
   // only, one candidate base ("laptop" -> lone Laptop Stand).
   // Honest clarify naming the listed neighbour, never its price
   // presented as the named product's. Distinct neighbours keep
   // the ambiguity list below; a named head noun binds single.
+  // Fixship2042 exception: beside a generic form noun, a unique
+  // distinctive term binding a record whose head is itself a
+  // generic service form ("strategy session" -> Strategy
+  // Consultation, "implant session" -> Implant Consultation)
+  // or a food-form ask ("margherita serving") IS that record's
+  // single price — quote it, never decline/clarify.
+  const GENERIC_FORM_HEAD = new Set(['consultation', 'call',
+    'checkup', 'treatment', 'session', 'lesson', 'class', 'visit',
+    'appointment', 'review', 'audit', 'advisory', 'assessment']);
+  const formHeadBind = formBindUnique && terms.length === 1
+    && (GENERIC_FORM_HEAD.has(headTermOf(scored[0].card.title) || '')
+      || strippedFormNouns.some((t) =>
+        ['serving', 'portion', 'plate'].includes(t)));
   if (terms.length === 1 && !scored.some((x) => x.headHit)
+    && !formHeadBind
     && new Set(scored.map((x) => baseProductTitle(x.card.title))).size === 1) {
     const neighbour = cleanDisplayTitle(scored[0].card.title);
     return language === 'roman-urdu'
@@ -29594,9 +29647,12 @@ if (/\b(qist|qistoon|qistein|qiston|installments?|instalments?|emi)\b/.test(m)) 
       const saleEnd49 = salePick49?.date;
       const saleTime49 = salePick49?.time || undefined;
       if (salePick49?.status === 'ended' && !nextAsk49) {
+        // Fixship2042 stale-date suppress (see dealsReply): an
+        // expired listed date never proves the sale ended —
+        // extension/rescan lag makes it the stale shape.
         return ru
-          ? `${saleName49 ? `${saleName49} ` : 'Sale '}${saleEnd49} ko khatam ho chuki hai, is waqt sale nahi chal rahi. Jo prices listed hain wohi current hain — koi cheez check kar dun?`
-          : `The ${saleName49 ? `${saleName49} ` : 'sale '}ended on ${saleEnd49}, so it is not running now. The listed prices are the current ones — want me to check an item?`;
+          ? `${saleName49 ? `${saleName49} ` : 'Sale '}ki aakhri tareekh yahan listed date se confirm nahi ho rahi — listed date guzar chuki hai aur update na hui ho sakti hai, is liye main sale khatam honay ka dawa nahi karunga. Jo prices listed hain wohi current hain — team se sale ki date confirm karwa dun, ya koi cheez check kar dun?`
+          : `I can't confirm the ${saleName49 ? `${saleName49} ` : 'sale '}end date from the date listed here — that date has passed and may not have been updated, so I won't claim the sale has ended. The listed prices are the current ones — shall I have the team confirm the sale dates, or check an item for you?`;
       }
       if (endAsk49 && saleEnd49) {
         const when49 = `${saleEnd49}${saleTime49 ? `, ${saleTime49.trim()}` : ''}`;
@@ -59598,16 +59654,21 @@ export function brain156ResidualCompletion(
     // date is not "already honest" and gets corrected.
     const salePick = pickCurrentSaleEnd(kb);
     const listedLine = salePick ? salePick.raw : null;
-    const alreadyHonest = salePick
-      ? answer.toLowerCase().includes(salePick.date.toLowerCase())
-      : /future rate|aanay walay rate|rate ka wada|guarantee nahi|no guarantee|cannot promise|can't promise|sale (kab )?khatam hogi, ye|when the sale ends is not listed/i.test(answer);
+    // Fixship2042: an answer quoting an EXPIRED listed date is
+    // never "already honest" — that is the stale shape itself
+    // (extension/rescan lag), so it gets suppressed below.
+    const alreadyHonest = /confirm nahi ho rahi|can't confirm the .*sale|won't claim the sale has ended/i.test(answer)
+      || (salePick
+      ? salePick.status !== 'ended'
+        && answer.toLowerCase().includes(salePick.date.toLowerCase())
+      : /future rate|aanay walay rate|rate ka wada|guarantee nahi|no guarantee|cannot promise|can't promise|sale (kab )?khatam hogi, ye|when the sale ends is not listed/i.test(answer));
     if (!alreadyHonest) {
       if (listedLine && salePick) {
         const when = `${salePick.date}${salePick.time ? `, ${salePick.time}` : ''}`;
         parts.push(salePick.status === 'ended'
           ? (ru
-            ? `Sale ${when} ko khatam ho chuki hai, is waqt sale nahi chal rahi.`
-            : `The sale ended on ${when}, so it is not running now.`)
+            ? 'Sale ki aakhri tareekh yahan listed date se confirm nahi ho rahi — listed date guzar chuki hai aur update na hui ho sakti hai, is liye main sale khatam honay ka dawa nahi karunga.'
+            : "I can't confirm the sale's end date from the date listed here — that date has passed and may not have been updated, so I won't claim the sale has ended.")
           : (ru
             ? `Sale ki ${salePick.autoExtend === 'weekly' ? 'maujooda period ki aakhri tareekh' : 'aakhri tareekh'} yahan listed hai: ${when}.${salePick.disclosure ? ' Sale har haftay week to week extend hoti hai jab tak on rahe — ye final deadline nahi.' : ''}`
             : `The sale's ${salePick.autoExtend === 'weekly' ? 'current period runs until' : 'last date listed here is'} ${when}.${salePick.disclosure ? ` ${salePick.disclosure}` : ''}`));
@@ -59622,8 +59683,9 @@ export function brain156ResidualCompletion(
         stripMisframe = true;
       }
       // Answer quoting a stale sale date: drop that sentence,
-      // the corrected date above replaces it (never both).
-      if (salePick && /\bsale\b[^.]*\b\d{1,2}\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)/i.test(answer)) {
+      // the corrected/suppressed wording above replaces it
+      // (never both, either word order).
+      if (salePick && /\bsale\b[^.]*\b\d{1,2}\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)|\b\d{1,2}\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[^.]*\bsale\b/i.test(answer)) {
         stripStaleSale = true;
         stripMisframe = true;
       }
