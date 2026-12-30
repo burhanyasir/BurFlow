@@ -15,11 +15,19 @@ import { StickyCta } from '../../components/landing/sticky-cta';
 import { initAnalytics, track, trackOnce } from '../../lib/analytics';
 import { apiClient, API_BASE } from '../../lib/api-client';
 import { publicFetchJson } from '../../lib/public-fetch-core';
+import { idleTimeoutSignal, PUBLIC_LEAD_TIMEOUT_MS } from '../../lib/poll-guard-core';
 import { getActiveTools } from '../../data/toolsData';
 import { ToolIcon } from '../tools/toolIcons';
 import { SITE_URL } from '../../lib/site';
 import { BURFLOW_PLANS, ANNUAL_SAVINGS_PERCENT } from '../../lib/plans';
 import { parsePlanIntent, signupPathForPlan } from '../../lib/plan-intent';
+
+// Preview-scan stream idle bound (lat0753-1230): generous for a
+// cold-wake backend before the first byte and the server's stage
+// gaps (homepage fetch 6s, sub-pages/catalogue 5s), reset by every
+// received chunk — only a truly hung socket trips it, settling into
+// the JSON fallback instead of leaving the scan spinning forever.
+const PREVIEW_SCAN_IDLE_TIMEOUT_MS = 45_000;
 
 const toolHighlights = getActiveTools().filter((tool) =>
   ['lead-leak-calculator', 'chatbot-roi-calculator', 'ai-prompt-generator', 'document-to-markdown'].includes(tool.slug)
@@ -223,7 +231,7 @@ export default function LandingPageV3() {
     setScanReadiness(undefined);
     setScanError(null);
     track('scan_submit');
-    apiClient.post('/public/leads', { source: 'scan', websiteUrl: url }).catch(() => {});
+    apiClient.post('/public/leads', { source: 'scan', websiteUrl: url }, { timeoutMs: PUBLIC_LEAD_TIMEOUT_MS }).catch(() => {});
     document.getElementById('scan-preview')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 
     type ScanData = {
@@ -283,13 +291,17 @@ export default function LandingPageV3() {
       trackOnce('scan_complete');
     };
 
+    const idle = idleTimeoutSignal(PREVIEW_SCAN_IDLE_TIMEOUT_MS);
     try {
       // Real progress: the server streams a stage event only after it has
-      // actually connected / read a page / extracted content.
+      // actually connected / read a page / extracted content. The idle
+      // signal bounds silence (hung headers or a stalled stream) so the
+      // catch below — and its JSON fallback — always runs eventually.
       const res = await fetch(`${API_BASE}/public/preview-scan`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
         body: JSON.stringify({ url }),
+        signal: idle.signal,
       });
       if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`);
       const reader = res.body.getReader();
@@ -298,6 +310,7 @@ export default function LandingPageV3() {
       let settled = false;
       for (;;) {
         const { done, value } = await reader.read();
+        idle.touch();
         if (done) break;
         buffer += decoder.decode(value, { stream: true });
         const chunks = buffer.split('\n\n');
@@ -327,11 +340,16 @@ export default function LandingPageV3() {
         }
       }
       if (!settled) throw new Error('Scan stream ended without a result');
+      idle.cleanup();
     } catch {
+      idle.cleanup();
       // One honest retry through the plain JSON endpoint (cold starts can
       // drop the stream); if that fails too, say so — never invent a result.
+      // Explicit total bound (lat0753-1230): the scan is read-only, so
+      // bounding it cannot double-apply a mutation (lat0453), and an
+      // unbounded retry could hang the scan UI the same way.
       try {
-        const data = await apiClient.post<ScanData>('/public/preview-scan', { url });
+        const data = await apiClient.post<ScanData>('/public/preview-scan', { url }, { timeoutMs: 60_000 });
         applyResult(data);
       } catch {
         setScan((prev) => ({ ...prev, status: 'error', stage: '', progress: 0 }));

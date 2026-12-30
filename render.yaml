@@ -120,6 +120,17 @@ services:
       # on the Render service itself and verify before the retest.
       - key: TRUST_PROXY
         value: "2"
+      # Legacy widget allowlist migration (platform-dec30): "log"
+      # (default) keeps legacy tenants working + logs tenant/host
+      # hourly; flip to "deny" on the service only after every live
+      # tenant has allowedDomains. sync: false so re-apply cannot
+      # silently flip it either way.
+      - key: WIDGET_LEGACY_ALLOWLIST_MODE
+        sync: false
+      # Separate daily cap for quota-exempt demo tenants
+      # (platform-dec30); unset = 2000/day/tenant, 0 disables.
+      - key: DEMO_DAILY_CHAT_CAP
+        sync: false
       # Boot-time ops-gate preflight (scripts/validate-env.js via
       # start-prod.js) logs every pending gate on each deploy.
       # Keep "false" (warn-only) until the Resend domain +

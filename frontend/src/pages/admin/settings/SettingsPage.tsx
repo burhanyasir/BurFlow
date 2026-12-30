@@ -83,15 +83,15 @@ const LANGUAGES = [
   { value: 'ar', label: 'Arabic' }, { value: 'ur', label: 'Urdu' },
 ];
 
-// Category values map to the backend's resourceType filter.
+// Category values map to the backend's resourceType filter. Only
+// categories the audit log actually records are offered (dash0553):
+// the sole writers are the API-key and webhook routes, so a
+// Workspace/Team/Billing/Security option could never match a row
+// and read as "nothing happened" for events never captured.
 const EVENT_TYPE_OPTIONS = [
   { value: 'all', label: 'All Events' },
-  { value: 'tenant', label: 'Workspace' },
-  { value: 'user', label: 'Team' },
-  { value: 'billing', label: 'Billing' },
-  { value: 'security', label: 'Security' },
-  { value: 'api_key', label: 'API' },
-  { value: 'webhook', label: 'Webhook' },
+  { value: 'api_key', label: 'API Keys' },
+  { value: 'webhook', label: 'Webhooks' },
 ];
 
 // Only events the API actually dispatches. The backend still accepts older
@@ -1458,7 +1458,7 @@ function AuditLogsSection() {
               aria-label="Search audit logs" />
           </div>
           <div className="w-full sm:w-48">
-            <Select aria-label="Filter audit logs by event type" options={EVENT_TYPE_OPTIONS} value={eventType} onChange={e => { setEventType(e.target.value); setPage(1); }} />
+            <Select aria-label="Filter audit logs by category" options={EVENT_TYPE_OPTIONS} value={eventType} onChange={e => { setEventType(e.target.value); setPage(1); }} />
           </div>
         </div>
 

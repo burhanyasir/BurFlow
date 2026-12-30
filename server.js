@@ -663,6 +663,50 @@ app.use((err, req, res, next) => {
 
 warnIfUnconfigured(logger);
 
-app.listen(PORT, () => {
+const httpServer = app.listen(PORT, () => {
   logger.info({ port: PORT, env: IS_PRODUCTION ? "production" : "development" }, `AI Lead Platform - Demo Mode running at http://localhost:${PORT}`);
 });
+
+// Ops 2153: graceful shutdown — this server previously had no signal
+// handler, so a deploy stop (SIGTERM) cut in-flight requests and left
+// both SQLite WALs (agency.db, website-scanner.sqlite) un-checkpointed.
+// Drain HTTP, then close both stores best-effort (one throwing close
+// must not strand the other); force-exit if the drain hangs.
+const agencyDb = require("./lib/agency/db");
+const { closeDefaultScannerService } = require("./lib/website-scanner");
+const { closeSqliteStoresBestEffort } = require("./lib/sqlite-wal");
+let shuttingDown = false;
+function shutdown(signal) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  logger.info({ signal }, "Shutting down gracefully");
+  let storesClosed = false;
+  const closeStores = () => {
+    if (storesClosed) return;
+    storesClosed = true;
+    closeSqliteStoresBestEffort(
+      [
+        { name: "agency", close: () => agencyDb.close() },
+        { name: "website-scanner", close: () => closeDefaultScannerService() },
+      ],
+      (name, err) => logger.error({ err: err && err.message, store: name }, "SQLite store close failed during shutdown"),
+    );
+  };
+  const forceExit = setTimeout(() => {
+    logger.info("Forcing shutdown");
+    closeStores();
+    process.exit(1);
+  }, 10000);
+  if (forceExit.unref) forceExit.unref();
+  httpServer.close(() => {
+    clearTimeout(forceExit);
+    closeStores();
+    logger.info("HTTP server closed");
+    process.exit(0);
+  });
+  if (typeof httpServer.closeIdleConnections === "function") {
+    httpServer.closeIdleConnections();
+  }
+}
+process.on('SIGTERM', () => shutdown('SIGTERM'));
+process.on('SIGINT', () => shutdown('SIGINT'));

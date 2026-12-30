@@ -62,6 +62,35 @@ export function usagePercentOrNull(
   return Math.round((used / limit) * 100);
 }
 
+/**
+ * Whether a count taken from a capped newest-first list (Home
+ * loads the latest 200 sessions) provably covers every item since
+ * `sinceMs`. Exact only when every item is loaded, or the oldest
+ * loaded item predates the counted window — then anything inside
+ * the window is necessarily among the newest loaded. Otherwise
+ * items inside the window may sit past the cap and the count is
+ * a floor (dash0953-dec29: 350 chats this week read as exactly
+ * the 200 loaded). An unknown/unparseable oldest proves nothing.
+ */
+export function loadedWindowCoversSince(
+  total: number,
+  loadedCount: number,
+  oldestLoadedMs: number | null,
+  sinceMs: number,
+): boolean {
+  if (isFiniteNumber(total) && isFiniteNumber(loadedCount) && total <= loadedCount) {
+    return true;
+  }
+  return isFiniteNumber(oldestLoadedMs) && oldestLoadedMs < sinceMs;
+}
+
+/** A capped-list count with its honesty qualifier: plain when the
+ *  loaded window provably covers the counted period, "at least N"
+ *  when it is only a floor. */
+export function floorCountLabel(count: number, complete: boolean): string {
+  return complete ? String(count) : `at least ${count}`;
+}
+
 /** A count from an API payload, or null when the field is absent. */
 export function countOrNull(value: unknown): number | null {
   return isFiniteNumber(value) ? value : null;

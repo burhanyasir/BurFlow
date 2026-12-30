@@ -1,11 +1,11 @@
-import { useCallback, useEffect, useState } from 'react';
-import { Activity, Eye, RefreshCw } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Activity, Eye, RefreshCw, Search } from 'lucide-react';
 import { API_BASE } from '../../../lib/api-client';
 import { ownerFetchJson } from '../../../lib/owner-fetch-core';
 import { DayBars, HBar } from '../../../components/dash/charts';
 import { ownerVisitorFunnelRows } from '../../../lib/business-kind-core';
-import { ownerVisitorDetailSections, ownerBoughtNote, ownerVisitorSourceRows, ownerVisitorTopPathRows, ownerVisitorTopPathNote, ownerVisitorSourceNote } from '../../../lib/owner-powers-core';
-import { visitorTruncationNote } from '../../../lib/visitor-insights-core';
+import { ownerVisitorDetailSections, ownerBoughtNote, ownerVisitorSourceRows, ownerVisitorTopPathRows, ownerVisitorTopPathNote, ownerVisitorSourceNote, ownerUsageCoverageNote, ownerTenantsQuery, mergeOwnerPickerTenants, manualBillingTenantCoverageNote, type OwnerPickerTenant } from '../../../lib/owner-powers-core';
+import { visitorTruncationNote, visitorDailyChart } from '../../../lib/visitor-insights-core';
 
 /**
  * Owner powers: platform health at a glance, any business's visitor
@@ -54,9 +54,15 @@ interface Unmatched {
 
 const num = (v: number | null | undefined) => (v == null ? '—' : v.toLocaleString());
 
-export default function OwnerPowers({ tenants, notify }: {
-  tenants: { id: string; name: string }[];
+export default function OwnerPowers({ notify, initialTenants }: {
   notify: (msg: string, kind: 'success' | 'error') => void;
+  // dash2353: the parent already loaded the unfiltered newest-100
+  // list for its charts before this section mounts; seeding the
+  // pickers with it skips an identical mount fetch (the same
+  // /tenants?limit=100 scan over every tenant, twice per page
+  // load). Null when that load failed — the pickers then fetch
+  // for themselves. Never the main list's filtered page (dash2253).
+  initialTenants?: { tenants: OwnerPickerTenant[]; total: number | null } | null;
 }) {
   const [health, setHealth] = useState<Health | null>(null);
   const [healthError, setHealthError] = useState(false);
@@ -64,6 +70,9 @@ export default function OwnerPowers({ tenants, notify }: {
   const [unmatchedTotal, setUnmatchedTotal] = useState<number | null>(null);
   const [unmatchedError, setUnmatchedError] = useState(false);
   const [usage, setUsage] = useState<UsageItem[] | null>(null);
+  // dash0553-dec29: total/near/over over every business, beside the
+  // 8-row page — dropping them hid over-limit businesses past the cut.
+  const [usageMeta, setUsageMeta] = useState<{ total?: number; nearLimit?: number; overLimit?: number } | null>(null);
   const [usageError, setUsageError] = useState(false);
   const [usagePlan, setUsagePlan] = useState<Record<string, string>>({});
   const [resolveTenant, setResolveTenant] = useState<Record<string, string>>({});
@@ -72,12 +81,82 @@ export default function OwnerPowers({ tenants, notify }: {
   const [visitors, setVisitors] = useState<any>(null);
   const [visitorsError, setVisitorsError] = useState<string | null>(null);
   const [visitorsLoading, setVisitorsLoading] = useState(false);
+  // dash2253: both tenant pickers (visitors + payment matching) run
+  // their own server search over every business. They used to
+  // inherit the main list's page — newest 100, or narrower still
+  // when its search/filter was applied — so an older business was
+  // absent from both selects while this section claimed "any
+  // business". A chosen business stays in the options when a later
+  // search narrows past it (mergeOwnerPickerTenants).
+  const [pickerSearch, setPickerSearch] = useState('');
+  const [pickerApplied, setPickerApplied] = useState('');
+  const [pickerTenants, setPickerTenants] = useState<OwnerPickerTenant[]>(() => initialTenants?.tenants ?? []);
+  const [pickerTotal, setPickerTotal] = useState<number | null>(() => initialTenants?.total ?? null);
+  const [pickerLoading, setPickerLoading] = useState(!initialTenants);
+  const [pickerError, setPickerError] = useState(false);
+  const [pickerKnown, setPickerKnown] = useState<Record<string, string>>(() => {
+    const known: Record<string, string> = {};
+    for (const t of initialTenants?.tenants ?? []) known[t.id] = t.name;
+    return known;
+  });
+  const pickerSeq = useRef(0);
+  // Consumed by the first typed search: clearing the search after
+  // that refetches the unfiltered list instead of reusing the seed.
+  const pickerSeededRef = useRef(Boolean(initialTenants));
+
+  const loadPickerTenants = useCallback(async (term: string) => {
+    const seq = ++pickerSeq.current;
+    setPickerLoading(true);
+    try {
+      const res = await ownerFetch<{ tenants: OwnerPickerTenant[]; total: number }>(
+        ownerTenantsQuery({ search: term }),
+      );
+      if (seq !== pickerSeq.current) return;
+      const rows = (res.tenants || []).map((t) => ({ id: t.id, name: t.name }));
+      setPickerTenants(rows);
+      setPickerTotal(typeof res.total === 'number' ? res.total : null);
+      setPickerApplied(term);
+      setPickerError(false);
+      setPickerKnown((prev) => {
+        const next = { ...prev };
+        for (const t of rows) next[t.id] = t.name;
+        return next;
+      });
+    } catch {
+      if (seq !== pickerSeq.current) return;
+      // A failed search is incomplete choices, never "no businesses".
+      setPickerError(true);
+    } finally {
+      if (seq === pickerSeq.current) setPickerLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    const term = pickerSearch.trim();
+    // Seeded with the parent's identical unfiltered list — the
+    // mount fetch would only repeat it (dash2353).
+    if (!term && pickerSeededRef.current) return;
+    if (term) pickerSeededRef.current = false;
+    const timer = setTimeout(() => { void loadPickerTenants(term); }, term ? 300 : 0);
+    return () => clearTimeout(timer);
+  }, [pickerSearch, loadPickerTenants]);
+
+  const pickerSelected: OwnerPickerTenant[] = [
+    ...(visitorTenant ? [{ id: visitorTenant, name: pickerKnown[visitorTenant] || visitorTenant }] : []),
+    ...Object.values(resolveTenant)
+      .filter(Boolean)
+      .map((id) => ({ id, name: pickerKnown[id] || id })),
+  ];
+  const pickerOptions = mergeOwnerPickerTenants(pickerTenants, pickerSelected);
+  const pickerCoverageNote = !pickerLoading && !pickerError
+    ? manualBillingTenantCoverageNote(pickerTenants.length, pickerTotal, Boolean(pickerApplied))
+    : null;
 
   const load = useCallback(async () => {
     const [h, u, us] = await Promise.allSettled([
       ownerFetch<Health>('/platform-health'),
       ownerFetch<{ items: Unmatched[]; total?: number }>('/billing/unmatched'),
-      ownerFetch<{ items: UsageItem[] }>('/usage?limit=8'),
+      ownerFetch<{ items: UsageItem[]; total?: number; nearLimit?: number; overLimit?: number }>('/usage?limit=8'),
     ]);
     if (h.status === 'fulfilled') { setHealth(h.value); setHealthError(false); }
     else setHealthError(true);
@@ -90,7 +169,7 @@ export default function OwnerPowers({ tenants, notify }: {
       setUnmatchedError(false);
     }
     else setUnmatchedError(true);
-    if (us.status === 'fulfilled') { setUsage(us.value.items || []); setUsageError(false); }
+    if (us.status === 'fulfilled') { setUsage(us.value.items || []); setUsageMeta({ total: us.value.total, nearLimit: us.value.nearLimit, overLimit: us.value.overLimit }); setUsageError(false); }
     else setUsageError(true);
   }, []);
   useEffect(() => { load(); }, [load]);
@@ -127,7 +206,14 @@ export default function OwnerPowers({ tenants, notify }: {
     } finally { setBusy(null); }
   };
 
+  // dash0253: sequence guard like pickerSeq above — without it a
+  // slow business A's summary landing after business B was chosen
+  // overwrote B's panel, showing A's visits/pages/cart/bought
+  // under B's name in the select. Clearing the selection bumps
+  // the seq too, so an in-flight load cannot resurrect it.
+  const visitorsSeq = useRef(0);
   const loadVisitors = async (tenantId: string) => {
+    const seq = ++visitorsSeq.current;
     setVisitorTenant(tenantId);
     setVisitors(null);
     setVisitorsError(null);
@@ -137,10 +223,15 @@ export default function OwnerPowers({ tenants, notify }: {
       // Viewer's timezone so the daily chart buckets by local
       // calendar day, matching the tenant dashboard (dash2153).
       const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
-      setVisitors(await ownerFetch(`/tenants/${tenantId}/visitors?days=30${tz ? `&tz=${encodeURIComponent(tz)}` : ''}`));
+      const summary = await ownerFetch(`/tenants/${tenantId}/visitors?days=30${tz ? `&tz=${encodeURIComponent(tz)}` : ''}`);
+      if (seq !== visitorsSeq.current) return;
+      setVisitors(summary);
     } catch (err: any) {
+      if (seq !== visitorsSeq.current) return;
       setVisitorsError(err.message || 'Visitor activity could not be loaded');
-    } finally { setVisitorsLoading(false); }
+    } finally {
+      if (seq === visitorsSeq.current) setVisitorsLoading(false);
+    }
   };
 
   // Rows follow the server-gated summary: Bought (order feed +
@@ -148,7 +239,10 @@ export default function OwnerPowers({ tenants, notify }: {
   // business type actually has them — never cross-vertical.
   const funnel = visitors ? ownerVisitorFunnelRows(visitors) : [];
   const funnelMax = Math.max(...funnel.map((r) => r.value), 1);
-  const daily = (visitors?.dailySessions || []).slice(-14);
+  // Same labelled 14-day chart window as the tenant panel
+  // (dash0453-dec29) — bare bars under "visits in 30 days" read
+  // as the whole month.
+  const chart = visitorDailyChart(visitors?.dailySessions);
 
   return (
     <section aria-label="Owner powers" className="rounded-3xl border border-hairline bg-surface p-5 shadow-soft sm:p-6">
@@ -193,14 +287,45 @@ export default function OwnerPowers({ tenants, notify }: {
         <h3 className="flex items-center gap-2 text-sm font-bold">
           <Eye className="size-4 text-primary" /> See any business's visitors
         </h3>
+        <div className="mt-3 flex max-w-sm items-center gap-2">
+          <Search className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+          <label htmlFor="owner-powers-tenant-search" className="sr-only">
+            Search businesses by name, email, or ID
+          </label>
+          <input
+            id="owner-powers-tenant-search"
+            dir="auto"
+            type="search"
+            value={pickerSearch}
+            onChange={(e) => setPickerSearch(e.target.value)}
+            placeholder="Search businesses by name, email, or ID…"
+            className="min-h-11 w-full rounded-full border border-hairline bg-surface px-4 text-sm"
+          />
+        </div>
+        <p className="mt-2 text-xs text-muted-foreground">
+          This search covers every business and also sets the choices when matching a payment below.
+        </p>
+        {pickerError ? (
+          <p className="mt-2 text-sm text-muted-foreground">
+            Business search could not be loaded — the choices below may be incomplete, not empty.{' '}
+            <button type="button" onClick={() => void loadPickerTenants(pickerSearch.trim())}
+              className="font-semibold text-primary hover:underline">Retry</button>
+          </p>
+        ) : pickerCoverageNote ? (
+          <p className="mt-2 text-xs text-muted-foreground">{pickerCoverageNote}</p>
+        ) : !pickerLoading && pickerApplied && pickerTenants.length === 0 ? (
+          <p className="mt-2 text-xs text-muted-foreground">
+            No businesses match this search — every business was searched. Try a different name, email, or ID.
+          </p>
+        ) : null}
         <select
           value={visitorTenant}
           onChange={(e) => loadVisitors(e.target.value)}
           aria-label="Choose a business to see its visitors"
           className="mt-3 min-h-11 w-full rounded-full border border-hairline bg-surface px-4 text-sm sm:max-w-sm"
         >
-          <option value="">Choose a business…</option>
-          {tenants.map((t) => <option key={t.id} value={t.id} dir="auto">{t.name}</option>)}
+          <option value="">{pickerLoading ? 'Loading businesses…' : 'Choose a business…'}</option>
+          {pickerOptions.map((t) => <option key={t.id} value={t.id} dir="auto">{t.name}</option>)}
         </select>
         {visitorsError && <p className="mt-3 text-sm text-destructive">{visitorsError}</p>}
         {visitorsLoading && (
@@ -212,10 +337,13 @@ export default function OwnerPowers({ tenants, notify }: {
               {(visitors.totalSessions ?? 0).toLocaleString()} visits in 30 days
               {visitors.comparison ? ` · ${visitors.comparison.previous.totalSessions.toLocaleString()} before` : ''}
             </p>
-            {daily.length > 0 && (
-              <DayBars data={daily.map((d: any) => d.sessions)}
-                labels={daily.map((d: any, i: number) => (i === daily.length - 1 ? 'Today' : d.date.slice(8)))}
-                height={120} emptyText="No visits in the last 14 days." />
+            {chart && (
+              <div>
+                <h4 className="mb-3 text-sm font-bold">{chart.heading}</h4>
+                <DayBars data={chart.days.map((d) => d.sessions)}
+                  labels={chart.days.map((d, i) => (i === chart.days.length - 1 ? 'Today' : d.date.slice(8)))}
+                  height={120} emptyText="No visits in the last 14 days." />
+              </div>
             )}
             <div className="space-y-3">
               {funnel.map((row, i) => (
@@ -319,6 +447,11 @@ export default function OwnerPowers({ tenants, notify }: {
             ))}
           </div>
         )}
+        {usage && ownerUsageCoverageNote(usage.length, usageMeta?.total, usageMeta?.nearLimit, usageMeta?.overLimit) && (
+          <p className="mt-3 text-xs text-muted-foreground">
+            {ownerUsageCoverageNote(usage.length, usageMeta?.total, usageMeta?.nearLimit, usageMeta?.overLimit)}
+          </p>
+        )}
       </div>
 
       {/* Unmatched billing */}
@@ -344,8 +477,8 @@ export default function OwnerPowers({ tenants, notify }: {
                   aria-label="Business this payment belongs to"
                   className="min-h-11 rounded-full border border-hairline bg-surface px-3 text-sm"
                 >
-                  <option value="">Choose business…</option>
-                  {tenants.map((t) => <option key={t.id} value={t.id} dir="auto">{t.name}</option>)}
+                  <option value="">{pickerLoading ? 'Loading businesses…' : 'Choose business…'}</option>
+                  {pickerOptions.map((t) => <option key={t.id} value={t.id} dir="auto">{t.name}</option>)}
                 </select>
                 <button type="button" disabled={busy === item.id} onClick={() => resolve(item)}
                   className="min-h-11 rounded-full bg-primary px-4 text-sm font-semibold text-primary-foreground disabled:opacity-50">

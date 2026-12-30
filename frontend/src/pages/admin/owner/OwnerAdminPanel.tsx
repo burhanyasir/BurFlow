@@ -8,6 +8,7 @@ import { BigNumber, DayBars, Donut, HBar, UsageBar } from '../../../components/d
 import { API_BASE } from '../../../lib/api-client';
 import { ownerFetchJson } from '../../../lib/owner-fetch-core';
 import { usageHistoryCoverageNote } from '../../../lib/visitor-insights-core';
+import { ownerTenantsQuery, ownerTenantListFiltered, ownerTenantListCoverageNote, type OwnerTenantListFilters } from '../../../lib/owner-powers-core';
 import {
   Crown,
   Building2,
@@ -110,6 +111,7 @@ interface TenantSummary {
 interface PlatformStats {
   totalTenants: number;
   mrr: number;
+  mrrUnknownIntervalCount?: number;
   activeSubscriptions: number;
   trialSubscriptions: number;
   pastDueSubscriptions?: number;
@@ -558,6 +560,16 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
   const { theme, toggleTheme } = useTheme();
   const [view, setView] = useState<'tenants' | 'inbox'>('tenants');
   const [tenants, setTenants] = useState<TenantSummary[]>([]);
+  // Charts/attention fallbacks read the unfiltered newest-100 list;
+  // the business list below is server-filtered (dash1453-dec29), so
+  // filtering must never shrink the charts.
+  const [chartTenants, setChartTenants] = useState<TenantSummary[]>([]);
+  // Total beside the chart rows, from the same response — seeds
+  // OwnerPowers' pickers so they skip an identical mount fetch
+  // (dash2353).
+  const [chartTotal, setChartTotal] = useState<number | null>(null);
+  const [tenantsLoading, setTenantsLoading] = useState(false);
+  const tenantsSeq = useRef(0);
   const [platformStats, setPlatformStats] = useState<PlatformStats | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -566,6 +578,14 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
   const [planFilter, setPlanFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
   const [sortBy, setSortBy] = useState('newest');
+  // Filters actually sent to the server (dash1453-dec29). The list
+  // caps at 100 rows; searching/filtering/sorting only the loaded
+  // page made older businesses unreachable here even though
+  // GET /owner/tenants scans every tenant (dash1753).
+  const [applied, setApplied] = useState<OwnerTenantListFilters>(() => ({
+    search: (new URLSearchParams(window.location.search).get('search') || '').trim(),
+  }));
+  const appliedRef = useRef(applied);
   const [selectedTenantId, setSelectedTenantId] = useState<string | null>(null);
   const [tenantDetail, setTenantDetail] = useState<TenantDetail | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
@@ -584,6 +604,7 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
   const [confirmCancel, setConfirmCancel] = useState<string | null>(null);
   const [showManage, setShowManage] = useState<string | null>(null);
   const [tenantsOk, setTenantsOk] = useState<boolean | null>(null);
+  const [chartOk, setChartOk] = useState<boolean | null>(null);
   const [statsOk, setStatsOk] = useState<boolean | null>(null);
 
   const [showAddTenant, setShowAddTenant] = useState(false);
@@ -600,36 +621,87 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
   const [requestTab, setRequestTab] = useState<'pending' | 'all'>('pending');
   const [requestsError, setRequestsError] = useState<string | null>(null);
 
+  const loadTenants = useCallback(async (filters: OwnerTenantListFilters) => {
+    const seq = ++tenantsSeq.current;
+    setTenantsLoading(true);
+    try {
+      const res = await ownerFetch<{ tenants: TenantSummary[]; total: number }>(ownerTenantsQuery(filters));
+      if (seq !== tenantsSeq.current) return true;
+      setTenants(res.tenants || []);
+      setTenantsTotal(typeof res.total === 'number' ? res.total : null);
+      setTenantsOk(true);
+      return true;
+    } catch {
+      if (seq !== tenantsSeq.current) return true;
+      setTenantsOk(false);
+      return false;
+    } finally {
+      if (seq === tenantsSeq.current) setTenantsLoading(false);
+    }
+  }, []);
+
   const loadData = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const [tenantsRes, statsRes] = await Promise.allSettled([
-        ownerFetch<{ tenants: TenantSummary[]; total: number }>('/tenants?limit=100'),
-        ownerFetch<PlatformStats>('/overview'),
+      const filters = appliedRef.current;
+      const listIsChartList = !ownerTenantListFiltered(filters);
+      const [chartRes, statsRes, listOk] = await Promise.all([
+        ownerFetch<{ tenants: TenantSummary[]; total: number }>('/tenants?limit=100')
+          .then((v) => ({ status: 'fulfilled' as const, value: v }))
+          .catch((reason) => ({ status: 'rejected' as const, reason })),
+        ownerFetch<PlatformStats>('/overview')
+          .then((v) => ({ status: 'fulfilled' as const, value: v }))
+          .catch((reason) => ({ status: 'rejected' as const, reason })),
+        // Unfiltered, the chart fetch IS the list fetch.
+        listIsChartList ? Promise.resolve<boolean | null>(null) : loadTenants(filters),
       ]);
-      setTenantsOk(tenantsRes.status === 'fulfilled');
+      setChartOk(chartRes.status === 'fulfilled');
       setStatsOk(statsRes.status === 'fulfilled');
-      if (tenantsRes.status === 'fulfilled') {
-        setTenants(tenantsRes.value.tenants || []);
-        setTenantsTotal(typeof tenantsRes.value.total === 'number' ? tenantsRes.value.total : null);
+      if (chartRes.status === 'fulfilled') {
+        setChartTenants(chartRes.value.tenants || []);
+        setChartTotal(typeof chartRes.value.total === 'number' ? chartRes.value.total : null);
+        if (listIsChartList && !ownerTenantListFiltered(appliedRef.current)) {
+          setTenants(chartRes.value.tenants || []);
+          setTenantsTotal(typeof chartRes.value.total === 'number' ? chartRes.value.total : null);
+          setTenantsOk(true);
+        }
+      } else if (listIsChartList) {
+        setTenantsOk(false);
       }
       if (statsRes.status === 'fulfilled') setPlatformStats(statsRes.value);
       // A failed load must never look like "no businesses" or zero numbers.
       const failed = [
-        tenantsRes.status === 'rejected' ? 'the business list' : null,
+        (chartRes.status === 'rejected' || listOk === false) ? 'the business list' : null,
         statsRes.status === 'rejected' ? 'the headline numbers' : null,
       ].filter(Boolean);
       if (failed.length) {
         setError(`Could not load ${failed.join(' and ')}. Anything missing below is a loading problem, not a zero — retry before acting.`);
       }
     } catch (err: any) {
-      setTenantsOk(false); setStatsOk(false);
+      setTenantsOk(false); setChartOk(false); setStatsOk(false);
       setError(err.message || 'Failed to load owner data');
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [loadTenants]);
+
+  // Search/filter/sort go to the server (debounced for typing);
+  // a stale response never overwrites a newer query.
+  useEffect(() => {
+    const next: OwnerTenantListFilters = { search: search.trim(), plan: planFilter, status: statusFilter, sort: sortBy };
+    const current = appliedRef.current;
+    if (next.search === (current.search || '') && next.plan === (current.plan || '')
+      && next.status === (current.status || '') && next.sort === (current.sort || 'newest')) return;
+    const timer = setTimeout(() => {
+      appliedRef.current = next;
+      setApplied(next);
+      void loadTenants(next).then((ok) => {
+        if (!ok) setError('Could not load the business list. Anything missing below is a loading problem, not a zero — retry before acting.');
+      });
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [search, planFilter, statusFilter, sortBy, loadTenants]);
 
   const loadRequests = useCallback(async (status?: string) => {
     setRequestsLoading(true);
@@ -858,27 +930,13 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
     }
   };
 
-  const filteredTenants = tenants
-    .filter((t) => {
-      if (planFilter && t.plan.toLowerCase() !== planFilter) return false;
-      if (statusFilter && t.subscriptionStatus.toLowerCase() !== statusFilter) return false;
-      if (!search.trim()) return true;
-      const q = search.toLowerCase();
-      return (
-        t.name.toLowerCase().includes(q) ||
-        t.ownerEmail.toLowerCase().includes(q) ||
-        t.ownerName.toLowerCase().includes(q) ||
-        t.id.toLowerCase().includes(q) ||
-        t.slug.toLowerCase().includes(q)
-      );
-    })
-    .sort((a, b) => {
-      if (sortBy === 'conversations') return b.conversationsCount - a.conversationsCount;
-      if (sortBy === 'leads') return (b.leadsCount || 0) - (a.leadsCount || 0);
-      if (sortBy === 'usage') return (b.usageThisMonth || 0) - (a.usageThisMonth || 0);
-      if (sortBy === 'name') return a.name.localeCompare(b.name);
-      return String(b.createdAt || '').localeCompare(String(a.createdAt || ''));
-    });
+  // Server already searched/filtered/sorted every tenant
+  // (dash1453-dec29); the page shows the shipped page as-is.
+  const filteredTenants = tenants;
+  const appliedFiltered = ownerTenantListFiltered(applied);
+  const tenantCoverageNote = !tenantsLoading
+    ? ownerTenantListCoverageNote(tenants.length, tenantsTotal, appliedFiltered)
+    : null;
 
   const isBusy = (key: string) => actionLoading === key;
 
@@ -886,8 +944,8 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
   // above. If a load failed, we say so instead of claiming all clear.
   const scrollToId = (id: string) => document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   const pendingPlanRequests = (requestTab === 'pending' ? subRequests : allSubRequests).filter((r: any) => r.status === 'pending').length;
-  const paymentOverdue = platformStats?.pastDueSubscriptions ?? tenants.filter((t) => t.subscriptionStatus === 'past_due').length;
-  const failedFiles = platformStats?.knowledge?.documentsFailed ?? tenants.reduce((sum, t) => sum + (t.failedDocuments ?? 0), 0);
+  const paymentOverdue = platformStats?.pastDueSubscriptions ?? chartTenants.filter((t) => t.subscriptionStatus === 'past_due').length;
+  const failedFiles = platformStats?.knowledge?.documentsFailed ?? chartTenants.reduce((sum, t) => sum + (t.failedDocuments ?? 0), 0);
   const businessesWithoutInfo = platformStats?.knowledge?.tenantsWithoutKnowledge;
   const systemProblem = platformStats?.system ? platformStats.system.status !== 'ok' : false;
   const attentionItems: { key: string; count: number; title: string; detail: string; actionLabel: string; onAction: () => void }[] = [];
@@ -935,12 +993,12 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
     id: plan.id, label: plan.label,
     count: platformStats?.planDistribution
       ? (platformStats.planDistribution[plan.id] ?? 0)
-      : tenants.filter((t) => t.plan === plan.id).length,
+      : chartTenants.filter((t) => t.plan === plan.id).length,
   }));
   const planTotal = planCounts.reduce((sum, p) => sum + p.count, 0);
   const paidCount = planCounts.filter((p) => p.id !== 'free').reduce((sum, p) => sum + p.count, 0);
   const statusCounts = STATUS_OPTIONS
-    .map((st) => ({ label: st.label, count: tenants.filter((t) => t.subscriptionStatus === st.id).length }))
+    .map((st) => ({ label: st.label, count: chartTenants.filter((t) => t.subscriptionStatus === st.id).length }))
     .filter((st) => st.count > 0)
     .sort((a, b) => b.count - a.count);
   const dayKey = (d: Date) => `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
@@ -948,13 +1006,13 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
     const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - (13 - i));
     return {
       label: d.toLocaleDateString(undefined, { day: 'numeric', month: 'short' }),
-      count: tenants.filter((t) => {
+      count: chartTenants.filter((t) => {
         const c = new Date(t.createdAt);
         return !Number.isNaN(c.getTime()) && dayKey(c) === dayKey(d);
       }).length,
     };
   });
-  const cappedNote = tenants.length >= 100 ? ' Based on the 100 businesses loaded.' : '';
+  const cappedNote = chartTenants.length >= 100 ? ' Based on the 100 businesses loaded.' : '';
 
   return (
     <div className="dash-shell min-h-screen bg-background text-foreground">
@@ -1066,7 +1124,7 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
           </section>
         )}
 
-        {!loading && <OwnerPowers tenants={tenants} notify={addToast} />}
+        {!loading && <OwnerPowers notify={addToast} initialTenants={chartOk ? { tenants: chartTenants, total: chartTotal } : null} />}
 
         {/* Subscription Requests */}
         {!loading && (
@@ -1135,7 +1193,7 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
               <p className="mt-1.5 text-xs text-muted-foreground">{statsOk && platformStats ? `${platformStats.trialSubscriptions} on trial` : 'Could not load — retry above.'}</p>
             </BigNumber>
             <BigNumber label="Monthly plan value (estimate)" value={statsOk && platformStats ? formatCurrency(platformStats.mrr) : '—'}>
-              <p className="mt-1.5 text-xs text-muted-foreground">List prices of active plans — not money collected.</p>
+              <p className="mt-1.5 text-xs text-muted-foreground">List prices of active plans, annual plans at yearly price ÷ 12 — not money collected.{statsOk && platformStats && (platformStats.mrrUnknownIntervalCount ?? 0) > 0 ? ` ${platformStats.mrrUnknownIntervalCount} active ${platformStats.mrrUnknownIntervalCount === 1 ? 'plan has' : 'plans have'} no recorded billing interval and ${platformStats.mrrUnknownIntervalCount === 1 ? 'is' : 'are'} counted at the monthly list price.` : ''}</p>
             </BigNumber>
             <BigNumber label="Waiting items" value={waitingKnown ? pendingPlanRequests.toLocaleString() : '—'} onClick={() => scrollToId('owner-plan-requests')}>
               <p className="mt-1.5 text-xs text-muted-foreground">{waitingKnown ? 'plan requests waiting for you' : 'Could not load — retry above.'}</p>
@@ -1146,7 +1204,7 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
             <section className="rounded-3xl border border-hairline bg-surface p-5 shadow-soft sm:p-6 lg:col-span-2" aria-label="New businesses per day">
               <h2 className="font-display text-base font-bold tracking-tight">New businesses per day</h2>
               <p className="mb-4 mt-0.5 text-xs text-muted-foreground">Last 14 days, from business signup dates.{cappedNote}</p>
-              {tenantsOk === false
+              {chartOk === false
                 ? <p className="py-8 text-center text-sm text-muted-foreground">Signup dates could not be loaded — this is not an empty chart. Retry above.</p>
                 : <DayBars data={signupDays.map((d) => d.count)} labels={signupDays.map((d) => d.label)} emptyText="No new businesses in the last 14 days." />}
             </section>
@@ -1154,7 +1212,7 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
               <Donut
                 percent={planTotal > 0 ? (paidCount / planTotal) * 100 : null}
                 label="On a paid plan"
-                sub={planTotal > 0 ? `${paidCount} of ${planTotal} businesses` : tenantsOk === false && !platformStats?.planDistribution ? 'Could not load — retry above.' : 'No businesses yet.'}
+                sub={planTotal > 0 ? `${paidCount} of ${planTotal} businesses` : chartOk === false && !platformStats?.planDistribution ? 'Could not load — retry above.' : 'No businesses yet.'}
               />
             </section>
           </div>
@@ -1163,7 +1221,7 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
             <section className="rounded-3xl border border-hairline bg-surface p-5 shadow-soft sm:p-6" aria-label="Businesses by plan">
               <h2 className="mb-4 font-display text-base font-bold tracking-tight">Businesses by plan</h2>
               {planTotal === 0
-                ? <p className="text-sm text-muted-foreground">{tenantsOk === false && !platformStats?.planDistribution ? 'Plan numbers could not be loaded. Retry above.' : 'No businesses yet.'}</p>
+                ? <p className="text-sm text-muted-foreground">{chartOk === false && !platformStats?.planDistribution ? 'Plan numbers could not be loaded. Retry above.' : 'No businesses yet.'}</p>
                 : <div className="space-y-3">{planCounts.map((plan) => (
                     <HBar key={plan.id} label={plan.label} value={plan.count} max={Math.max(...planCounts.map((x) => x.count), 1)} muted={plan.id === 'free'} />
                   ))}</div>}
@@ -1171,7 +1229,7 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
             <section className="rounded-3xl border border-hairline bg-surface p-5 shadow-soft sm:p-6" aria-label="Businesses by payment state">
               <h2 className="mb-1 font-display text-base font-bold tracking-tight">Businesses by payment state</h2>
               <p className="mb-4 text-xs text-muted-foreground">From the businesses loaded below.{cappedNote}</p>
-              {tenantsOk === false
+              {chartOk === false
                 ? <p className="text-sm text-muted-foreground">Payment states could not be loaded. Retry above.</p>
                 : statusCounts.length === 0
                   ? <p className="text-sm text-muted-foreground">No businesses yet.</p>
@@ -1201,7 +1259,7 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
           <div id="owner-businesses" className="scroll-mt-24 space-y-2">
           <div>
             <h2 className="font-display text-lg font-bold tracking-tight">Businesses</h2>
-            <p className="mt-1 text-sm text-muted-foreground">Open a business to see its plan, payment state and how much it is using.{tenantsTotal !== null && tenantsTotal > tenants.length ? ` Showing ${tenants.length} of ${tenantsTotal.toLocaleString()} businesses loaded — search and filters only cover these.` : ''}</p>
+            <p className="mt-1 text-sm text-muted-foreground">Open a business to see its plan, payment state and how much it is using.{tenantCoverageNote ? ` ${tenantCoverageNote}` : ''}{tenantsLoading ? ' Updating…' : ''}</p>
           </div>
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
             <div className="relative flex-1">
@@ -1320,7 +1378,7 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
           </form>
         )}
         {/* Tenant List */}
-        {!loading && filteredTenants.length === 0 && (
+        {!loading && !tenantsLoading && filteredTenants.length === 0 && (
           <div className="flex flex-col items-center justify-center rounded-2xl border border-hairline bg-surface px-4 py-14 text-center">
             <Building2 className="mb-3 size-8 text-muted-foreground" />
             {error && tenants.length === 0 ? (
@@ -1332,7 +1390,7 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
             ) : search || planFilter || statusFilter ? (
               <>
                 <p className="text-sm font-medium text-foreground">No businesses match what you picked.</p>
-                <p className="mt-1 max-w-md text-xs leading-relaxed text-muted-foreground">Try a different search, or clear the search and filters to see the loaded businesses again.{tenantsTotal !== null && tenantsTotal > tenants.length ? ` This only searches the ${tenants.length} businesses loaded, of ${tenantsTotal.toLocaleString()} in total.` : ''}</p>
+                <p className="mt-1 max-w-md text-xs leading-relaxed text-muted-foreground">Every business was searched. Try a different search, or clear the search and filters to see all businesses again.</p>
                 <button type="button" onClick={() => { setSearch(''); setPlanFilter(''); setStatusFilter(''); }} className="mt-4 inline-flex min-h-11 items-center rounded-full border border-primary/30 bg-primary/10 px-4 text-sm font-semibold text-primary">Clear search and filters</button>
               </>
             ) : (

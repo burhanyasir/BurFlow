@@ -21,7 +21,7 @@ const COOKIE_LIST: CookieEntry[] = [
 const sections = [
   {
     title: 'Cookies BurFlow Sets',
-    body: 'None. BurFlow does not set authentication, analytics, advertising, or tracking cookies, and we do not use Google Analytics or similar trackers on this site.',
+    body: 'None. BurFlow does not set authentication, analytics, advertising, or tracking cookies, and we do not use Google Analytics. When analytics is configured on this site it is cookieless: nothing is stored on your device, there is no autocapture or session recording, and Do Not Track / Global Privacy Control signals are honoured.',
   },
   {
     title: 'Browser Local Storage',

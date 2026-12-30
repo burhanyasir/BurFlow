@@ -10,7 +10,7 @@ import { rateOrNull } from '../dashboard/dashboardMetrics';
 import { apiClient } from '../../../lib/api-client';
 import { BarChart3, AlertTriangle, RefreshCw } from 'lucide-react';
 import VisitorInsights from '../../../components/dash/VisitorInsights';
-import { analyticsNothingYet, conversationScanCoverageNote, visitorListCoverageNote } from '../../../lib/visitor-insights-core';
+import { analyticsNothingYet, conversationScanCoverageNote, revenueScanCoverageNote, visitorListCoverageNote } from '../../../lib/visitor-insights-core';
 import { useAuth } from '../../../lib/auth-context';
 import { canViewVisitorFunnel } from '../../../lib/owner-powers-core';
 
@@ -34,6 +34,8 @@ function plainStage(stage: string, kind: BusinessKind): string {
 
 interface RevenueAttribution {
   truncated: boolean;
+  scannedLeads?: number | null;
+  totalLeads?: number | null;
   funnel: {
     leads: number; salesQualified: number; salesQualifiedPct: number | null;
     bookings: { requested: number; confirmed: number; declined: number };
@@ -237,6 +239,15 @@ export default function AnalyticsDashboard() {
               {conversationScanCoverageNote(data, 'Chat-quality numbers below')}
             </div>
           )}
+          {/* dash1053-dec29: leads/revenue aggregates cover the
+              newest 10,000 leads only past that cap — name the
+              cut with the tiles, not only under sales-by-source
+              (absent when no loaded lead has a recorded deal). */}
+          {revenueScanCoverageNote(revenue) && (
+            <div role="alert" className="rounded-2xl border border-warning/50 bg-warning/10 px-4 py-3 text-sm font-medium text-warning-600">
+              {revenueScanCoverageNote(revenue)}
+            </div>
+          )}
           {/* The four numbers that matter */}
           <div className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
             <BigNumber
@@ -255,7 +266,7 @@ export default function AnalyticsDashboard() {
             </BigNumber>
             <BigNumber
               label={store ? 'Customers & sign-ups' : 'New leads'}
-              value={revenue ? revenue.funnel.leads.toLocaleString() : '—'}
+              value={revenue ? `${revenue.funnel.leads.toLocaleString()}${revenue.truncated ? '+' : ''}` : '—'}
             >
               <Sub>
                 {revenue
@@ -265,14 +276,16 @@ export default function AnalyticsDashboard() {
             </BigNumber>
             <BigNumber
               label={recordedRevenueLabel(kind)}
-              value={topCurrency ? money(topCurrency.assistedRevenue, topCurrency.currency) : '—'}
+              value={topCurrency ? `${money(topCurrency.assistedRevenue, topCurrency.currency)}${revenue?.truncated ? '+' : ''}` : '—'}
             >
               <Sub>
                 {revenueError
                   ? 'Could not be loaded'
                   : revenue && revenue.funnel.recordedDeals > 0
                     ? `${revenue.funnel.recordedDeals} ${recordedDealNoun(kind, revenue.funnel.recordedDeals)}${revenue.funnel.revenueCoveragePct != null ? ` · ${revenue.funnel.revenueCoveragePct}% of ${store ? 'customers' : 'leads'}` : ''}${revenue.currencies.length > 1 ? ` · plus ${revenue.currencies.slice(1).map((c) => money(c.assistedRevenue, c.currency)).join(', ')}` : ''}`
-                    : `None recorded yet — add one in Leads → ${recordDealActionLabel(kind)}`}
+                    : revenue?.truncated
+                      ? `None recorded in the newest leads loaded — older leads are not included · add one in Leads → ${recordDealActionLabel(kind)}`
+                      : `None recorded yet — add one in Leads → ${recordDealActionLabel(kind)}`}
               </Sub>
               {revenueError && (
                 <button type="button" onClick={loadRevenue} className="mt-1 inline-flex min-h-6 items-center text-[13px] font-semibold underline underline-offset-2">
@@ -388,9 +401,6 @@ export default function AnalyticsDashboard() {
                   />
                 ))}
               </div>
-              {revenue?.truncated && (
-                <p className="mt-3 text-xs text-muted-foreground">Based on the most recent leads loaded.</p>
-              )}
             </Section>
           )}
 

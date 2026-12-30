@@ -12,7 +12,7 @@ import { Check, CreditCard, FileText, MessageSquare, RefreshCw, Zap, AlertTriang
 import { openWhopCheckout } from '../../../lib/whop';
 import { planIntentFromSearchParams, planDisplayName } from '../../../lib/plan-intent';
 import { scheduledBillingChangeOrNull } from '../dashboard/dashboardMetrics';
-import { usageHistoryCoverageNote } from '../../../lib/visitor-insights-core';
+import { usageHistoryCoverageNote, paymentHistoryCoverageNote } from '../../../lib/visitor-insights-core';
 
 const NAV_ITEMS: NavItem[] = [
   { label: 'Dashboard', href: '/dashboard' },
@@ -54,7 +54,7 @@ function normalizePeriod(value: string | undefined): BillingPeriod {
 }
 
 type BillingSection = 'current' | 'plans' | 'usage' | 'pending' | 'tickets' | 'history';
-interface PaymentHistory { invoices: Array<{ id: string; status: string; amount: number; currency: string; paidAt: string | null; periodStart?: string }>; payments: Array<{ id: string; status: string; amount: number; currency: string; method?: string; paidAt: string | null; createdAt?: string }>; }
+interface PaymentHistory { invoices: Array<{ id: string; status: string; amount: number; currency: string; paidAt: string | null; periodStart?: string }>; payments: Array<{ id: string; status: string; amount: number; currency: string; method?: string; paidAt: string | null; createdAt?: string }>; invoicesTotal?: number; paymentsTotal?: number; }
 
 function SectionError({ title, message, onRetry }: { title: string; message: string; onRetry: () => void }) {
   return (
@@ -628,6 +628,9 @@ export default function BillingDashboard() {
                       ))}
                     </tbody>
                   </table>
+                  {paymentHistoryCoverageNote(history.invoices.length, history.invoicesTotal, history.payments.length, history.paymentsTotal) && (
+                    <p className="px-4 py-3 text-xs text-muted-foreground">{paymentHistoryCoverageNote(history.invoices.length, history.invoicesTotal, history.payments.length, history.paymentsTotal)}</p>
+                  )}
                 </div>
               )}
             </Panel>
