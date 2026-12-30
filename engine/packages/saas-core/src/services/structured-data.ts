@@ -212,6 +212,10 @@ export function extractJsonLdText(html: string): string {
       lines.push(...offerLines(obj.offers));
       const url = textOf(obj.url);
       if (url && !lines.some((l) => l.startsWith('URL:'))) lines.push(`URL: ${url}`);
+      // Product image for cards: string, array, or ImageObject.
+      const rawImage = Array.isArray(obj.image) ? obj.image[0] : obj.image;
+      const imageUrl = textOf(asRecord(rawImage)?.url ?? rawImage ?? '');
+      if (/^https?:\/\//i.test(imageUrl)) lines.push(`Image: ${imageUrl}`);
       pushBlock(lines);
     } else if (type.includes('faqpage')) {
       const entities = Array.isArray(obj.mainEntity) ? obj.mainEntity : [];
@@ -351,7 +355,10 @@ export function formatShopifyProducts(payload: unknown, origin: string, currency
     }
     const images = (Array.isArray(product.images) ? product.images : [])
       .map(asRecord).filter((i): i is Record<string, unknown> => !!i);
-    const imageSrc = textOf(images[0]?.src ?? product.image ?? '');
+    const imageField = asRecord(product.image);
+    const featured = asRecord(product.featured_image);
+    const imageSrc = textOf(images[0]?.src ?? imageField?.src ?? featured?.src
+      ?? (typeof product.image === 'string' ? product.image : ''));
     if (imageSrc) lines.push(`Image: ${imageSrc}`);
     if (!allOutOfStock && variants.some((v) => v.available === true)) {
       lines.push('Availability: In stock');

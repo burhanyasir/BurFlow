@@ -54,6 +54,9 @@ export function WidgetLauncher() {
     script.setAttribute('data-primary-color', '#006248');
     script.setAttribute('data-position', 'bottom-right');
     script.setAttribute('data-title', 'BurFlow');
+    // Same header avatar slot as tenant widgets (WagBreeze logo):
+    // BurFlow's own mark, not a bare header.
+    script.setAttribute('data-logo-url', '/favicon.svg');
     document.body.appendChild(script);
     });
     };
