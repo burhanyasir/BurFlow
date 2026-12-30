@@ -3575,7 +3575,16 @@ export function relevantProductCards(
   return ordered.slice(0, 3);
 }
 
-export interface Citation { label: string; url: string }
+/** Source shown under an answer (CustomGPT-style). `url` is present
+ *  for page/product sources; a knowledge-base section the owner
+ *  typed or uploaded has no page, so it cites by label + snippet
+ *  instead of showing nothing. */
+export interface Citation {
+  label: string;
+  url?: string;
+  snippet?: string;
+  sourceType?: 'page' | 'product' | 'knowledge';
+}
 
 /** Platform boilerplate that must never be cited as a tenant source.
  *  A tenant's own storefront domain (e.g. store.myshopify.com) IS a
@@ -3649,7 +3658,7 @@ export function extractCitations(knowledge: string, cards: ProductCard[], messag
     if (binding.isBoundOut(card.url)) continue;
     if (policyTopic && !namedCards.some((c) => c.title === card.title)) continue;
     seen.add(card.url);
-    citations.push({ label: card.title, url: card.url });
+    citations.push({ label: card.title, url: card.url, sourceType: 'product' });
   }
   if (citations.length > 0 && !policyTopic) return citations.slice(0, 3);
 
@@ -3696,7 +3705,47 @@ export function extractCitations(knowledge: string, cards: ProductCard[], messag
   for (const entry of scored.slice(0, Math.max(0, 3 - citations.length))) {
     if (seen.has(entry.url)) continue;
     seen.add(entry.url);
-    citations.push({ label: citationLabel(entry.url), url: entry.url });
+    citations.push({ label: citationLabel(entry.url), url: entry.url, sourceType: 'page' });
+  }
+  // CustomGPT-style source per answer: when the grounding chunk has
+  // no URL (owner-typed FAQ, uploaded doc, catalogue note), cite the
+  // knowledge section itself — heading as label, first matching line
+  // as snippet — instead of showing no source at all. Only sections
+  // whose heading or body actually match the wanted terms qualify,
+  // and a section already cited by URL is never repeated.
+  if (citations.length < 3) {
+    const citedLabels = new Set(citations.map((c) => c.label.toLowerCase()));
+    const sections: Array<{ label: string; body: string[] }> = [];
+    let current: { label: string; body: string[] } | null = null;
+    for (const rawLine of kbLinesExact(knowledge || '')) {
+      const line = rawLine.trim();
+      const heading = line.match(/^#{1,4}\s+(.{2,80})$/) || line.match(/^\*\*(.{2,80})\*\*:?$/);
+      if (heading) {
+        current = { label: heading[1].trim(), body: [] };
+        sections.push(current);
+      } else if (current && line) {
+        current.body.push(line);
+      }
+    }
+    const sectionScored = sections
+      .map((section, index) => {
+        const headingHits = wanted.filter((t) => termInText(t, section.label)).length;
+        const bodyText = section.body.join(' ');
+        const bodyHits = wanted.filter((t) => termInText(t, bodyText)).length;
+        return { section, index, score: headingHits * 3 + bodyHits, headingHits, bodyHits };
+      })
+      .filter((e) => (e.headingHits >= 1 || e.bodyHits >= 2)
+        && !citedLabels.has(e.section.label.toLowerCase()))
+      .sort((a, b) => b.score - a.score || a.index - b.index);
+    for (const entry of sectionScored.slice(0, 3 - citations.length)) {
+      const snippetLine = entry.section.body.find((line) =>
+        wanted.some((t) => termInText(t, line)) && !/https?:\/\//i.test(line)) || entry.section.body[0];
+      citations.push({
+        label: entry.section.label.slice(0, 80),
+        snippet: snippetLine ? snippetLine.replace(/\s+/g, ' ').slice(0, 160) : undefined,
+        sourceType: 'knowledge',
+      });
+    }
   }
   return citations.slice(0, 3);
 }
@@ -4121,8 +4170,8 @@ const CHIP_FLOW: Record<string, ChipDef[]> = {
     { id: 'dyn_demo', topic: 'qualify', label: { en: 'Book a demo', 'roman-urdu': 'Demo book karo', urdu: 'ڈیمو بک کریں', arabic: 'احجز عرضًا' }, payload: '/signup', action: 'navigate' },
     { id: 'dyn_features', topic: 'product', label: { en: 'What does it do?', 'roman-urdu': 'Yeh kya karta hai?', urdu: 'یہ کیا کرتا ہے؟', arabic: 'ماذا يفعل؟' }, payload: 'What does it do and what features are included?' },
     { id: 'dyn_start', topic: 'buy', label: { en: 'Start free', 'roman-urdu': 'Free start karo', urdu: 'مفت شروع کریں', arabic: 'ابدأ مجانًا' }, payload: '/signup', action: 'navigate' },
-    { id: 'dyn_how', topic: 'product', label: { en: 'How does it work?', 'roman-urdu': 'Yeh kaise kaam karta hai?' }, payload: 'How does it work?' },
-    { id: 'dyn_integrations', topic: 'product', label: { en: 'Integrations?', 'roman-urdu': 'Integrations kya hain?' }, payload: 'What integrations do you support?' },
+    { id: 'dyn_how', topic: 'product', label: { en: 'How does it work?', 'roman-urdu': 'Yeh kaise kaam karta hai?' , arabic: 'كيف يعمل؟' }, payload: 'How does it work?' },
+    { id: 'dyn_integrations', topic: 'product', label: { en: 'Integrations?', 'roman-urdu': 'Integrations kya hain?' , arabic: 'التكاملات؟' }, payload: 'What integrations do you support?' },
   ],
   general: [
     { id: 'dyn_best2', topic: 'product', label: { en: 'Best sellers?', 'roman-urdu': 'Sab se best kya hai?', urdu: 'سب سے بہترین کیا ہے؟', arabic: 'الأكثر مبيعاً؟' }, payload: 'What are your best-selling products?' },
@@ -4138,60 +4187,60 @@ const CHIP_FLOW: Record<string, ChipDef[]> = {
  *  to English where a translation is not carried yet. */
 const VERTICAL_CHIP_FLOW: Record<string, ChipDef[]> = {
   beauty: [
-    { id: 'dyn_beauty_shade', topic: 'product', label: { en: 'Shade & skin help', 'roman-urdu': 'Shade aur skin help' }, payload: 'Which shade or product suits my skin type?' },
-    { id: 'dyn_beauty_ingredients', topic: 'product', label: { en: 'Ingredients?', 'roman-urdu': 'Ingredients kya hain?' }, payload: 'What ingredients does it contain?' },
-    { id: 'dyn_beauty_ship', topic: 'shipping', label: { en: 'Shipping cost?', 'roman-urdu': 'Shipping kitni hai?' }, payload: 'How much is shipping and how long does delivery take?' },
-    { id: 'dyn_beauty_returns', topic: 'returns', label: { en: 'Returns policy?', 'roman-urdu': 'Return policy kya hai?' }, payload: 'What is your returns and exchange policy?' },
-    { id: 'dyn_beauty_buy', topic: 'buy', label: { en: 'How do I order?', 'roman-urdu': 'Order kaise karoon?' }, payload: 'How do I order this?' },
+    { id: 'dyn_beauty_shade', topic: 'product', label: { en: 'Shade & skin help', 'roman-urdu': 'Shade aur skin help' , arabic: 'مساعدة الدرجة والبشرة' }, payload: 'Which shade or product suits my skin type?' },
+    { id: 'dyn_beauty_ingredients', topic: 'product', label: { en: 'Ingredients?', 'roman-urdu': 'Ingredients kya hain?' , arabic: 'المكونات؟' }, payload: 'What ingredients does it contain?' },
+    { id: 'dyn_beauty_ship', topic: 'shipping', label: { en: 'Shipping cost?', 'roman-urdu': 'Shipping kitni hai?' , arabic: 'تكلفة الشحن؟' }, payload: 'How much is shipping and how long does delivery take?' },
+    { id: 'dyn_beauty_returns', topic: 'returns', label: { en: 'Returns policy?', 'roman-urdu': 'Return policy kya hai?' , arabic: 'سياسة الإرجاع؟' }, payload: 'What is your returns and exchange policy?' },
+    { id: 'dyn_beauty_buy', topic: 'buy', label: { en: 'How do I order?', 'roman-urdu': 'Order kaise karoon?' , arabic: 'كيف أطلب؟' }, payload: 'How do I order this?' },
   ],
   home: [
-    { id: 'dyn_home_dims', topic: 'product', label: { en: 'Dimensions?', 'roman-urdu': 'Size aur dimensions?' }, payload: 'What are the dimensions and materials?' },
-    { id: 'dyn_home_delivery', topic: 'shipping', label: { en: 'Delivery & assembly?', 'roman-urdu': 'Delivery aur assembly?' }, payload: 'How does delivery and assembly work, and how long does it take?' },
-    { id: 'dyn_home_warranty', topic: 'returns', label: { en: 'Warranty?', 'roman-urdu': 'Warranty kitni hai?' }, payload: 'What warranty and returns policy applies?' },
-    { id: 'dyn_home_buy', topic: 'buy', label: { en: 'How do I order?', 'roman-urdu': 'Order kaise karoon?' }, payload: 'How do I order this?' },
+    { id: 'dyn_home_dims', topic: 'product', label: { en: 'Dimensions?', 'roman-urdu': 'Size aur dimensions?' , arabic: 'الأبعاد؟' }, payload: 'What are the dimensions and materials?' },
+    { id: 'dyn_home_delivery', topic: 'shipping', label: { en: 'Delivery & assembly?', 'roman-urdu': 'Delivery aur assembly?' , arabic: 'التوصيل والتجميع؟' }, payload: 'How does delivery and assembly work, and how long does it take?' },
+    { id: 'dyn_home_warranty', topic: 'returns', label: { en: 'Warranty?', 'roman-urdu': 'Warranty kitni hai?' , arabic: 'الضمان؟' }, payload: 'What warranty and returns policy applies?' },
+    { id: 'dyn_home_buy', topic: 'buy', label: { en: 'How do I order?', 'roman-urdu': 'Order kaise karoon?' , arabic: 'كيف أطلب؟' }, payload: 'How do I order this?' },
   ],
   restaurant: [
-    { id: 'dyn_rest_menu', topic: 'product', label: { en: 'View the menu', 'roman-urdu': 'Menu dikhao' }, payload: 'Can I see the menu?' },
-    { id: 'dyn_rest_reserve', topic: 'qualify', label: { en: 'Make a reservation', 'roman-urdu': 'Table reserve karo' }, payload: 'I want to make a reservation' },
-    { id: 'dyn_rest_delivery', topic: 'shipping', label: { en: 'Delivery options?', 'roman-urdu': 'Delivery hoti hai?' }, payload: 'Do you offer delivery, and how long does it take?' },
-    { id: 'dyn_rest_dietary', topic: 'product', label: { en: 'Dietary options?', 'roman-urdu': 'Dietary options hain?' }, payload: 'What vegetarian and gluten-free options do you have?' },
-    { id: 'dyn_rest_hours', topic: 'general', label: { en: 'Opening hours?', 'roman-urdu': 'Timings kya hain?' }, payload: 'What are your opening hours?' },
+    { id: 'dyn_rest_menu', topic: 'product', label: { en: 'View the menu', 'roman-urdu': 'Menu dikhao' , arabic: 'عرض القائمة' }, payload: 'Can I see the menu?' },
+    { id: 'dyn_rest_reserve', topic: 'qualify', label: { en: 'Make a reservation', 'roman-urdu': 'Table reserve karo' , arabic: 'احجز طاولة' }, payload: 'I want to make a reservation' },
+    { id: 'dyn_rest_delivery', topic: 'shipping', label: { en: 'Delivery options?', 'roman-urdu': 'Delivery hoti hai?' , arabic: 'خيارات التوصيل؟' }, payload: 'Do you offer delivery, and how long does it take?' },
+    { id: 'dyn_rest_dietary', topic: 'product', label: { en: 'Dietary options?', 'roman-urdu': 'Dietary options hain?' , arabic: 'خيارات غذائية؟' }, payload: 'What vegetarian and gluten-free options do you have?' },
+    { id: 'dyn_rest_hours', topic: 'general', label: { en: 'Opening hours?', 'roman-urdu': 'Timings kya hain?' , arabic: 'ساعات العمل؟' }, payload: 'What are your opening hours?' },
   ],
   clinic: [
-    { id: 'dyn_clinic_book', topic: 'qualify', label: { en: 'Book an appointment', 'roman-urdu': 'Appointment book karo' }, payload: 'I want to book an appointment' },
-    { id: 'dyn_clinic_services', topic: 'product', label: { en: 'View services', 'roman-urdu': 'Services batao' }, payload: 'What services and treatments do you offer?' },
-    { id: 'dyn_clinic_price', topic: 'price', label: { en: 'Check pricing', 'roman-urdu': 'Price batao' }, payload: 'How much does it cost?' },
-    { id: 'dyn_clinic_hours', topic: 'general', label: { en: 'Opening hours?', 'roman-urdu': 'Timings kya hain?' }, payload: 'What are your opening hours and where are you located?' },
+    { id: 'dyn_clinic_book', topic: 'qualify', label: { en: 'Book an appointment', 'roman-urdu': 'Appointment book karo' , arabic: 'احجز موعدًا' }, payload: 'I want to book an appointment' },
+    { id: 'dyn_clinic_services', topic: 'product', label: { en: 'View services', 'roman-urdu': 'Services batao' , arabic: 'عرض الخدمات' }, payload: 'What services and treatments do you offer?' },
+    { id: 'dyn_clinic_price', topic: 'price', label: { en: 'Check pricing', 'roman-urdu': 'Price batao' , arabic: 'الأسعار' }, payload: 'How much does it cost?' },
+    { id: 'dyn_clinic_hours', topic: 'general', label: { en: 'Opening hours?', 'roman-urdu': 'Timings kya hain?' , arabic: 'ساعات العمل؟' }, payload: 'What are your opening hours and where are you located?' },
   ],
   'real-estate': [
-    { id: 'dyn_re_listings', topic: 'product', label: { en: 'View listings', 'roman-urdu': 'Listings dikhao' }, payload: 'What properties are available?' },
-    { id: 'dyn_re_viewing', topic: 'qualify', label: { en: 'Schedule a viewing', 'roman-urdu': 'Viewing book karo' }, payload: 'I want to schedule a viewing' },
-    { id: 'dyn_re_budget', topic: 'price', label: { en: 'Rentals & prices', 'roman-urdu': 'Rent aur prices batao' }, payload: 'What are the rental prices and what is included?' },
-    { id: 'dyn_re_areas', topic: 'general', label: { en: 'Areas covered?', 'roman-urdu': 'Konse areas hain?' }, payload: 'Which areas do you cover?' },
+    { id: 'dyn_re_listings', topic: 'product', label: { en: 'View listings', 'roman-urdu': 'Listings dikhao' , arabic: 'عرض العقارات' }, payload: 'What properties are available?' },
+    { id: 'dyn_re_viewing', topic: 'qualify', label: { en: 'Schedule a viewing', 'roman-urdu': 'Viewing book karo' , arabic: 'احجز معاينة' }, payload: 'I want to schedule a viewing' },
+    { id: 'dyn_re_budget', topic: 'price', label: { en: 'Rentals & prices', 'roman-urdu': 'Rent aur prices batao' , arabic: 'الإيجارات والأسعار' }, payload: 'What are the rental prices and what is included?' },
+    { id: 'dyn_re_areas', topic: 'general', label: { en: 'Areas covered?', 'roman-urdu': 'Konse areas hain?' , arabic: 'المناطق المشمولة؟' }, payload: 'Which areas do you cover?' },
   ],
   education: [
-    { id: 'dyn_edu_courses', topic: 'product', label: { en: 'View courses', 'roman-urdu': 'Courses batao' }, payload: 'What courses do you offer?' },
-    { id: 'dyn_edu_counselling', topic: 'qualify', label: { en: 'Book counselling', 'roman-urdu': 'Counselling book karo' }, payload: 'I want to book a counselling session' },
-    { id: 'dyn_edu_fees', topic: 'price', label: { en: 'Fees & admission', 'roman-urdu': 'Fees aur admission?' }, payload: 'What are the fees and how does admission work?' },
-    { id: 'dyn_edu_timings', topic: 'general', label: { en: 'Class timings?', 'roman-urdu': 'Class timings kya hain?' }, payload: 'What are the class timings?' },
+    { id: 'dyn_edu_courses', topic: 'product', label: { en: 'View courses', 'roman-urdu': 'Courses batao' , arabic: 'عرض الدورات' }, payload: 'What courses do you offer?' },
+    { id: 'dyn_edu_counselling', topic: 'qualify', label: { en: 'Book counselling', 'roman-urdu': 'Counselling book karo' , arabic: 'احجز استشارة' }, payload: 'I want to book a counselling session' },
+    { id: 'dyn_edu_fees', topic: 'price', label: { en: 'Fees & admission', 'roman-urdu': 'Fees aur admission?' , arabic: 'الرسوم والقبول' }, payload: 'What are the fees and how does admission work?' },
+    { id: 'dyn_edu_timings', topic: 'general', label: { en: 'Class timings?', 'roman-urdu': 'Class timings kya hain?' , arabic: 'مواعيد الحصص؟' }, payload: 'What are the class timings?' },
   ],
   services: [
-    { id: 'dyn_svc_book', topic: 'qualify', label: { en: 'Book an appointment', 'roman-urdu': 'Appointment book karo' }, payload: 'I want to book an appointment' },
-    { id: 'dyn_svc_list', topic: 'product', label: { en: 'View services', 'roman-urdu': 'Services batao' }, payload: 'What services do you offer?' },
-    { id: 'dyn_svc_quote', topic: 'price', label: { en: 'Get a quote', 'roman-urdu': 'Quote batao' }, payload: 'Can I get a quote?' },
-    { id: 'dyn_svc_area', topic: 'general', label: { en: 'Areas covered?', 'roman-urdu': 'Konse areas hain?' }, payload: 'Which areas do you cover?' },
+    { id: 'dyn_svc_book', topic: 'qualify', label: { en: 'Book an appointment', 'roman-urdu': 'Appointment book karo' , arabic: 'احجز موعدًا' }, payload: 'I want to book an appointment' },
+    { id: 'dyn_svc_list', topic: 'product', label: { en: 'View services', 'roman-urdu': 'Services batao' , arabic: 'عرض الخدمات' }, payload: 'What services do you offer?' },
+    { id: 'dyn_svc_quote', topic: 'price', label: { en: 'Get a quote', 'roman-urdu': 'Quote batao' , arabic: 'اطلب عرض سعر' }, payload: 'Can I get a quote?' },
+    { id: 'dyn_svc_area', topic: 'general', label: { en: 'Areas covered?', 'roman-urdu': 'Konse areas hain?' , arabic: 'المناطق المشمولة؟' }, payload: 'Which areas do you cover?' },
   ],
   ecommerce: [
-    { id: 'dyn_ec_best', topic: 'product', label: { en: 'Best sellers?', 'roman-urdu': 'Sab se best kya hai?' }, payload: 'What are your best-selling products?' },
-    { id: 'dyn_ec_price', topic: 'price', label: { en: 'Check a price', 'roman-urdu': 'Price batao' }, payload: 'How much does it cost?' },
-    { id: 'dyn_ec_ship', topic: 'shipping', label: { en: 'Shipping & delivery', 'roman-urdu': 'Shipping kitni hai?' }, payload: 'How much is shipping and how long does delivery take?' },
-    { id: 'dyn_ec_returns', topic: 'returns', label: { en: 'Returns policy?', 'roman-urdu': 'Return policy kya hai?' }, payload: 'What is your returns and exchange policy?' },
-    { id: 'dyn_ec_buy', topic: 'buy', label: { en: 'How do I order?', 'roman-urdu': 'Order kaise karoon?' }, payload: 'How do I order this?' },
+    { id: 'dyn_ec_best', topic: 'product', label: { en: 'Best sellers?', 'roman-urdu': 'Sab se best kya hai?' , arabic: 'الأكثر مبيعاً؟' }, payload: 'What are your best-selling products?' },
+    { id: 'dyn_ec_price', topic: 'price', label: { en: 'Check a price', 'roman-urdu': 'Price batao' , arabic: 'ما السعر؟' }, payload: 'How much does it cost?' },
+    { id: 'dyn_ec_ship', topic: 'shipping', label: { en: 'Shipping & delivery', 'roman-urdu': 'Shipping kitni hai?' , arabic: 'الشحن والتوصيل' }, payload: 'How much is shipping and how long does delivery take?' },
+    { id: 'dyn_ec_returns', topic: 'returns', label: { en: 'Returns policy?', 'roman-urdu': 'Return policy kya hai?' , arabic: 'سياسة الإرجاع؟' }, payload: 'What is your returns and exchange policy?' },
+    { id: 'dyn_ec_buy', topic: 'buy', label: { en: 'How do I order?', 'roman-urdu': 'Order kaise karoon?' , arabic: 'كيف أطلب؟' }, payload: 'How do I order this?' },
   ],
   generic: [
-    { id: 'dyn_gen_offer', topic: 'product', label: { en: 'What do you offer?', 'roman-urdu': 'Kya offer karte hain?' }, payload: 'What do you offer?' },
-    { id: 'dyn_gen_price', topic: 'price', label: { en: 'Check pricing', 'roman-urdu': 'Price batao' }, payload: 'How much does it cost?' },
-    { id: 'dyn_gen_hours', topic: 'general', label: { en: 'Opening hours?', 'roman-urdu': 'Timings kya hain?' }, payload: 'What are your opening hours?' },
+    { id: 'dyn_gen_offer', topic: 'product', label: { en: 'What do you offer?', 'roman-urdu': 'Kya offer karte hain?' , arabic: 'ماذا تقدمون؟' }, payload: 'What do you offer?' },
+    { id: 'dyn_gen_price', topic: 'price', label: { en: 'Check pricing', 'roman-urdu': 'Price batao' , arabic: 'الأسعار' }, payload: 'How much does it cost?' },
+    { id: 'dyn_gen_hours', topic: 'general', label: { en: 'Opening hours?', 'roman-urdu': 'Timings kya hain?' , arabic: 'ساعات العمل؟' }, payload: 'What are your opening hours?' },
   ],
 };
 
