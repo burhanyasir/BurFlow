@@ -32,6 +32,7 @@ import {
   normalizeQuestion,
 } from './answer-core';
 import { guardrailCandidate } from './guardrails';
+import { safetyRefusalCandidate } from './safety-refusal-intercept';
 
 export function llmFirstEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   const v = (env.BURFLOW_LLM_FIRST || '').trim();
@@ -81,6 +82,12 @@ export function classifyRoute(rawMessage: string): RouteDecision {
   if (guardrailCandidate(String(rawMessage || ''))
     && /\b(?:discount|promo|coupon|code|off|riayat|chhoot|homework|assignment|essay|resume|translate|poem|story)\b/i.test(m)) {
     return { route: 'exact', reason: 'guardrail' };
+  }
+  // Safety-refusal shapes (medical dose, legal advice, free sample)
+  // never reach the model: the brain's typed intercept refuses them
+  // with the correct steer (hunt 2253 misparse class).
+  if (safetyRefusalCandidate(String(rawMessage || ''))) {
+    return { route: 'exact', reason: 'safety' };
   }
 
   const intent = classifyIntent(String(rawMessage || ''));

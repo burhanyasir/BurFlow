@@ -30,6 +30,10 @@ export {
 export type { RoutePlan, RoutingTier, RoutingProvider, LadderFailure, LadderAction, RouteLogRecord } from './llm-routing';
 export { guardrailCandidate, explicitGuardrailReply, GUARDRAIL_PROMPT_BLOCK } from './guardrails';
 export type { GuardrailKind, GuardrailResult } from './guardrails';
+export { safetyRefusalCandidate, safetyRefusalReply, SAFETY_REFUSAL_PROMPT_BLOCK } from './safety-refusal-intercept';
+export type { SafetyRefusalKind, SafetyRefusalResult } from './safety-refusal-intercept';
+export { detectCompoundAsk, completeCompoundAnswer } from './compound-ask';
+export type { CompoundAsk, CompoundCompletion, CompoundInfoKind } from './compound-ask';
 export * from './answer-core';
 export * from './quote-engine';
 export { detectCrisis, CRISIS_REPLY_EN, CRISIS_REPLY_ROMAN_URDU, CRISIS_REPLY_URDU } from './crisis-intercept';

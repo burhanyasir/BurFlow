@@ -433,7 +433,7 @@ export default function DashboardPage() {
           {setupPanel}
         </div>
       ) : (
-        <div className="space-y-6">
+        <div className="owner-home space-y-6">
           {/* ── Visitors first: the core product, above chat numbers ── */}
           <VisitorInsights kind={kind} compact />
 
@@ -451,7 +451,7 @@ export default function DashboardPage() {
           />
 
           {/* ── Four big numbers ── */}
-          <div className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
+          <div className="owner-kpis grid grid-cols-1 gap-3 min-[480px]:grid-cols-2 sm:gap-4 xl:grid-cols-4">
             <BigNumber
               label="Chats this week"
               value={sessionsKnown ? `${chatsThisWeek.toLocaleString()}${thisWeekComplete ? '' : '+'}` : '—'}
@@ -545,7 +545,7 @@ export default function DashboardPage() {
           </Panel>
 
           {/* ── Where chats got to + business info ready ── */}
-          <div className="grid gap-4 lg:grid-cols-2">
+          <div className="owner-split grid gap-4 lg:grid-cols-2">
             <Panel>
               <PanelHead title="Where chats got to" sub="How far each chat went" className="mb-0" />
               {funnel.length === 0 ? (

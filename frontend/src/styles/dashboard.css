@@ -428,3 +428,16 @@ h1, h2, h3, h4 {
     min-height: 2.5rem;
   }
 }
+
+/* Owner home A+B (Burhan pick 2026-12-31): PC one-screen KPI+funnel,
+   mobile big cards. Same typed data, layout only. */
+@media (max-width: 479px) {
+  .owner-kpis > * { padding: 1.25rem; min-height: 7.5rem; }
+  .owner-kpis .font-display { font-size: 2.75rem; line-height: 1; }
+}
+@media (min-width: 1280px) {
+  .owner-home { display: grid; grid-template-columns: minmax(0,1.6fr) minmax(0,1fr); gap: 1rem; align-items: start; }
+  .owner-home > * { margin-top: 0 !important; min-width: 0; }
+  .owner-home > :nth-child(1), .owner-home > .owner-kpis, .owner-home > .owner-split { grid-column: 1 / -1; }
+  .owner-kpis > * { padding: 1rem; }
+}
