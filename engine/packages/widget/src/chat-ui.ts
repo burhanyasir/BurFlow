@@ -64,6 +64,20 @@ const CONFIG_FETCH_TIMEOUT_MS = 30_000;
 const HISTORY_POLL_TIMEOUT_MS = 15_000;
 
 /**
+ * lat1053: takeover-SSE idle bound, same half-open class. The
+ * stream resubscribes after it settles (ops2353), but a silently
+ * dropped socket (proxy/NAT/mobile network switch) never settles
+ * reader.read(), so sseConnected latched true forever, history
+ * polling idled at the 20s SSE-fallback cadence, and operator
+ * messages stopped arriving live with no reconnect ever running.
+ * The server heartbeats `: ping` every 15s on this stream, so 45s
+ * of silence (3 missed heartbeats) proves the path dead: abort the
+ * attempt and let the ops2353 reconnect ladder run. Any chunk
+ * re-arms the bound.
+ */
+const TAKEOVER_SSE_IDLE_TIMEOUT_MS = 45_000;
+
+/**
  * IME composition Enter (Team4 2026-12-26 12:32): visitors type in any
  * language; CJK visitors compose with an IME where Enter CONFIRMS the
  * candidate — it is not "send". Enter-to-submit handlers must ignore
@@ -183,18 +197,120 @@ export function sanitizeWidgetUrl(raw: unknown, base?: string): string | null {
     const parsed = new URL(trimmed, base || fallbackBase);
     if (!['http:', 'https:', 'mailto:', 'tel:'].includes(parsed.protocol)) return null;
     if ((parsed.protocol === 'mailto:' || parsed.protocol === 'tel:') && !parsed.pathname) return null;
+    // security129: credential-bearing http(s) URLs are refused, like
+    // frontend safeWebsiteHref and the API website-url normalizer
+    // already do. `https://trusted-shop.example@evil.example/` reads
+    // as the shop but the real host is evil.example (the trusted name
+    // is only the username), and a user:pass@ form ships those
+    // credentials to the destination as Basic auth — via an image
+    // URL that request fires with no click at all.
+    if ((parsed.protocol === 'http:' || parsed.protocol === 'https:')
+      && (parsed.username || parsed.password)) return null;
+    // security134: a clickable link must not name a private/loopback/
+    // link-local/local host either (security132 fenced auto-loaded
+    // images only). Card CTAs, citations, chat links and navigate
+    // payloads are scraped/tenant/model-supplied, so
+    // `http://192.168.1.1/admin` turned one visitor click into a
+    // navigation into the visitor's own LAN. Compared by parsed
+    // origin, so protocol-relative and backslash forms are caught and
+    // relative links (incl. local-dev embeds) keep inheriting the
+    // host page's own origin. Literal-host check only, like the
+    // image guard; DNS names are not resolved in the browser.
+    if ((parsed.protocol === 'http:' || parsed.protocol === 'https:')
+      && isPrivateWidgetHostname(parsed.hostname)) {
+      let baseOrigin: string | null = null;
+      try { baseOrigin = new URL(base || fallbackBase).origin; } catch { /* no base origin */ }
+      if (parsed.origin !== baseOrigin) return null;
+    }
+    // security127: mailto:/tel: are not inert destinations. A mailto
+    // query is parsed by the mail client as headers, so a scraped/
+    // prompt-injected `mailto:support@shop?cc=attacker@evil&subject=
+    // ...&body=...` prefilled the visitor's compose window (the
+    // staff-dashboard sinks were closed in security124; the widget
+    // was the missed surface), and a comma smuggled a second
+    // recipient. Keep only the address, header/recipient delimiters
+    // percent-encoded (% first so a stored %2C cannot decode back
+    // into a separator). Likewise tel: parameters after ; or ,
+    // (extension, pause-and-dial DTMF) are stripped to the dialable
+    // number, mirroring frontend safeMailtoHref/safeTelHref.
+    if (parsed.protocol === 'mailto:') {
+      const address = parsed.pathname
+        .replace(/%/g, '%25')
+        .replace(/\?/g, '%3F')
+        .replace(/&/g, '%26')
+        .replace(/#/g, '%23')
+        .replace(/=/g, '%3D')
+        .replace(/,/g, '%2C')
+        .replace(/\s/g, '%20');
+      return address ? `mailto:${address}` : null;
+    }
+    if (parsed.protocol === 'tel:') {
+      const number = parsed.pathname.split(/[;,]/)[0].replace(/[^+\d]/g, '');
+      return /\d/.test(number) ? `tel:${number}` : null;
+    }
     return parsed.href;
   } catch { return null; }
 }
 
+/** Literal private/loopback/link-local/local host check (security132),
+ *  mirroring the API's isPrivateHostname for link/image hosts. */
+function isPrivateWidgetHostname(hostname: string): boolean {
+  const lower = hostname.toLowerCase().replace(/\.$/, '');
+  if (!lower) return true;
+  if (lower === 'localhost' || lower.endsWith('.localhost') || lower.endsWith('.local')
+    || lower.endsWith('.internal') || lower.endsWith('.intranet')
+    || lower.endsWith('.home.arpa')) return true;
+  const bare = lower.replace(/^\[|\]$/g, '');
+  const v4 = bare.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (v4) {
+    const a = Number(v4[1]);
+    const b = Number(v4[2]);
+    return a === 0 || a === 10 || a === 127
+      || (a === 100 && b >= 64 && b <= 127)
+      || (a === 169 && b === 254)
+      || (a === 172 && b >= 16 && b <= 31)
+      || (a === 192 && b === 168)
+      || (a === 198 && (b === 18 || b === 19))
+      || a >= 224;
+  }
+  if (bare.includes(':')) {
+    if (bare === '::' || bare === '::1') return true;
+    const mapped = bare.match(/^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/);
+    if (mapped) return isPrivateWidgetHostname(mapped[1]);
+    // URL parsers normalize ::ffff:127.0.0.1 to ::ffff:7f00:1.
+    const mappedHex = bare.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+    if (mappedHex) {
+      const hi = parseInt(mappedHex[1], 16);
+      const lo = parseInt(mappedHex[2], 16);
+      return isPrivateWidgetHostname(`${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`);
+    }
+    const first = parseInt(bare.split(':')[0] || '0', 16);
+    return (first & 0xfe00) === 0xfc00
+      || (first & 0xffc0) === 0xfe80
+      || (first & 0xff00) === 0xff00;
+  }
+  return false;
+}
+
 /** Images: http(s) (incl. relative) or raster data URIs only — no SVG data
- *  URIs (script-bearing) and no javascript:/vbscript:. */
+ *  URIs (script-bearing) and no javascript:/vbscript:. security132: an
+ *  ABSOLUTE (or protocol-relative) image URL must also name a public
+ *  host — card/logo/avatar images auto-load in the visitor's browser,
+ *  so a scraped http://192.168.1.1/... image was an intranet GET from
+ *  every visitor. Relative URLs inherit the host page's own origin
+ *  (visitor already there, incl. local-dev embeds) and stay allowed. */
 export function sanitizeWidgetImageUrl(raw: unknown, base?: string): string | null {
   if (typeof raw !== 'string') return null;
   const trimmed = raw.trim();
   if (/^data:image\/(?:png|jpe?g|gif|webp|avif);base64,[a-z0-9+/=\s]+$/i.test(trimmed)) return trimmed;
   const safe = sanitizeWidgetUrl(trimmed, base);
-  return safe && /^https?:/i.test(safe) ? safe : null;
+  if (!safe || !/^https?:/i.test(safe)) return null;
+  if (/^(?:https?:)?\/\//i.test(trimmed)) {
+    try {
+      if (isPrivateWidgetHostname(new URL(safe).hostname)) return null;
+    } catch { return null; }
+  }
+  return safe;
 }
 
 /** Cap what a widget-loaded image discloses about the host page.
@@ -703,6 +819,11 @@ export class ChatWidget {
   private activeStreamMsg: ChatMessage | null = null;
   private container: HTMLDivElement | null = null;
   private messagesEl: HTMLDivElement | null = null;
+  /** fe0653: passive transcript updates (streamed tokens, operator
+   *  messages, cross-tab sync) only follow the bottom while the
+   *  visitor is pinned near it; scrolling up to re-read history
+   *  unpins, scrolling back (or own send / open) re-pins. */
+  private stickToBottom = true;
   private inputEl: HTMLTextAreaElement | null = null;
   private sendBtnEl: HTMLButtonElement | null = null;
   private bubbleEl: HTMLDivElement | null = null;
@@ -771,6 +892,13 @@ export class ChatWidget {
   private preOpenQuestionEl: HTMLDivElement | null = null;
   private preOpenStatusEl: HTMLSpanElement | null = null;
   private preOpenEscapeEl: HTMLButtonElement | null = null;
+  // fe1953: the ONE auto-dismiss timer for the pre-open panel, owned
+  // so each show replaces the previous window instead of stacking.
+  private preOpenAutoDismissTimer: ReturnType<typeof setTimeout> | null = null;
+  // fe2053: the pending auto-dismiss action (proactive expiry vs
+  // plain dismiss), kept alongside the timer so a focus-deferred
+  // dismiss still runs the action its show armed.
+  private preOpenAutoDismissAction: (() => void) | null = null;
   private behaviorTracker: BehaviorTracker | null = null;
   private proactivePrompt: ProactivePrompt | null = null;
   private widgetOpenedOnce = false;
@@ -835,6 +963,10 @@ export class ChatWidget {
   };
   /** Visible banner shown when the widget cannot reach the backend. */
   private connectionErrorEl: HTMLDivElement | null = null;
+  /** fe0553: true while the banner shows the localized default copy, so
+   *  a remote-config locale change can re-render it; caller-supplied
+   *  copy is never clobbered. */
+  private connectionErrorLocalized = false;
   /** fe1553: visible busy notice for a blocked send (chip/teaser/card/
    *  typed while a turn streams or another tab holds the send lock).
    *  The SR announcer alone left sighted visitors with a teaser that
@@ -916,6 +1048,11 @@ export class ChatWidget {
    *  submit — a stale settle may only clear its own latch. */
   private handoffSubmittingGeneration: number | null = null;
   private boundStorageSync = (e: StorageEvent) => this.handleStorageSync(e);
+  /** fe0253: the host supplied the session identity — another tab's
+   *  cw_session_* write must never rebind this tab away from it.
+   *  Storage-managed sessions (the autoinit shape) adopt a reset
+   *  from another tab instead of keeping the deleted conversation. */
+  private hostProvidedSessionId = false;
   private get placeholders(): string[] {
     const type = canonicalWidgetTypeText(this.businessProfile);
     const locale = this.config.locale;
@@ -961,7 +1098,16 @@ export class ChatWidget {
     return [t('placeholder.default_0', locale), t('placeholder.default_1', locale), t('placeholder.default_2', locale), t('placeholder.default_3', locale)];
   }
   private boundDismissPreOpen = (e: Event) => {
-    if (this.preOpenPanelEl && !this.preOpenPanelEl.contains(e.target as Node)) {
+    // fe1553: an outside click can only dismiss a panel that is
+    // actually showing. Dismissing the still-hidden panel (any page
+    // click in the first 2s, before the show timer) wrote
+    // display/visibility/pointer-events suppression !important that
+    // the show timer's plain display:flex could not undo, while the
+    // timer still consumed the once-per-session shown cap — the
+    // teaser never appeared for that visitor.
+    if (this.preOpenPanelEl
+      && this.preOpenPanelEl.style.getPropertyValue('display') === 'flex'
+      && !this.preOpenPanelEl.contains(e.target as Node)) {
       this.dismissPreOpenPanel();
     }
   };
@@ -976,8 +1122,12 @@ export class ChatWidget {
       }
     }
     this.config = { ...DEFAULT_CONFIG, ...this.normalizeAliases(config) };
-    // Resolve effective locale: data-lang > document.lang > browser > 'en'
-    if (!this.config.locale || this.config.locale === 'en') {
+    // Resolve effective locale: data-lang > document.lang > browser > 'en'.
+    // fe0153: decide from the RAW config, not the merged one —
+    // DEFAULT_CONFIG fills locale:'en', so testing the merged value
+    // treated an explicit data-lang="en" override as unset and
+    // auto-detected Arabic/Urdu from the host page instead.
+    if (!config.locale) {
       const docLang = typeof document !== 'undefined' ? document.documentElement?.lang?.toLowerCase().slice(0, 2) : undefined;
       if (docLang && (LOCALES as readonly string[]).includes(docLang)) {
         this.config.locale = docLang;
@@ -991,6 +1141,7 @@ export class ChatWidget {
     this.config.primaryColor = ensureWhiteTextContrast(this.config.primaryColor);
     this.config.accentColor = ensureWhiteTextContrast(this.config.accentColor);
     this.embedPrimaryColor = config.primaryColor ? this.config.primaryColor : null;
+    this.hostProvidedSessionId = Boolean(this.config.sessionId);
     this.restoreSessionId();
     this.businessProfile = this.deriveBusinessProfileFromConfig();
   }
@@ -1120,7 +1271,30 @@ export class ChatWidget {
       html[data-cw-theme='dark'] .cw-chip:hover { background: #3b3b3b; }
       html[data-cw-theme='dark'] .cw-message-bubble { color: #e5e7eb; }
       html[data-cw-theme='dark'] .cw-message-content a { color: #93c5fd !important; }
-      html[data-cw-theme='dark'] .cw-msg-time { color: #6b7280; }
+      /* fe0753: dark backgrounds flip via !important above, but the
+         small muted/brand text on them kept inline light-theme colours
+         (pre-open brand #111827 on #1F2937 = 1.21:1, escape primary
+         1.99:1, muted #6B7280 3.0–3.7:1, citation links 3.26:1 — all
+         under AA 4.5:1). Overrides need !important: inline styles win
+         over plain stylesheet rules, which is why the old .cw-msg-time
+         dark rule never applied. #9CA3AF is ≥5.78:1 on every dark
+         surface here; links reuse the dark message-link blue. */
+      html[data-cw-theme='dark'] .cw-preopen-brand { color:#E5E7EB !important; }
+      html[data-cw-theme='dark'] .cw-preopen-status, html[data-cw-theme='dark'] .cw-preopen-close,
+      html[data-cw-theme='dark'] .cw-preopen-chevron, html[data-cw-theme='dark'] .cw-footer span,
+      html[data-cw-theme='dark'] .cw-char-counter, html[data-cw-theme='dark'] .cw-citations,
+      html[data-cw-theme='dark'] .cw-msg-time { color:#9CA3AF !important; }
+      html[data-cw-theme='dark'] .cw-preopen-escape, html[data-cw-theme='dark'] .cw-citations a { color:#93C5FD !important; }
+      /* fe0953: ::placeholder was never styled, so the rotating
+         example questions and the handoff field hints rendered in
+         the UA default grey (Chrome #757575, Firefox opacity 0.54
+         on top): 4.37:1 on the light input bg #F8F9FB and 3.19:1
+         on the dark composer bg #1F2937, under AA 4.5:1 for this
+         small text. Explicit colours + opacity:1; the handoff
+         panel stays light in dark theme (inline #fff/#F8F9FB, no
+         dark override), so only the composer placeholder flips. */
+      .cw-input::placeholder, .cw-handoff-input::placeholder { color:#4B5563 !important; opacity:1 !important; }
+      html[data-cw-theme='dark'] .cw-input::placeholder { color:#9CA3AF !important; opacity:1 !important; }
       @media (max-width:640px) {
         .cw-container { left:10px !important; right:10px !important; bottom:10px !important; width:auto !important; height:min(70dvh, 600px) !important; max-height:calc(100dvh - 20px) !important; border-radius:20px !important; }
         .cw-container .cw-header { border-radius:20px 20px 0 0 !important; }
@@ -1147,6 +1321,25 @@ export class ChatWidget {
       .cw-preopen-panel button:focus-visible, .cw-product-cards:focus-visible,
       .cw-messages:focus-visible, .cw-active-card:focus-visible {
         outline:3px solid var(--cw-primary-color,#006248) !important; outline-offset:2px !important; }
+      /* fe0853: a primary ring is invisible where the surface behind
+         it is primary or dark — header buttons sat on the primary
+         header (1:1), and dark-theme surfaces (#111827/#0F172A/
+         #1F2937) left #006248 at 1.99–2.41:1, under the WCAG
+         1.4.11 3:1 focus-indicator floor. Dark ring reuses the dark
+         link blue #93C5FD (>=8.1:1 on every dark surface); header
+         ring is white (primary/header-bg are held >=4.5:1 vs white)
+         and its equal-specificity rule comes last so dark keeps it. */
+      html[data-cw-theme='dark'] .cw-container button:focus-visible,
+      html[data-cw-theme='dark'] .cw-container a:focus-visible,
+      html[data-cw-theme='dark'] .cw-container input:focus-visible,
+      html[data-cw-theme='dark'] .cw-container textarea:focus-visible,
+      html[data-cw-theme='dark'] .cw-preopen-panel button:focus-visible,
+      html[data-cw-theme='dark'] .cw-product-cards:focus-visible,
+      html[data-cw-theme='dark'] .cw-messages:focus-visible,
+      html[data-cw-theme='dark'] .cw-active-card:focus-visible {
+        outline-color:#93C5FD !important; }
+      html .cw-container .cw-header button:focus-visible {
+        outline-color:#fff !important; }
       .cw-handoff-input:focus { border-color:var(--cw-primary-color,#006248) !important; box-shadow:0 0 0 3px color-mix(in srgb, var(--cw-primary-color,#006248) 12%, transparent) !important; background:#fff !important; }
       /* Every widget control meets the same 44px target pattern the
          pre-open rows/escape, card ask and CTA already used (Team4
@@ -1171,12 +1364,23 @@ export class ChatWidget {
     document.head.appendChild(style);
   }
 
-  mount(): void {
-    if (this.container) return;
+  /** True while this instance owns the mounted DOM (container is
+   *  created on mount and nulled on unmount; the closed state only
+   *  detaches it). initChatWidget uses this to tell the live
+   *  singleton from a stale/destroyed global (fe1853). */
+  isMounted(): boolean {
+    return Boolean(this.container);
+  }
+
+  /** Returns false when the mount was blocked by another widget
+   *  already in the DOM, so callers never register/return this
+   *  never-mounted instance as the live singleton (fe1853). */
+  mount(): boolean {
+    if (this.container) return true;
     // Defense-in-depth: if another widget instance already appended a bubble or
     // chat window to the DOM, abort to prevent duplicate launchers/windows on
     // the same page.
-    if (document.querySelector('.cw-bubble') || document.querySelector('.cw-container')) return;
+    if (document.querySelector('.cw-bubble') || document.querySelector('.cw-container')) return false;
     this.injectStyles();
     this.applyBrandingVars();
     this.createBubble();
@@ -1203,6 +1407,7 @@ export class ChatWidget {
       this.subscribeTakeoverEvents();
     }
     this.startBehaviorTracking();
+    return true;
   }
 
   /**
@@ -1232,15 +1437,15 @@ export class ChatWidget {
     this.proactivePrompt = prompt;
     if (this.preOpenQuestionEl) this.preOpenQuestionEl.textContent = prompt.message;
     this.renderPreOpenOptions(prompt.options);
-    this.preOpenPanelEl.style.setProperty('display', 'block');
-    this.preOpenPanelEl.style.setProperty('visibility', 'visible');
-    this.preOpenPanelEl.style.setProperty('pointer-events', 'auto');
-    setTimeout(() => {
+    this.revealPreOpenPanel();
+    // fe1953: replace the mount teaser timer — left running, it cut
+    // this prompt's 20s window short at 12s from mount.
+    this.armPreOpenAutoDismiss(20000, () => {
       if (this.proactivePrompt === prompt) {
         this.proactivePrompt = null;
         this.dismissPreOpenPanel();
       }
-    }, 20000);
+    });
   }
 
   private hasChatAuth(): boolean {
@@ -1302,7 +1507,7 @@ export class ChatWidget {
   private queueSend(text: string, opts?: { skipUserBubble?: boolean }): void {
     if (!opts?.skipUserBubble) this.addMessage({ role: 'user', content: text });
     const assistantMsg = this.addMessage({ role: 'assistant', content: '', streaming: true });
-    this.scrollToBottom();
+    this.scrollToBottom(true);
     this.renderTypingIndicator();
     const entry: (typeof this.pendingSends)[number] = {
       text, assistantMsg, queuedAt: Date.now(), timer: null,
@@ -1383,6 +1588,20 @@ export class ChatWidget {
   }
 
   unmount(): void {
+    // fe1453: release the open state this instance owns. Opening put
+    // `cw-widget-open` on <html> and the stylesheet hides the bubble
+    // + pre-open panel !important under it; teardown removed the DOM
+    // but left the class (and isOpen) behind, so a host that destroys
+    // an open widget and remounts on the same page (homepage
+    // WidgetLauncher SPA unmount, onboarding Step6Embed stale-widget
+    // destroy) got a new launcher that rendered invisible and
+    // unclickable. Only an open instance owns the class — a closed
+    // stale instance must not strip it from a live open widget.
+    if (this.isOpen && typeof document !== 'undefined') {
+      document.documentElement.classList.remove('cw-widget-open');
+    }
+    this.isOpen = false;
+    this.widgetState = 'closed';
     try { window.removeEventListener('storage', this.boundStorageSync); } catch { /* ignore */ }
     // fe1753: in-flight human/handoff requests settle after teardown;
     // invalidate their conversation so they cannot render into a
@@ -1413,6 +1632,8 @@ export class ChatWidget {
     this.sseConnected = false;
     if (this.placeholderInterval) { clearInterval(this.placeholderInterval); this.placeholderInterval = null; }
     if (this.autoOpenTimer) { clearTimeout(this.autoOpenTimer); this.autoOpenTimer = null; }
+    if (this.preOpenAutoDismissTimer) { clearTimeout(this.preOpenAutoDismissTimer); this.preOpenAutoDismissTimer = null; }
+    this.preOpenAutoDismissAction = null;
     if (this.agentPollTimer) { clearTimeout(this.agentPollTimer); this.agentPollTimer = null; }
     if (this.configPollTimer) { clearTimeout(this.configPollTimer); this.configPollTimer = null; }
     // lat0032: abort (don't abandon) an in-flight config fetch —
@@ -1479,7 +1700,18 @@ export class ChatWidget {
    *  into the announcer. */
   private announcementText(content: string): string {
     const tmp = document.createElement('div');
-    tmp.innerHTML = this.renderMarkdown(content).replace(/<\/(li|ul|p)>/g, ' </$1>');
+    // fe0353: <br> line breaks carry no text node, so without this
+    // the spoken reply merges line-final and line-initial words
+    // ("9am-5pmSat") once renderMarkdown emits real breaks.
+    tmp.innerHTML = this.renderMarkdown(content)
+      .replace(/<br\s*\/?>/g, ' ')
+      // fe0553: table cells/rows carry no separator text either, so
+      // "Plan Price" would merge into "PlanPrice" without this.
+      // fe0653: same for a fenced code block's <pre> boundaries.
+      // fe0753: and a nested list's opening tag, or the parent
+      // item merges with its first sub-item ("Starter$29/month").
+      .replace(/<\/(li|ul|ol|p|div|td|th|tr|table|pre|blockquote)>/g, ' </$1>')
+      .replace(/<(div|table|pre|ul|ol|blockquote)(?=[\s>])/g, ' <$1');
     // The sr-only "(opens in a new tab)" suffix belongs to link
     // activation, not to the spoken reply text.
     tmp.querySelectorAll('.cw-sr-only').forEach((el) => el.remove());
@@ -1540,8 +1772,7 @@ export class ChatWidget {
    *  Transient neutral banner (role=status) beside the launcher/chat,
    *  auto-removed so it never becomes stale chrome; a repeat blocked
    *  click re-shows it and resets the timer. */
-  private showBusyNotice(): void {
-    const text = t('error.busy', this.config.locale);
+  private showBusyNotice(text: string = t('error.busy', this.config.locale)): void {
     this.announceStatus(text);
     if (typeof document === 'undefined') return;
     if (!this.busyNoticeEl) {
@@ -1720,6 +1951,22 @@ export class ChatWidget {
     if (this.config.widgetToken) headers['x-widget-token'] = this.config.widgetToken;
 
     const url = `${apiUrl}/api/chat/events`;
+    // lat1053 idle watchdog: armed at subscribe (headers phase
+    // included), re-armed on every chunk below. Expiry aborts this
+    // attempt and cancels its reader — abort alone rejects a real
+    // fetch read, cancel settles a body the abort cannot reach —
+    // so the attempt settles and the ops2353 ladder resubscribes
+    // instead of sseConnected latching on a half-open socket.
+    let idleTimer: ReturnType<typeof setTimeout> | undefined;
+    let streamReader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+    const armIdleTimer = () => {
+      if (idleTimer) clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => {
+        try { controller.abort(); } catch { /* ignore */ }
+        try { void streamReader?.cancel().catch(() => {}); } catch { /* ignore */ }
+      }, TAKEOVER_SSE_IDLE_TIMEOUT_MS);
+    };
+    armIdleTimer();
     let pending: Promise<Response>;
     try {
       pending = Promise.resolve(fetch(url, { headers, signal: controller.signal }));
@@ -1759,11 +2006,15 @@ export class ChatWidget {
         this.sseConnected = true;
         connectedAt = Date.now();
         const reader = res.body.getReader();
+        streamReader = reader;
         const decoder = new TextDecoder();
         let buffer = '';
         for (;;) {
           const { done, value } = await reader.read();
           if (done) break;
+          // Any chunk (15s heartbeat ping or frame) proves the path
+          // alive and re-arms the idle bound (lat1053).
+          armIdleTimer();
           buffer += decoder.decode(value, { stream: true });
           const frames = buffer.split('\n\n');
           buffer = frames.pop() || '';
@@ -1788,6 +2039,7 @@ export class ChatWidget {
         // the ops2353 resubscribe below lands.
       })
       .finally(() => {
+        if (idleTimer) clearTimeout(idleTimer);
         // fe1853: only the current subscription owns the health flag —
         // a superseded stream settling late must not mark the new
         // session's healthy SSE down (poll would drop to fast cadence
@@ -2093,10 +2345,16 @@ export class ChatWidget {
     panel.setAttribute('dir', dirForLocale(this.config.locale));
     panel.addEventListener('keydown', (e: KeyboardEvent) => { if (e.key === 'Escape') { e.stopPropagation(); this.dismissPreOpenPanel(true); this.bubbleEl?.focus(); } });
     const pos = this.config.position === 'bottom-left' ? 'left:80px;' : 'right:80px;';
-    panel.style.cssText = `position:fixed;bottom:76px;${pos}z-index:999990;display:none;max-width:264px;animation:cw-slide-in 0.3s cubic-bezier(0.16,1,0.3,1);background:#fff;border:1px solid #E5E7EB;border-radius:14px;overflow:hidden;box-shadow:0 20px 60px rgba(15,23,42,0.12),0 8px 32px rgba(0,0,0,0.06);`;
+    // fe0353: cap the panel to the viewport (bottom offset + top
+    // margin) as a flex column whose options list scrolls — up to
+    // 10 owner starter options (200 chars each) otherwise grew the
+    // bottom-anchored, overflow:hidden panel past the top of a
+    // short viewport, taking the close button and first options
+    // off-screen with no way to reach them.
+    panel.style.cssText = `position:fixed;bottom:76px;${pos}z-index:999990;display:none;flex-direction:column;max-width:264px;max-height:calc(100dvh - 92px);animation:cw-slide-in 0.3s cubic-bezier(0.16,1,0.3,1);background:#fff;border:1px solid #E5E7EB;border-radius:14px;overflow:hidden;box-shadow:0 20px 60px rgba(15,23,42,0.12),0 8px 32px rgba(0,0,0,0.06);`;
 
     const header = document.createElement('div');
-    header.style.cssText = 'padding:12px 14px 8px;display:flex;align-items:center;gap:8px;';
+    header.style.cssText = 'padding:12px 14px 8px;display:flex;align-items:center;gap:8px;flex-shrink:0;';
     const brandMark = document.createElement('span');
     const bc = this.config.primaryColor || '#006248';
     brandMark.style.cssText = `width:22px;height:22px;display:grid;place-items:center;border-radius:7px;background:${bc};color:#fff;font-size:13px;font-weight:800;flex-shrink:0;`;
@@ -2104,11 +2362,13 @@ export class ChatWidget {
     header.appendChild(brandMark);
     this.preOpenBrandMarkEl = brandMark;
     const brandText = document.createElement('span');
+    brandText.className = 'cw-preopen-brand';
     brandText.style.cssText = 'font-size:11.5px;font-weight:600;color:#111827;';
     brandText.textContent = this.config.companyName?.trim() || 'AI Sales Agent';
     header.appendChild(brandText);
     this.preOpenBrandTextEl = brandText;
     const statusDot = document.createElement('span');
+    statusDot.className = 'cw-preopen-status';
     statusDot.style.cssText = 'font-size:10px;color:#6B7280;margin-inline-start:auto;';
     statusDot.textContent = t('preopen.status', this.config.locale);
     header.appendChild(statusDot);
@@ -2133,20 +2393,21 @@ export class ChatWidget {
     panel.appendChild(header);
 
     const questionEl = document.createElement('div');
-    questionEl.style.cssText = 'padding:0 14px 8px;font-size:12.5px;color:#374151;line-height:1.5;';
+    questionEl.style.cssText = 'padding:0 14px 8px;font-size:12.5px;color:#374151;line-height:1.5;flex-shrink:0;';
     questionEl.textContent = t('preopen.prompt', this.config.locale);
     panel.appendChild(questionEl);
     this.preOpenQuestionEl = questionEl;
 
     const optionsWrap = document.createElement('div');
     optionsWrap.className = 'cw-preopen-options';
+    optionsWrap.style.cssText = 'flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;';
     panel.appendChild(optionsWrap);
 
     const escapeLink = document.createElement('button');
     escapeLink.type = 'button';
     escapeLink.className = 'cw-preopen-escape';
     const ec = this.config.primaryColor || '#006248';
-    escapeLink.style.cssText = `display:block;width:100%;min-height:44px;padding:10px 14px;text-align:center;font-size:11.5px;color:${ec};font-weight:600;cursor:pointer;transition:background 0.15s ease;border-radius:0 0 14px 14px;border:0;background:transparent;font-family:inherit;`;
+    escapeLink.style.cssText = `display:block;flex-shrink:0;width:100%;min-height:44px;padding:10px 14px;text-align:center;font-size:11.5px;color:${ec};font-weight:600;cursor:pointer;transition:background 0.15s ease;border-radius:0 0 14px 14px;border:0;background:transparent;font-family:inherit;`;
     chromeLabelWithIcon(escapeLink, t('preopen.escape', this.config.locale), 'arrow', this.config.locale);
     this.preOpenEscapeEl = escapeLink;
     escapeLink.addEventListener('click', (e) => {
@@ -2161,12 +2422,16 @@ export class ChatWidget {
     this.renderPreOpenOptions();
 
     setTimeout(() => {
-      if (!this.preOpenCapped() && !this.isOpen && panel.parentNode) {
+      // fe1553: opening consumes the teaser (fe0153) even when the
+      // visitor opened AND closed inside this 2s window — relying on
+      // the force-dismiss !important to outrank this plain assignment
+      // left the outcome to CSSOM priority handling.
+      if (!this.preOpenCapped() && !this.isOpen && !this.widgetOpenedOnce && panel.parentNode) {
         this.markPreOpenShown();
-        panel.style.display = 'block';
+        panel.style.display = 'flex';
       }
     }, 2000);
-    setTimeout(() => this.dismissPreOpenPanel(), 12000);
+    this.armPreOpenAutoDismiss(12000);
     document.addEventListener('click', this.boundDismissPreOpen);
   }
 
@@ -2180,11 +2445,22 @@ export class ChatWidget {
       .indexOf(document.activeElement as Element);
     wrap.innerHTML = '';
 
-    const options = overrideOptions?.length
+    const rawOptions = overrideOptions?.length
       ? overrideOptions
       : this.config.starterOptions?.length
         ? this.config.starterOptions
         : this.defaultStarterOptions();
+    // fe0353: same normalization as the in-chat chips — empty/
+    // whitespace entries rendered dead rows that opened the chat
+    // and sent nothing, and case-variant duplicates showed twice.
+    const seenOptions = new Set<string>();
+    const options = rawOptions
+      .map((text) => String(text ?? '').trim())
+      .filter((text) => {
+        if (!text || seenOptions.has(text.toLowerCase())) return false;
+        seenOptions.add(text.toLowerCase());
+        return true;
+      });
 
     options.forEach((text, i) => {
       const row = document.createElement('button');
@@ -2236,16 +2512,74 @@ export class ChatWidget {
   private showPreOpenPanel(): void {
     if (this.preOpenCapped() || this.isOpen || !this.preOpenPanelEl) return;
     this.markPreOpenShown();
-    this.preOpenPanelEl.style.setProperty('display', 'block');
-    this.preOpenPanelEl.style.setProperty('visibility', 'visible');
-    this.preOpenPanelEl.style.setProperty('pointer-events', 'auto');
-    setTimeout(() => this.dismissPreOpenPanel(), 12000);
+    this.revealPreOpenPanel();
+    this.armPreOpenAutoDismiss(12000);
+  }
+
+  /** fe1953: show the panel, first clearing any !important
+   *  suppression a prior dismiss wrote — a plain display:flex cannot
+   *  override !important in a real browser (fe1553), so a re-shown
+   *  panel (proactive prompt after the teaser window) stayed
+   *  invisible and unclickable. */
+  private revealPreOpenPanel(): void {
+    if (!this.preOpenPanelEl) return;
+    const style = this.preOpenPanelEl.style;
+    style.removeProperty('display');
+    style.removeProperty('visibility');
+    style.removeProperty('pointer-events');
+    style.setProperty('display', 'flex');
+    style.setProperty('visibility', 'visible');
+    style.setProperty('pointer-events', 'auto');
+  }
+
+  /** fe1953: arm the panel's single auto-dismiss window, replacing
+   *  any pending one (mount teaser vs proactive prompt). */
+  private armPreOpenAutoDismiss(ms: number, onFire?: () => void): void {
+    if (this.preOpenAutoDismissTimer) clearTimeout(this.preOpenAutoDismissTimer);
+    this.preOpenAutoDismissAction = onFire ?? (() => this.dismissPreOpenPanel());
+    const action = this.preOpenAutoDismissAction;
+    this.preOpenAutoDismissTimer = setTimeout(() => {
+      this.preOpenAutoDismissTimer = null;
+      // fe2053: expiry while a keyboard/SR visitor is tabbing
+      // through the panel defers instead of cancelling — re-check
+      // shortly, so the panel dismisses once focus leaves rather
+      // than staying pinned over the host page for the session.
+      if (this.preOpenPanelEl?.style.getPropertyValue('display') === 'flex'
+        && this.preOpenPanelEl.contains(document.activeElement)) {
+        this.armPreOpenAutoDismiss(1000, action);
+        return;
+      }
+      this.preOpenAutoDismissAction = null;
+      action();
+    }, ms);
   }
 
   private dismissPreOpenPanel(force = false): void {
-    // Auto-dismiss timers must not remove the panel while a keyboard/SR
+    const showing = this.preOpenPanelEl?.style.getPropertyValue('display') === 'flex';
+    // Auto-dismiss must not remove the panel while a keyboard/SR
     // user is tabbing through it — that drops focus to <body>.
-    if (!force && this.preOpenPanelEl?.contains(document.activeElement)) return;
+    // fe2053: defer, never cancel. This path previously cleared
+    // the timer first and then returned on the focus guard, so a
+    // panel focused at expiry stayed up forever after blur. Keep
+    // any pending timer; if none is armed (outside click while
+    // focused), arm the deferred check with the pending action.
+    if (!force && showing && this.preOpenPanelEl?.contains(document.activeElement)) {
+      if (!this.preOpenAutoDismissTimer) {
+        this.armPreOpenAutoDismiss(1000, this.preOpenAutoDismissAction ?? undefined);
+      }
+      return;
+    }
+    if (this.preOpenAutoDismissTimer) {
+      clearTimeout(this.preOpenAutoDismissTimer);
+      this.preOpenAutoDismissTimer = null;
+    }
+    this.preOpenAutoDismissAction = null;
+    // fe1953: a non-force dismiss can only dismiss a panel that is
+    // actually showing. The mount timer firing while the panel was
+    // hidden (visitor opened the chat first) wrote !important
+    // suppression that poisoned a later proactive show — the timer
+    // twin of the outside-click poisoning fe1553 fixed.
+    if (!force && !showing) return;
     if (this.preOpenPanelEl) {
       this.preOpenPanelEl.style.setProperty('display', 'none', 'important');
       this.preOpenPanelEl.style.setProperty('visibility', 'hidden', 'important');
@@ -2303,11 +2637,17 @@ export class ChatWidget {
     // Do NOT append to DOM yet — only attach when the widget opens.
     this.container = container;
 
-    if (this.config.autoOpen) {
+    if (this.config.autoOpen && !this.autoOpenFired) {
+      // fe1653: mark fired at arm time, like the remote-config path.
+      // Without it, a config poll after the visitor closed the
+      // auto-opened chat re-armed auto-open and reopened it; and the
+      // callback must not reopen a chat the visitor already opened
+      // and closed themselves inside the delay.
+      this.autoOpenFired = true;
       const delayMs = Math.max(0, Math.min((this.config.autoOpenDelay ?? 3), 60)) * 1000;
       this.autoOpenTimer = setTimeout(() => {
         this.autoOpenTimer = null;
-        if (!this.isOpen) this.toggle({ focusInput: false });
+        if (!this.isOpen && !this.widgetOpenedOnce) this.toggle({ focusInput: false });
       }, delayMs);
     }
   }
@@ -2407,6 +2747,9 @@ export class ChatWidget {
     el.setAttribute('aria-live', 'polite');
     el.setAttribute('aria-relevant', 'additions');
     el.style.cssText = 'flex:1 1 0;min-height:0;overflow-y:auto;padding:18px 16px;display:flex;flex-direction:column;gap:12px;background:#F8F9FB;overscroll-behavior:contain;';
+    el.addEventListener('scroll', () => {
+      this.stickToBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= 80;
+    }, { passive: true });
     return el;
   }
 
@@ -2451,6 +2794,7 @@ export class ChatWidget {
     textarea.addEventListener('input', () => {
       textarea.style.height = 'auto';
       textarea.style.height = Math.min(textarea.scrollHeight, 120) + 'px';
+      this.saveComposerDraft();
       this.updateCharCounter();
     });
     this.inputEl = textarea;
@@ -2513,7 +2857,40 @@ export class ChatWidget {
     this.applyBrandingFooter();
     wrapper.appendChild(footer);
 
+    // fe1053: a reload / accidental navigation / mobile tab discard
+    // must not eat a half-written question — restore the draft saved
+    // for this tenant + session (see saveComposerDraft).
+    this.restoreComposerDraft();
     return wrapper;
+  }
+
+  /** fe1053: the composer draft persists like the handoff draft
+   *  (P1-6) — sessionStorage, scoped to tenant + session, so it
+   *  survives a reload in this tab but never leaks into another
+   *  tenant, another session, or a later visit. */
+  private composerDraftKey(): string {
+    return `cw-composer-draft:${this.config.tenantId || 'default'}:${this.config.sessionId || 'session'}`;
+  }
+  private saveComposerDraft(): void {
+    try {
+      const value = this.inputEl?.value || '';
+      if (value) window.sessionStorage.setItem(this.composerDraftKey(), value);
+      else window.sessionStorage.removeItem(this.composerDraftKey());
+    } catch { /* private mode */ }
+  }
+  private clearComposerDraft(): void {
+    try { window.sessionStorage.removeItem(this.composerDraftKey()); } catch { /* private mode */ }
+  }
+  private restoreComposerDraft(): void {
+    if (!this.inputEl || this.inputEl.value) return;
+    try {
+      const draft = window.sessionStorage.getItem(this.composerDraftKey());
+      if (!draft) return;
+      this.inputEl.value = draft;
+      this.inputEl.style.height = 'auto';
+      this.inputEl.style.height = Math.min(this.inputEl.scrollHeight, 120) + 'px';
+      this.updateCharCounter();
+    } catch { /* private mode / corrupt draft */ }
   }
 
   private createTakeoverArea(): HTMLDivElement {
@@ -2603,6 +2980,11 @@ export class ChatWidget {
     try {
       if (email || phone || message) {
         window.sessionStorage.setItem(this.handoffDraftKey(), JSON.stringify({ email, phone, message }));
+      } else {
+        // fe1153: clearing every field must delete the stored draft —
+        // otherwise the cleared personal details resurrect on the
+        // next open (same rule as the composer draft, fe1053).
+        window.sessionStorage.removeItem(this.handoffDraftKey());
       }
     } catch { /* private mode */ }
   }
@@ -2680,6 +3062,12 @@ export class ChatWidget {
         </div>
         <button type="button" class="cw-handoff-dismiss">${t('handoff.dismiss', this.config.locale)}</button>
       </div>`;
+    // fe1153: persist on every keystroke, like the composer draft
+    // (fe1053) — saving only on dismiss/submit meant a reload or
+    // mobile tab discard with the form open ate the typed lead
+    // details P1-6 promised to keep.
+    this.handoffEl.querySelectorAll('.cw-handoff-email,.cw-handoff-phone,.cw-handoff-message')
+      .forEach((el) => el.addEventListener('input', () => this.saveHandoffDraft()));
     this.handoffEl.querySelector('.cw-handoff-submit')?.addEventListener('click', () => this.submitHandoff());
     this.handoffEl.querySelector('.cw-handoff-close')?.addEventListener('click', () => this.dismissHandoffForm());
     this.handoffEl.querySelector('.cw-handoff-dismiss')?.addEventListener('click', () => this.dismissHandoffForm());
@@ -2904,7 +3292,7 @@ export class ChatWidget {
     if (opts?.focusInput !== false) this.inputEl?.focus();
     const isFirstOpen = this.messages.length === 0;
     if (isFirstOpen) {
-      this.welcomeMessageId = this.addMessage({ role: 'assistant', content: this.getWelcomeMessage() }).id;
+      this.welcomeMessageId = this.addMessage({ role: 'assistant', content: this.getWelcomeMessage() }, { countUnread: false }).id;
       this.renderInitialActions();
     } else if (!this.messages.some((m) => m.role === 'user')) {
       // Returning visitor with only the restored welcome bubble:
@@ -2919,7 +3307,7 @@ export class ChatWidget {
       this.renderInitialActions(true);
     }
     this.renderUiState();
-    this.scrollToBottom();
+    this.scrollToBottom(true);
   }
 
   send(): void {
@@ -2958,6 +3346,7 @@ export class ChatWidget {
 
     this.inputEl!.value = '';
     this.inputEl!.style.height = 'auto';
+    this.clearComposerDraft();
     this.updateCharCounter();
     if (this.isOpen && !this.container?.contains(document.activeElement)) this.inputEl?.focus();
     else if (this.isOpen && document.activeElement !== this.inputEl && (document.activeElement as HTMLElement)?.closest?.('.cw-message-chips,.cw-action-panel')) this.inputEl?.focus();
@@ -2995,9 +3384,28 @@ export class ChatWidget {
   private sendPromptText(text: string): void {
     const prompt = text?.trim();
     if (!prompt) return;
+    // fe0453: same 2000-char cap typed send() enforces. Server
+    // ui_state payloads/options are unbounded widget-side (fe1953
+    // sends the full untruncated option), so an over-limit chip was
+    // sent as-is, rejected server-side, and its Try again replayed
+    // the doomed turn. Refuse locally with the localized too_long
+    // notice; stage in an empty composer for shortening (counter
+    // shows the overage), never overwrite a draft — the chip stays
+    // clickable once the draft is cleared.
+    if (prompt.length > 2000) {
+      if (this.inputEl && !this.inputEl.value.trim()) {
+        this.inputEl.value = prompt;
+        this.saveComposerDraft();
+        this.updateCharCounter();
+        this.updateSendButton();
+      }
+      this.showBusyNotice(t('input.too_long', this.config.locale));
+      return;
+    }
     const blocked = () => {
       if (this.inputEl && !this.inputEl.value.trim()) {
         this.inputEl.value = prompt;
+        this.saveComposerDraft();
         this.updateCharCounter();
         this.updateSendButton();
       }
@@ -3040,7 +3448,7 @@ export class ChatWidget {
       .join('\n').slice(0, 1900);
     this.addMessage({ role: 'user', content: msg });
     const assistantMsg = this.addMessage({ role: 'assistant', content: '', streaming: true });
-    this.scrollToBottom();
+    this.scrollToBottom(true);
     const controller = typeof AbortController !== 'undefined'
       ? new AbortController()
       : undefined;
@@ -3184,9 +3592,22 @@ export class ChatWidget {
         : this.claimSendLock(userMessage, idempotencyKey);
       if (key === null) { this.showBusyNotice(); return; }
       this.removedMessageIds.add(assistantMsg.id);
+      // fe0153: persist the removal as a tombstone so other tabs drop
+      // this bubble too — storage sync only added messages, so a
+      // second tab kept the stale partial + Try again next to the
+      // completed answer and its next save resurrected the bubble.
+      this.persistRemovedMessageIds();
       this.messages = this.messages.filter((m) => m.id !== assistantMsg.id);
       const el = this.messagesEl?.querySelector(`[data-message-id="${assistantMsg.id}"]`);
+      // fe2253: this bubble holds the focused Try again button;
+      // removing it dropped keyboard/SR focus to <body> on the host
+      // page, so the next Tab restarted from the tenant page top.
+      // Same capture-then-refocus every sibling removal uses (stale
+      // chips, action-panel clear, cross-tab tombstone); focus on
+      // the host page is never stolen.
+      const focusLost = this.focusInside(el);
       el?.remove();
+      this.refocusComposerIfLost(focusLost);
       if (this.isAwaitingToken()) {
         this.queueSend(userMessage, { skipUserBubble: true });
         return;
@@ -3244,7 +3665,7 @@ export class ChatWidget {
       ?? this.addMessage({ role: 'assistant', content: '', streaming: true });
     assistantMsg.streaming = true;
     this.activeStreamMsg = assistantMsg;
-    this.scrollToBottom();
+    this.scrollToBottom(true);
     this.renderTypingIndicator();
 
     this.abortController = new AbortController();
@@ -3339,7 +3760,6 @@ export class ChatWidget {
         this.hideTypingIndicator();
         this.isStreaming = false;
         this.updateSendButton();
-        this.scrollToBottom();
 
         // Render chips directly on the assistant message
         const msgEl = this.messagesEl?.querySelector(`[data-message-id="${assistantMsg.id}"]`) as HTMLDivElement;
@@ -3360,6 +3780,13 @@ export class ChatWidget {
         } else {
           this.clearUiState();
         }
+        // fe2153-dec29: scroll LAST, after cards/chips append and
+        // the action panel settles. Scrolling before those appends
+        // stranded a pinned visitor at the pre-card bottom with
+        // this turn's product cards + suggested replies below the
+        // fold and no scroll hint. Passive (fe0653): a visitor who
+        // scrolled up mid-stream is still never yanked.
+        this.scrollToBottom();
       },
       onError: (error) => {
         if (!isCurrentTurn()) return;
@@ -3480,11 +3907,28 @@ export class ChatWidget {
   }
 
   resetConversation(): void {
+    this.startFreshConversation(generateSessionId(), {
+      persistSession: true, adoptStoredTranscript: false,
+    });
+  }
+
+  /** Shared teardown for Restart here and a reset adopted from
+   *  another tab (fe0253): same latches, abort, DOM wipe and channel
+   *  rebind either way. The adopting tab must not clear the new
+   *  session's stored transcript — the resetting tab already wrote
+   *  its welcome (and possibly turns) there — it loads it instead. */
+  private startFreshConversation(
+    nextSessionId: string,
+    opts: { persistSession: boolean; adoptStoredTranscript: boolean },
+  ): void {
     const transcriptFocusLost = this.focusInside(this.messagesEl)
       || this.focusInside(this.handoffEl) || this.focusInside(this.takeoverEl)
       || this.focusInside(this.actionPanel);
     this.releaseSendLock();
+    const oldDraftKey = this.composerDraftKey();
+    const oldHandoffDraftKey = this.handoffDraftKey();
     const oldMsgKey = this.getMessageStorageKey();
+    const oldRemovedKey = this.getRemovedStorageKey();
     // fe1753: a fresh conversation owns fresh human/handoff latches;
     // requests still in flight from the old session settle as stale
     // (generation mismatch) and cannot touch this conversation.
@@ -3503,6 +3947,11 @@ export class ChatWidget {
     this.quickReplies = [];
     this.suggestionHistory = [];
     this.humanTakeoverRequested = false;
+    // fe1753: the old conversation's unread badge dies with it — a
+    // reset adopted into a closed tab otherwise kept announcing the
+    // discarded conversation's replies as unread.
+    this.unreadCount = 0;
+    this.updateBadge();
     this.takeoverShown = false;
     this.handoffShown = false;
     this.handoffDismissed = false;
@@ -3517,22 +3966,47 @@ export class ChatWidget {
       this.handoffEl.innerHTML = '';
     }
     this.clearUiState();
-    this.config.sessionId = generateSessionId();
-    const key = this.getSessionStorageKey();
-    if (key) {
-      try {
-        const wrapped = JSON.stringify({ sessionId: this.config.sessionId, expiresAt: Date.now() + 24 * 60 * 60 * 1000 });
-        window.localStorage.setItem(key, wrapped);
-      } catch { /* ignore */ }
+    // fe1053: the old conversation's unsent draft must not carry
+    // into the fresh one (same rule as the handoff fields above) —
+    // clear the composer and its stored draft under the old key.
+    if (this.inputEl) {
+      this.inputEl.value = '';
+      this.inputEl.style.height = 'auto';
+      this.updateCharCounter();
     }
-    // Clear stored messages for the new session, and the old session's
-    // transcript so it does not linger as an orphan (P2-8 partial).
+    try { window.sessionStorage.removeItem(oldDraftKey); } catch { /* private mode */ }
+    // fe1153: the old session's lead draft goes too — it must not
+    // linger in sessionStorage after the conversation it belonged
+    // to was restarted away.
+    try { window.sessionStorage.removeItem(oldHandoffDraftKey); } catch { /* private mode */ }
+    this.config.sessionId = nextSessionId;
+    if (opts.persistSession) {
+      const key = this.getSessionStorageKey();
+      if (key) {
+        try {
+          const wrapped = JSON.stringify({ sessionId: this.config.sessionId, expiresAt: Date.now() + 24 * 60 * 60 * 1000 });
+          window.localStorage.setItem(key, wrapped);
+        } catch { /* ignore */ }
+      }
+    }
+    // Clear stored messages for the new session (own Restart only —
+    // an adopted session's transcript belongs to the resetting tab),
+    // and the old session's transcript so it does not linger as an
+    // orphan (P2-8 partial) or get resurrected by this tab's saves.
     const msgKey = this.getMessageStorageKey();
-    if (msgKey) {
+    if (msgKey && !opts.adoptStoredTranscript) {
       try { window.localStorage.removeItem(msgKey); } catch { /* ignore */ }
     }
     if (oldMsgKey && oldMsgKey !== msgKey) {
       try { window.localStorage.removeItem(oldMsgKey); } catch { /* ignore */ }
+    }
+    // fe0153: the old session's tombstones go with its transcript.
+    const removedKey = this.getRemovedStorageKey();
+    if (removedKey && !opts.adoptStoredTranscript) {
+      try { window.localStorage.removeItem(removedKey); } catch { /* ignore */ }
+    }
+    if (oldRemovedKey && oldRemovedKey !== removedKey) {
+      try { window.localStorage.removeItem(oldRemovedKey); } catch { /* ignore */ }
     }
     this.removedMessageIds.clear();
     this.lastAgentSeq = 0;
@@ -3541,15 +4015,25 @@ export class ChatWidget {
     // conversation neither receives the old one's operator messages
     // nor misses its own.
     this.rebindTakeoverChannel();
-    this.welcomeMessageId = this.addMessage({ role: 'assistant', content: this.getWelcomeMessage() }).id;
-    this.renderInitialActions();
-    this.scrollToBottom();
+    if (opts.adoptStoredTranscript) this.loadMessages();
+    if (this.messages.length === 0) {
+      this.welcomeMessageId = this.addMessage({ role: 'assistant', content: this.getWelcomeMessage() }, { countUnread: false }).id;
+    }
+    // Starter actions belong to a conversation that has not started;
+    // an adopted transcript with visitor turns must not regain them.
+    if (!this.messages.some((m) => m.role === 'user')) {
+      this.renderInitialActions();
+    }
+    this.scrollToBottom(true);
     // The transcript wipe removed whatever held focus; land on the
     // composer. Focus on the restart button itself is untouched.
     this.refocusComposerIfLost(transcriptFocusLost);
   }
 
-  private addMessage(partial: Omit<ChatMessage, 'id' | 'timestamp'>): ChatMessage {
+  private addMessage(
+    partial: Omit<ChatMessage, 'id' | 'timestamp'>,
+    opts?: { countUnread?: boolean },
+  ): ChatMessage {
     const msg: ChatMessage = {
       id: nextId(),
       timestamp: Date.now(),
@@ -3558,7 +4042,9 @@ export class ChatWidget {
     this.messages.push(msg);
     this.renderMessage(msg);
     this.saveMessages();
-    if (msg.role === 'assistant' && !this.isOpen) {
+    // fe1753: the welcome greeting is not an unread reply (fe1353) —
+    // a reset adopted into a closed widget badged its own greeting.
+    if (msg.role === 'assistant' && !this.isOpen && opts?.countUnread !== false) {
       this.unreadCount++;
       this.updateBadge();
     }
@@ -3620,6 +4106,10 @@ export class ChatWidget {
     const contentLang = langForText(msg.content);
     if (contentLang) content.setAttribute('lang', contentLang);
     if (isUser) {
+      // fe0353: Shift+Enter lines in the visitor's own message
+      // collapsed to spaces (no pre-wrap anywhere on the bubble);
+      // assistant text gets <br> from renderMarkdown instead.
+      content.style.whiteSpace = 'pre-wrap';
       content.textContent = msg.content;
     } else {
       content.innerHTML = this.renderMarkdown(msg.content);
@@ -3958,8 +4448,10 @@ export class ChatWidget {
     this.announceCompletedMessage(msg);
   }
 
-  private scrollToBottom(): void {
+  private scrollToBottom(force = false): void {
     if (!this.messagesEl) return;
+    if (!force && !this.stickToBottom) return;
+    this.stickToBottom = true;
     this.messagesEl.scrollTop = this.messagesEl.scrollHeight;
   }
 
@@ -4055,7 +4547,7 @@ export class ChatWidget {
 
     // Render chips below the welcome bubble
     this.renderMessageChips(firstAssistantEl, starterButtons, []);
-    this.scrollToBottom();
+    this.scrollToBottom(true);
   }
 
   private getContextualButtons(buttonGroup: SmartButton[]): SmartButton[] {
@@ -4393,11 +4885,58 @@ export class ChatWidget {
     // into an href="..." attribute below, so an unescaped quote in message
     // text could break out of the attribute and inject event handlers.
     let html = text
+      .replace(/\r\n?/g, '\n')
       .replace(/&/g, '&amp;')
       .replace(/</g, '&lt;')
       .replace(/>/g, '&gt;')
       .replace(/"/g, '&quot;')
-      .replace(/'/g, '&#39;');
+      .replace(/'/g, '&#39;')
+      // fe0453: placeholder sentinels for inline-code spans below must
+      // never collide with message text. fe0653: same for the fenced
+      // code-block placeholders.
+      .replace(/[\uE000-\uE003]/g, '');
+
+    // fe0653: fenced code blocks (``` / ~~~) rendered with literal
+    // fences, and the snippet's own lines were markdown-processed
+    // (a "- " line became a bullet, ** became bold, a bare URL
+    // linkified) — LLM-first answers hand visitors copy-paste
+    // snippets (embed tag, coupon block, API example), so the
+    // visitor saw neither a code block nor the literal snippet.
+    // Extract whole blocks to placeholders before any inline
+    // processing; contents are already HTML-escaped above and stay
+    // literal. An unterminated fence (streaming partial) runs to
+    // end of message, matching how the partial answer is shown.
+    const fenceBlocks: string[] = [];
+    {
+      const srcLines = html.split('\n');
+      const kept: string[] = [];
+      for (let i = 0; i < srcLines.length; i++) {
+        const open = srcLines[i].match(/^[ \t]{0,3}(`{3,}|~{3,})[^`~\n]*$/);
+        if (!open) { kept.push(srcLines[i]); continue; }
+        const fence = open[1];
+        const body: string[] = [];
+        i++;
+        while (i < srcLines.length) {
+          const close = srcLines[i].match(/^[ \t]{0,3}(`{3,}|~{3,})[ \t]*$/);
+          if (close && close[1][0] === fence[0] && close[1].length >= fence.length) break;
+          body.push(srcLines[i]);
+          i++;
+        }
+        fenceBlocks.push(body.join('\n'));
+        kept.push(`\uE002${fenceBlocks.length - 1}\uE003`);
+      }
+      html = kept.join('\n');
+    }
+
+    // fe0453: inline code (`SAVE10`, plan names) rendered with literal
+    // backticks, and its contents were bold/link processed. Extract
+    // spans to placeholders first so contents stay literal, restore
+    // after linkification.
+    const codeSpans: string[] = [];
+    html = html.replace(/`([^`\n]+)`/g, (_m, code: string) => {
+      codeSpans.push(code);
+      return `\uE000${codeSpans.length - 1}\uE001`;
+    });
 
     // Bidi isolate for prices inside RTL text: "$49/month" embedded in
     // an Arabic sentence rendered reversed (".month/49$") in the
@@ -4406,6 +4945,19 @@ export class ChatWidget {
       html = html.replace(/(?:A\$|US\$|\$|€|£)\d[\d,.]*(?:\/(?:month|mo|year|yr))?/g, '<bdi>$&</bdi>');
     }
 
+    // fe1053: GFM strikethrough (~~A$79.95~~, the replaced-price /
+    // superseded-term shape LLM answers use) rendered with literal
+    // tildes and no <del> semantics. Runs before bold/links so
+    // nesting works both ways (~~**old**~~, **~~old~~**,
+    // ~~[old terms](url)~~); fenced/inline code was already
+    // extracted above, so ~~ inside code stays literal, and the
+    // price <bdi> inserted above rides inside the <del>. Markers
+    // hugging whitespace ("a ~~ b ~~ c") and unmatched markers
+    // stay literal prose. Inline line-through because the bubble
+    // sits in a host page whose reset may strip <del> styling;
+    // no muted colour — struck text must stay readable.
+    html = html.replace(/~~(?=\S)(.+?)(?<=\S)~~/g,
+      '<del style="text-decoration:line-through;">$1</del>');
     // Bold: **text**
     html = html.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
     // Italic: *text*
@@ -4420,45 +4972,383 @@ export class ChatWidget {
     html = html.replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_match, label: string, rawUrl: string) => {
       const url = rawUrl.trim();
       if (!/^(?:https?:\/\/|mailto:|tel:)[^\s"'<>]+$/i.test(url)) return label;
-      const href = url.replace(/"/g, '&quot;');
       if (/^(?:mailto:|tel:)/i.test(url)) {
-        return `<a href="${href}" style="color:#1d4ed8;text-decoration:underline;">${label}</a>`;
+        // security127: never interpolate the raw mailto:/tel: — the
+        // shared sanitizer strips mail headers / dial parameters
+        // (message text is LLM-over-scraped-knowledge, so the href
+        // is attacker-influencable). Unsafe renders as plain label.
+        const safe = sanitizeWidgetUrl(url);
+        if (!safe) return label;
+        return `<a href="${safe}" style="color:#1d4ed8;text-decoration:underline;">${label}</a>`;
       }
+      // security129: http(s) markdown links go through the shared
+      // sanitizer too (only mailto:/tel: did) — a credential-bearing
+      // https://trusted@evil.example/ href must not render live.
+      // fe0253: the URL arrives HTML-escaped ('&' as '&amp;'); decode
+      // before sanitizing so the parser sees the real query, then
+      // re-escape '&' for the attribute.
+      const safe = sanitizeWidgetUrl(url.replace(/&amp;/g, '&'));
+      if (!safe) return label;
+      const href = safe.replace(/&/g, '&amp;').replace(/"/g, '&quot;');
       return `<a href="${href}" target="_blank" rel="noopener noreferrer" style="color:#1d4ed8;text-decoration:underline;">${label}${srWarning}</a>`;
     });
-    // Bare URLs — only match http(s) URLs already present after HTML escaping
-    html = html.replace(/(?<!["'=])(https?:\/\/[^\s<>&"']+)/g, (match) => {
-      return `<a href="${match}" target="_blank" rel="noopener noreferrer" style="color:#1d4ed8;text-decoration:underline;">${match}${srWarning}</a>`;
+    // Bare URLs — only match http(s) URLs already present after HTML
+    // escaping. fe0253: '&' reaches here as '&amp;', so the match
+    // accepts that entity as a unit — excluding '&' truncated every
+    // multi-parameter link at its first '&' and left the remaining
+    // '&param=value' as plain text beside a wrong href. Trailing
+    // sentence punctuation and an unbalanced closing bracket belong
+    // to the sentence, not the URL ('.../vest.' / '(.../vest)').
+    html = html.replace(/(?<!["'=])(https?:\/\/(?:[^\s<>&"']|&amp;)+)/g, (match) => {
+      let urlText = match;
+      let trailing = '';
+      for (;;) {
+        const punct = urlText.match(/[.,;:!?]+$/);
+        if (punct) {
+          trailing = punct[0] + trailing;
+          urlText = urlText.slice(0, -punct[0].length);
+          continue;
+        }
+        const closer = urlText.slice(-1);
+        const opener = closer === ')' ? '(' : closer === ']' ? '[' : closer === '}' ? '{' : '';
+        if (opener && urlText.split(closer).length > urlText.split(opener).length) {
+          trailing = closer + trailing;
+          urlText = urlText.slice(0, -1);
+          continue;
+        }
+        break;
+      }
+      // security129: same guard for bare URLs — credential-bearing
+      // ones stay inert text instead of linkifying to the real host.
+      const safe = sanitizeWidgetUrl(urlText.replace(/&amp;/g, '&'));
+      if (!safe) return match;
+      const href = safe.replace(/&/g, '&amp;').replace(/"/g, '&quot;');
+      return `<a href="${href}" target="_blank" rel="noopener noreferrer" style="color:#1d4ed8;text-decoration:underline;">${urlText}${srWarning}</a>${trailing}`;
     });
 
-    // Convert lines starting with - or * to list items
+    // fe0453: restore inline-code spans now that bold/italic/link
+    // processing is done, so their contents stay literal.
+    if (codeSpans.length > 0) {
+      html = html.replace(/\uE000(\d+)\uE001/g, (_m, i: string) =>
+        `<code style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:0.92em;background:rgba(0,0,0,0.06);padding:1px 4px;border-radius:4px;overflow-wrap:anywhere;">${codeSpans[Number(i)] ?? ''}</code>`);
+    }
+
+    // Convert lines starting with - or * to bullet items, "1." / "1)"
+    // lines to ordered items (fe0453: numbered steps rendered as
+    // literal text with no list semantics), and markdown heading
+    // lines to a styled block instead of literal "##" markers. The
+    // heading is a div, not an hN: the bubble sits inside a host
+    // page whose heading outline it must not pollute.
     const lines = html.split('\n');
-    let inList = false;
+    // fe0753: a stack of open lists, one entry per nesting level,
+    // each with the indent its items sit at. Every level has an
+    // open <li> (a nested list lives inside its parent item), so
+    // closing a level is </li> then the list tag.
+    const listStack: { kind: 'ul' | 'ol'; indent: number }[] = [];
     const processed: string[] = [];
-    for (const line of lines) {
-      const listMatch = line.match(/^[\-\*]\s+(.*)/);
-      if (listMatch) {
-        if (!inList) {
-          processed.push('<ul style="margin:4px 0;padding-inline-start:18px;list-style:disc;">');
-          inList = true;
+    const closeList = () => {
+      while (listStack.length > 0) {
+        processed.push('</li>', `</${listStack.pop()!.kind}>`);
+      }
+    };
+    // Indent width of a leading-whitespace run, tabs to the next
+    // multiple of 4 (fe0753 item nesting, fe0853 continuation).
+    const indentWidth = (ws: string): number => {
+      let width = 0;
+      for (const ch of ws) width = ch === '\t' ? width + (4 - (width % 4)) : width + 1;
+      return width;
+    };
+    const openList = (kind: 'ul' | 'ol', indent: number, start?: string) => {
+      listStack.push({ kind, indent });
+      processed.push(kind === 'ul'
+        ? '<ul style="margin:4px 0;padding-inline-start:18px;list-style:disc;">'
+        : `<ol${start && start !== '1' ? ` start="${start}"` : ''} style="margin:4px 0;padding-inline-start:20px;list-style:decimal;">`);
+    };
+    // fe0553: GFM table rows. Split on unescaped pipes that sit
+    // outside generated tags and inline-code contents (a pipe inside
+    // `A|B` is cell text, not a delimiter); \| is a literal pipe.
+    const splitTableRow = (row: string): string[] => {
+      const cells: string[] = [];
+      let cell = '';
+      let inTag = false;
+      let inCode = false;
+      for (let i = 0; i < row.length; i++) {
+        if (row.startsWith('<code', i)) inCode = true;
+        else if (row.startsWith('</code>', i)) inCode = false;
+        const ch = row[i];
+        if (ch === '<') inTag = true;
+        else if (ch === '>') inTag = false;
+        if (ch === '|' && !inTag && !inCode) {
+          if (cell.endsWith('\\')) { cell = `${cell.slice(0, -1)}|`; continue; }
+          cells.push(cell); cell = ''; continue;
         }
-        processed.push(`<li style="margin:2px 0;">${listMatch[1]}</li>`);
+        cell += ch;
+      }
+      cells.push(cell);
+      // Outer pipes produce empty edge cells; drop only those.
+      if (cells.length > 1 && cells[0].trim() === '') cells.shift();
+      if (cells.length > 1 && cells[cells.length - 1].trim() === '') cells.pop();
+      return cells.map((c) => c.trim());
+    };
+    // A table is a pipe header line whose NEXT line is a separator
+    // row of the same width (|:--|:-:|--:|); anything else with
+    // pipes is prose and stays plain. Alignment maps to logical
+    // start/end so an RTL bubble mirrors instead of pinning left.
+    const tableAt = (i: number): { html: string; next: number } | null => {
+      if (!lines[i].includes('|') || i + 1 >= lines.length) return null;
+      const header = splitTableRow(lines[i]);
+      const separator = splitTableRow(lines[i + 1]);
+      if (header.length < 2 || separator.length !== header.length) return null;
+      if (!separator.every((c) => /^:?-{1,}:?$/.test(c))) return null;
+      const aligns = separator.map((c) =>
+        c.startsWith(':') && c.endsWith(':') ? 'center' : c.endsWith(':') ? 'end' : 'start');
+      const cellStyle = (a: string) =>
+        `padding:4px 8px;border:1px solid rgba(0,0,0,0.15);text-align:${a};vertical-align:top;overflow-wrap:anywhere;`;
+      let out = '<div style="overflow-x:auto;max-width:100%;margin:6px 0;">'
+        + '<table style="border-collapse:collapse;width:100%;font-size:0.95em;"><thead><tr>'
+        + header.map((h, c) => `<th scope="col" style="${cellStyle(aligns[c])}font-weight:700;">${h}</th>`).join('')
+        + '</tr></thead><tbody>';
+      let j = i + 2;
+      while (j < lines.length && lines[j].includes('|') && lines[j].trim() !== '') {
+        const row = splitTableRow(lines[j]);
+        out += '<tr>' + header.map((_h, c) =>
+          `<td style="${cellStyle(aligns[c])}">${row[c] ?? ''}</td>`).join('') + '</tr>';
+        j++;
+      }
+      return { html: `${out}</tbody></table></div>`, next: j };
+    };
+    for (let li = 0; li < lines.length; li++) {
+      const line = lines[li];
+      const table = tableAt(li);
+      if (table) {
+        closeList();
+        processed.push(table.html);
+        li = table.next - 1;
+        continue;
+      }
+      // fe0753: indented sub-items ("  - price" under "- Starter",
+      // "  1. step" under a bullet) rendered as literal-marker
+      // prose / a stray top-level list — LLM answers nest plan
+      // details and steps constantly, so the hierarchy was lost.
+      const bulletMatch = line.match(/^([ \t]*)[\-\*]\s+(.*)/);
+      // 1-3 digits + delimiter + space: decimals ("59.95") and years
+      // ("2026. We launched") at line start stay plain text.
+      const orderedMatch = bulletMatch ? null : line.match(/^([ \t]*)(\d{1,3})[.)]\s+(.*)/);
+      const headingMatch = bulletMatch || orderedMatch
+        ? null
+        : line.match(/^\s{0,3}#{1,6}\s+(.+?)\s*#*\s*$/);
+      // fe0953: a blockquote line ("> **Note:** ...", quoted policy
+      // or testimonial) rendered with the literal ">" marker as
+      // prose. The ">" arrives escaped as &gt; — message text typed
+      // as "&gt;" escapes to &amp;gt; and cannot false-match, and
+      // fenced/inline code was already extracted above, so a ">"
+      // inside code never reaches here. An indented quote line
+      // under an open list item stays that item's continuation
+      // (fe0853), marker and all.
+      const quoteMatch = bulletMatch || orderedMatch || headingMatch
+        ? null
+        : line.match(/^([ \t]{0,3})&gt;[ \t]?(.*)$/);
+      const isQuote = quoteMatch !== null
+        && !(listStack.length > 0 && indentWidth(quoteMatch[1]) >= 2);
+      if (bulletMatch || orderedMatch) {
+        const kind = bulletMatch ? 'ul' : 'ol';
+        const indent = indentWidth(bulletMatch ? bulletMatch[1] : orderedMatch![1]);
+        if (listStack.length === 0) {
+          // A wholesale-indented first list is still top-level.
+          openList(kind, indent, orderedMatch?.[2]);
+        } else {
+          // Dedent past any level this item sits shallower than,
+          // then nest one level if it sits 2+ deeper than the
+          // level that remains (a 1-space wobble stays a sibling).
+          while (listStack.length > 1
+            && indent < listStack[listStack.length - 1].indent) {
+            processed.push('</li>', `</${listStack.pop()!.kind}>`);
+          }
+          const top = listStack[listStack.length - 1];
+          if (indent >= top.indent + 2 && listStack.length < 4) {
+            openList(kind, indent, orderedMatch?.[2]);
+          } else if (top.kind !== kind) {
+            // Kind change at this level: close it and reopen —
+            // a nested parent <li> underneath stays open, so the
+            // new list still lives inside the parent item.
+            processed.push('</li>', `</${listStack.pop()!.kind}>`);
+            openList(kind, indent, orderedMatch?.[2]);
+          } else {
+            processed.push('</li>');
+          }
+        }
+        processed.push(`<li style="margin:2px 0;">${bulletMatch ? bulletMatch[2] : orderedMatch![3]}`);
+      } else if (headingMatch) {
+        closeList();
+        processed.push(`<div style="font-weight:700;margin:6px 0 2px;">${headingMatch[1]}</div>`);
+      } else if (isQuote) {
+        // fe0953: consecutive quote lines are ONE blockquote (an
+        // empty ">" line is a paragraph break inside it, not the
+        // end). Logical border/padding so an RTL bubble mirrors;
+        // the grey border/background read on light and dark themes
+        // alike, and the text inherits the bubble colour.
+        closeList();
+        const parts = [quoteMatch![2]];
+        while (li + 1 < lines.length) {
+          const next = lines[li + 1].match(/^[ \t]{0,3}&gt;[ \t]?(.*)$/);
+          if (!next) break;
+          parts.push(next[1]);
+          li++;
+        }
+        while (parts.length > 0 && parts[0].trim() === '') parts.shift();
+        while (parts.length > 0 && parts[parts.length - 1].trim() === '') parts.pop();
+        const body = parts
+          .filter((p, i) => p.trim() !== '' || (i > 0 && parts[i - 1].trim() !== ''))
+          .join('<br>');
+        processed.push(`<blockquote style="margin:6px 0;padding-block:6px;padding-inline:10px;border-inline-start:3px solid rgba(127,127,127,0.55);background:rgba(127,127,127,0.08);border-radius:4px;">${body}</blockquote>`);
+      } else if (line.trim() === '' && listStack.length > 0 && (() => {
+        // fe0853: a blank line inside a list (loose list — detail
+        // paragraph under an item, or items spaced apart) closed
+        // the list and the next item restarted as a new one. Keep
+        // the list open across the blank only when what follows is
+        // another item or an indented continuation; a blank before
+        // closing prose still ends the list as before.
+        let j = li + 1;
+        while (j < lines.length && lines[j].trim() === '') j++;
+        if (j >= lines.length) return false;
+        const next = lines[j];
+        if (/^[ \t]*[\-\*]\s+/.test(next) || /^[ \t]*\d{1,3}[.)]\s+/.test(next)) return true;
+        return indentWidth(next.match(/^[ \t]*/)![0]) >= 2
+          && !/^\s{0,3}#{1,6}\s+/.test(next) && tableAt(j) === null;
+      })()) {
+        // Swallow the blank; the item/continuation that follows
+        // renders inside the still-open list.
+        continue;
+      } else if (listStack.length > 0
+        && indentWidth(line.match(/^[ \t]*/)![0]) >= 2) {
+        // fe0853: an indented continuation line under an item
+        // ("- Starter" / "  Best for small shops.") closed the
+        // whole list, rendered as detached margin prose, and the
+        // next item restarted as a brand-new list. It belongs to
+        // the item at its indent level: dedent past any deeper
+        // level first (a 2-space detail after a sub-list is the
+        // parent item's, a 4-space one the sub-item's), then put
+        // it on its own line inside that item. Unindented prose
+        // still closes the list — closing lines stay outside.
+        const contIndent = indentWidth(line.match(/^[ \t]*/)![0]);
+        while (listStack.length > 1
+          && contIndent <= listStack[listStack.length - 1].indent) {
+          processed.push('</li>', `</${listStack.pop()!.kind}>`);
+        }
+        const last = processed[processed.length - 1] ?? '';
+        // After a closed sub-list the detail already starts a new
+        // line inside the parent item; otherwise break explicitly
+        // so it does not glue onto the item text.
+        processed.push(last === '</ul>' || last === '</ol>'
+          ? line.trim()
+          : `<br>${line.trim()}`);
       } else {
-        if (inList) {
-          processed.push('</ul>');
-          inList = false;
-        }
+        closeList();
         processed.push(line);
       }
     }
-    if (inList) processed.push('</ul>');
+    closeList();
 
-    return processed.join('\n');
+    // fe0353: preserve the answer's line structure. Joining with '\n'
+    // rendered as one run-on block — the bubble has no
+    // white-space:pre-wrap, so the browser collapsed every newline
+    // (paragraphs, opening-hours lines, numbered steps) to a space.
+    // Lines now join with <br> (blank line = paragraph break);
+    // excess blank lines collapse to one, leading/trailing blanks
+    // drop, and no <br> sits next to list structure (the <ul> margin
+    // already separates it, and a stray break would add a blank line
+    // inside/around the list).
+    const isListPart = (s: string) => s.startsWith('<ul') || s.startsWith('<ol')
+      || s.startsWith('<li') || s === '</li>' || s === '</ul>' || s === '</ol>'
+      || s.startsWith('<div style="font-weight:700')
+      || s.startsWith('<div style="overflow-x:auto')
+      // fe0953: a blockquote is a block too — its margin separates
+      // it, no join <br> beside it.
+      || s.startsWith('<blockquote')
+      // fe0653: a fenced-block placeholder is a block too — no <br>
+      // beside the <pre> it becomes below.
+      || s.startsWith('\uE002')
+      // fe0853: a continuation entry carries its own leading <br>;
+      // a join break beside it would double the line gap.
+      || s.startsWith('<br>');
+    const compact: string[] = [];
+    for (const entry of processed) {
+      const blank = entry.trim() === '';
+      if (blank && (compact.length === 0 || compact[compact.length - 1] === '')) continue;
+      compact.push(blank ? '' : entry);
+    }
+    while (compact.length > 0 && compact[compact.length - 1] === '') compact.pop();
+    let out = '';
+    compact.forEach((entry, i) => {
+      if (i > 0 && !isListPart(entry) && !isListPart(compact[i - 1])) out += '<br>';
+      out += entry;
+    });
+    // fe0653: restore fenced blocks as real <pre><code>. Code is
+    // LTR even in an Arabic/Urdu RTL bubble, and the block scrolls
+    // inside the bubble instead of overflowing it on mobile.
+    if (fenceBlocks.length > 0) {
+      out = out.replace(/\uE002(\d+)\uE003/g, (_m, i: string) =>
+        `<pre dir="ltr" style="margin:6px 0;padding:8px 10px;background:rgba(0,0,0,0.06);border-radius:6px;overflow-x:auto;max-width:100%;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:0.9em;white-space:pre;text-align:left;"><code>${fenceBlocks[Number(i)] ?? ''}</code></pre>`);
+    }
+    return out;
   }
 
   private getMessageStorageKey(): string | null {
     if (this.config.sessionId) return `cw_msgs_${this.config.sessionId}`;
     return null;
+  }
+
+  /** fe0153: tombstones for bubbles removed in any tab (Try again
+   *  consumes the failure bubble). Without them a removal never
+   *  reaches other tabs and merge-before-write resurrects it. */
+  private getRemovedStorageKey(): string | null {
+    if (this.config.sessionId) return `cw_msgs_removed_${this.config.sessionId}`;
+    return null;
+  }
+
+  private parseRemovedIds(raw: string | null): string[] {
+    if (!raw) return [];
+    try {
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) return [];
+      return parsed.filter(
+        (id): id is string => typeof id === 'string' && !!id && id.length <= 128,
+      ).slice(-100);
+    } catch { return []; }
+  }
+
+  private persistRemovedMessageIds(): void {
+    const key = this.getRemovedStorageKey();
+    if (!key) return;
+    try {
+      const merged = [...new Set([
+        ...this.parseRemovedIds(window.localStorage.getItem(key)),
+        ...this.removedMessageIds,
+      ])].slice(-100);
+      window.localStorage.setItem(key, JSON.stringify(merged));
+    } catch { /* ignore quota errors */ }
+  }
+
+  /** Adopt tombstones written by another tab: remember them (so no
+   *  save resurrects the bubble) and drop matching local bubbles.
+   *  A live streaming bubble is never removed from under its turn. */
+  private adoptRemovedIds(ids: string[]): number {
+    let removed = 0;
+    for (const id of ids) {
+      if (this.removedMessageIds.has(id)) continue;
+      this.removedMessageIds.add(id);
+      const local = this.messages.find((m) => m.id === id);
+      if (!local || local.streaming) continue;
+      this.messages = this.messages.filter((m) => m.id !== id);
+      const el = this.messagesEl?.querySelector(`[data-message-id="${id}"]`);
+      if (el) {
+        const focusLost = el.contains(document.activeElement);
+        el.remove();
+        if (focusLost && this.isOpen) this.inputEl?.focus();
+      }
+      removed += 1;
+    }
+    return removed;
   }
 
   /** Identity of a stored/rendered message for merge + dedupe: local id,
@@ -4537,11 +5427,20 @@ export class ChatWidget {
       // turns it has not seen. In-memory copies win for the same id
       // (streaming content updates); locally removed ids stay removed.
       const stored = this.parseStoredMessages(window.localStorage.getItem(key));
+      // fe0153: adopt another tab's tombstones before merging, so a
+      // tab that missed the storage event still cannot resurrect a
+      // bubble the visitor already retried away.
+      const removedKey = this.getRemovedStorageKey();
+      if (removedKey) {
+        this.adoptRemovedIds(this.parseRemovedIds(
+          window.localStorage.getItem(removedKey)));
+      }
       // Never persist a still-streaming reply: a save triggered
       // mid-stream (operator message, cross-tab sync) would store the
       // partial text and a reload would restore it as the finished
       // answer. The completed reply saves on stream end.
-      const mine = this.messages.filter((m) => !m.streaming && m.content && m.content.trim());
+      const mine = this.messages.filter((m) => !m.streaming && m.content && m.content.trim()
+        && !this.removedMessageIds.has(m.id));
       const myKeys = new Set(mine.flatMap((m) => ChatWidget.messageKeys(m)));
       const merged = [
         ...stored.filter((m) => !this.removedMessageIds.has(m.id)
@@ -4566,7 +5465,15 @@ export class ChatWidget {
     const key = this.getMessageStorageKey();
     if (!key) return;
     try {
-      const restored = this.parseStoredMessages(window.localStorage.getItem(key));
+      // fe0153: tombstoned bubbles stay removed across reloads even
+      // if a stale tab wrote them back into the transcript.
+      const removedKey = this.getRemovedStorageKey();
+      if (removedKey) {
+        this.parseRemovedIds(window.localStorage.getItem(removedKey))
+          .forEach((id) => this.removedMessageIds.add(id));
+      }
+      const restored = this.parseStoredMessages(window.localStorage.getItem(key))
+        .filter((msg) => !this.removedMessageIds.has(msg.id));
       for (const msg of restored) {
         this.messages.push(msg);
         this.renderMessage(msg);
@@ -4582,23 +5489,95 @@ export class ChatWidget {
       if (this.messages.length === 1 && this.messages[0].role === 'assistant' && !this.messages[0].sender) {
         this.welcomeMessageId = this.messages[0].id;
       }
-      this.scrollToBottom();
+      this.scrollToBottom(true);
     } catch { /* ignore parse errors */ }
   }
 
   /** Another tab wrote this session's transcript: merge its new turns
    *  into this tab (render + adopt) instead of diverging (P1-5). */
+  /** fe0253: another tab reset (or its session expired and it minted
+   *  a fresh one): adopt the new session here too. Without this the
+   *  tab kept showing — and sending on — the conversation the
+   *  visitor had just reset, and its next save resurrected the
+   *  deleted transcript under the old session key. Only validated,
+   *  unexpired, widget-minted ids are adopted, and never over a
+   *  host-provided session identity. */
+  private adoptSessionFromStorage(raw: string | null): void {
+    if (this.hostProvidedSessionId || !raw) return;
+    let nextSessionId: string | null = null;
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed.sessionId === 'string'
+        && typeof parsed.expiresAt === 'number' && Date.now() < parsed.expiresAt) {
+        nextSessionId = parsed.sessionId;
+      }
+    } catch {
+      // Legacy plain-string form (restoreSessionId accepts it too).
+      nextSessionId = raw;
+    }
+    if (!nextSessionId || !/^session_[A-Za-z0-9_-]{8,120}$/.test(nextSessionId)) return;
+    if (nextSessionId === this.config.sessionId) return;
+    this.startFreshConversation(nextSessionId, {
+      persistSession: false, adoptStoredTranscript: true,
+    });
+  }
+
   private handleStorageSync(e: StorageEvent): void {
+    // fe0253: session identity first — a reset writes this key
+    // before the new transcript, and the old transcript's removal
+    // (newValue null) must not be the only signal we ignore.
+    if (e.key && e.key === this.getSessionStorageKey()) {
+      this.adoptSessionFromStorage(e.newValue);
+      return;
+    }
     const key = this.getMessageStorageKey();
-    if (!key || e.key !== key || !e.newValue) return;
+    if (!key || !e.newValue) return;
+    // fe0153: another tab removed a bubble (Try again consumed the
+    // failure bubble) — drop it here too instead of leaving a stale
+    // partial + Try again next to the completed answer.
+    if (e.key === this.getRemovedStorageKey()) {
+      this.adoptRemovedIds(this.parseRemovedIds(e.newValue));
+      return;
+    }
+    if (e.key !== key) return;
     const incoming = this.parseStoredMessages(e.newValue);
     const known = new Set(this.messages.flatMap((m) => ChatWidget.messageKeys(m)));
     let added = 0;
+    // fe1353: synced turns bypass addMessage, so they never badged
+    // or announced — a visitor chatting in tab A while this tab's
+    // widget sat closed saw no unread count for the replies tab A
+    // received, though the same replies via stream/poll here badge.
+    // Collect the genuinely new assistant turns (never the visitor's
+    // own, never an adopted greeting) and count them while closed.
+    const newReplies: ChatMessage[] = [];
+    // A never-opened tab has no local welcome yet: the first synced
+    // assistant bubble is the other tab's greeting, not a reply.
+    let greetingPending = this.messages.length === 0 && !this.welcomeMessageId;
     for (const msg of incoming) {
       if (this.removedMessageIds.has(msg.id)) continue;
       if (ChatWidget.messageKeys(msg).some((k) => known.has(k))) continue;
+      // fe0253: this tab minted its own lone welcome before the
+      // other tab's stored welcome arrived (reset adoption race, or
+      // two tabs mounting together) — adopt the stored bubble in
+      // its place instead of showing the greeting twice.
+      let isGreeting = false;
+      if (this.welcomeMessageId && this.messages.length === 1
+        && this.messages[0].id === this.welcomeMessageId
+        && msg.role === 'assistant' && !msg.sender) {
+        const localWelcome = this.messages[0];
+        this.messages = [];
+        this.messagesEl?.querySelector(
+          `[data-message-id="${localWelcome.id}"]`)?.remove();
+        this.welcomeMessageId = msg.id;
+        isGreeting = true;
+      } else if (greetingPending && added === 0 && msg.role === 'assistant' && !msg.sender) {
+        this.welcomeMessageId = msg.id;
+        isGreeting = true;
+      }
+      if (msg.role === 'assistant') greetingPending = false;
       this.messages.push(msg);
       this.renderMessage(msg);
+      if (msg.role === 'assistant' && !isGreeting) newReplies.push(msg);
       if (msg.sender === 'agent' && msg.sequenceNumber) {
         this.lastAgentSeq = Math.max(this.lastAgentSeq, msg.sequenceNumber);
       }
@@ -4610,6 +5589,15 @@ export class ChatWidget {
       this.scrollToBottom();
       // Persist the union so neither tab's next save drops a turn.
       this.saveMessages();
+      if (!this.isOpen && newReplies.length > 0) {
+        this.unreadCount += newReplies.length;
+        this.updateBadge();
+        // While closed the log is detached, so the body-level
+        // announcer is the only channel (same rule as operator
+        // messages); speak the latest synced reply, badge carries
+        // the count. While open the log addition announces itself.
+        this.announceCompletedMessage(newReplies[newReplies.length - 1]);
+      }
     }
   }
 
@@ -4830,7 +5818,8 @@ export class ChatWidget {
       const stale: string[] = [];
       for (let i = 0; i < window.localStorage.length; i++) {
         const k = window.localStorage.key(i);
-        if (!k || !k.startsWith('cw_msgs_') || k === keepKey) continue;
+        if (!k || !k.startsWith('cw_msgs_') || k.startsWith('cw_msgs_removed_')
+          || k === keepKey) continue;
         try {
           const parsed = JSON.parse(window.localStorage.getItem(k) || '[]');
           if (!Array.isArray(parsed)) continue;
@@ -4840,7 +5829,13 @@ export class ChatWidget {
           if (stamps.length > 0 && Math.max(...stamps) < cutoff) stale.push(k);
         } catch { /* unreadable entry — leave it */ }
       }
-      stale.forEach((k) => { try { window.localStorage.removeItem(k); } catch { /* ignore */ } });
+      stale.forEach((k) => {
+        try { window.localStorage.removeItem(k); } catch { /* ignore */ }
+        // fe0153: tombstones share the transcript's lifetime.
+        try {
+          window.localStorage.removeItem(`cw_msgs_removed_${k.slice('cw_msgs_'.length)}`);
+        } catch { /* ignore */ }
+      });
     } catch { /* localStorage unavailable */ }
   }
 
@@ -4894,6 +5889,7 @@ export class ChatWidget {
     }
     if (endedSessionId && endedSessionId !== this.config.sessionId) {
       try { window.localStorage.removeItem(`cw_msgs_${endedSessionId}`); } catch { /* ignore */ }
+      try { window.localStorage.removeItem(`cw_msgs_removed_${endedSessionId}`); } catch { /* ignore */ }
     }
     this.sweepStaleTranscripts();
   }
@@ -4975,6 +5971,17 @@ export class ChatWidget {
       el?.setAttribute('dir', dir);
     }
     this.srAnnouncerEl?.setAttribute('lang', lang);
+    // fe0553: a live localized connection-error banner follows the new
+    // locale too (it sits outside the container, so the loop above
+    // never reached it); caller-supplied copy is left untouched.
+    if (this.connectionErrorEl && this.connectionErrorLocalized) {
+      this.connectionErrorEl.setAttribute('lang', lang);
+      this.connectionErrorEl.setAttribute('dir', dir);
+      const copy = t('error.stream', locale);
+      if (this.connectionErrorEl.textContent !== copy) {
+        this.connectionErrorEl.textContent = copy;
+      }
+    }
     const relabel = (selector: string, key: Parameters<typeof t>[0]) => {
       this.container?.querySelector(selector)?.setAttribute('aria-label', t(key, locale));
     };
@@ -5050,6 +6057,14 @@ export class ChatWidget {
     this.config.widgetToken = token;
     if (tenantId && tenantId !== this.config.tenantId) {
       const hadTenant = Boolean(this.config.tenantId);
+      // fe1253: capture the handoff keys under the ephemeral
+      // identity BEFORE the switch — they embed tenant + session,
+      // so reading them after either assignment names the wrong key.
+      const oldHandoffKeys = hadTenant ? [] : [
+        this.handoffDraftKey(),
+        this.handoffDismissKey(),
+        this.handoffSubmittedKey(),
+      ];
       this.config.tenantId = tenantId;
       if (!hadTenant) {
         // Session was ephemeral (no tenant to key persistence on at mount).
@@ -5058,6 +6073,33 @@ export class ChatWidget {
         const ephemeralSessionId = this.config.sessionId;
         this.config.sessionId = undefined as any;
         this.restoreSessionId();
+        // fe1053: the draft key just changed with tenant + session.
+        // A draft typed under the ephemeral key migrates to the
+        // persisted session; an empty composer adopts that session's
+        // saved draft instead of orphaning it.
+        if (this.inputEl?.value) this.saveComposerDraft();
+        else this.restoreComposerDraft();
+        // fe1253: the handoff lead state gets the same migration.
+        // An apiKey embed can show the form and live-save typed
+        // email/phone/message (fe1153), record a dismissal, or even
+        // submit before the tenant is known; leaving that state
+        // under the ephemeral key lost the lead details on the next
+        // reload, re-asked a dismissed/submitted form, and left the
+        // personal details orphaned in sessionStorage. State typed
+        // in this tab visit wins over any persisted-session value.
+        const newHandoffKeys = [
+          this.handoffDraftKey(),
+          this.handoffDismissKey(),
+          this.handoffSubmittedKey(),
+        ];
+        try {
+          oldHandoffKeys.forEach((oldKey, i) => {
+            const value = window.sessionStorage.getItem(oldKey);
+            if (value === null || oldKey === newHandoffKeys[i]) return;
+            window.sessionStorage.setItem(newHandoffKeys[i], value);
+            window.sessionStorage.removeItem(oldKey);
+          });
+        } catch { /* private mode */ }
         if (this.messages.length === 0) {
           this.loadMessages();
         } else if (this.config.sessionId !== ephemeralSessionId) {
@@ -5096,11 +6138,12 @@ export class ChatWidget {
    * exchange fails so visitors see the chat is unavailable instead of a
    * bubble that silently never works.
    */
-  setConnectionError(message: string | null): void {
+  setConnectionError(message?: string | null): void {
     if (typeof document === 'undefined') return;
-    if (!message) {
+    if (message === null || message === '') {
       this.connectionErrorEl?.remove();
       this.connectionErrorEl = null;
+      this.connectionErrorLocalized = false;
       return;
     }
     if (!this.connectionErrorEl) {
@@ -5112,7 +6155,21 @@ export class ChatWidget {
       this.connectionErrorEl = el;
       document.body.appendChild(el);
     }
-    this.connectionErrorEl.textContent = message;
+    // fe0553: no message = localized default in the widget's own
+    // lang/dir (the busy notice already did this; this banner was
+    // hardcoded English with neither, so RTL tenants got an English
+    // LTR alert read in the host page's language). Caller-supplied
+    // copy stays verbatim and self-directs.
+    this.connectionErrorLocalized = message === undefined;
+    if (this.connectionErrorLocalized) {
+      this.connectionErrorEl.setAttribute('lang', detectLocale(this.config.locale));
+      this.connectionErrorEl.setAttribute('dir', dirForLocale(this.config.locale));
+      this.connectionErrorEl.textContent = t('error.stream', this.config.locale);
+    } else {
+      this.connectionErrorEl.removeAttribute('lang');
+      this.connectionErrorEl.setAttribute('dir', 'auto');
+      this.connectionErrorEl.textContent = message ?? '';
+    }
   }
 
   /**
@@ -5263,9 +6320,22 @@ export class ChatWidget {
     if (merged.theme && merged.theme !== prevTheme) {
       this.applyBrandingVars();
     }
-    // Re-create container if position changed
-    if (merged.position && merged.position !== prevPosition && this.container) {
-      this.container.style.cssText = this.getContainerStyles();
+    // Position changed: updateBubbleAndContainerStyles above already
+    // restyled bubble + container (preserving the open display). A
+    // second bare cssText reset here wiped the inline
+    // `display:flex !important` set on open, so the stylesheet's
+    // `.cw-container{display:none !important}` hid the OPEN chat
+    // while the bubble stayed detached — no way back (fe2353). The
+    // pre-open panel was the one surface never moved: it kept the
+    // old side's class + inline offset, so the teaser reappeared
+    // opposite the moved launcher. Move it, preserving any
+    // display/visibility suppression a dismiss wrote.
+    if (merged.position && merged.position !== prevPosition && this.preOpenPanelEl) {
+      const left = this.config.position === 'bottom-left';
+      this.preOpenPanelEl.classList.toggle('cw-preopen-left', left);
+      this.preOpenPanelEl.classList.toggle('cw-preopen-right', !left);
+      this.preOpenPanelEl.style.left = left ? '80px' : '';
+      this.preOpenPanelEl.style.right = left ? '' : '80px';
     }
     // Re-render header/launcher if primaryColor or accentColor changed
     if ((merged.primaryColor && merged.primaryColor !== prevPrimaryColor) ||
@@ -5285,7 +6355,7 @@ export class ChatWidget {
 
     const hasUserMessage = this.messages.some((m) => m.role === 'user');
     if (this.isOpen && this.messages.length === 0) {
-      this.welcomeMessageId = this.addMessage({ role: 'assistant', content: this.getWelcomeMessage() }).id;
+      this.welcomeMessageId = this.addMessage({ role: 'assistant', content: this.getWelcomeMessage() }, { countUnread: false }).id;
       this.renderInitialActions();
     } else if (!hasUserMessage && this.welcomeMessageId) {
       // The visitor opened the widget before config landed and is still
@@ -5315,7 +6385,9 @@ export class ChatWidget {
       const delayMs = Math.max(0, Math.min((this.config.autoOpenDelay ?? 3), 60)) * 1000;
       this.autoOpenTimer = setTimeout(() => {
         this.autoOpenTimer = null;
-        if (!this.isOpen) this.toggle({ focusInput: false });
+        // fe1653: same guard as the constructor path — never reopen
+        // a chat the visitor opened and closed inside the delay.
+        if (!this.isOpen && !this.widgetOpenedOnce) this.toggle({ focusInput: false });
       }, delayMs);
     }
   }

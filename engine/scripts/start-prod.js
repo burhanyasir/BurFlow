@@ -585,35 +585,53 @@ function gracefulShutdown(signal, options = {}) {
 
   let remaining = children.length;
   let confirmTimer = null;
+  // Exit-code honesty (ops 0453): the supervisor's exit is the
+  // container's exit, so a shutdown that did not drain must not
+  // report the clean-stop 0 — that masked saas-api's crash-during-
+  // drain exit 1 (ops 0353) and every SIGKILL escalation. Failure:
+  // non-zero child exit, death by a signal other than the SIGTERM
+  // we sent (migration child has no handler; dying by it is the
+  // platform stop, not a crash), escalation needed, or death
+  // unconfirmed. Clean drain stays 0.
+  let drainFailed = false;
   const timer = setTimeout(() => {
+    drainFailed = true;
     for (const [child, label] of children) escalateToKill(child, label);
     if (remaining <= 0) {
-      exit(0);
+      exit(1);
       return;
     }
     // Do NOT exit yet: SIGKILL sent is not child dead. Exiting in
     // the same tick orphans a still-dying child, which can hold
     // its port / DB connections into the next instance's boot.
-    // The exit handlers below exit(0) once every death is
-    // confirmed; this timer bounds that wait so a child whose
-    // exit event never arrives cannot hang shutdown past the
-    // platform's own kill window.
+    // The exit handlers below exit once every death is confirmed;
+    // this timer bounds that wait so a child whose exit event
+    // never arrives cannot hang shutdown past the platform's own
+    // kill window.
     confirmTimer = setTimeout(() => {
-      log('warn', 'Shutdown child death unconfirmed after SIGKILL — exiting anyway', {
+      log('error', 'Shutdown child death unconfirmed after SIGKILL — exiting anyway', {
         remaining,
       });
-      exit(0);
+      exit(1);
     }, confirmMs);
   }, timeoutMs);
 
-  for (const [child] of children) {
-    child.on('exit', () => {
+  for (const [child, label] of children) {
+    child.on('exit', (code, childSignal) => {
+      if ((code !== null && code !== 0)
+        || (childSignal && childSignal !== 'SIGTERM')) {
+        drainFailed = true;
+        log('error', `${label} did not drain cleanly during shutdown`, {
+          code, signal: childSignal, pid: child.pid,
+        });
+      }
       remaining--;
       if (remaining <= 0) {
         clearTimeout(timer);
         if (confirmTimer) clearTimeout(confirmTimer);
-        log('info', 'All services stopped');
-        exit(0);
+        log(drainFailed ? 'error' : 'info',
+          drainFailed ? 'Services stopped with drain failure' : 'All services stopped');
+        exit(drainFailed ? 1 : 0);
       }
     });
   }

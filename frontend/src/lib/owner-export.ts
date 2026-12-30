@@ -33,5 +33,7 @@ export async function downloadDashboardExport(
     total: res.headers.get('x-export-total'),
     returned: res.headers.get('x-export-returned'),
     truncated: res.headers.get('x-export-truncated'),
+    messagesTruncated: res.headers.get('x-export-messages-truncated'),
+    messagesPerConversationLimit: res.headers.get('x-export-messages-per-conversation-limit'),
   });
 }

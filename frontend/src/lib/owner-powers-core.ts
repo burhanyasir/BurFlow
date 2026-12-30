@@ -87,6 +87,10 @@ export interface ExportHeaders {
   total?: string | null;
   returned?: string | null;
   truncated?: string | null;
+  /** Conversations whose messages hit the per-conversation cap
+   *  (dash0453); absent/0 = no message-level cut. */
+  messagesTruncated?: string | null;
+  messagesPerConversationLimit?: string | null;
 }
 
 export interface OwnerVisitorSection {
@@ -141,6 +145,7 @@ export function ownerVisitorTopPathNote(visitors: any): string | null {
     .filter((t: any) => t && t.views > 0).length;
   return visitorListCoverageNote(
     Math.min(shipped, 5), shipped, visitors.topPathsTotal, 'most-viewed pages',
+    visitors.topPathsTruncated === true,
   );
 }
 
@@ -181,7 +186,7 @@ export function ownerVisitorDetailSections(visitors: any): OwnerVisitorSection[]
       title: 'First page they landed on', rows: pageRows(visitors.entryPages), path: true,
       ...noteProp(visitorListCoverageNote(
         Math.min(shippedCount(visitors.entryPages), 5), shippedCount(visitors.entryPages),
-        visitors.entryPagesTotal, 'entry pages',
+        visitors.entryPagesTotal, 'entry pages', visitors.journeysTruncated === true,
       )),
     },
     {
@@ -198,7 +203,7 @@ export function ownerVisitorDetailSections(visitors: any): OwnerVisitorSection[]
       title: 'Last page before leaving', rows: pageRows(visitors.exitPages), path: true,
       ...noteProp(visitorListCoverageNote(
         Math.min(shippedCount(visitors.exitPages), 5), shippedCount(visitors.exitPages),
-        visitors.exitPagesTotal, 'exit pages',
+        visitors.exitPagesTotal, 'exit pages', visitors.journeysTruncated === true,
       )),
     },
     {
@@ -210,7 +215,7 @@ export function ownerVisitorDetailSections(visitors: any): OwnerVisitorSection[]
       path: true,
       ...noteProp(visitorListCoverageNote(
         Math.min(shippedCount(visitors.topJourneys), 4), shippedCount(visitors.topJourneys),
-        visitors.topJourneysTotal, 'journeys',
+        visitors.topJourneysTotal, 'journeys', visitors.journeysTruncated === true,
       )),
     },
   ];
@@ -243,18 +248,182 @@ export function ownerBoughtNote(visitors: any): string | null {
     + `BurFlow cannot see it, so “Reached checkout” can stay at zero even when people buy. ${bought}`;
 }
 
+/**
+ * Coverage note for the owner usage list (dash0553-dec29). The
+ * panel requests the 8 businesses closest to their chat limit;
+ * GET /owner/usage ships total / nearLimit (>=80%) / overLimit
+ * (>=100%) over every business beside that page (dash1753), but
+ * the panel dropped all three — past 8 businesses the rows read
+ * as the whole platform and businesses already over their limit
+ * (agent stopped answering, plan override waiting) were invisible
+ * with no sign they exist. Name the cut with the exact shipped
+ * counts; a complete list stays silent, and a legacy/corrupt
+ * payload invents nothing (unusable near/over counts are omitted,
+ * an unproven cut claims nothing).
+ */
+export function ownerUsageCoverageNote(
+  shown: number,
+  total: number | null | undefined,
+  nearLimit: number | null | undefined,
+  overLimit: number | null | undefined,
+): string | null {
+  if (!Number.isInteger(shown) || shown <= 0) return null;
+  if (typeof total !== 'number' || !Number.isInteger(total) || total <= shown) return null;
+  const base = `Showing the ${shown} closest to their limit of ${total.toLocaleString('en-US')} businesses.`;
+  const countsUsable =
+    typeof nearLimit === 'number' && Number.isInteger(nearLimit)
+    && typeof overLimit === 'number' && Number.isInteger(overLimit)
+    && overLimit >= 0 && nearLimit >= overLimit && nearLimit <= total;
+  if (!countsUsable || nearLimit === 0) return base;
+  return `${base} ${nearLimit.toLocaleString('en-US')} ${nearLimit === 1 ? 'is' : 'are'} at 80% or more of their chat limit`
+    + `${overLimit > 0 ? `, ${overLimit.toLocaleString('en-US')} over the limit` : ''} — businesses past this list are not shown.`;
+}
+
+/**
+ * Coverage note for Manual Billing's business list
+ * (dash1253-dec29). GET /owner/tenants caps limit at 100, newest
+ * first, and ships the full total; its ?search= scans every tenant
+ * server-side (dash1753). The page used to drop the total and
+ * search only the loaded 100 in the browser, so past 100 businesses
+ * an older customer was unreachable for a manual plan change and
+ * searching for them falsely read as no match. Name the cut with
+ * the exact shipped total; a complete list stays silent, and a
+ * legacy/corrupt total invents nothing.
+ */
+export function manualBillingTenantCoverageNote(
+  shown: number,
+  total: number | null | undefined,
+  searching: boolean,
+): string | null {
+  if (!Number.isInteger(shown) || shown <= 0) return null;
+  if (typeof total !== 'number' || !Number.isInteger(total) || total <= shown) return null;
+  return searching
+    ? `Showing ${shown} of ${total.toLocaleString('en-US')} matching businesses — narrow the search to see the rest.`
+    : `Showing the newest ${shown} of ${total.toLocaleString('en-US')} businesses — search by name, email, or tenant ID to reach an older business.`;
+}
+
+/**
+ * Server query for the main Owner panel's business list
+ * (dash1453-dec29). GET /owner/tenants already scans every tenant
+ * for ?search=/?plan=/?status=/?sort= (dash1753) and caps the page
+ * at 100, but the panel loaded the newest 100 unfiltered and
+ * searched/filtered/sorted that page in the browser — past 100
+ * businesses an older customer was unreachable for plan
+ * override/extend/rename/delete and the Signups deep link read as
+ * no match. Blank filters and the default sort stay off the wire so
+ * the unfiltered fast path is unchanged.
+ */
+export interface OwnerTenantListFilters {
+  search?: string;
+  plan?: string;
+  status?: string;
+  sort?: string;
+}
+
+export function ownerTenantsQuery(filters: OwnerTenantListFilters): string {
+  const parts = ['limit=100'];
+  const search = (filters.search || '').trim();
+  if (search) parts.push(`search=${encodeURIComponent(search)}`);
+  if (filters.plan) parts.push(`plan=${encodeURIComponent(filters.plan)}`);
+  if (filters.status) parts.push(`status=${encodeURIComponent(filters.status)}`);
+  if (filters.sort && filters.sort !== 'newest') parts.push(`sort=${encodeURIComponent(filters.sort)}`);
+  return `/tenants?${parts.join('&')}`;
+}
+
+/**
+ * OwnerPowers picker options (dash2253-dec29): the visitor picker
+ * and the unmatched-payment picker run their own server search
+ * (ownerTenantsQuery above) instead of inheriting the main list's
+ * newest-100/filtered page. A business already chosen in either
+ * picker must stay in the options when a later search narrows past
+ * it — otherwise the select silently blanks and a payment could be
+ * applied to a re-picked business the owner never meant. Fresh
+ * options win on name; selected extras append once, blanks dropped.
+ */
+export interface OwnerPickerTenant { id: string; name: string }
+
+export function mergeOwnerPickerTenants(
+  options: OwnerPickerTenant[],
+  selected: OwnerPickerTenant[],
+): OwnerPickerTenant[] {
+  const seen = new Set(options.map((t) => t.id));
+  const extras = selected.filter((t) => t.id && !seen.has(t.id));
+  return extras.length ? [...options, ...extras] : options;
+}
+
+/** True when the list query narrows/sorts beyond the newest page. */
+export function ownerTenantListFiltered(filters: OwnerTenantListFilters): boolean {
+  return Boolean(
+    (filters.search || '').trim() || filters.plan || filters.status
+    || (filters.sort && filters.sort !== 'newest'),
+  );
+}
+
+/**
+ * Coverage note for the Owner panel business list (dash1453-dec29):
+ * the page caps at 100 rows, so name the exact cut against the
+ * shipped total — newest when unfiltered, matching when the server
+ * filtered. Complete lists stay silent; legacy/corrupt totals
+ * invent nothing.
+ */
+export function ownerTenantListCoverageNote(
+  shown: number,
+  total: number | null | undefined,
+  filtered: boolean,
+): string | null {
+  if (!Number.isInteger(shown) || shown <= 0) return null;
+  if (typeof total !== 'number' || !Number.isInteger(total) || total <= shown) return null;
+  return filtered
+    ? `Showing ${shown} of ${total.toLocaleString('en-US')} matching businesses — narrow the search or filters to see the rest.`
+    : `Showing the newest ${shown} of ${total.toLocaleString('en-US')} businesses — search or filter to reach an older business.`;
+}
+
+/**
+ * Coverage note for the owner inbox visitor-chat transcript
+ * (dash1353-dec29). GET /support/agent-conversations/:id/messages
+ * ships the latest 100 messages plus the exact total; it used to
+ * ship the OLDEST 100 with no total, so past 100 messages the owner
+ * replying there never saw the visitor's latest message while the
+ * header claimed the full count. Name the cut with the exact
+ * shipped total; a complete transcript stays silent, and a
+ * legacy/corrupt total invents nothing.
+ */
+export function ownerTranscriptCoverageNote(
+  shown: number,
+  total: number | null | undefined,
+): string | null {
+  if (!Number.isInteger(shown) || shown <= 0) return null;
+  if (typeof total !== 'number' || !Number.isInteger(total) || total <= shown) return null;
+  return `Showing the latest ${shown} of ${total.toLocaleString('en-US')} messages — earlier messages in this chat are not shown here.`;
+}
+
 /** Honest completion message from the server's X-Export-* headers. */
 export function exportResultMessage(kind: 'leads' | 'conversations', headers: ExportHeaders): string {
   const label = kind === 'leads' ? 'Leads' : 'Conversations';
   const total = Number(headers.total);
   const returned = Number(headers.returned);
+  // dash0453: a conversations export can be complete at the record
+  // level yet still cut messages past the per-conversation cap
+  // (oldest kept, newest dropped) — that cut is named too, and
+  // both cuts can apply at once. A missing/garbage count invents
+  // nothing; 0 is a measured no-cut and stays silent.
+  const cutConversations = Number(headers.messagesTruncated);
+  const messageLimit = Number(headers.messagesPerConversationLimit);
+  const messageNote = kind === 'conversations'
+    && Number.isInteger(cutConversations) && cutConversations > 0
+    ? ` ${cutConversations} conversation${cutConversations === 1 ? '' : 's'} had more than ${
+      Number.isInteger(messageLimit) && messageLimit > 0 ? messageLimit : 'the per-conversation limit of'
+    } messages — only the first ${
+      Number.isInteger(messageLimit) && messageLimit > 0 ? messageLimit : 'ones'
+    } of each are in this file, so their newest messages are missing.`
+    : '';
   if (headers.truncated === 'true' && Number.isFinite(total) && Number.isFinite(returned)) {
-    return `${label} export downloaded — ${returned} of ${total} records (export limit reached, oldest records are not in this file).`;
+    return `${label} export downloaded — ${returned} of ${total} records (export limit reached, oldest records are not in this file).${messageNote}`;
   }
   if (Number.isFinite(returned) && headers.returned != null && headers.returned !== '') {
-    return `${label} export downloaded — ${returned} record${returned === 1 ? '' : 's'}.`;
+    return `${label} export downloaded — ${returned} record${returned === 1 ? '' : 's'}.${messageNote}`;
   }
-  return `${label} export downloaded.`;
+  return `${label} export downloaded.${messageNote}`;
 }
 
 export interface CalendarHeaders {

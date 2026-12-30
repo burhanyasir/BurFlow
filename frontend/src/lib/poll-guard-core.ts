@@ -66,6 +66,49 @@ export function timeoutSignal(timeoutMs: number, outer?: AbortSignal): TimeoutSi
   };
 }
 
+export interface IdleTimeoutSignal {
+  signal: AbortSignal;
+  /** Reset the idle window — call on every received chunk. */
+  touch: () => void;
+  /** Disarm once settled so a finished stream never aborts late. */
+  cleanup: () => void;
+  /** True only when the idle bound fired. */
+  timedOut: () => boolean;
+}
+
+/**
+ * AbortSignal that fires after `idleMs` of silence (lat0753-1230).
+ * For streamed responses a total bound would cut a slow-but-
+ * progressing stream, while no bound leaves a hung socket (no
+ * headers, or headers then silence) unsettled forever. touch() on
+ * each chunk resets the window, so only true silence aborts.
+ * cleanup() on settle; touch() after cleanup never re-arms.
+ */
+export function idleTimeoutSignal(idleMs: number): IdleTimeoutSignal {
+  const controller = new AbortController();
+  let fired = false;
+  let cleaned = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const arm = () => {
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => {
+      fired = true;
+      controller.abort();
+    }, idleMs);
+  };
+  arm();
+  return {
+    signal: controller.signal,
+    touch: () => { if (!cleaned && !fired) arm(); },
+    cleanup: () => {
+      cleaned = true;
+      if (timer) clearTimeout(timer);
+      timer = undefined;
+    },
+    timedOut: () => fired,
+  };
+}
+
 /**
  * Run one poll attempt bounded at `timeoutMs` (lat0353). The attempt
  * receives the abort signal so a hung socket is actually torn down,
@@ -117,6 +160,19 @@ export async function withTimeout<T>(
  * polled equivalent on the same surface.
  */
 export const ONE_SHOT_READ_TIMEOUT_MS = 30_000;
+
+/**
+ * Public lead POST bound (lat0853). Mutations are unbounded by
+ * default (lat0453 double-apply), but POST /public/leads is the
+ * exception: the server dedupes identical captures (same email +
+ * source + slot within 10 minutes returns the existing lead), and
+ * every latched lead form requires an email, so bounding the attempt
+ * lets a hung cold-wake socket settle and the visitor retry without
+ * a duplicate row or second sales-notification email. 30s matches
+ * the one-shot read ladder — generous for a cold wake, finite so
+ * isSubmitting never latches for the whole page view.
+ */
+export const PUBLIC_LEAD_TIMEOUT_MS = 30_000;
 
 /**
  * Decide the bound for one fetchWithAuth attempt, or null for

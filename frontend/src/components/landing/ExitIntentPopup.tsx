@@ -1,7 +1,8 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { Link } from 'react-router-dom';
 import { track } from '../../lib/analytics';
-import { API_BASE } from '../../lib/api-client';
+import { apiClient } from '../../lib/api-client';
+import { PUBLIC_LEAD_TIMEOUT_MS } from '../../lib/poll-guard-core';
 import { useFocusTrap } from '../../hooks/useFocusTrap';
 import { useBodyScrollLock } from '../../hooks/useBodyScrollLock';
 
@@ -67,19 +68,14 @@ export function ExitIntentPopup() {
     try {
       // Public lead capture only accepts source contact/demo/scan/tool;
       // a website-URL submission is a 'scan' lead (email optional).
-      const res = await fetch(`${API_BASE}/public/leads`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          email: email.trim() || undefined,
-          websiteUrl,
-          source: 'scan',
-        }),
-      });
-      if (!res.ok) {
-        const data = await res.json().catch(() => null);
-        throw new Error(data?.error || `Request failed (${res.status})`);
-      }
+      // Bounded (lat0853): a hung socket must settle so isSubmitting
+      // unlatches and the visitor can retry; server dedupes the
+      // identical email+source capture, so retry cannot double-apply.
+      await apiClient.post('/public/leads', {
+        email: email.trim() || undefined,
+        websiteUrl,
+        source: 'scan',
+      }, { timeoutMs: PUBLIC_LEAD_TIMEOUT_MS });
       setIsSubmitted(true);
       sessionStorage.setItem('exit_intent_submitted', 'true');
       track('exit_intent_popup_submitted', { hasEmail: !!email });

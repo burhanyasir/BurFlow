@@ -279,12 +279,12 @@ exportCsvBtn.addEventListener('click', async () => {
   const rows = state.leads.map(lead => [
     csvEscape(lead.name || ''), csvEscape(lead.website || ''),
     csvEscape(lead.phone || ''), csvEscape(lead.email || ''),
-    csvEscape(lead.address || ''), lead.rating || '', lead.reviews || '',
+    csvEscape(lead.address || ''), csvEscape(lead.rating || ''), csvEscape(lead.reviews || ''),
     csvEscape(lead.facebook || ''), csvEscape(lead.instagram || ''),
     csvEscape(lead.linkedin || ''), csvEscape(lead.twitter || ''),
     csvEscape(lead.youtube || ''), csvEscape(lead.tiktok || ''),
     csvEscape(lead.query || ''),
-    lead.dateScraped || new Date().toISOString().split('T')[0]
+    csvEscape(lead.dateScraped || new Date().toISOString().split('T')[0])
   ]);
 
   const csv = [headers.join(','), ...rows.map(r => r.join(','))].join('\n');
@@ -298,9 +298,19 @@ exportCsvBtn.addEventListener('click', async () => {
   setTimeout(() => URL.revokeObjectURL(url), 5000);
 });
 
+// Spreadsheet formula injection (security126): scraped business
+// names/addresses/queries are attacker-influenced, and a cell starting
+// with =, +, -, @ (optionally after whitespace/tab/CR, which some
+// parsers strip) can execute as a formula when the export is opened.
+// Prefix with an apostrophe so it renders as inert text. Plain
+// negative numbers are data, not formulas, and stay untouched.
+// Mirror of frontend/src/lib/csv.ts + saas-api utils/csv-formatter.ts.
 function csvEscape(val) {
-  const s = String(val);
-  if (s.includes(',') || s.includes('"') || s.includes('\n')) {
+  let s = String(val ?? '');
+  if (/^[\t\r ]*[=+@]/.test(s) || (/^[\t\r ]*-/.test(s) && !/^-\d+(\.\d+)?$/.test(s.trim()))) {
+    s = `'${s}`;
+  }
+  if (/[",\r\n]/.test(s)) {
     return `"${s.replace(/"/g, '""')}"`;
   }
   return s;
@@ -393,7 +403,13 @@ function updateUI() {
 
 function setScrapingStatus(type, msg) {
   statusDot.className = 'status-dot' + (type ? ` ${type}` : '');
-  statusText.innerHTML = msg;
+  // textContent, never innerHTML (security128): the EMAIL_PROGRESS
+  // caller interpolates the scraped business name (a Google listing
+  // title, attacker-influenced) and error paths interpolate
+  // err.message — as HTML, a listing named with an <a>/<img> tag
+  // became live markup in this privileged popup. Every caller
+  // passes plain text; setLaunchStatus already renders this way.
+  statusText.textContent = msg;
 }
 
 function truncate(s, n) {

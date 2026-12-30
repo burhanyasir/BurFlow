@@ -138,8 +138,8 @@ class ApiClient {
     return this.request<string>('GET', path, undefined, { ...options, parseAs: 'text' });
   }
 
-  post<T = ApiResponse>(path: string, body?: unknown) {
-    return this.request<T>('POST', path, body);
+  post<T = ApiResponse>(path: string, body?: unknown, options?: RequestOptions) {
+    return this.request<T>('POST', path, body, options);
   }
 
   put<T = ApiResponse>(path: string, body?: unknown) {

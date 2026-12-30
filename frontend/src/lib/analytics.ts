@@ -102,6 +102,58 @@ export function analyticsOptedOut(
   return n.doNotTrack === '1' || n.globalPrivacyControl === true;
 }
 
+/**
+ * Credential-bearing URL guard (security149): PostHog's automatic URL
+ * properties ($current_url, $initial_current_url, $session_entry_url,
+ * $referrer, ...) carry the full location.href — query and fragment
+ * included. This app puts live credentials in URLs: password-reset and
+ * email-verification tokens in the query, the team-invite token as a
+ * path segment, and the Google callback's access + refresh tokens in
+ * the fragment. sanitizeAnalyticsProps only strips explicit track()
+ * keys and never sees those automatic properties, so any event captured
+ * while such a URL is current (or is the referrer/session-entry URL)
+ * would ship the credential to PostHog event storage. Rewrite every
+ * URL-shaped string to origin + pathname: userinfo, query and fragment
+ * dropped, the /invite/<token> segment redacted. Page paths survive;
+ * utm_* campaign properties are separate keys and are untouched.
+ */
+export function sanitizeAnalyticsUrl(value: unknown): unknown {
+  if (typeof value !== 'string') return value;
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return value;
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return value;
+  const pathname = url.pathname.replace(/^(\/invite\/)[^/]+/, '$1[redacted]');
+  return `${url.origin}${pathname}`;
+}
+
+/** PostHog before_send hook: clean URL-shaped properties in place. */
+export function sanitizeAnalyticsEvent<T extends { properties?: Record<string, unknown> }>(
+  event: T | null,
+): T | null {
+  if (!event || !event.properties || typeof event.properties !== 'object') return event;
+  for (const [key, value] of Object.entries(event.properties)) {
+    if (typeof value === 'string') {
+      event.properties[key] = sanitizeAnalyticsUrl(value);
+    } else if (key === '$elements' && Array.isArray(value)) {
+      // Autocapture is off; defence-in-depth for element hrefs.
+      for (const el of value) {
+        if (el && typeof el === 'object') {
+          for (const [elKey, elValue] of Object.entries(el as Record<string, unknown>)) {
+            if (typeof elValue === 'string') {
+              (el as Record<string, unknown>)[elKey] = sanitizeAnalyticsUrl(elValue);
+            }
+          }
+        }
+      }
+    }
+  }
+  return event;
+}
+
 export function initAnalytics() {
   // initStarted guards the async-import window: `ready` only flips
   // after posthog-js loads, so a second call before then (StrictMode
@@ -128,6 +180,11 @@ export function initAnalytics() {
         // gate above already kept opted-out visitors from loading
         // posthog-js; respect_dnt stays as defence-in-depth).
         persistence: 'memory',
+        // security149: never ship credential-bearing URLs (reset /
+        // verify / invite tokens, Google callback fragment tokens) in
+        // PostHog's automatic URL properties.
+        before_send: sanitizeAnalyticsEvent,
+        disable_capture_url_hashes: true,
         autocapture: false,
         disable_session_recording: true,
         respect_dnt: true,

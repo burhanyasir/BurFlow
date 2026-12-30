@@ -10,7 +10,7 @@ import { useAuth } from '../../lib/auth-context';
 import { isAdmin } from '../../lib/rbac';
 import { canViewVisitorFunnel } from '../../lib/owner-powers-core';
 import { visitorSourceLabel, visitorPageLabel, visitorDwellLabel } from '../../lib/visitor-labels-core';
-import { visitorExitJourneyRows, orderFeedRevenueLabel, proactiveHelpSummary, recordedOutcomeRows, visitorTrendSummary, visitorFunnelRows, visitorStoreEventTotal, visitorTruncationNote, visitorListCoverageNote } from '../../lib/visitor-insights-core';
+import { visitorExitJourneyRows, orderFeedRevenueLabel, proactiveHelpSummary, recordedOutcomeRows, visitorTrendSummary, visitorFunnelRows, visitorStoreEventTotal, visitorTruncationNote, visitorListCoverageNote, visitorDailyChart } from '../../lib/visitor-insights-core';
 
 /**
  * Visitor behaviour — the core product, first-class on Home + Results.
@@ -82,7 +82,7 @@ function OrderFeedConnect({ navigate, canManageApiKeys }: {
               , create a key with <strong>Write</strong> permission and copy it — it is shown only once. Keep it on your store’s server, never in website/widget code.
             </li>
             <li>When an order is paid, your store system (or an automation acting for it) sends one POST per order to the address below. Shopify owners can instead forward Shopify’s own order JSON unchanged to the same address with <code>/shopify</code> added at the end (your automation adds the Write key header) — BurFlow maps it for you. BurFlow has no direct Shopify/Whop order-webhook receiver, so Shopify cannot send it on its own yet.</li>
-            <li>Re-sending the same order is safe: it is counted once. If it is later refunded or cancelled, send the same <code>orderId</code> again with <code>status</code> set to <code>refunded</code> or <code>cancelled</code> and it stops counting. Testing the connection? Add <code>"test": true</code> to the payload — BurFlow acknowledges it but never counts it as a sale. Do not send customer name, email, phone or address — BurFlow does not store them.</li>
+            <li>Re-sending the same order is safe: it is counted once. If it is later refunded or cancelled, send the same <code>orderId</code> again with <code>status</code> set to <code>refunded</code> or <code>cancelled</code> and it stops counting. Testing the connection? Add <code>"test": true</code> to the payload — BurFlow acknowledges it but never counts it as a sale. Do not send customer name, email, phone or address — BurFlow does not store them. Optional: if your checkout captured the visitor’s BurFlow session key (for Shopify, a cart attribute named burflow_session), include it as sessionKey and the order is counted against that anonymous visitor session.</li>
           </ol>
           <pre className="mt-3 overflow-x-auto rounded-xl bg-surface p-3 text-xs text-foreground">{orderFeedCurlExample(orderFeedEndpoint(API_BASE, window.location.origin))}</pre>
           <p className="mt-2 text-xs text-muted-foreground">
@@ -157,7 +157,11 @@ export default function VisitorInsights({ kind, compact = false }: {
   const boughtNote = shouldShowBoughtNote(kind, recorded('purchase'));
   const total = v.totalSessions ?? 0;
   const prev = v.comparison?.previous.totalSessions;
-  const daily = (v.dailySessions || []).slice(-14);
+  // Chart shows the last 14 of the shipped 30-day daily series;
+  // the heading names that window (dash0453-dec29) and the section
+  // renders even when the last fortnight is all zero — traffic that
+  // stopped must read as measured zero, not a vanished section.
+  const chart = visitorDailyChart(v.dailySessions);
   const funnel = visitorFunnelRows(v, kind);
   const funnelMax = Math.max(...funnel.map((r) => r.value), 1);
   const sources = (v.sources || []).filter((s) => s.sessions > 0).slice(0, 6)
@@ -181,10 +185,10 @@ export default function VisitorInsights({ kind, compact = false }: {
   // Presentation cuts disclose their coverage (dash0953), the
   // same "top N of M" sources already show — a heading alone
   // reads as the complete list. Totals are post-gate server-side.
-  const entryNote = visitorListCoverageNote(entry.length, (v.entryPages || []).length, v.entryPagesTotal, 'entry pages');
-  const topNote = visitorListCoverageNote(top.length, (v.topPaths || []).length, v.topPathsTotal, 'most-viewed pages');
-  const exitNote = visitorListCoverageNote(exit.length, (v.exitPages || []).length, v.exitPagesTotal, 'exit pages');
-  const journeysNote = visitorListCoverageNote(journeys.length, (v.topJourneys || []).length, v.topJourneysTotal, 'journeys');
+  const entryNote = visitorListCoverageNote(entry.length, (v.entryPages || []).length, v.entryPagesTotal, 'entry pages', v.journeysTruncated);
+  const topNote = visitorListCoverageNote(top.length, (v.topPaths || []).length, v.topPathsTotal, 'most-viewed pages', v.topPathsTruncated);
+  const exitNote = visitorListCoverageNote(exit.length, (v.exitPages || []).length, v.exitPagesTotal, 'exit pages', v.journeysTruncated);
+  const journeysNote = visitorListCoverageNote(journeys.length, (v.topJourneys || []).length, v.topJourneysTotal, 'journeys', v.journeysTruncated);
   const revenueLabel = orderFeedRevenueLabel(v.orderFeed, kind, recorded('purchase'));
   const recordedOutcomes = recordedOutcomeRows(v, kind);
   const proactive = proactiveHelpSummary(v.proactive, compact);
@@ -229,6 +233,15 @@ export default function VisitorInsights({ kind, compact = false }: {
           No visits recorded yet. Once chat is live on your website, every visit,
           its source, pages and time on page will show here automatically.
         </p>
+        {/* Recorded/order-feed scans are independent of sessions, so
+            they can be truncated at zero visits too — the partial
+            counts below (or their absence, when every outcome sits
+            in the unscanned older leads) must not read as exact. */}
+        {visitorTruncationNote(v) && (
+          <p className="mt-3 text-xs text-muted-foreground">
+            {visitorTruncationNote(v)}
+          </p>
+        )}
         {recordedOutcomes.length > 0 && (
           <div className="mt-6">
             <h3 className="mb-1 text-sm font-bold">Recorded in the last 30 days</h3>
@@ -251,12 +264,12 @@ export default function VisitorInsights({ kind, compact = false }: {
         </>
       ) : (
         <div className="mt-6 space-y-8">
-          {daily.some((d) => d.sessions > 0) && (
+          {chart && (
             <div>
-              <h3 className="mb-3 text-sm font-bold">Visitors each day</h3>
+              <h3 className="mb-3 text-sm font-bold">{chart.heading}</h3>
               <DayBars
-                data={daily.map((d) => d.sessions)}
-                labels={daily.map((d, i) => (i === daily.length - 1 ? 'Today' : d.date.slice(8)))}
+                data={chart.days.map((d) => d.sessions)}
+                labels={chart.days.map((d, i) => (i === chart.days.length - 1 ? 'Today' : d.date.slice(8)))}
                 height={compact ? 130 : 170}
                 emptyText="No visits in the last 14 days."
               />
@@ -276,6 +289,13 @@ export default function VisitorInsights({ kind, compact = false }: {
             </p>
             {revenueLabel && (
               <p className="mb-3 text-xs font-semibold text-foreground">{revenueLabel}</p>
+            )}
+            {(v.orderFeed?.linkedOrders ?? 0) > 0 && (
+              <p className="mb-3 text-xs text-muted-foreground">
+                {v.orderFeed!.linkedOrders} of the reported orders {v.orderFeed!.linkedOrders === 1 ? 'was' : 'were'} linked
+                to {v.orderFeed!.linkedSessions ?? 0} anonymous visitor {(v.orderFeed!.linkedSessions ?? 0) === 1 ? 'session' : 'sessions'} your
+                store captured at checkout — counts only, no visitor identity.
+              </p>
             )}
             <div className="space-y-3">
               {funnel.map((row, i) => (

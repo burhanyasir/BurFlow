@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { CheckCircle2, Loader2, Mail, X } from 'lucide-react';
 import { apiClient } from '../lib/api-client';
+import { PUBLIC_LEAD_TIMEOUT_MS } from '../lib/poll-guard-core';
 import { track } from '../lib/analytics';
 import { cn } from '../utils/cn';
 import { useFocusTrap } from '../hooks/useFocusTrap';
@@ -80,7 +81,7 @@ export default function LeadCaptureModal({ open, onClose, toolSlug, toolName, re
         toolName,
         resultType,
         resultSummary: resultSummary.slice(0, 1000),
-      });
+      }, { timeoutMs: PUBLIC_LEAD_TIMEOUT_MS });
       setStatus('success');
       track('lead_capture_submitted', { tool_id: toolSlug, result_type: resultType });
     } catch (err) {

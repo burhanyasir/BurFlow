@@ -49,8 +49,28 @@ function resolveScriptEl(): HTMLScriptElement | null {
 }
 
 export function initChatWidget(config: WidgetConfig): ChatWidget {
+  // fe1853: strict singleton. A duplicate init (SPA remount, embed
+  // snippet pasted twice, onboarding re-init) previously mounted
+  // nothing — mount() aborts on the live widget's DOM — yet still
+  // overwrote both globals with the never-mounted instance and
+  // returned it: the host got a dead handle, and the autoInit
+  // token-refresh chain (`__BurFlowWidgetInstance !== widget`
+  // guard) silently stopped refreshing the LIVE widget's token.
+  // Return the live instance instead; a stale (unmounted /
+  // destroyed) global does not block a fresh mount.
+  if (typeof window !== 'undefined') {
+    const existing = (window as any).__BurFlowWidgetInstance
+      || (window as any).__CURRENT_WIDGET;
+    if (existing && typeof existing.isMounted === 'function' && existing.isMounted()) {
+      return existing;
+    }
+  }
   const widget = new ChatWidget(config);
-  widget.mount();
+  if (!widget.mount()) {
+    // Blocked by a foreign widget that never claimed the globals:
+    // do not register this dead instance over it.
+    return widget;
+  }
   if (typeof window !== 'undefined') {
     (window as any).__CURRENT_WIDGET = widget;
     (window as any).__BurFlowWidgetInstance = widget;
@@ -180,9 +200,10 @@ if (typeof window !== 'undefined') {
             .catch(() => {
               // Includes the lat2032 timeout abort (hung socket or
               // hung response body): same visible error + retry.
-              (widget as any).setConnectionError?.(
-                'Our sales agent is temporarily unavailable. Please try again shortly.',
-              );
+              // No copy passed: the widget renders its localized
+              // default (fe0553) — hardcoded English here showed an
+              // LTR English alert on Arabic/Urdu/German tenants.
+              (widget as any).setConnectionError?.();
               schedule(60_000);
             })
             .finally(() => {
