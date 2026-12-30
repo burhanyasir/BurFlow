@@ -181,7 +181,11 @@ function isUnusableModelName(value) {
   if (!model) return false;
   return isPlaceholderBrainKey(model) || /\s/.test(model) || /^["']/.test(model);
 }
-const MODEL_ENV_NAMES = ['GROQ_MODEL', 'GROK_MODEL', 'OPENROUTER_MODEL', 'EMBEDDING_MODEL'];
+const MODEL_ENV_NAMES = ['GROQ_MODEL', 'GROK_MODEL', 'OPENROUTER_MODEL', 'EMBEDDING_MODEL',
+  'GROQ_MODEL_FAST', 'GROQ_MODEL_QUALITY', 'GROK_MODEL_FAST', 'GROK_MODEL_QUALITY',
+  'OPENROUTER_MODEL_FAST', 'OPENROUTER_MODEL_QUALITY', 'ANTHROPIC_MODEL',
+  'ANTHROPIC_MODEL_FAST', 'ANTHROPIC_MODEL_QUALITY', 'GEMINI_MODEL',
+  'GEMINI_MODEL_FAST', 'GEMINI_MODEL_QUALITY'];
 const LLM_PROVIDER_PINS = ['groq', 'grok', 'xai', 'openrouter', 'anthropic', 'gemini'];
 
 /** Mirror of isPublicFrontendHost in saas-api services/frontend-url.ts:
