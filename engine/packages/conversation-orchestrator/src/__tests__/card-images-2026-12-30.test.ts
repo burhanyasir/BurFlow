@@ -32,3 +32,15 @@ describe('product cards carry real store images', () => {
       .toBe('https://cdn.example.com/media/abc123?sig=xyz');
   });
 });
+
+describe('card images heal already-scanned KB (fasttrack rescan prep)', () => {
+  it('protocol-relative Image line binds as https without a rescan', () => {
+    const kb = [
+      'Product: Dog Cooling Vest',
+      'Price: AUD 59.95',
+      'Image: //cdn.shopify.com/s/files/vest.webp?v=1',
+    ].join('\n');
+    expect(extractProductCards(kb, 4)[0]?.imageUrl)
+      .toBe('https://cdn.shopify.com/s/files/vest.webp?v=1');
+  });
+});
