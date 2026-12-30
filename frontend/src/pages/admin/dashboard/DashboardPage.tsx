@@ -424,6 +424,9 @@ export default function DashboardPage() {
         </div>
       ) : (
         <div className="space-y-6">
+          {/* ── Visitors first: the core product, above chat numbers ── */}
+          <VisitorInsights kind={kind} compact />
+
           {/* ── Four big numbers ── */}
           <div className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
             <BigNumber
@@ -492,9 +495,6 @@ export default function DashboardPage() {
               {conversationScanCoverageNote(analyticsData, 'Chat numbers on this page')}
             </p>
           )}
-
-          {/* ── Visitors: the core product, first-class ── */}
-          <VisitorInsights kind={kind} compact />
 
           {/* ── One main chart ── */}
           <Panel>

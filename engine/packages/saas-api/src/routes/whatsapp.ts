@@ -87,6 +87,8 @@ export interface WhatsAppRouteOptions {
    *  chat-path async twins instead of freezing the event loop on
    *  the sync bridge. Absent/null keeps exact sync behaviour. */
   asyncDb?: AsyncSqlDatabase | null;
+  /** Explicit tenant currency (tenants.currency); absent/null = KB detection. */
+  getTenantCurrency?: (tenantId: string) => Promise<string | null> | string | null;
 }
 
 const HUB_SIGNATURE_HEADER = 'x-hub-signature-256';
@@ -582,6 +584,8 @@ export function createWhatsAppRoutes(options: WhatsAppRouteOptions): Router {
     }
 
     const brainFn = async (input: any) => processConversationBrain(input);
+    let tenantCurrency: string | null = null;
+    try { tenantCurrency = (await options.getTenantCurrency?.(tenantId)) ?? null; } catch { /* KB detection fallback */ }
     const pipelineResult = await executePipeline({
       message: normalizedText,
       sessionId,
@@ -589,6 +593,7 @@ export function createWhatsAppRoutes(options: WhatsAppRouteOptions): Router {
       brainFunction: brainFn,
       knowledgeBaseProvider: kb,
       businessProfile,
+      tenantCurrency,
       policy: {
         qualification: DEFAULT_TENANT_POLICY.qualification,
         cta: DEFAULT_TENANT_POLICY.cta,

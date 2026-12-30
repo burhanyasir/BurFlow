@@ -122,10 +122,16 @@ function isPublicWebsiteUrl(rawUrl) {
   if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local')
     || host.endsWith('.internal') || host.endsWith('.intranet')
     || host.endsWith('.home.arpa')) return false;
+  // security157: mirror of the API guard — local-only suffixes
+  // (.lan/.home/.corp/.localdomain) and dotless single-label names
+  // resolve only on the operator's LAN, never on the public internet.
+  if (host.endsWith('.lan') || host.endsWith('.home')
+    || host.endsWith('.corp') || host.endsWith('.localdomain')) return false;
   const bare = host.replace(/^\[|\]$/g, '');
   const v4 = ipv4ToInt(bare);
   if (v4 !== null) return !isPrivateIpv4Int(v4);
   if (bare.includes(':')) return !isPrivateIpv6(bare);
+  if (!bare.includes('.')) return false;
   return true;
 }
 

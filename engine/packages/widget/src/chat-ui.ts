@@ -1,5 +1,5 @@
 import { WidgetConfig, ChatMessage, ConversationUIState, SmartButton } from './types';
-import { streamChat, CHAT_BUSY_MESSAGE, CONVERSATION_QUOTA_MESSAGE, MONTHLY_SPEND_LIMIT_MESSAGE, WIDGET_GATE_MESSAGE, RATE_LIMITED_MESSAGE } from './stream-client';
+import { streamChat, CHAT_BUSY_MESSAGE, CONVERSATION_QUOTA_MESSAGE, MONTHLY_SPEND_LIMIT_MESSAGE, WIDGET_GATE_MESSAGE, RATE_LIMITED_MESSAGE, CHAT_FALLBACK_RESPONSE, UNAVAILABLE_WARMING_UP_MESSAGE, UNAVAILABLE_TIMEOUT_MESSAGE, UNAVAILABLE_GENERIC_MESSAGE } from './stream-client';
 import { t, detectLocale, dirForLocale, dirForText, langForText, LOCALES } from './i18n';
 import { BehaviorTracker, ProactivePrompt } from './behavior';
 import { nextHistoryPollDelayMs, nextConfigPollDelayMs, nextSseReconnectDelayMs } from './poll-schedule';
@@ -253,42 +253,115 @@ export function sanitizeWidgetUrl(raw: unknown, base?: string): string | null {
 }
 
 /** Literal private/loopback/link-local/local host check (security132),
- *  mirroring the API's isPrivateHostname for link/image hosts. */
+ *  mirroring the API's isPrivateHostname for link/image hosts —
+ *  including, since security155, the embedded-IPv4 forms the first
+ *  mirror missed: NAT64 (64:ff9b::a9fe:a9fe translates to
+ *  169.254.169.254), 6to4, IPv4-translated/compatible, Teredo,
+ *  documentation/discard/site-local and the special IPv4 ranges
+ *  (TEST-NETs, 192.0.0.0/29, AS112/AMT anycast). Keep the ranges in
+ *  sync with saas-core ssrf-guard BLOCKED_V4/isPrivateIpv6. */
+const WIDGET_BLOCKED_V4: Array<[number, number]> = [
+  [0x00000000, 8], [0x0a000000, 8], [0x64400000, 10], [0x7f000000, 8],
+  [0xa9fe0000, 16], [0xac100000, 12], [0xc0000000, 29], [0xc0000200, 24],
+  [0xc00c6d00, 24], [0xc01fc400, 24], [0xc034c100, 24], [0xc0586300, 24],
+  [0xc0a80000, 16], [0xc0af3000, 24], [0xc6120000, 15], [0xc6336400, 24],
+  [0xcb007100, 24], [0xe0000000, 4], [0xf0000000, 4],
+];
+
+function widgetIpv4ToInt(ip: string): number | null {
+  const parts = ip.split('.');
+  if (parts.length !== 4) return null;
+  let n = 0;
+  for (const part of parts) {
+    if (!/^\d{1,3}$/.test(part) || Number(part) > 255) return null;
+    n = n * 256 + Number(part);
+  }
+  return n >>> 0;
+}
+
+function widgetIsPrivateIpv4Int(n: number): boolean {
+  return WIDGET_BLOCKED_V4.some(([base, prefix]) => {
+    const mask = prefix === 0 ? 0 : (0xffffffff << (32 - prefix)) >>> 0;
+    return (n & mask) === (base & mask);
+  });
+}
+
+/** Expand an IPv6 literal to its 8 hextets, or null if unparseable. */
+function widgetExpandIpv6(ip: string): number[] | null {
+  let addr = ip.toLowerCase().split('%')[0];
+  const v4Tail = addr.match(/(\d{1,3}(?:\.\d{1,3}){3})$/);
+  if (v4Tail) {
+    const n = widgetIpv4ToInt(v4Tail[1]);
+    if (n === null) return null;
+    addr = addr.slice(0, addr.length - v4Tail[1].length)
+      + ((n >>> 16) & 0xffff).toString(16) + ':' + (n & 0xffff).toString(16);
+  }
+  const halves = addr.split('::');
+  if (halves.length > 2) return null;
+  const parseSide = (side: string): number[] | null => {
+    if (!side) return [];
+    const out: number[] = [];
+    for (const part of side.split(':')) {
+      if (!/^[0-9a-f]{1,4}$/.test(part)) return null;
+      out.push(parseInt(part, 16));
+    }
+    return out;
+  };
+  const head = parseSide(halves[0]);
+  const tail = halves.length === 2 ? parseSide(halves[1]) : [];
+  if (head === null || tail === null) return null;
+  if (halves.length === 1) return head.length === 8 ? head : null;
+  const missing = 8 - head.length - tail.length;
+  if (missing < 1) return null;
+  return [...head, ...new Array(missing).fill(0), ...tail];
+}
+
+function widgetIsPrivateIpv6(ip: string): boolean {
+  const h = widgetExpandIpv6(ip);
+  if (!h) return true; // unparseable — fail closed
+  const embeddedV4 = ((h[6] << 16) | h[7]) >>> 0;
+  if (h.every((x) => x === 0)) return true; // :: unspecified
+  if (h.slice(0, 7).every((x) => x === 0) && h[7] === 1) return true; // ::1
+  // IPv4-mapped ::ffff:0:0/96, IPv4-compatible ::a.b.c.d and
+  // IPv4-translated ::ffff:0:0:0/96: judge the embedded address.
+  if (h.slice(0, 5).every((x) => x === 0) && h[5] === 0xffff) {
+    return widgetIsPrivateIpv4Int(embeddedV4);
+  }
+  if (h.slice(0, 6).every((x) => x === 0)) return widgetIsPrivateIpv4Int(embeddedV4);
+  if (h.slice(0, 4).every((x) => x === 0) && h[4] === 0xffff && h[5] === 0) {
+    return widgetIsPrivateIpv4Int(embeddedV4);
+  }
+  if (h[0] === 0x0064 && h[1] === 0xff9b) return true; // NAT64
+  if (h[0] === 0x0100 && h[1] === 0 && h[2] === 0 && h[3] === 0) return true; // discard
+  // Teredo, benchmarking, documentation, ORCHID.
+  if (h[0] === 0x2001 && (h[1] === 0 || h[1] === 0x0002 || h[1] === 0x0db8
+    || (h[1] >= 0x0010 && h[1] <= 0x002f))) return true;
+  if (h[0] === 0x2002) { // 6to4: judge the embedded IPv4
+    return widgetIsPrivateIpv4Int(((h[1] << 16) | h[2]) >>> 0);
+  }
+  if (h[0] === 0x5f00) return true; // SRv6 SIDs
+  return (h[0] & 0xfe00) === 0xfc00 // fc00::/7 unique local
+    || (h[0] & 0xffc0) === 0xfe80 // fe80::/10 link-local
+    || (h[0] & 0xffc0) === 0xfec0 // fec0::/10 site-local
+    || (h[0] & 0xff00) === 0xff00; // ff00::/8 multicast
+}
+
 function isPrivateWidgetHostname(hostname: string): boolean {
   const lower = hostname.toLowerCase().replace(/\.$/, '');
   if (!lower) return true;
   if (lower === 'localhost' || lower.endsWith('.localhost') || lower.endsWith('.local')
     || lower.endsWith('.internal') || lower.endsWith('.intranet')
     || lower.endsWith('.home.arpa')) return true;
+  // security157: mirror of the API guard — local-only suffixes
+  // (.lan/.home/.corp/.localdomain) and dotless single-label names
+  // resolve only on the visitor's LAN, never on the public internet.
+  if (lower.endsWith('.lan') || lower.endsWith('.home')
+    || lower.endsWith('.corp') || lower.endsWith('.localdomain')) return true;
   const bare = lower.replace(/^\[|\]$/g, '');
-  const v4 = bare.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
-  if (v4) {
-    const a = Number(v4[1]);
-    const b = Number(v4[2]);
-    return a === 0 || a === 10 || a === 127
-      || (a === 100 && b >= 64 && b <= 127)
-      || (a === 169 && b === 254)
-      || (a === 172 && b >= 16 && b <= 31)
-      || (a === 192 && b === 168)
-      || (a === 198 && (b === 18 || b === 19))
-      || a >= 224;
-  }
-  if (bare.includes(':')) {
-    if (bare === '::' || bare === '::1') return true;
-    const mapped = bare.match(/^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/);
-    if (mapped) return isPrivateWidgetHostname(mapped[1]);
-    // URL parsers normalize ::ffff:127.0.0.1 to ::ffff:7f00:1.
-    const mappedHex = bare.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
-    if (mappedHex) {
-      const hi = parseInt(mappedHex[1], 16);
-      const lo = parseInt(mappedHex[2], 16);
-      return isPrivateWidgetHostname(`${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`);
-    }
-    const first = parseInt(bare.split(':')[0] || '0', 16);
-    return (first & 0xfe00) === 0xfc00
-      || (first & 0xffc0) === 0xfe80
-      || (first & 0xff00) === 0xff00;
-  }
+  const v4 = widgetIpv4ToInt(bare);
+  if (v4 !== null) return widgetIsPrivateIpv4Int(v4);
+  if (bare.includes(':')) return widgetIsPrivateIpv6(bare);
+  if (!bare.includes('.')) return true;
   return false;
 }
 
@@ -1467,6 +1540,21 @@ export class ChatWidget {
     return this.config.companyName?.trim() || this.config.title?.trim() || 'AI Sales Agent';
   }
 
+  /** AI disclosure (EU AI Act Art.50, from 2 Aug 2026): the header
+   *  subtitle must always say this is AI, even when a tenant sets a
+   *  custom subtitle that omits it. Detection and the appended suffix
+   *  are localized (UI/UX Team B 2026-12-30): the old /\bAI\b/ check
+   *  appended English "· AI assistant" to ar/es/fr/de/it/pt subtitles
+   *  that already disclosed AI in their own language. */
+  private headerSubtitleText(): string {
+    const raw = this.config.subtitle?.trim() || t('header.subtitle', this.config.locale);
+    const disclosesAi =
+      /\bAI\b|\bIA\b|\bKI\b|artificial intelligence|الذكاء الاصطناعي|مصنوعی ذہانت/i.test(raw);
+    if (disclosesAi) return raw;
+    const suffix = t('header.ai_disclosure', this.config.locale) || 'AI assistant';
+    return `${raw} · ${suffix}`;
+  }
+
   /** Visible launcher label: configured text wins over the generic label. */
   private launcherLabelText(): string {
     const raw = (this.config.launcherText?.trim() || t('bubble.label', this.config.locale)).replace(/\.+$/, '').trim();
@@ -1711,7 +1799,9 @@ export class ChatWidget {
       // fe0753: and a nested list's opening tag, or the parent
       // item merges with its first sub-item ("Starter$29/month").
       .replace(/<\/(li|ul|ol|p|div|td|th|tr|table|pre|blockquote)>/g, ' </$1>')
-      .replace(/<(div|table|pre|ul|ol|blockquote)(?=[\s>])/g, ' <$1');
+      // fe1153: an <hr> carries no text either — without this the
+      // sections it separates merge in the spoken reply.
+      .replace(/<(div|table|pre|ul|ol|blockquote|hr)(?=[\s>])/g, ' <$1');
     // The sr-only "(opens in a new tab)" suffix belongs to link
     // activation, not to the spoken reply text.
     tmp.querySelectorAll('.cw-sr-only').forEach((el) => el.remove());
@@ -2688,8 +2778,10 @@ export class ChatWidget {
     this.headerTitleEl = title;
     textWrap.appendChild(title);
     const subtitle = document.createElement('div');
-    subtitle.style.cssText = 'font-size:10.5px;opacity:0.92;margin-top:1px;overflow-wrap:anywhere;';
-    subtitle.textContent = this.config.subtitle || t('header.subtitle', this.config.locale);
+    // 11.5px (was 10.5px): the subtitle carries the AI disclosure —
+    // keep it legible, especially dense Arabic glyphs (Team B).
+    subtitle.style.cssText = 'font-size:11.5px;line-height:1.35;opacity:0.95;margin-top:1px;overflow-wrap:anywhere;';
+    subtitle.textContent = this.headerSubtitleText();
     this.headerSubtitleEl = subtitle;
     textWrap.appendChild(subtitle);
     info.appendChild(textWrap);
@@ -3525,11 +3617,24 @@ export class ChatWidget {
   ): void {
     assistantMsg.streaming = false;
     let usedLocalFallback = false;
+    // Wiring dec30: the SSE fallback streams the generic server
+    // text as a token before its complete event. That exact text
+    // is not a partial answer — clear it so reason-aware/local
+    // copy replaces it instead of reading as the reply.
+    if (assistantMsg.content.trim() === CHAT_FALLBACK_RESPONSE) {
+      assistantMsg.content = '';
+    }
     if (!assistantMsg.content.replace(/[\u2728\s]/g, '')) {
-      const fallback = copy ? null : localFallbackAnswer(userMessage);
+      // Decline-last: a deterministic local answer (greeting,
+      // thanks, arithmetic) beats any failure copy. Terminal
+      // quota/gate copy still wins — retry/local cannot fix it
+      // and the visitor must hear the real limit.
+      const terminalCopy = copy === t('error.quota', this.config.locale)
+        || copy === t('error.chat_unavailable', this.config.locale);
+      const fallback = terminalCopy ? null : localFallbackAnswer(userMessage);
       usedLocalFallback = !!fallback;
-      assistantMsg.content = copy
-        || fallback
+      assistantMsg.content = fallback
+        || copy
         || t('error.unavailable', this.config.locale);
     }
     // fe1653: only the turn that owns the live stream may clear the
@@ -3809,6 +3914,12 @@ export class ChatWidget {
               ? t('error.quota', this.config.locale)
               : error === WIDGET_GATE_MESSAGE
                 ? t('error.chat_unavailable', this.config.locale)
+              : error === UNAVAILABLE_WARMING_UP_MESSAGE
+                ? t('error.warming_up', this.config.locale)
+              : error === UNAVAILABLE_TIMEOUT_MESSAGE
+                ? t('error.timeout', this.config.locale)
+              : error === UNAVAILABLE_GENERIC_MESSAGE
+                ? t('error.unavailable', this.config.locale)
                 : undefined,
           turnKey,
         );
@@ -4893,8 +5004,9 @@ export class ChatWidget {
       .replace(/'/g, '&#39;')
       // fe0453: placeholder sentinels for inline-code spans below must
       // never collide with message text. fe0653: same for the fenced
-      // code-block placeholders.
-      .replace(/[\uE000-\uE003]/g, '');
+      // code-block placeholders. fe1153: and the thematic-break ones.
+      // fe1253: and the task-list ones. fe1453: and the autolink ones.
+      .replace(/[\uE000-\uE009]/g, '');
 
     // fe0653: fenced code blocks (``` / ~~~) rendered with literal
     // fences, and the snippet's own lines were markdown-processed
@@ -4938,6 +5050,77 @@ export class ChatWidget {
       return `\uE000${codeSpans.length - 1}\uE001`;
     });
 
+    // fe1453: CommonMark angle-bracket autolinks
+    // (<https://example.com/book>, <support@example.com> — the forms
+    // LLM-first answers use for booking/contact links) rendered with
+    // literal angle brackets, the announcer read the brackets aloud,
+    // and the email form was not a link at all. The brackets arrive
+    // escaped as &lt;/&gt; (message text typed as "&lt;" escapes to
+    // &amp;lt; and cannot false-match). Extract to placeholders
+    // before emphasis/link processing so underscores/pipes in the
+    // address can never be mangled or split a table cell, and so an
+    // autolink the sanitizer rejects (credential-bearing URL,
+    // security129) stays inert instead of being linkified by the
+    // bare-URL pass below. Fenced/inline code was already extracted
+    // above, so autolink syntax inside code stays literal. Only
+    // http(s)/mailto/tel schemes and dotted-domain emails match —
+    // any other angle text (<small>, <javascript:…>) is prose.
+    // Anchors are built at restore time (end of this method), where
+    // the shared sanitizer + new-tab warning apply exactly as for
+    // markdown/bare links.
+    const autolinks: string[] = [];
+    html = html.replace(
+      /&lt;((?:https?:\/\/|mailto:|tel:)(?:[^\s<>&]|&amp;)+)&gt;/gi,
+      (_m, inner: string) => {
+        autolinks.push(inner);
+        return `\uE008${autolinks.length - 1}\uE009`;
+      });
+    html = html.replace(
+      /&lt;([A-Za-z0-9.!#$%*+\/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+)&gt;/g,
+      (_m, inner: string) => {
+        autolinks.push(inner);
+        return `\uE008${autolinks.length - 1}\uE009`;
+      });
+
+    // fe1153: a thematic break ("---" between plan/policy sections,
+    // the separator LLM answers use constantly) rendered as literal
+    // marker prose, and the spaced forms ("- - -", "* * *") became a
+    // one-item bullet holding "* *". Extract whole rule lines to
+    // placeholders before emphasis processing — "* * *" would
+    // otherwise be mangled by the italic pass into "<em> </em> *"
+    // before the line loop ever sees it. Fenced/inline code was
+    // already extracted above, so a rule inside code stays literal;
+    // a table separator row carries pipes and never matches. The
+    // original line is kept so an indented rule under an open list
+    // item can stay that item's continuation (fe0853), marker and
+    // all, exactly like an indented quote line (fe0953).
+    const ruleLines: string[] = [];
+    html = html.split('\n').map((l) => {
+      if (!/^[ \t]{0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/.test(l)) return l;
+      ruleLines.push(l);
+      return `\uE004${ruleLines.length - 1}\uE005`;
+    }).join('\n');
+
+    // fe1253: a GFM task-list marker ("- [x] Create your account" /
+    // "- [ ] Add your products", the checklist shape LLM answers use
+    // for onboarding steps and booking prep) rendered as literal
+    // bracket prose inside the bullet, with no checked state. Extract
+    // the marker to a placeholder before emphasis/link processing —
+    // "[ ] (Optional) ..." would otherwise be eaten by the link pass
+    // as a label-only pseudo-link and lose both marker and text.
+    // Fenced/inline code was already extracted above, so a marker
+    // inside code stays literal; an invalid marker ("[y]", "[]",
+    // "[ ]No-space") and brackets in prose never match. The line
+    // loop below renders the placeholder as a disabled checkbox
+    // (the state is the agent's report, not a visitor control).
+    const taskMarks: boolean[] = [];
+    html = html.split('\n').map((l) =>
+      l.replace(/^([ \t]*(?:[-*]|\d{1,3}[.)])[ \t]+)\[([ xX])\](?=[ \t]|$)/,
+        (_m, prefix: string, mark: string) => {
+          taskMarks.push(mark !== ' ');
+          return `${prefix}\uE006${taskMarks.length - 1}\uE007`;
+        })).join('\n');
+
     // Bidi isolate for prices inside RTL text: "$49/month" embedded in
     // an Arabic sentence rendered reversed (".month/49$") in the
     // 2026-12-24 visual retest. <bdi> keeps the amount LTR as one unit.
@@ -4960,8 +5143,31 @@ export class ChatWidget {
       '<del style="text-decoration:line-through;">$1</del>');
     // Bold: **text**
     html = html.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
+    // fe1353: the other CommonMark emphasis spelling — __bold__ /
+    // _italic_, which LLM-first answers use interchangeably with the
+    // asterisk forms — rendered with literal underscores, and the
+    // announcer read them aloud. Underscore emphasis must NOT fire
+    // intraword (that is the CommonMark rule, and why snake_case
+    // tenant slugs, field names and file names survive): the opening
+    // marker may not follow a letter/digit/underscore and the closing
+    // marker may not precede one, in any script (\p{L}/\p{N} cover
+    // Arabic/Urdu words too). A marker hugging whitespace or another
+    // underscore stays literal, so "a _ b _ c" and "___x___" are
+    // prose, not emphasis. "/" is excluded before an opener so an
+    // underscore path segment in a bare/markdown URL
+    // (example.com/_private/page, example.com/_a_/b_c) can never
+    // italicize inside the href the link passes below build; "="
+    // likewise for a query value. Fenced/inline code was already
+    // extracted above, so underscores inside code stay literal.
+    // Runs between the asterisk passes so nesting works both ways
+    // (**_both_**, _**both**_, __*mixed*__, *__mixed__*).
+    html = html.replace(/(?<![\p{L}\p{N}_\/=])__(?![\s_])(.+?)(?<![\s_])__(?![\p{L}\p{N}_])/gu,
+      '<strong>$1</strong>');
     // Italic: *text*
     html = html.replace(/(?<!\*)\*(?!\*)(.+?)(?<!\*)\*(?!\*)/g, '<em>$1</em>');
+    // fe1353: _italic_ (see __bold__ above).
+    html = html.replace(/(?<![\p{L}\p{N}_\/=])_(?![\s_])(.+?)(?<![\s_])_(?![\p{L}\p{N}_])/gu,
+      '<em>$1</em>');
     // Links: [text](url) — only http/https/mailto URLs become anchors.
     // Anything else (javascript:, data:, protocol-relative, relative, or a
     // URL containing whitespace/quotes) renders as plain label text.
@@ -5118,7 +5324,7 @@ export class ChatWidget {
       return { html: `${out}</tbody></table></div>`, next: j };
     };
     for (let li = 0; li < lines.length; li++) {
-      const line = lines[li];
+      let line = lines[li];
       const table = tableAt(li);
       if (table) {
         closeList();
@@ -5126,6 +5332,16 @@ export class ChatWidget {
         li = table.next - 1;
         continue;
       }
+      // fe1153: thematic-break placeholder (extracted above). An
+      // indented rule under an open list item stays that item's
+      // continuation, so restore its original line and let the
+      // normal branches below handle it.
+      const ruleMatch = line.match(/^\uE004(\d+)\uE005$/);
+      const ruleOriginal = ruleMatch ? ruleLines[Number(ruleMatch[1])] ?? '' : '';
+      const isRule = ruleMatch !== null
+        && !(listStack.length > 0
+          && indentWidth(ruleOriginal.match(/^[ \t]*/)![0]) >= 2);
+      if (ruleMatch && !isRule) line = ruleOriginal;
       // fe0753: indented sub-items ("  - price" under "- Starter",
       // "  1. step" under a bullet) rendered as literal-marker
       // prose / a stray top-level list — LLM answers nest plan
@@ -5150,7 +5366,14 @@ export class ChatWidget {
         : line.match(/^([ \t]{0,3})&gt;[ \t]?(.*)$/);
       const isQuote = quoteMatch !== null
         && !(listStack.length > 0 && indentWidth(quoteMatch[1]) >= 2);
-      if (bulletMatch || orderedMatch) {
+      if (isRule) {
+        // fe1153: a real <hr> separator — grey border reads on
+        // light and dark themes, explicit border-top survives a
+        // host-page reset, and a screen reader gets separator
+        // semantics instead of literal dashes.
+        closeList();
+        processed.push('<hr style="border:none;border-top:1px solid rgba(127,127,127,0.45);margin:8px 0;">');
+      } else if (bulletMatch || orderedMatch) {
         const kind = bulletMatch ? 'ul' : 'ol';
         const indent = indentWidth(bulletMatch ? bulletMatch[1] : orderedMatch![1]);
         if (listStack.length === 0) {
@@ -5177,7 +5400,24 @@ export class ChatWidget {
             processed.push('</li>');
           }
         }
-        processed.push(`<li style="margin:2px 0;">${bulletMatch ? bulletMatch[2] : orderedMatch![3]}`);
+        // fe1253: a task item's placeholder (extracted above) becomes
+        // a disabled checkbox carrying the checked state natively, so
+        // a screen reader browsing the bubble hears it in its own
+        // language and the announcer no longer reads "[ ]" aloud. An
+        // unordered task item drops its bullet and hangs the checkbox
+        // where the bullet sat (logical margin, so RTL mirrors); an
+        // ordered one keeps its number ahead of the checkbox.
+        const itemText = bulletMatch ? bulletMatch[2] : orderedMatch![3];
+        const taskMatch = itemText.match(/^\uE006(\d+)\uE007[ \t]?(.*)$/);
+        if (taskMatch) {
+          const checked = taskMarks[Number(taskMatch[1])] ? ' checked' : '';
+          const box = `<input type="checkbox" disabled${checked} style="margin:0;margin-inline-end:6px;vertical-align:-1px;cursor:default;">`;
+          processed.push(bulletMatch
+            ? `<li style="margin:2px 0;list-style:none;margin-inline-start:-18px;">${box}${taskMatch[2]}`
+            : `<li style="margin:2px 0;">${box}${taskMatch[2]}`);
+        } else {
+          processed.push(`<li style="margin:2px 0;">${itemText}`);
+        }
       } else if (headingMatch) {
         closeList();
         processed.push(`<div style="font-weight:700;margin:6px 0 2px;">${headingMatch[1]}</div>`);
@@ -5265,6 +5505,8 @@ export class ChatWidget {
       // fe0953: a blockquote is a block too — its margin separates
       // it, no join <br> beside it.
       || s.startsWith('<blockquote')
+      // fe1153: same for a thematic break's <hr>.
+      || s.startsWith('<hr')
       // fe0653: a fenced-block placeholder is a block too — no <br>
       // beside the <pre> it becomes below.
       || s.startsWith('\uE002')
@@ -5289,6 +5531,30 @@ export class ChatWidget {
     if (fenceBlocks.length > 0) {
       out = out.replace(/\uE002(\d+)\uE003/g, (_m, i: string) =>
         `<pre dir="ltr" style="margin:6px 0;padding:8px 10px;background:rgba(0,0,0,0.06);border-radius:6px;overflow-x:auto;max-width:100%;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:0.9em;white-space:pre;text-align:left;"><code>${fenceBlocks[Number(i)] ?? ''}</code></pre>`);
+    }
+    // fe1453: restore autolinks as real anchors. Same guards as the
+    // markdown/bare link passes: the shared sanitizer decides
+    // (credential-bearing http(s), mail-header/dial-parameter
+    // injection), '&' arrives as '&amp;' and is decoded before
+    // sanitizing then re-escaped for the attribute, http(s) opens a
+    // new tab with the sr-only warning, mailto/tel hand off in-tab.
+    // A rejected autolink restores as its literal bracketed text.
+    // The label is the address as written (mailto:/tel: prefix
+    // dropped — the visitor reads the address, not the scheme).
+    if (autolinks.length > 0) {
+      out = out.replace(/\uE008(\d+)\uE009/g, (_m, i: string) => {
+        const inner = autolinks[Number(i)] ?? '';
+        const isEmail = !/^(?:https?:\/\/|mailto:|tel:)/i.test(inner);
+        const raw = isEmail ? `mailto:${inner}` : inner.replace(/&amp;/g, '&');
+        const safe = sanitizeWidgetUrl(raw);
+        if (!safe) return `&lt;${inner}&gt;`;
+        const href = safe.replace(/&/g, '&amp;').replace(/"/g, '&quot;');
+        const label = inner.replace(/^(?:mailto:|tel:)/i, '');
+        if (/^(?:mailto:|tel:)/i.test(raw)) {
+          return `<a href="${href}" style="color:#1d4ed8;text-decoration:underline;">${label}</a>`;
+        }
+        return `<a href="${href}" target="_blank" rel="noopener noreferrer" style="color:#1d4ed8;text-decoration:underline;">${label}${srWarning}</a>`;
+      });
     }
     return out;
   }
@@ -5922,7 +6188,7 @@ export class ChatWidget {
     }
     this.container?.setAttribute('aria-label', this.headerTitleText());
     if (this.headerSubtitleEl) {
-      this.headerSubtitleEl.textContent = this.config.subtitle || t('header.subtitle', this.config.locale);
+      this.headerSubtitleEl.textContent = this.headerSubtitleText();
     }
     const logoUrl = sanitizeWidgetImageUrl(this.config.logoUrl || this.config.avatarUrl);
     if (logoUrl) {

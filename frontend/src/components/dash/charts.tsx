@@ -51,7 +51,7 @@ export function BigNumber({
   const base = 'min-w-0 rounded-3xl border border-hairline bg-surface p-5 shadow-soft sm:p-6';
   if (onClick) {
     return (
-      <button type="button" onClick={onClick} aria-label={label}
+      <button type="button" onClick={onClick} aria-label={`${label}: ${value}`}
         className={cn(base, 'w-full text-left transition hover:-translate-y-0.5 hover:shadow-lift focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring')}>
         {body}
       </button>
@@ -109,7 +109,7 @@ export function HBar({ label, value, max, display, muted = false, pathLabel = fa
   const pct = Math.round(progressAttrs(value, max, undefined, true).pct ?? 0);
   return (
     <div className="flex items-center gap-3">
-      <span className="w-32 shrink-0 truncate text-sm sm:w-44" title={label}
+      <span className="min-w-0 flex-1 truncate text-sm sm:w-44 sm:flex-none" title={label}
         dir={pathLabel ? 'ltr' : undefined}>
         {pathLabel
           ? pathLabelSegments(label).map((seg, i) => (seg.separator
@@ -117,10 +117,10 @@ export function HBar({ label, value, max, display, muted = false, pathLabel = fa
             : <bdi key={i}>{seg.text}</bdi>))
           : <bdi>{label}</bdi>}
       </span>
-      <div className="h-3 flex-1 overflow-hidden rounded-full bg-surface-2" role="img" aria-label={`\u2068${label}\u2069: ${display ?? value}`}>
+      <div className="h-3 min-w-16 flex-1 overflow-hidden rounded-full bg-surface-2" role="img" aria-label={`\u2068${label}\u2069: ${display ?? value}`}>
         <div aria-hidden className={cn('h-full rounded-full motion-safe:transition-all motion-safe:duration-500', muted ? 'bg-primary/35' : 'bg-primary')} style={{ width: `${pct}%` }} />
       </div>
-      <span className="w-14 shrink-0 text-right text-sm font-bold tabular-nums">{display ?? value}</span>
+      <span className="min-w-14 shrink-0 whitespace-nowrap text-right text-sm font-bold tabular-nums">{display ?? value}</span>
     </div>
   );
 }

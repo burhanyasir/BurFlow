@@ -14,6 +14,18 @@
  * Everything here is pure and tenant-agnostic; callers bind tenantId.
  */
 import { timingSafeEqual } from 'crypto';
+import {
+  effectiveSaleWindow, formatSaleAutoExtendLines, parseSaleAutoExtend,
+  type SaleAutoExtend,
+} from './sale-auto-extend';
+
+export {
+  effectiveSaleWindow, formatSaleAutoExtendLines, parseSaleAutoExtend,
+  formatSaleDateText, formatSaleTimeText, honestSaleWording,
+} from './sale-auto-extend';
+export type {
+  SaleAutoExtend, EffectiveSaleWindow, SaleWindowInput,
+} from './sale-auto-extend';
 
 // ─── Structured sale records (problem 17) ─────────────────────────
 
@@ -29,6 +41,10 @@ export interface SaleRecord {
   raw: string;
   /** True when parsed from structured `Sale ends at:` lines. */
   structured: boolean;
+  /** Published rolling extension (weekly), when the tenant opts in. */
+  autoExtend?: SaleAutoExtend | null;
+  /** Hard cap instant for the roll, when published. */
+  autoExtendUntil?: string;
 }
 
 export type SaleStatus = 'active' | 'upcoming' | 'ended';
@@ -125,7 +141,7 @@ function parseTimezoneNear(text: string): string | undefined {
   return abbr ? abbr[1].toUpperCase() : undefined;
 }
 
-const SALE_END_RE = /\bsale ends?\b[^.!?\n]{0,90}/gi;
+const SALE_END_RE = /\b(?:sale|current period) ends?\b[^.!?\n]{0,90}/gi;
 const SALE_START_RE = /\bsale (?:starts?|begins?)\b[^.!?\n]{0,60}/gi;
 
 /**
@@ -146,8 +162,11 @@ export function parseSaleRecords(
       const structuredStart = text.match(/Sale starts at:\s*(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?(?:[+-]\d{2}:\d{2}|Z)?)/i);
       const tz = text.match(/Sale timezone:\s*([A-Za-z_\/]+)/i)?.[1];
       const name = text.match(/\b(Christmas|Boxing Day|Black Friday|Cyber Monday|EOFY|Summer|Winter|Spring|Autumn|Fall|New Year|Easter|Mother'?s Day|Father'?s Day)\s+Sale\b/i)?.[0];
+      const auto = parseSaleAutoExtend(text);
       records.push({
         name,
+        autoExtend: auto.autoExtend,
+        autoExtendUntil: auto.autoExtendUntil,
         startsAt: structuredStart && !Number.isNaN(new Date(structuredStart[1]).getTime())
           ? new Date(structuredStart[1]).toISOString() : undefined,
         endsAt: ends.toISOString(),
@@ -179,15 +198,19 @@ export function parseSaleRecords(
     const name = text.slice(Math.max(0, m.index - 60), m.index + sentence.length)
       .match(/\b(Christmas|Boxing Day|Black Friday|Cyber Monday|EOFY|Summer|Winter|Spring|Autumn|Fall|New Year|Easter|Mother'?s Day|Father'?s Day)\s+Sale\b/i)?.[0];
     if (records.some((r) => r.endsAt === endsAt)) continue;
-    records.push({ name, startsAt, endsAt, timezone, raw: sentence, structured: false });
+    const auto = parseSaleAutoExtend(sentence);
+    records.push({
+      name, startsAt, endsAt, timezone, raw: sentence, structured: false,
+      autoExtend: auto.autoExtend, autoExtendUntil: auto.autoExtendUntil,
+    });
   }
   return records;
 }
 
 export function saleStatusAt(record: SaleRecord, now: Date): SaleStatus {
-  if (record.startsAt && now.getTime() < new Date(record.startsAt).getTime()) return 'upcoming';
-  if (now.getTime() > new Date(record.endsAt).getTime()) return 'ended';
-  return 'active';
+  // Answer-time check on the EFFECTIVE window: a published weekly
+  // extension rolls the anchor, a fixed sale is unchanged.
+  return effectiveSaleWindow(record, now).status;
 }
 
 /**
@@ -205,8 +228,10 @@ export function pickSaleRecord(
     const status = saleStatusAt(r, now);
     return (r.structured ? 4 : 0) + (status === 'active' ? 2 : status === 'upcoming' ? 1 : 0);
   };
+  const effectiveEnd = (r: SaleRecord) =>
+    new Date(effectiveSaleWindow(r, now).effectiveEndsAt).getTime();
   const best = [...records].sort((a, b) =>
-    rank(b) - rank(a) || new Date(b.endsAt).getTime() - new Date(a.endsAt).getTime())[0];
+    rank(b) - rank(a) || effectiveEnd(b) - effectiveEnd(a))[0];
   return { record: best, status: saleStatusAt(best, now) };
 }
 
@@ -237,6 +262,7 @@ export function formatSalePolicyRecord(sentence: string, reference: Date = new D
     if (record.startsAt) lines.push(`Sale starts at: ${isoWithOffset(record.startsAt, record.timezone)}`);
     lines.push(`Sale ends at: ${isoWithOffset(record.endsAt, record.timezone)}`);
     if (record.timezone) lines.push(`Sale timezone: ${record.timezone}`);
+    lines.push(...formatSaleAutoExtendLines(record));
   }
   return lines.join('\n');
 }
@@ -307,7 +333,29 @@ function packOf(label: string): string {
   return label.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'single';
 }
 
-const PRICE_LINE_RE = /Price:\s*(?:([A-Z]{3})\s*)?(\d[\d,]*(?:\.\d{1,2})?)/i;
+// Tenant currency (dec30): capture symbol-form prices too. The old
+// code-only capture parsed "Price: €59.95" / "£59.95" / "A$59.95" to
+// nothing, so a non-AUD tenant's records were invisible to conflict
+// detection and duplicate collapse. Bare numbers keep the legacy AUD
+// default until callers thread the tenant currency field through.
+const PRICE_LINE_RE = /Price:\s*(?:(A\$|US\$|NZ\$|CA\$|HK\$|€|£|₹|\$|[A-Z]{3})\s*)?(\d[\d.,]*)/i;
+const PRICE_SYMBOL_TO_CODE: Record<string, string> = {
+  'A$': 'AUD', 'US$': 'USD', 'NZ$': 'NZD', 'CA$': 'CAD', 'HK$': 'HKD',
+  '€': 'EUR', '£': 'GBP', '₹': 'INR', '$': 'USD',
+};
+function priceRecordCurrency(token: string | undefined): string {
+  if (!token) return 'AUD';
+  return PRICE_SYMBOL_TO_CODE[token.toUpperCase()] || token.toUpperCase();
+}
+function priceRecordValue(raw: string): number {
+  // European decimal comma ("€59,95") is 59.95, never 5995; a comma
+  // followed by exactly two digits at the end with no dot is decimal,
+  // other commas are thousands separators.
+  const cleaned = /^\d+,\d{2}$/.test(raw)
+    ? raw.replace(',', '.')
+    : raw.replace(/,/g, '');
+  return parseFloat(cleaned);
+}
 
 /**
  * Parse labelled `Product:` records (Shopify feed / JSON-LD / Whop
@@ -330,7 +378,7 @@ export function parseProductPriceRecords(text: string, source: string): ProductP
       if (!variant) continue;
       const price = line.match(PRICE_LINE_RE);
       if (!price) continue;
-      const value = parseFloat(price[2].replace(/,/g, ''));
+      const value = priceRecordValue(price[2]);
       if (!Number.isFinite(value) || value <= 0) continue;
       variantRecords.push({
         productKey, productName: name,
@@ -339,18 +387,18 @@ export function parseProductPriceRecords(text: string, source: string): ProductP
         pack: packOf(variant[1]) !== 'single' ? packOf(variant[1])
           : /\b\d+[- ]?pack\b|\bpack of \d+\b|\b(?:twin|double)[- ]pack\b/i.test(name)
             ? packOf(name) : 'single',
-        currency: (price[1] || 'AUD').toUpperCase(),
+        currency: priceRecordCurrency(price[1]),
         price: value, source, url,
       });
     }
     if (variantRecords.length) { records.push(...variantRecords); continue; }
-    const headline = block.match(/^Price:\s*(?:([A-Z]{3})\s*)?(\d[\d,]*(?:\.\d{1,2})?)\s*$/im);
+    const headline = block.match(/^Price:\s*(?:(A\$|US\$|NZ\$|CA\$|HK\$|€|£|₹|\$|[A-Z]{3})\s*)?(\d[\d.,]*)\s*$/im);
     if (headline) {
-      const value = parseFloat(headline[2].replace(/,/g, ''));
+      const value = priceRecordValue(headline[2]);
       if (Number.isFinite(value) && value > 0) {
         records.push({
           productKey, productName: name, pack: /\b\d+[- ]?pack\b|\bpack of \d+\b|\b(?:twin|double)[- ]pack\b/i.test(name) ? packOf(name) : 'single',
-          currency: (headline[1] || 'AUD').toUpperCase(),
+          currency: priceRecordCurrency(headline[1]),
           price: value, source, url,
         });
       }

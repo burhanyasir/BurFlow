@@ -98,6 +98,11 @@ export interface StreamEvent {
   productCards?: any[];
   citations?: any[];
   humanTakeover?: boolean;
+  isFallback?: boolean;
+  code?: string;
+  unavailableReason?: string;
+  traceId?: string;
+  strategy?: string;
 }
 
 export interface StreamClientOptions {

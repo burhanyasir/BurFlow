@@ -366,6 +366,32 @@ export function waitingPeopleLabel(kind: BusinessKind): string {
     : 'Customers waiting for you';
 }
 
+/** Nav badge for chats waiting on a human, per kind. The shell's
+ *  "Chats needing you" badge only renders for booking/SaaS (and
+ *  unknown rescued by recorded bookings), yet hardcoded
+ *  "customers waiting" — clinic/SaaS owners read store wording. */
+export function waitingPeopleBadgeText(kind: BusinessKind, count: number): string {
+  return `${count} ${personNoun(kind)}${count === 1 ? '' : 's'} waiting for you`;
+}
+
+/**
+ * Bell truncated-scan disclosure: which older items the bounded
+ * lead scan may have missed. Booking/demo requests are named only
+ * when that signal is visible for the kind (bookingVisible, the
+ * recorded-data rule) — a store owner was told "older booking
+ * requests … may not be included" about a signal the bell removes
+ * entirely for stores, and a SaaS owner read booking for demo.
+ * Follow-ups are scan-bounded for every kind, so they always name.
+ */
+export function inboxTruncatedOlderPhrase(
+  kind: BusinessKind,
+  bookingVisible: boolean,
+): string {
+  return bookingVisible
+    ? `older ${bookingRequestsLabel(kind).toLowerCase()} and follow-ups`
+    : 'older follow-ups';
+}
+
 /**
  * Onboarding wording after Step 2, where the industry (and so the
  * kind) is already known. Steps 4-8 hardcoded SaaS wording for

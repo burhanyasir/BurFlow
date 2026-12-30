@@ -57,7 +57,7 @@ function OrderFeedConnect({ navigate, canManageApiKeys }: {
   if (!canManageApiKeys) {
     return (
       <details className="mt-4 rounded-2xl border border-hairline p-4">
-        <summary className="cursor-pointer text-sm font-bold">
+        <summary className="flex min-h-11 cursor-pointer items-center rounded-lg text-sm font-bold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background">
           Connect your store orders so “Bought” counts real sales
         </summary>
         <p className="mt-3 text-sm text-muted-foreground">
@@ -70,13 +70,13 @@ function OrderFeedConnect({ navigate, canManageApiKeys }: {
   }
   return (
         <details className="mt-4 rounded-2xl border border-hairline p-4">
-          <summary className="cursor-pointer text-sm font-bold">
+          <summary className="flex min-h-11 cursor-pointer items-center rounded-lg text-sm font-bold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background">
             Connect your store orders so “Bought” counts real sales
           </summary>
           <ol className="mt-3 list-decimal space-y-2 pl-5 text-sm text-muted-foreground">
             <li>
               In{' '}
-              <button type="button" className="font-semibold text-foreground underline" onClick={() => navigate('/dashboard/settings?tab=api-keys')}>
+              <button type="button" className="inline-flex min-h-11 items-center rounded-lg px-1 font-semibold text-foreground underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" onClick={() => navigate('/dashboard/settings?tab=api-keys')}>
                 Settings → API Keys
               </button>
               , create a key with <strong>Write</strong> permission and copy it — it is shown only once. Keep it on your store’s server, never in website/widget code.
@@ -136,15 +136,17 @@ export default function VisitorInsights({ kind, compact = false }: {
   }
 
   if (visitor.loading) {
-    return <div className="h-64 animate-pulse rounded-3xl border border-hairline bg-surface" aria-label="Loading visitor activity" />;
+    return <div className="h-64 animate-pulse rounded-3xl border border-hairline bg-surface" role="status" aria-busy="true" aria-label="Loading visitor activity" />;
   }
   if (visitor.error || !v) {
     return (
       <Panel>
+        <div role="alert">
         <PanelHead title="Your visitors" sub="Visitor activity could not be loaded — this is a loading failure, not zero traffic." className="mb-0" />
         <DashButton variant="ghost" className="mt-4" onClick={visitor.reload}>
-          <RefreshCw className="size-4" /> Retry
+          <RefreshCw className="size-4" aria-hidden="true" /> Retry
         </DashButton>
+        </div>
       </Panel>
     );
   }

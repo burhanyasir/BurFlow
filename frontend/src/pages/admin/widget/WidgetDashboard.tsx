@@ -11,6 +11,7 @@ import { Palette, Code, Copy, Check, Mail, Send, Trash2, Globe, ShieldAlert } fr
 import { buildWidgetSnippet } from '../../../lib/widget-snippet';
 import { safeHexColor } from '../../../lib/branding-safe';
 import { canManageWidgetConfig } from '../../../lib/owner-powers-core';
+import { WIDGET_LOCALE_OPTIONS, isRtlWidgetLocale, widgetLocaleChoice, widgetLocaleLabel } from '../../../lib/widget-locale-core';
 
 const NAV_ITEMS: NavItem[] = [
   { label: 'Dashboard', href: '/dashboard' },
@@ -296,6 +297,8 @@ export default function WidgetDashboard() {
   const [customPrimaryColor, setCustomPrimaryColor] = useState('#006248');
   const [customHeaderBg, setCustomHeaderBg] = useState('#006248');
   const [autoDetectTheme, setAutoDetectTheme] = useState(true);
+  const [locale, setLocale] = useState<string>('auto');
+  const [settingsLanguage, setSettingsLanguage] = useState<string | null>(null);
   const [detectedPrimaryColor, setDetectedPrimaryColor] = useState<string | null>(null);
   const [detectedHeaderBg, setDetectedHeaderBg] = useState<string | null>(null);
   const snippet = agentId ? buildWidgetSnippet(activeTab, { tenantId: agentId, primaryColor, position }) : DEFAULT_SNIPPET;
@@ -322,9 +325,11 @@ export default function WidgetDashboard() {
         const current = ts.find(t => t.id === tenant?.id) || ts.find(t => t.slug === tenant?.slug) || ts[0];
         setTenantId(current.id);
         setAgentId(current.slug);
-        const tokenRes = await apiClient.post<{ token: string }>('/widget/token');
-        if (!tokenRes.token) throw new Error('Widget token unavailable');
-        const widgetRes = await apiClient.get<{ theme?: any; position?: string; primaryColor?: string; greeting?: string; launcherText?: string; starterOptions?: string[]; autoOpen?: boolean; autoOpenDelay?: number; businessProfile?: Record<string, unknown>; customPrimaryColor?: string; customHeaderBg?: string; detectedPrimaryColor?: string; detectedHeaderBg?: string; autoDetectTheme?: boolean }>('/widget/config', { headers: { 'x-widget-token': tokenRes.token } });
+        // Owner surface only: the public visitor config origin-gates
+        // against allowedDomains (and refuses while paused), so loading
+        // the editor through it failed for every domain-restricted
+        // tenant — the dashboard origin is never a store domain.
+        const widgetRes = await apiClient.get<{ theme?: any; position?: string; primaryColor?: string; greeting?: string; launcherText?: string; starterOptions?: string[]; autoOpen?: boolean; autoOpenDelay?: number; businessProfile?: Record<string, unknown>; customPrimaryColor?: string; customHeaderBg?: string; detectedPrimaryColor?: string; detectedHeaderBg?: string; autoDetectTheme?: boolean; locale?: string | null; settingsLanguage?: string | null }>('/widget/owner-config');
         const storedPrimary = safeHexColor(widgetRes.primaryColor);
         if (storedPrimary) setPrimaryColor(storedPrimary);
         if (widgetRes.position) {
@@ -342,6 +347,8 @@ export default function WidgetDashboard() {
         setAutoDetectTheme(widgetRes.autoDetectTheme !== false);
         setDetectedPrimaryColor(safeHexColor(widgetRes.detectedPrimaryColor) || null);
         setDetectedHeaderBg(safeHexColor(widgetRes.detectedHeaderBg) || null);
+        setLocale(widgetLocaleChoice(widgetRes.locale));
+        setSettingsLanguage(widgetRes.settingsLanguage || null);
       }
     } catch {
       setLoadFailed(true);
@@ -353,7 +360,7 @@ export default function WidgetDashboard() {
 
   const currentSnapshot = JSON.stringify({
     primaryColor, position, welcomeMessage, placeholder, suggestedQuestions,
-    autoOpen, autoOpenDelay, customPrimaryColor, customHeaderBg, autoDetectTheme,
+    autoOpen, autoOpenDelay, customPrimaryColor, customHeaderBg, autoDetectTheme, locale,
   });
   const hexFieldsValid = isValidHex(primaryColor) && isValidHex(customPrimaryColor) && isValidHex(customHeaderBg);
   const isDirty = savedSnapshot !== null && currentSnapshot !== savedSnapshot;
@@ -377,6 +384,7 @@ export default function WidgetDashboard() {
     setCustomPrimaryColor(saved.customPrimaryColor);
     setCustomHeaderBg(saved.customHeaderBg);
     setAutoDetectTheme(saved.autoDetectTheme);
+    setLocale(saved.locale || 'auto');
   };
 
   const handleSave = async () => {
@@ -404,6 +412,7 @@ export default function WidgetDashboard() {
         customPrimaryColor,
         customHeaderBg,
         autoDetectTheme,
+        locale,
       });
       setSavedSnapshot(currentSnapshot);
       addToast('Chat settings saved', 'success');
@@ -622,6 +631,21 @@ export default function WidgetDashboard() {
                     <option value="right">Right</option><option value="left">Left</option>
                   </select>
                 </div>
+                <div>
+                  <label htmlFor="widget-locale" className="mb-2 block text-xs font-semibold uppercase tracking-wider text-muted-foreground">Chat language</label>
+                  <select id="widget-locale" value={locale} onChange={e => setLocale(e.target.value)} className="min-h-11 w-full rounded-full border border-hairline bg-surface px-4 text-sm text-foreground outline-none transition focus:border-primary/40">
+                    {WIDGET_LOCALE_OPTIONS.map(o => (
+                      <option key={o.value} value={o.value}>{o.label}</option>
+                    ))}
+                  </select>
+                  <p className="mt-1.5 text-xs text-muted-foreground">
+                    {isRtlWidgetLocale(locale)
+                      ? 'Right-to-left layout: the chat window, messages and buttons mirror for Arabic/Urdu readers.'
+                      : locale === 'auto' && settingsLanguage
+                        ? `Auto uses your Settings language (${widgetLocaleLabel(settingsLanguage) || settingsLanguage}) until you pick a language here.`
+                        : 'Auto follows each visitor’s browser language. Arabic and Urdu switch the chat to a right-to-left (RTL) layout.'}
+                  </p>
+                </div>
               </div>
             </Panel>
 
@@ -718,7 +742,7 @@ export default function WidgetDashboard() {
             <Panel>
               <h2 className="text-lg font-bold tracking-tight">Preview</h2>
               <p className="mt-1 text-sm text-muted-foreground">Preview only — this picture reflects your colour, position, greeting and starter questions, but it is not the live chat and cannot send messages. Try the real chat on your site after adding the install code.</p>
-              <div className="relative mt-6 h-[380px] overflow-hidden rounded-2xl border border-hairline bg-surface-2/60">
+              <div dir={isRtlWidgetLocale(locale) ? 'rtl' : 'ltr'} className="relative mt-6 h-[380px] overflow-hidden rounded-2xl border border-hairline bg-surface-2/60">
                 <div className={cn('absolute bottom-4 transition-all z-10', position === 'right' ? 'right-4' : 'left-4')}>
                   <div className="w-full max-w-[260px] overflow-hidden rounded-2xl border border-hairline bg-surface shadow-soft">
                     <div className="flex items-center gap-3 p-3" style={{ backgroundColor: primaryColor }}>

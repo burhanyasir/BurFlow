@@ -1,6 +1,6 @@
 import { randomUUID } from 'crypto';
 import type { SqlDatabase } from '@conversation-engine/saas-core';
-import { saleKeepScores } from '@conversation-engine/saas-core';
+import { parseSaleAutoExtend, saleKeepScores } from '@conversation-engine/saas-core';
 
 /**
  * Shared knowledge indexing primitives: page chunking, keyword (BM25-ish)
@@ -840,7 +840,7 @@ const SALE_MONTHS: Record<string, number> = {
   jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7,
   aug: 8, sep: 9, sept: 9, oct: 10, nov: 11, dec: 12,
 };
-const SALE_END_RE = /\bsale ends?\s+(?:on\s+)?(\d{1,2})\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*(?:\s+((?:19|20)\d{2}))?|\bsale ends?\s+(?:on\s+)?(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\s+(\d{1,2})(?:,?\s+((?:19|20)\d{2}))?/gi;
+const SALE_END_RE = /\b(?:sale|current period) ends?\s+(?:on\s+)?(\d{1,2})\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*(?:\s+((?:19|20)\d{2}))?|\b(?:sale|current period) ends?\s+(?:on\s+)?(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\s+(\d{1,2})(?:,?\s+((?:19|20)\d{2}))?/gi;
 
 function saleEndScores(text: string): number[] {
   const scores: number[] = [];
@@ -871,6 +871,7 @@ function saleEndScores(text: string): number[] {
  */
 function purgeStaleSaleChunks(
   db: SqlDatabase, tenantId: string, incomingScores: number[], completeCrawl = false,
+  keepAutoExtend = true,
 ): void {
   // Superseded semantics (D17): any stored sale end the crawl does
   // not evidence is superseded (extended OR shortened); a complete
@@ -878,23 +879,29 @@ function purgeStaleSaleChunks(
   if (!incomingScores.length && !completeCrawl) return;
   try {
     const rows = db.prepare(
-      `SELECT id, content FROM kb_chunks WHERE tenant_id = ? AND LOWER(content) LIKE '%sale end%'`,
+      `SELECT id, content FROM kb_chunks WHERE tenant_id = ? AND (LOWER(content) LIKE '%sale end%' OR LOWER(content) LIKE '%current period end%' OR LOWER(content) LIKE '%sale auto-extends%')`,
     ).all(tenantId) as Array<{ id: string; content: string }>;
     const isKept = (score: number) => incomingScores.some((k) =>
       k === score || (k % 10000 === score % 10000 && (k < 10000 || score < 10000)));
     const isStale = (s: number) => !isKept(s);
     for (const row of rows) {
       const scores = saleEndScores(row.content);
-      if (!scores.some(isStale)) continue;
+      const stripAuto = !keepAutoExtend
+        && /sale auto-extends|week[- ]to[- ]week/i.test(row.content);
+      if (!scores.some(isStale) && !stripAuto) continue;
       const keptRemains = scores.some((x) => !isStale(x));
       const cleaned = row.content
         .split(/(?<=[.!?])\s+|\n+/)
         .filter((sentence) => {
           const s = saleEndScores(sentence);
           if (s.length && s.every(isStale)) return false;
-          if (!keptRemains && /^Sale (starts at|ends at|timezone):/i.test(sentence.trim())) return false;
+          if (!keptRemains && /^Sale (starts at|ends at|timezone|auto-extends)/i.test(sentence.trim())) return false;
+          if (stripAuto && /^Sale auto-extends/i.test(sentence.trim())) return false;
           return true;
         })
+        .map((sentence) => stripAuto
+          ? sentence.replace(/[,\s—-]*(?:extended|auto-extends|renewed|rolls over)\s+week[- ]to[- ]week(?:\s+while it remains on)?/i, '')
+          : sentence)
         .join('\n')
         .trim();
       if (cleaned === row.content.trim()) continue;
@@ -957,6 +964,8 @@ export async function persistCrawledPages(
   if (bySource.size === 0) return { chunksStored: 0, pagesStored: 0, embeddedChunks: 0, chunksTruncated };
 
   const incomingSaleScores = saleKeepScores(opts.pages.map((p) => p.content || ''));
+  const incomingAutoExtend = opts.pages.some(
+    (p) => parseSaleAutoExtend(p.content || '').autoExtend === 'weekly');
   // Unchanged-content short-circuit (security8): a duplicate upload
   // (content-hash dedupe returns no pipeline chunks, so the fallback
   // text re-persists) and an unchanged rescan page both re-embedded
@@ -1000,7 +1009,7 @@ export async function persistCrawledPages(
     chunksSkippedUnchanged += info.chunks;
   }
   if (bySource.size === 0) {
-    purgeStaleSaleChunks(db, tenantId, incomingSaleScores, opts.completeCrawl);
+    purgeStaleSaleChunks(db, tenantId, incomingSaleScores, opts.completeCrawl, incomingAutoExtend);
     return {
       chunksStored: chunksSkippedUnchanged,
       pagesStored: unchanged.size,
@@ -1083,7 +1092,7 @@ export async function persistCrawledPages(
       `beyond the per-crawl budget (${MAX_PERSIST_CHUNKS_PER_CRAWL}) were not indexed.`,
     );
   }
-  purgeStaleSaleChunks(db, tenantId, incomingSaleScores, opts.completeCrawl);
+  purgeStaleSaleChunks(db, tenantId, incomingSaleScores, opts.completeCrawl, incomingAutoExtend);
   return {
     chunksStored: chunksStored + chunksSkippedUnchanged,
     pagesStored: bySource.size + unchanged.size,
@@ -1189,7 +1198,7 @@ export function chosenEmbeddingKeyEnv(): 'OPENROUTER_API_KEY' | 'OPENAI_API_KEY'
  */
 export function embeddingProviderFromEnv(
   explicitKey?: string,
-): ((texts: string[]) => Promise<number[][]>) | null {
+): ((texts: string[], signal?: AbortSignal) => Promise<number[][]>) | null {
   const resolved = resolveEmbeddingKey(explicitKey);
   if (!resolved || !resolved.usable) return null;
   const apiKey = resolved.key;
@@ -1198,16 +1207,25 @@ export function embeddingProviderFromEnv(
     : 'https://api.openai.com/v1/embeddings';
   const model = usableEmbeddingModelName(process.env.EMBEDDING_MODEL,
     resolved.openRouter ? 'openai/text-embedding-3-small' : 'text-embedding-3-small');
-  return async (texts: string[]) => {
+  return async (texts: string[], callerSignal?: AbortSignal) => {
     const results: number[][] = [];
     const BATCH = 64;
+    // lat1153: a caller with a tighter bound (query embedding, 800ms)
+    // can abort the actual fetch; without this its timeout race only
+    // abandoned the request, which held its socket and provider quota
+    // for the full 30s indexing bound and discarded the result.
+    // Indexing callers pass no signal and keep the 30s bound per batch.
     for (let i = 0; i < texts.length; i += BATCH) {
       const batch = texts.slice(i, i + BATCH).map((t) => t.slice(0, 8000));
+      const bound = AbortSignal.timeout(30000);
+      const signal = callerSignal
+        ? AbortSignal.any([callerSignal, bound])
+        : bound;
       const resp = await fetch(apiUrl, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
         body: JSON.stringify({ model, input: batch }),
-        signal: AbortSignal.timeout(30000),
+        signal,
       });
       if (!resp.ok) throw new Error(`Embedding API error: ${resp.status}`);
       const data = (await resp.json()) as any;
