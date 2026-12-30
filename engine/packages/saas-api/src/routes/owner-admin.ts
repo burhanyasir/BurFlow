@@ -1114,6 +1114,70 @@ function buildOverview(db: any, tenantRepo: any, subRepo: any, conversationRepo:
   const planIdsConfigured = whopKeys.filter(k => isEnvValueConfigured(process.env[`WHOP_PLAN_${k}`])).length;
   const webhookSecretSet = isEnvValueConfigured(process.env.WHOP_WEBHOOK_SECRET);
 
+  // Owner ops (Burhan 2026-12-30: owner dashboard mein aur features).
+  // Measured-or-null: a missing table/column yields null, never 0.
+  const maybeRows = (sql: string, ...params: any[]): any[] | null => {
+    try { return db.prepare(sql).all(...params) as any[]; } catch { return null; }
+  };
+  const maybeOne = (sql: string, ...params: any[]): any | null => {
+    try { return db.prepare(sql).get(...params) ?? null; } catch { return null; }
+  };
+  const period = new Date().toISOString().slice(0, 7);
+  const usageRow = maybeOne(
+    'SELECT COALESCE(SUM(messages_used),0) as messages, COALESCE(SUM(tokens_used),0) as tokens, COALESCE(SUM(cost_usd),0) as cost FROM usage_records WHERE period = ?', period);
+  const usageByBusiness = maybeRows(
+    `SELECT u.tenant_id as id, t.name as name, u.messages_used as messages, u.tokens_used as tokens, u.cost_usd as cost
+     FROM usage_records u LEFT JOIN tenants t ON t.id = u.tenant_id WHERE u.period = ?
+     ORDER BY u.cost_usd DESC, u.messages_used DESC LIMIT 5`, period);
+  const latencyRow = maybeOne(
+    `SELECT COUNT(*) as samples, AVG(latency_ms) as avg_ms, MAX(latency_ms) as max_ms FROM messages
+     WHERE role = 'assistant' AND latency_ms IS NOT NULL AND created_at >= ?`, since7);
+  const unavailableRow = maybeOne(
+    `SELECT COUNT(*) as c FROM messages WHERE role = 'assistant' AND created_at >= ?
+     AND (LOWER(content) LIKE '%temporarily unavailable%' OR COALESCE(safety_flags,'') LIKE '%fallback%')`, since7);
+  const assistantRow = maybeOne(
+    "SELECT COUNT(*) as c FROM messages WHERE role = 'assistant' AND created_at >= ?", since7);
+  const gapTotal = maybeOne('SELECT COUNT(*) as c FROM unanswered_questions WHERE resolved_at IS NULL');
+  const gapsByBusiness = maybeRows(
+    `SELECT u.tenant_id as id, t.name as name, COUNT(*) as gaps FROM unanswered_questions u
+     LEFT JOIN tenants t ON t.id = u.tenant_id WHERE u.resolved_at IS NULL
+     GROUP BY u.tenant_id, t.name ORDER BY gaps DESC LIMIT 5`);
+  const topQuestions = maybeRows(
+    `SELECT LOWER(TRIM(content)) as question, COUNT(*) as asks FROM messages
+     WHERE role = 'user' AND created_at >= ? AND LENGTH(TRIM(content)) BETWEEN 3 AND 160
+     GROUP BY LOWER(TRIM(content)) ORDER BY asks DESC LIMIT 5`, since30);
+  const leadsByBusiness = maybeRows(
+    `SELECT l.tenant_id as id, t.name as name, COUNT(*) as leads FROM leads l
+     LEFT JOIN tenants t ON t.id = l.tenant_id WHERE l.created_at >= ?
+     GROUP BY l.tenant_id, t.name ORDER BY leads DESC LIMIT 5`, since30);
+  const supportRow = maybeOne(
+    `SELECT COUNT(*) as open_tickets, MIN(created_at) as oldest_open FROM support_tickets WHERE status = 'open'`);
+  const supportOld = maybeOne(
+    `SELECT COUNT(*) as c FROM support_tickets WHERE status = 'open' AND created_at < ?`,
+    new Date(Date.now() - day).toISOString());
+  const auditRecent = maybeRows(
+    `SELECT a.event_type as event_type, a.resource_type as resource_type, a.created_at as created_at, t.name as tenant_name
+     FROM audit_logs a LEFT JOIN tenants t ON t.id = a.tenant_id ORDER BY a.created_at DESC LIMIT 8`);
+  const ops = {
+    period,
+    usage: usageRow ? { messages: Number(usageRow.messages || 0), tokens: Number(usageRow.tokens || 0),
+      costUsd: Math.round(Number(usageRow.cost || 0) * 10000) / 10000 } : null,
+    usageByBusiness: usageByBusiness?.map(r => ({ id: r.id, name: r.name, messages: Number(r.messages || 0),
+      tokens: Number(r.tokens || 0), costUsd: Math.round(Number(r.cost || 0) * 10000) / 10000 })) ?? null,
+    latency7d: latencyRow && Number(latencyRow.samples || 0) > 0 ? { samples: Number(latencyRow.samples),
+      avgMs: Math.round(Number(latencyRow.avg_ms || 0)), maxMs: Number(latencyRow.max_ms || 0) } : null,
+    unavailable7d: unavailableRow ? Number(unavailableRow.c || 0) : null,
+    assistantReplies7d: assistantRow ? Number(assistantRow.c || 0) : null,
+    knowledgeGaps: gapTotal ? Number(gapTotal.c || 0) : null,
+    gapsByBusiness: gapsByBusiness?.map(r => ({ id: r.id, name: r.name, gaps: Number(r.gaps || 0) })) ?? null,
+    topQuestions: topQuestions?.map(r => ({ question: String(r.question).slice(0, 120), asks: Number(r.asks || 0) })) ?? null,
+    leadsByBusiness: leadsByBusiness?.map(r => ({ id: r.id, name: r.name, leads: Number(r.leads || 0) })) ?? null,
+    support: supportRow ? { open: Number(supportRow.open_tickets || 0), oldestOpenAt: supportRow.oldest_open || null,
+      openOver24h: supportOld ? Number(supportOld.c || 0) : null } : null,
+    auditRecent: auditRecent?.map(r => ({ event: r.event_type, resource: r.resource_type,
+      tenantName: r.tenant_name, createdAt: r.created_at })) ?? null,
+  };
+
   const bridgeDead = (db as any)?.bridgeDead === true;
   let dbLatencyMs: number | null = null;
   if (!bridgeDead) {
@@ -1179,6 +1243,7 @@ function buildOverview(db: any, tenantRepo: any, subRepo: any, conversationRepo:
       nodeEnv: process.env.NODE_ENV || 'development',
       version: resolveAppVersion(), // canonical, ops 0232
     },
+    ops,
     generatedAt: new Date().toISOString(),
   };
 }
