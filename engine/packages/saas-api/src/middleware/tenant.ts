@@ -49,6 +49,9 @@ function isOwnerPanelUser(user: any): boolean {
 const tenantRowCache = new Map<string, { tenant: any; ts: number }>();
 const TENANT_ROW_CACHE_TTL_MS = 30_000;
 const TENANT_ROW_CACHE_MAX = 1000;
+// freeze-dec30: in-flight dedupe for the cacheable public path
+// only (JWT path stays uncached/undeduped for freshness).
+const tenantRowInflight = new Map<string, Promise<any>>();
 
 /** Drop cached tenant rows (tenant delete/suspend, tests). */
 export function invalidateTenantCache(tenantId?: string): void {
@@ -116,8 +119,16 @@ export function requireTenant(tenantRepo: TenantRepository, opts?: { allowDemoTe
         // Lat2153: on the chat mount the row read races the shared
         // mount budget (no-op on unstamped mounts).
         if (cacheable && opts?.asyncDb) {
-          tenant = await raceChatMountStage(req, 'tenant row',
-            () => tenantRepo.findByIdOrSlugAsync(opts.asyncDb!, tenantId));
+          tenant = await raceChatMountStage(req, 'tenant row', () => {
+            const existing = tenantRowInflight.get(tenantId);
+            if (existing) return existing;
+            const p = Promise.resolve().then(
+              () => tenantRepo.findByIdOrSlugAsync(opts.asyncDb!, tenantId));
+            tenantRowInflight.set(tenantId, p);
+            const clear = () => { if (tenantRowInflight.get(tenantId) === p) tenantRowInflight.delete(tenantId); };
+            p.then(clear, clear);
+            return p;
+          });
           // findById parity: a slug-only match is not this tenant id.
           if (tenant && tenant.id !== tenantId) tenant = null;
         } else if (opts?.asyncDb) {

@@ -51,7 +51,7 @@ export function createAccountRoutes(
       const user = userRepo.findById(req.user.sub);
       if (!user) return res.status(404).json({ error: 'Account not found' });
 
-      if (!verifyDestructiveConfirmation(user, req.body)) {
+      if (!(await verifyDestructiveConfirmation(user, req.body))) {
         return res.status(400).json({ error: DESTRUCTIVE_CONFIRMATION_ERROR });
       }
 

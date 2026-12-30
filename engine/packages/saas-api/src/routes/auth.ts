@@ -1,5 +1,5 @@
 import { Router, Request, Response } from 'express';
-import { UserRepository, TenantRepository, RefreshTokenRepository, WidgetConfigRepository, generateToken, comparePassword, isValidBcryptHash, hashPassword, unusablePasswordHash, generateVerificationToken, hashToken, SignupEventRepository } from '@conversation-engine/saas-core';
+import { UserRepository, TenantRepository, RefreshTokenRepository, WidgetConfigRepository, generateToken, comparePasswordAsync, isValidBcryptHash, hashPasswordAsync, unusablePasswordHash, generateVerificationToken, hashToken, SignupEventRepository } from '@conversation-engine/saas-core';
 import type { AsyncSqlDatabase } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger, logAuditEvent } from '@conversation-engine/logger';
 import { authMiddleware, initialAllowedDomains } from '../middleware/auth';
@@ -263,7 +263,7 @@ export function createAuthRoutes(userRepo: UserRepository, tenantRepo: TenantRep
     return tenant;
   }
 
-  const handleSignup = (req: Request, res: Response) => {
+  const handleSignup = async (req: Request, res: Response) => {
     try {
       const { email, password, name, companyName, websiteUrl } = req.body;
 
@@ -292,7 +292,7 @@ export function createAuthRoutes(userRepo: UserRepository, tenantRepo: TenantRep
       }
 
       const { token: verificationToken, expiresAt: verificationTokenExpiry } = generateVerificationToken();
-      const user = userRepo.create({ email, password, name, verificationToken, verificationTokenExpiry });
+      const user = userRepo.create({ email, password, name, verificationToken, verificationTokenExpiry, passwordHash: await hashPasswordAsync(password) });
       const tenant = tenantRepo.create({
         name: companyName || `${name}'s Organization`,
         ownerId: user.id,
@@ -420,7 +420,7 @@ export function createAuthRoutes(userRepo: UserRepository, tenantRepo: TenantRep
         return res.status(401).json({ error: 'Invalid credentials' });
       }
 
-      let valid = comparePassword(password, user.passwordHash);
+      let valid = await comparePasswordAsync(password, user.passwordHash);
       if (!valid) {
         // Owner parity: /owner accepts OWNER_PASSWORD (env bcrypt hash)
         // for OWNER_EMAIL, so the same saved login must work here too
@@ -432,7 +432,7 @@ export function createAuthRoutes(userRepo: UserRepository, tenantRepo: TenantRep
         if (isValidBcryptHash(ownerHash)
           && isConfiguredOwnerEmail(email)
           && isConfiguredOwnerEmail(user.email)) {
-          valid = comparePassword(password, ownerHash);
+          valid = await comparePasswordAsync(password, ownerHash);
         }
       }
       if (!valid) {
@@ -577,14 +577,14 @@ export function createAuthRoutes(userRepo: UserRepository, tenantRepo: TenantRep
         return res.status(404).json({ error: 'User not found' });
       }
 
-      const valid = comparePassword(currentPassword, user.passwordHash);
+      const valid = await comparePasswordAsync(currentPassword, user.passwordHash);
       if (!valid) {
         return res.status(401).json({ error: 'Current password is incorrect' });
       }
 
       // Clear any outstanding reset token too: a leaked/old reset link
       // must not survive the account holder changing their password.
-      userRepo.update(user.id, { passwordHash: hashPassword(newPassword), resetToken: null, resetTokenExpiry: null });
+      userRepo.update(user.id, { passwordHash: await hashPasswordAsync(newPassword), resetToken: null, resetTokenExpiry: null });
       refreshTokenRepo.revokeAllForUser(user.id);
       // Kill every outstanding access JWT too (a stolen token must not
       // survive the password change), then hand the caller a fresh
@@ -901,7 +901,7 @@ export function createAuthRoutes(userRepo: UserRepository, tenantRepo: TenantRep
         // it apart from a user-chosen password.
         let createdHere = false;
         try {
-          user = userRepo.create({ email, password: randomBytes(32).toString('base64url'), name });
+          user = userRepo.create({ email, password: randomBytes(32).toString('base64url'), name, passwordHash: unusablePasswordHash() });
           createdHere = true;
         } catch {
           // Concurrent first sign-ins raced on the unique email/sub:

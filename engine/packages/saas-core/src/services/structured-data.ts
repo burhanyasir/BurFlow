@@ -171,6 +171,35 @@ function offerLines(offers: unknown): string[] {
   return lines;
 }
 
+/** Fasttrack card-image normalize: protocol-relative CDN URLs
+ *  (//cdn.shopify.com/…) become https; anything not http(s) after
+ *  that is dropped rather than stored as a broken Image line.
+ *  Twin of knowledge-pipeline parsers. */
+function normalizeImageUrl(raw: string): string {
+  const url = raw.trim();
+  if (url.startsWith('//')) return `https:${url}`;
+  return /^https?:\/\//i.test(url) ? url : '';
+}
+
+/** og:image of the page, for a JSON-LD product block with no image
+ *  of its own (rescan prep). Bounded linear meta scan. */
+function ogImageUrl(html: string): string {
+  const lower = html.toLowerCase();
+  let pos = 0;
+  for (let n = 0; n < 200; n++) {
+    const open = lower.indexOf('<meta', pos);
+    if (open === -1) break;
+    const gt = html.indexOf('>', open);
+    if (gt === -1) break;
+    const tag = html.slice(open, Math.min(gt + 1, open + 2048));
+    pos = gt + 1;
+    if (!/property\s*=\s*["']og:image["']/i.test(tag)) continue;
+    const m = tag.match(/content\s*=\s*["']([^"']+)["']/i);
+    if (m) return normalizeImageUrl(m[1]);
+  }
+  return '';
+}
+
 /** Extract labelled product/FAQ/business facts from JSON-LD blocks. */
 export function extractJsonLdText(html: string): string {
   const blocks = linearTagBlockInners(html, 'script', 50,
@@ -214,8 +243,9 @@ export function extractJsonLdText(html: string): string {
       if (url && !lines.some((l) => l.startsWith('URL:'))) lines.push(`URL: ${url}`);
       // Product image for cards: string, array, or ImageObject.
       const rawImage = Array.isArray(obj.image) ? obj.image[0] : obj.image;
-      const imageUrl = textOf(asRecord(rawImage)?.url ?? rawImage ?? '');
-      if (/^https?:\/\//i.test(imageUrl)) lines.push(`Image: ${imageUrl}`);
+      const imageUrl = normalizeImageUrl(textOf(asRecord(rawImage)?.url ?? rawImage ?? ''))
+        || ogImageUrl(html);
+      if (imageUrl) lines.push(`Image: ${imageUrl}`);
       pushBlock(lines);
     } else if (type.includes('faqpage')) {
       const entities = Array.isArray(obj.mainEntity) ? obj.mainEntity : [];
@@ -359,7 +389,9 @@ export function formatShopifyProducts(payload: unknown, origin: string, currency
     const featured = asRecord(product.featured_image);
     const imageSrc = textOf(images[0]?.src ?? imageField?.src ?? featured?.src
       ?? (typeof product.image === 'string' ? product.image : ''));
-    if (imageSrc) lines.push(`Image: ${imageSrc}`);
+    const normalizedImage = normalizeImageUrl(imageSrc)
+      || (imageSrc.startsWith('/') ? (() => { try { return new URL(imageSrc, origin).href; } catch { return ''; } })() : '');
+    if (normalizedImage) lines.push(`Image: ${normalizedImage}`);
     if (!allOutOfStock && variants.some((v) => v.available === true)) {
       lines.push('Availability: In stock');
     }

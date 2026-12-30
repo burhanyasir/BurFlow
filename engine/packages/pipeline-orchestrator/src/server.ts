@@ -36,7 +36,7 @@ import { KnowledgeAdminStore } from './knowledge-admin-store';
 import { createKnowledgeAdminRouter } from './knowledge-admin-api';
 import { KnowledgeWorker } from './knowledge-worker';
 import { KnowledgeRetriever } from '@conversation-engine/knowledge-pipeline';
-import { createPrimaryDatabase, assertSaaSMigrationsApplied, UserRepository, TenantRepository, generateToken, generateVerificationToken, comparePassword, WebsiteScanRepository, ScannedPageRepository, KnowledgeBaseRepository, KbDocumentRepository, KbChunkRepository } from '@conversation-engine/saas-core';
+import { createPrimaryDatabase, assertSaaSMigrationsApplied, UserRepository, TenantRepository, generateToken, generateVerificationToken, comparePasswordAsync, WebsiteScanRepository, ScannedPageRepository, KnowledgeBaseRepository, KbDocumentRepository, KbChunkRepository, syncCatalogueFromTexts } from '@conversation-engine/saas-core';
 import { createWebsiteScanScheduler } from './scheduler';
 import { backgroundLoopStatuses } from './background-loops';
 import { guardServerListenErrors } from './http-listen-guard';
@@ -790,6 +790,10 @@ const websiteScanScheduler = createWebsiteScanScheduler({
   kbRepo: new KnowledgeBaseRepository(authDb),
   docRepo: new KbDocumentRepository(authDb),
   chunkRepo: new KbChunkRepository(authDb),
+  onCatalogueScan: (tenantId, pages) => {
+    syncCatalogueFromTexts(authDb, tenantId,
+      pages.map((pg) => ({ text: pg.text, sourceUrl: pg.url })));
+  },
 });
 websiteScanScheduler.start();
 scanSchedulerStatus = () => websiteScanScheduler.getStatus();
@@ -843,7 +847,7 @@ app.post('/api/auth/signup', (req, res) => {
   }
 });
 
-app.post('/api/auth/login', (req, res) => {
+app.post('/api/auth/login', async (req, res) => {
   try {
     const errors = validatePipelineLogin(req.body);
     if (errors.length > 0) {
@@ -859,7 +863,7 @@ app.post('/api/auth/login', (req, res) => {
     // Timing-equalised: unknown accounts pay the same bcrypt compare
     // as a wrong password, so the response time cannot enumerate
     // registered emails.
-    const passwordOk = comparePassword(password, user?.passwordHash || DUMMY_PASSWORD_HASH);
+    const passwordOk = await comparePasswordAsync(password, user?.passwordHash || DUMMY_PASSWORD_HASH);
     if (!user || !passwordOk) {
       return res.status(401).json({ error: 'Invalid credentials' });
     }

@@ -395,7 +395,7 @@ export function createTeamRoutes(
 
   // ── Transfer Ownership ──
 
-  router.post('/transfer', requireJsonObject, ownerOnly, reauthRateLimit, (req: Request, res: Response) => {
+  router.post('/transfer', requireJsonObject, ownerOnly, reauthRateLimit, async (req: Request, res: Response) => {
     try {
       const tenantId = req.tenantId!;
       const { userId } = req.body;
@@ -404,7 +404,7 @@ export function createTeamRoutes(
       // so a stolen owner JWT cannot hand the workspace to a member
       // account the attacker controls.
       const owner = userRepo.findById(req.user!.sub);
-      if (!owner || !verifyDestructiveConfirmation(owner, req.body)) {
+      if (!owner || !(await verifyDestructiveConfirmation(owner, req.body))) {
         return res.status(400).json({ error: DESTRUCTIVE_CONFIRMATION_ERROR });
       }
 

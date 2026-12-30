@@ -104,6 +104,14 @@ import {
   llmFirstCacheKey, llmFirstCacheGet, llmFirstCacheSet,
 } from './llm-first';
 import {
+  llmRoutingEnabled, planRoute, escalationPlan, verifyRoutedReply,
+  tenantCurrencyFromKb, withinTierCostCap,
+  TenantBudgetLedger, dailyCapFromEnv, ProviderCircuitBreaker,
+  DEFAULT_TIER_MODELS, tierModelEnvName, paidLlmEnabled, resolveTierModel,
+  RouteLogger, languageViaLlmInstruction, serverWrittenFacts, estimateTurnCostUsd,
+  type RoutePlan, type RoutingProvider,
+} from './llm-routing';
+import {
   classifyIntent, clarifyBeforeDecline, greetingReply as greetingTemplateReply, logDecline,
   resolveFollowUp, sessionContextKey,
   sessionSlotsFromHistory,
@@ -129,9 +137,9 @@ async function dualRetrieve(
 }
 
 /** Test seam: inject a fake LLM caller for llm-first evals. */
-let llmFirstCallerOverride: ((systemPrompt: string, messages: Anthropic.MessageParam[]) => Promise<string>) | null = null;
+let llmFirstCallerOverride: ((systemPrompt: string, messages: Anthropic.MessageParam[], plan?: RoutePlan) => Promise<string>) | null = null;
 export function __setLlmFirstCallerForTests(
-  caller: ((systemPrompt: string, messages: Anthropic.MessageParam[]) => Promise<string>) | null,
+  caller: ((systemPrompt: string, messages: Anthropic.MessageParam[], plan?: RoutePlan) => Promise<string>) | null,
 ): void {
   llmFirstCallerOverride = caller;
 }
@@ -2398,11 +2406,12 @@ const groqClient5 = groqApiKey5
   ? new Groq({ apiKey: groqApiKey5, timeout: 8000, maxRetries: 0 }) // SDK default base URL is https://api.groq.com/openai/v1
   : null;
 
-async function callAnthropic(systemPrompt: string, messages: Anthropic.MessageParam[], signal: AbortSignal): Promise<string> {
+interface ProviderCallOpts { model?: string; maxTokens?: number }
+async function callAnthropic(systemPrompt: string, messages: Anthropic.MessageParam[], signal: AbortSignal, opts: ProviderCallOpts = {}): Promise<string> {
   if (!anthropicClient) throw new Error('Anthropic not configured');
   const response = await anthropicClient.messages.create({
-    model: ANTHROPIC_MODEL,
-    max_tokens: 300,
+    model: opts.model || ANTHROPIC_MODEL,
+    max_tokens: opts.maxTokens ?? 300,
     temperature: ANSWER_TEMPERATURE,
     system: systemPrompt,
     messages,
@@ -2417,12 +2426,12 @@ async function callAnthropic(systemPrompt: string, messages: Anthropic.MessagePa
   return text;
 }
 
-async function callGemini(client: GoogleGenerativeAI, systemPrompt: string, messages: Anthropic.MessageParam[], signal: AbortSignal): Promise<string> {
+async function callGemini(client: GoogleGenerativeAI, systemPrompt: string, messages: Anthropic.MessageParam[], signal: AbortSignal, opts: ProviderCallOpts = {}): Promise<string> {
   if (!client) throw new Error('Gemini client not configured');
   const model = client.getGenerativeModel({
-    model: 'gemini-1.5-flash',
+    model: opts.model || 'gemini-1.5-flash',
     systemInstruction: systemPrompt,
-    generationConfig: { temperature: ANSWER_TEMPERATURE, maxOutputTokens: 300 },
+    generationConfig: { temperature: ANSWER_TEMPERATURE, maxOutputTokens: opts.maxTokens ?? 300 },
   });
   
   // Build Gemini chat history (all turns except the last user message)
@@ -2449,11 +2458,11 @@ function mapMessagesForOpenAI(messages: Anthropic.MessageParam[]): Array<{ role:
   }));
 }
 
-async function callGroq(client: Groq, systemPrompt: string, messages: Anthropic.MessageParam[], signal: AbortSignal): Promise<string> {
+async function callGroq(client: Groq, systemPrompt: string, messages: Anthropic.MessageParam[], signal: AbortSignal, opts: ProviderCallOpts = {}): Promise<string> {
   if (!client) throw new Error('Groq not configured');
   const response = await client.chat.completions.create({
-    model: GROQ_MODEL,
-    max_tokens: 300,
+    model: opts.model || GROQ_MODEL,
+    max_tokens: opts.maxTokens ?? 300,
     temperature: ANSWER_TEMPERATURE,
     messages: [
       { role: 'system' as const, content: systemPrompt },
@@ -2468,7 +2477,7 @@ async function callGroq(client: Groq, systemPrompt: string, messages: Anthropic.
   return text;
 }
 
-async function callGrok(apiKey: string, systemPrompt: string, messages: Anthropic.MessageParam[], signal: AbortSignal): Promise<string> {
+async function callGrok(apiKey: string, systemPrompt: string, messages: Anthropic.MessageParam[], signal: AbortSignal, opts: ProviderCallOpts = {}): Promise<string> {
   if (!apiKey) throw new Error('xAI Grok not configured');
   const response = await fetch(`${GROK_BASE_URL}/chat/completions`, {
     method: 'POST',
@@ -2477,8 +2486,8 @@ async function callGrok(apiKey: string, systemPrompt: string, messages: Anthropi
       Authorization: `Bearer ${apiKey}`,
     },
     body: JSON.stringify({
-      model: GROK_MODEL,
-      max_tokens: 300,
+      model: opts.model || GROK_MODEL,
+      max_tokens: opts.maxTokens ?? 300,
       temperature: ANSWER_TEMPERATURE,
       messages: [
         { role: 'system' as const, content: systemPrompt },
@@ -2500,7 +2509,7 @@ async function callGrok(apiKey: string, systemPrompt: string, messages: Anthropi
   return text;
 }
 
-async function callOpenRouter(apiKey: string, systemPrompt: string, messages: Anthropic.MessageParam[], signal: AbortSignal): Promise<string> {
+async function callOpenRouter(apiKey: string, systemPrompt: string, messages: Anthropic.MessageParam[], signal: AbortSignal, opts: ProviderCallOpts = {}): Promise<string> {
   if (!apiKey) throw new Error('OpenRouter not configured');
   const response = await fetch(`${OPENROUTER_BASE_URL}/chat/completions`, {
     method: 'POST',
@@ -2513,8 +2522,8 @@ async function callOpenRouter(apiKey: string, systemPrompt: string, messages: An
       'X-Title': 'BurFlow',
     },
     body: JSON.stringify({
-      model: OPENROUTER_MODEL,
-      max_tokens: 300,
+      model: opts.model || OPENROUTER_MODEL,
+      max_tokens: opts.maxTokens ?? 300,
       temperature: ANSWER_TEMPERATURE,
       messages: [
         { role: 'system' as const, content: systemPrompt },
@@ -2565,57 +2574,128 @@ function withAbortTimeout<T>(call: (signal: AbortSignal) => Promise<T>, ms: numb
   });
 }
 
-function pinnedProviders(systemPrompt: string, messages: Anthropic.MessageParam[]): Array<{ name: string; configured: boolean; call: (signal: AbortSignal) => Promise<string> }> {
-  const explicit = (process.env.LLM_PROVIDER || '').trim().toLowerCase();
-  if (explicit === 'groq') {
-    return [{ name: 'Groq', configured: !!groqClient, call: (signal: AbortSignal) => callGroq(groqClient!, systemPrompt, messages, signal) }];
-  }
-  if (explicit === 'gemini') {
-    const client = geminiClient1 || geminiClient2;
-    return [{ name: client === geminiClient2 ? 'Gemini-2' : 'Gemini-1', configured: !!client, call: (signal: AbortSignal) => callGemini(client!, systemPrompt, messages, signal) }];
-  }
-  if (explicit === 'anthropic') {
-    return [{ name: 'Anthropic', configured: !!anthropicClient, call: (signal: AbortSignal) => callAnthropic(systemPrompt, messages, signal) }];
-  }
-  if (explicit === 'openrouter') {
-    return [{ name: 'OpenRouter', configured: !!openrouterApiKey, call: (signal: AbortSignal) => callOpenRouter(openrouterApiKey!, systemPrompt, messages, signal) }];
-  }
-  if (explicit === 'grok' || explicit === 'xai') {
-    return [{ name: 'Grok', configured: !!grokApiKey, call: (signal: AbortSignal) => callGrok(grokApiKey!, systemPrompt, messages, signal) }];
-  }
-  return [];
+// ── Tiered routing state (llm-routing.ts) ────────────────────────
+// Ledger + breaker are process-local seams; estimates only.
+const routingBudgetLedger = new TenantBudgetLedger(dailyCapFromEnv());
+const routingBreaker = new ProviderCircuitBreaker();
+const routeLogger = new RouteLogger();
+export function llmRouteLogSnapshot() { return routeLogger.snapshot(); }
+export function llmRouteLogSummary() { return routeLogger.summary(); }
+export function __clearLlmRoutingStateForTests(): void {
+  routingBudgetLedger.clear();
+  routingBreaker.clear();
+  routeLogger.clear();
 }
 
-async function callLLMWithFallback(systemPrompt: string, messages: Anthropic.MessageParam[]): Promise<string> {
-  // BurFlow Brain provider chain: an explicit LLM_PROVIDER pin is tried first,
-  // then the auto-detected chain (Groq → xAI Grok → OpenRouter → Anthropic →
-  // secondary accounts), deduped and capped at the first two CONFIGURED
-  // providers with a hard global budget so a single transient outage cannot
-  // stall a chat turn for tens of seconds.
-  const chain = [
-    ...pinnedProviders(systemPrompt, messages),
-    { name: 'Groq', configured: !!groqClient, call: (signal: AbortSignal) => callGroq(groqClient!, systemPrompt, messages, signal) },
-    { name: 'Grok', configured: !!grokApiKey, call: (signal: AbortSignal) => callGrok(grokApiKey!, systemPrompt, messages, signal) },
-    { name: 'OpenRouter', configured: !!openrouterApiKey, call: (signal: AbortSignal) => callOpenRouter(openrouterApiKey!, systemPrompt, messages, signal) },
-    { name: 'Anthropic', configured: !!anthropicClient, call: (signal: AbortSignal) => callAnthropic(systemPrompt, messages, signal) },
-    { name: 'Groq-2', configured: !!groqClient2, call: (signal: AbortSignal) => callGroq(groqClient2!, systemPrompt, messages, signal) },
-    { name: 'Groq-3', configured: !!groqClient3, call: (signal: AbortSignal) => callGroq(groqClient3!, systemPrompt, messages, signal) },
-    { name: 'Groq-4', configured: !!groqClient4, call: (signal: AbortSignal) => callGroq(groqClient4!, systemPrompt, messages, signal) },
-    { name: 'Groq-5', configured: !!groqClient5, call: (signal: AbortSignal) => callGroq(groqClient5!, systemPrompt, messages, signal) },
-    { name: 'Gemini-1', configured: !!geminiClient1, call: (signal: AbortSignal) => callGemini(geminiClient1!, systemPrompt, messages, signal) },
-    { name: 'Gemini-2', configured: !!geminiClient2, call: (signal: AbortSignal) => callGemini(geminiClient2!, systemPrompt, messages, signal) },
-  ];
-  const seen = new Set<string>();
-  const providers = chain
-    .filter(p => {
-      if (!p.configured || seen.has(p.name)) return false;
-      seen.add(p.name);
-      return true;
-    })
-    .slice(0, 2);
+interface ProviderEntry {
+  name: string;
+  provider: RoutingProvider;
+  configured: boolean;
+  model: string;
+  call: (signal: AbortSignal) => Promise<string>;
+}
 
-  const deadline = Date.now() + LLM_GLOBAL_BUDGET_MS;
+/** Model for a provider+tier. Tier env wins; legacy *_MODEL env
+ *  pins the FAST tier (its historical meaning); strong falls to
+ *  the tier default sibling. No plan (legacy callers) = fast. */
+function routedModel(provider: RoutingProvider, plan?: RoutePlan): string {
+  const tier = plan && plan.tier !== 'exact' ? plan.tier : 'fast';
+  const legacyFast = provider === 'groq' ? GROQ_MODEL
+    : provider === 'grok' ? GROK_MODEL
+    : provider === 'openrouter' ? OPENROUTER_MODEL
+    : provider === 'anthropic' ? ANTHROPIC_MODEL
+    : 'gemini-1.5-flash';
+  // Free-now/paid-later: strong paid models stay OFF until
+  // BURFLOW_PAID_LLM=on (2-3 paying customers, Burhan 2026-12-30).
+  // Env model names still pass the placeholder guard.
+  const resolved = resolveTierModel(provider, tier, process.env, legacyFast);
+  return usableModelName(resolved, legacyFast);
+}
+
+function providerEntries(
+  systemPrompt: string,
+  messages: Anthropic.MessageParam[],
+  plan?: RoutePlan,
+): ProviderEntry[] {
+  const opts = (provider: RoutingProvider): ProviderCallOpts => ({
+    model: routedModel(provider, plan),
+    maxTokens: plan && plan.tier !== 'exact' ? plan.maxTokens : 300,
+  });
+  const entry = (
+    name: string, provider: RoutingProvider, configured: boolean,
+    call: (signal: AbortSignal, o: ProviderCallOpts) => Promise<string>,
+  ): ProviderEntry => ({
+    name, provider, configured, model: opts(provider).model || '',
+    call: (signal) => call(signal, opts(provider)),
+  });
+  const all: Record<string, ProviderEntry> = {
+    Groq: entry('Groq', 'groq', !!groqClient, (sig, o) => callGroq(groqClient!, systemPrompt, messages, sig, o)),
+    Grok: entry('Grok', 'grok', !!grokApiKey, (sig, o) => callGrok(grokApiKey!, systemPrompt, messages, sig, o)),
+    OpenRouter: entry('OpenRouter', 'openrouter', !!openrouterApiKey, (sig, o) => callOpenRouter(openrouterApiKey!, systemPrompt, messages, sig, o)),
+    Anthropic: entry('Anthropic', 'anthropic', !!anthropicClient, (sig, o) => callAnthropic(systemPrompt, messages, sig, o)),
+    'Groq-2': entry('Groq-2', 'groq', !!groqClient2, (sig, o) => callGroq(groqClient2!, systemPrompt, messages, sig, o)),
+    'Groq-3': entry('Groq-3', 'groq', !!groqClient3, (sig, o) => callGroq(groqClient3!, systemPrompt, messages, sig, o)),
+    'Groq-4': entry('Groq-4', 'groq', !!groqClient4, (sig, o) => callGroq(groqClient4!, systemPrompt, messages, sig, o)),
+    'Groq-5': entry('Groq-5', 'groq', !!groqClient5, (sig, o) => callGroq(groqClient5!, systemPrompt, messages, sig, o)),
+    'Gemini-1': entry('Gemini-1', 'gemini', !!geminiClient1, (sig, o) => callGemini(geminiClient1!, systemPrompt, messages, sig, o)),
+    'Gemini-2': entry('Gemini-2', 'gemini', !!geminiClient2, (sig, o) => callGemini(geminiClient2!, systemPrompt, messages, sig, o)),
+  };
+  const explicit = (process.env.LLM_PROVIDER || '').trim().toLowerCase();
+  const pinnedName = explicit === 'groq' ? 'Groq'
+    : explicit === 'gemini' ? (geminiClient1 ? 'Gemini-1' : 'Gemini-2')
+    : explicit === 'anthropic' ? 'Anthropic'
+    : explicit === 'openrouter' ? 'OpenRouter'
+    : explicit === 'grok' || explicit === 'xai' ? 'Grok' : null;
+  const order = ['Groq', 'Grok', 'OpenRouter', 'Anthropic', 'Groq-2', 'Groq-3', 'Groq-4', 'Groq-5', 'Gemini-1', 'Gemini-2'];
+  const names = pinnedName ? [pinnedName, ...order.filter((n) => n !== pinnedName)] : order;
+  return names.map((n) => all[n]);
+}
+
+export interface RoutedLlmResult {
+  text: string; provider: string; model: string; calls: number;
+}
+
+/**
+ * Provider ladder. Legacy (no plan): first two configured
+ * providers, 8s global, first gets budget minus 2s reserve —
+ * byte-for-byte the pre-routing behaviour. Routed (plan): tier
+ * model/maxTokens, first-attempt budget from the tier, circuit
+ * breaker skips known-down provider+tier, per-turn estimated cost
+ * cap skips over-cap models, maxCalls bounds the ladder so an
+ * escalation still fits the 2-call turn cap.
+ */
+async function callRoutedLLM(
+  systemPrompt: string,
+  messages: Anthropic.MessageParam[],
+  plan?: RoutePlan,
+  maxCalls = 2,
+  excludeProvider?: string,
+  logCtx: { tenantId?: string; language?: string } = {},
+): Promise<RoutedLlmResult> {
+  const seen = new Set<string>();
+  let providers = providerEntries(systemPrompt, messages, plan)
+    .filter((entry) => {
+      if (!entry.configured || seen.has(entry.name)) return false;
+      seen.add(entry.name);
+      return true;
+    });
+  if (plan) {
+    const usable = providers.filter((entry) =>
+      entry.name !== excludeProvider
+      && !routingBreaker.isOpen(`${entry.name}:${plan.tier}`)
+      && withinTierCostCap(plan, entry.model));
+    // Exclusion/breaker/cap must never strand the turn with zero
+    // providers while a configured one exists: fall back to the
+    // full configured list (deterministic chain is the last rung,
+    // not an avoidable skip).
+    if (usable.length) providers = usable;
+  }
+  providers = providers.slice(0, Math.max(1, maxCalls));
+
+  const globalMs = plan ? plan.globalBudgetMs : LLM_GLOBAL_BUDGET_MS;
+  const deadline = Date.now() + globalMs;
   const failures: string[] = [];
+  let calls = 0;
   for (let i = 0; i < providers.length; i++) {
     const provider = providers[i];
     const remaining = deadline - Date.now();
@@ -2623,22 +2703,53 @@ async function callLLMWithFallback(systemPrompt: string, messages: Anthropic.Mes
     // First provider gets most of the budget: splitting evenly killed a
     // provider that would have answered in 4-6s and restarted cold on
     // the fallback, spending the whole budget with no answer. Reserve
-    // only a short tail for the fallback attempt.
+    // only a short tail for the fallback attempt. Routed plans cap
+    // the first attempt at the tier budget instead (fast fails fast
+    // into escalation/next provider).
     const reserve = i === 0 && providers.length > 1 ? 2000 : 0;
-    const budget = Math.min(LLM_PROVIDER_TIMEOUT_MS, Math.max(1000, remaining - reserve));
+    const legacyBudget = Math.min(LLM_PROVIDER_TIMEOUT_MS, Math.max(1000, remaining - reserve));
+    const budget = plan && i === 0
+      ? Math.min(plan.firstAttemptMs, remaining)
+      : legacyBudget;
+    calls++;
+    const attemptStart = Date.now();
     try {
       const result = await withAbortTimeout(provider.call, budget, provider.name);
-      console.log(`[brain] LLM response from ${provider.name}`);
-      return result;
+      routeLogger.record({
+        at: Date.now(), tenantId: logCtx.tenantId || 'unknown',
+        tier: plan?.tier || 'legacy', provider: provider.name,
+        model: provider.model, paid: paidLlmEnabled() && plan?.tier === 'strong',
+        language: logCtx.language || plan?.language || 'en',
+        latencyMs: Date.now() - attemptStart,
+        estCostUsd: estimateTurnCostUsd(provider.model,
+          plan?.contextMaxChars || 12_000, plan?.maxTokens || 300),
+        outcome: 'ok',
+      });
+      if (plan) routingBreaker.recordSuccess(`${provider.name}:${plan.tier}`);
+      console.log(`[brain] LLM response from ${provider.name}${plan ? ` tier=${plan.tier} model=${provider.model}` : ''}`);
+      return { text: result, provider: provider.name, model: provider.model, calls };
     } catch (error: unknown) {
+      routeLogger.record({
+        at: Date.now(), tenantId: logCtx.tenantId || 'unknown',
+        tier: plan?.tier || 'legacy', provider: provider.name,
+        model: provider.model, paid: paidLlmEnabled() && plan?.tier === 'strong',
+        language: logCtx.language || plan?.language || 'en',
+        latencyMs: Date.now() - attemptStart, estCostUsd: 0,
+        outcome: 'provider-error',
+      });
+      if (plan) routingBreaker.recordFailure(`${provider.name}:${plan.tier}`);
       const status = (error as { status?: number })?.status;
       const message = error instanceof Error ? error.message : String(error);
       failures.push(`${provider.name} (status=${status || 'no status'}): ${message}`);
       console.error(`[brain] ${provider.name} FAILED (status=${status || 'no status'}): ${message}`);
     }
   }
-  
+
   throw new Error(`All LLM providers failed.\n${failures.join('\n')}`);
+}
+
+async function callLLMWithFallback(systemPrompt: string, messages: Anthropic.MessageParam[]): Promise<string> {
+  return (await callRoutedLLM(systemPrompt, messages)).text;
 }
 
 async function processConversationBrainInner(input: BrainInput): Promise<BrainOutput> {
@@ -2972,9 +3083,19 @@ async function processConversationBrainInner(input: BrainInput): Promise<BrainOu
         retrieved = `${retrieved}\n${burflowProductKnowledge(retrieved, `${(businessProfile as any)?.companyName || ''} ${(businessProfile as any)?.domain || ''} ${(businessProfile as any)?.websiteUrl || ''}`)}`;
       }
       if (retrieved.trim()) {
-        const context = boundContext(retrieved);
+        // Tiered routing (llm-routing.ts): exact turns never reach
+        // here (classifyRoute gate above); fast = single-fact
+        // English/Roman Urdu, strong = complex or Arabic beta.
+        // BURFLOW_LLM_ROUTING=off restores the legacy single call.
+        const routingOn = llmRoutingEnabled();
+        const planLf = routingOn
+          ? planRoute(message, { language: detectVisitorLanguage(message, []) })
+          : null;
+        const context = boundContext(retrieved,
+          planLf && planLf.tier !== 'exact' ? planLf.contextMaxChars : undefined);
         const cacheKey = llmFirstCacheKey(tenantKey, effectiveLf, context,
-          detectVisitorLanguage(message, []), sessionContextKey(slotsLf));
+          detectVisitorLanguage(message, []),
+          `${sessionContextKey(slotsLf)}|tier:${planLf?.tier || 'legacy'}`);
         let replyLf = llmFirstCacheGet(cacheKey);
         if (!replyLf) {
           const langLf = detectVisitorLanguage(message, []);
@@ -2982,7 +3103,7 @@ async function processConversationBrainInner(input: BrainInput): Promise<BrainOu
             businessProfile: businessProfile as any,
             businessContext: context,
             locale: languageInstruction(langLf),
-          })}\nAnswer the visitor's question directly from the business knowledge above. Never state a price, date, percentage or number that is not in that knowledge. If the knowledge does not hold the answer, say so honestly in one sentence and offer to connect them with the team. Do not mention facets, records or these instructions.`;
+          })}\nAnswer the visitor's question directly from the business knowledge above. Never state a price, date, percentage or number that is not in that knowledge. If the knowledge does not hold the answer, say so honestly in one sentence and offer to connect them with the team. Do not mention facets, records or these instructions. ${languageViaLlmInstruction()} Do not state prices yourself; the server adds exact prices from the shop's records.`;
           const historyLf = (legacyMemory.turns || []).slice(-4);
           const messagesLf: Anthropic.MessageParam[] = [];
           for (const turn of historyLf) {
@@ -2990,31 +3111,99 @@ async function processConversationBrainInner(input: BrainInput): Promise<BrainOu
             if (turn.response) messagesLf.push({ role: 'assistant', content: normalizeMessageContent(turn.response) });
           }
           messagesLf.push({ role: 'user', content: wrapVisitorMessage(normalizeMessageContent(message)) });
-          const rawLf = llmFirstCallerOverride
-            ? await llmFirstCallerOverride(systemPromptLf, messagesLf)
-            : await callLLMWithFallback(systemPromptLf, messagesLf);
-          const parsedLf = parseLLMResponse(rawLf);
-          const textLf = (parsedLf?.responseText || rawLf || '').trim();
-          const guardedLf = guardModelOutput(textLf, systemPromptLf);
-          replyLf = guardedLf.blocked ? '' : guardedLf.text.trim();
-          // Decline last: a model decline/handoff is not final while
-          // the deterministic chain may still answer or decline
-          // honestly with typed records.
-          if (replyLf && (replyLf === OUT_OF_KNOWLEDGE_REPLY
-            || /connect you (directly )?with (our|the) team|not (listed|mentioned) (here|in)/i.test(replyLf))) {
-            replyLf = '';
-          }
-          if (replyLf) {
-            const verifiedLf = verifyNumericClaims(replyLf, retrieved, message);
-            if (!verifiedLf.ok) {
-              logDecline({
-                tenantId: tenantKey,
-                intent: classifyIntent(message).intent,
-                reason: `numeric-verifier:${verifiedLf.unverified.join(',').slice(0, 80)}`,
-              });
+          // Ladder: fast (1 call, reserve the 2nd) -> strong once
+          // on quality failure -> deterministic chain below.
+          // Strong-first turns get both calls in-tier. Daily
+          // estimated budget over-cap skips the model entirely;
+          // exact price/policy answers are unaffected.
+          const ladderStart = Date.now();
+          let planTry: RoutePlan | null = planLf;
+          let excludeProvider: string | undefined;
+          let budgetOk = true;
+          if (planLf && planLf.tier !== 'exact' && !llmFirstCallerOverride) {
+            budgetOk = routingBudgetLedger.tryReserve(
+              tenantKey, planLf.estCostCapUsd);
+            if (!budgetOk) {
+              console.warn(`[brain] llm-routing daily budget cap — tenant=${tenantKey} degrading to deterministic chain`);
             }
-            replyLf = verifiedLf.ok ? verifiedLf.reply : '';
-            if (replyLf) llmFirstCacheSet(cacheKey, replyLf);
+          }
+          while (budgetOk) {
+            let rawLf = '';
+            let usedProvider: string | undefined;
+            try {
+              if (llmFirstCallerOverride) {
+                rawLf = await llmFirstCallerOverride(
+                  systemPromptLf, messagesLf, planTry || undefined);
+              } else if (planTry && planTry.tier !== 'exact') {
+                const routed = await callRoutedLLM(
+                  systemPromptLf, messagesLf, planTry,
+                  planTry.tier === 'fast' ? 1 : 2, excludeProvider,
+                  { tenantId: tenantKey, language: planTry.language });
+                rawLf = routed.text;
+                usedProvider = routed.provider;
+              } else {
+                rawLf = await callLLMWithFallback(systemPromptLf, messagesLf);
+              }
+            } catch (ladderErr) {
+              // Provider ladder exhausted in-tier: escalate fast->
+              // strong once if time remains, else deterministic.
+              const esc = planTry ? escalationPlan(planTry, Date.now() - ladderStart) : null;
+              if (!esc) throw ladderErr;
+              planTry = esc;
+              continue;
+            }
+            const parsedLf = parseLLMResponse(rawLf);
+            const textLf = (parsedLf?.responseText || rawLf || '').trim();
+            const guardedLf = guardModelOutput(textLf, systemPromptLf);
+            const candidateLf = guardedLf.blocked ? '' : guardedLf.text.trim();
+            // Decline last: a model decline/handoff is not final
+            // while the deterministic chain may still answer or
+            // decline honestly with typed records. Routed verifier
+            // = numeric core + tenant-currency + invented-delivery
+            // bindings; legacy path keeps the numeric verifier.
+            let verifiedReply = '';
+            let verifyFailures: string[] = [];
+            if (candidateLf && candidateLf !== OUT_OF_KNOWLEDGE_REPLY) {
+              if (planTry) {
+                const v = verifyRoutedReply(candidateLf, retrieved, message, {
+                  tenantCurrency: tenantCurrencyFromKb(retrieved),
+                });
+                verifiedReply = v.ok ? v.reply : '';
+                verifyFailures = v.failures;
+              } else {
+                const v = verifyNumericClaims(candidateLf, retrieved, message);
+                verifiedReply = v.ok ? v.reply : '';
+                verifyFailures = v.ok ? [] : [`numeric:${v.unverified.join(',')}`];
+              }
+            } else {
+              verifyFailures = [guardedLf.blocked ? 'guard-blocked' : 'decline-or-empty'];
+            }
+            if (verifiedReply) {
+              // Server writes facts/prices: model money sentences
+              // are replaced with canonical KB price lines.
+              replyLf = serverWrittenFacts(verifiedReply, retrieved, message).reply
+                || verifiedReply;
+              llmFirstCacheSet(cacheKey, replyLf);
+              break;
+            }
+            logDecline({
+              tenantId: tenantKey,
+              intent: classifyIntent(message).intent,
+              reason: `routed-verifier:${planTry?.tier || 'legacy'}:${verifyFailures.join(',').slice(0, 80)}`,
+            });
+            // A clean decline does not escalate: the deterministic
+            // chain is decline-last already, and a second model
+            // call to re-decline only burns latency (cache
+            // neighbour llm-first-route). Substantive-but-wrong
+            // (verifier) and empty replies do escalate.
+            const isDecline = verifyFailures.includes('decline')
+              || verifyFailures.includes('guard-blocked')
+              || (verifyFailures.includes('decline-or-empty') && candidateLf.length > 0);
+            const esc = planTry && !isDecline
+              ? escalationPlan(planTry, Date.now() - ladderStart) : null;
+            if (!esc) break;
+            excludeProvider = usedProvider;
+            planTry = esc;
           }
         }
         if (replyLf) {

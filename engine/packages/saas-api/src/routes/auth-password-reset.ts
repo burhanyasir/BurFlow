@@ -1,5 +1,5 @@
 import { Router, Request, Response } from 'express';
-import { UserRepository, RefreshTokenRepository, generateResetToken, hashPassword, isExpired } from '@conversation-engine/saas-core';
+import { UserRepository, RefreshTokenRepository, generateResetToken, hashPasswordAsync, isExpired } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger, logAuditEvent } from '@conversation-engine/logger';
 import { requireJsonObject, validateEmail, validateRequiredString, validationError, PASSWORD_MIN, PASSWORD_MAX } from '../middleware/validate';
 import { getEmailService, tokenIssuedWithinCooldown, tryClaimAuthEmailSend, releaseAuthEmailSend, tryConsumeAuthEmailGlobal } from '../services/email';
@@ -112,7 +112,7 @@ export function createPasswordResetRoutes(userRepo: UserRepository, refreshToken
       // with REQUIRE_EMAIL_VERIFICATION on, locked out.)
       const wasUnverified = !user.emailVerified;
       userRepo.update(user.id, {
-        passwordHash: hashPassword(password),
+        passwordHash: await hashPasswordAsync(password),
         resetToken: null,
         resetTokenExpiry: null,
         emailVerified: true,

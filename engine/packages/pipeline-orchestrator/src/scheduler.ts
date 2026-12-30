@@ -26,6 +26,10 @@ export function createWebsiteScanScheduler(
     kbRepo: KnowledgeBaseRepository;
     docRepo: KbDocumentRepository;
     chunkRepo: KbChunkRepository;
+    onCatalogueScan?: (
+      tenantId: string,
+      pages: Array<{ url: string; text: string }>,
+    ) => void;
   },
   options: WebsiteScanSchedulerOptions = {},
 ) {

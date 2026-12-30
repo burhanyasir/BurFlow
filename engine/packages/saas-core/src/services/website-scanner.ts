@@ -129,6 +129,16 @@ export interface ScannerDeps {
    * knowledge cache immediately instead of serving stale chunks.
    */
   onKnowledgeChanged?: (tenantId: string) => void;
+  /**
+   * Called after a scan syncs knowledge, with the crawled page
+   * texts, so the API layer can write typed catalogue rows
+   * (tenant_catalogue) from the same typed records. Best-effort:
+   * a catalogue failure never fails the scan.
+   */
+  onCatalogueScan?: (
+    tenantId: string,
+    pages: Array<{ url: string; text: string }>,
+  ) => void;
 }
 
 const NON_HTML_EXTENSIONS = /\.(pdf|png|jpe?g|gif|svg|webp|ico|zip|tar|gz|7z|mp3|mp4|mov|avi|wav|css|js|json|xml|woff2?|ttf|eot|xlsx?|docx?|pptx?|exe|dmg|apk|deb|rpm)$/i;
@@ -740,6 +750,16 @@ export class WebsiteScannerService {
       if (chunksIndexed > 0 || chunksSwept > 0) {
         try { this.deps.onKnowledgeChanged?.(scan.tenantId); } catch { /* cache TTL will expire */ }
       }
+      // Typed catalogue writer (fasttrack dec30): same crawled
+      // typed records, written as rows so chat quotes never
+      // re-parse chunk text. Only pages this crawl actually
+      // read; writeCatalogueScan stales only touched products,
+      // so a partial crawl cannot wipe the rest.
+      try {
+        this.deps.onCatalogueScan?.(
+          scan.tenantId,
+          crawled.map((pg) => ({ url: pg.url, text: pg.text })));
+      } catch { /* catalogue is best-effort; KB sync already landed */ }
       if (chunksIndexed === 0 && this.deps.chunkRepo.countByTenant(scan.tenantId) === 0) {
         throw new Error(
           `Scan of ${scan.rootUrl} produced 0 chunks from ${crawled.length} page(s): ` +

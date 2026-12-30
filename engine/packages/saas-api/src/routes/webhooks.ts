@@ -9,7 +9,7 @@ import { adminOrOwner } from '../middleware/roles';
 import { createRateLimit } from '../middleware/rate-limit';
 import crypto from 'crypto';
 
-const VALID_WEBHOOK_EVENTS: WebhookEvent[] = ['conversation.created', 'conversation.completed', 'escalation.created', 'unanswered.created', 'feedback.received', 'lead.captured', 'lead.qualified'];
+const VALID_WEBHOOK_EVENTS: WebhookEvent[] = ['conversation.created', 'conversation.completed', 'escalation.created', 'unanswered.created', 'feedback.received', 'lead.captured', 'lead.qualified', 'booking.requested', 'handoff.requested'];
 const logger = createLogger('saas-api:webhooks');
 
 /**

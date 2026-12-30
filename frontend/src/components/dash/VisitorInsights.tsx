@@ -271,7 +271,7 @@ export default function VisitorInsights({ kind, compact = false }: {
               <h3 className="mb-3 text-sm font-bold">{chart.heading}</h3>
               <DayBars
                 data={chart.days.map((d) => d.sessions)}
-                labels={chart.days.map((d, i) => (i === chart.days.length - 1 ? 'Today' : d.date.slice(8)))}
+                labels={chart.days.map((d, i) => (i === chart.days.length - 1 ? 'Today' : d.label))}
                 height={compact ? 130 : 170}
                 emptyText="No visits in the last 14 days."
               />

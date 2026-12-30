@@ -29,3 +29,33 @@ describe('card images reach the KB record', () => {
     }
   });
 });
+
+describe('card image lines survive rescan shapes (fasttrack)', () => {
+  it('protocol-relative Shopify/JSON-LD images normalize to https', () => {
+    const records = formatShopifyProducts({ products: [
+      { title: 'Dog Cooling Vest', handle: 'dog-cooling-vest',
+        variants: [{ title: 'M', price: '59.95', available: true }],
+        images: [{ src: '//cdn.shopify.com/s/files/vest.webp?v=1' }] },
+    ] }, 'https://wagbreeze.store', 'AUD');
+    expect(records[0].content).toContain('Image: https://cdn.shopify.com/s/files/vest.webp?v=1');
+    const html = `<script type="application/ld+json">${JSON.stringify({
+      '@type': 'Product', name: 'Dog Cooling Vest', image: '//cdn.example.com/vest.jpg',
+      offers: { '@type': 'Offer', price: '59.95', priceCurrency: 'AUD' },
+    })}</script>`;
+    expect(extractJsonLdText(html)).toContain('Image: https://cdn.example.com/vest.jpg');
+  });
+
+  it('og:image fills a JSON-LD product block that carries no image', () => {
+    const html = `<meta property="og:image" content="https://cdn.example.com/vest-og.jpg">`
+      + `<script type="application/ld+json">${JSON.stringify({
+        '@type': 'Product', name: 'Dog Cooling Vest',
+        offers: { '@type': 'Offer', price: '59.95', priceCurrency: 'AUD' },
+      })}</script>`;
+    expect(extractJsonLdText(html)).toContain('Image: https://cdn.example.com/vest-og.jpg');
+  });
+
+  it('og:image never invents a product image without a product block', () => {
+    const html = `<meta property="og:image" content="https://cdn.example.com/home.jpg"><p>Home</p>`;
+    expect(extractJsonLdText(html)).not.toContain('Image:');
+  });
+});

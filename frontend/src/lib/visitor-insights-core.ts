@@ -49,11 +49,20 @@ export function visitorExitJourneyRows(
 export function visitorDailyChart(
   dailySessions: { date: string; sessions: number; pageViews: number }[] | null | undefined,
 ): {
-  days: { date: string; sessions: number; pageViews: number }[];
+  days: { date: string; sessions: number; pageViews: number; label: string }[];
   heading: string;
 } | null {
   if (!dailySessions || dailySessions.length === 0) return null;
-  const days = dailySessions.slice(-14);
+  // Fasttrack: bare day numbers ("30, 31, 1, 2") hide the month
+  // boundary — label the first bar and every month change.
+  const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const days = dailySessions.slice(-14).map((d, i, all) => {
+    const day = String(Number(d.date.slice(8, 10)) || d.date.slice(8));
+    const month = MONTHS[Number(d.date.slice(5, 7)) - 1];
+    const label = month && (i === 0 || d.date.slice(0, 7) !== all[i - 1].date.slice(0, 7))
+      ? `${day} ${month}` : day;
+    return { ...d, label };
+  });
   return {
     days,
     heading: `Visitors each day — last ${days.length} day${days.length === 1 ? '' : 's'}`,

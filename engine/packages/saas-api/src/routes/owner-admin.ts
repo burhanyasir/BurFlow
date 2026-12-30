@@ -7,7 +7,7 @@ import {
   MessageRepository, LeadRepository, HandoffRequestRepository,
   TeamMemberRepository, WidgetConfigRepository, findPlanByWhopPlanId, normalizePlanId, effectivePlanId, getPlanLimits,
   getTierById, getTierWhopPlanId, whopVariantId,
-  PAST_DUE_GRACE_DAYS, PAST_DUE_GRACE_ACTION,
+  PAST_DUE_GRACE_DAYS, PAST_DUE_GRACE_ACTION, hashPasswordAsync,
 } from '@conversation-engine/saas-core';
 import type { AsyncSqlDatabase } from '@conversation-engine/saas-core';
 import { parseWhopEvent, whopEventAction } from './whop-webhooks';
@@ -711,7 +711,7 @@ export function createOwnerAdminRoutes(
   });
 
   // ─── CREATE TENANT ──────────────────────────────────────────────────
-  router.post('/tenants', ownerOnly, (req: Request, res: Response) => {
+  router.post('/tenants', ownerOnly, async (req: Request, res: Response) => {
     try {
       const { name, email, password, plan } = req.body;
 
@@ -730,7 +730,7 @@ export function createOwnerAdminRoutes(
         return res.status(409).json({ error: 'Email already registered' });
       }
 
-      const user = userRepo.create({ email, password, name: name.trim() });
+      const user = userRepo.create({ email, password, name: name.trim(), passwordHash: await hashPasswordAsync(password) });
       const tenant = tenantRepo.create({ name: name.trim(), ownerId: user.id });
       // Operator-created tenant: same fail-closed default as signup —
       // app-host-only seed + allowlistRequired until the owner adds

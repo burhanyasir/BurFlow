@@ -35,6 +35,10 @@ describe('logo slot + consistent width + card fallback', () => {
     const img = document.querySelector('.cw-header img.cw-logo') as HTMLImageElement;
     expect(img).not.toBeNull();
     expect(img.src).toContain('logo.png');
+    // Homepage Logo is rounded-square (rx 32/160), not a circle:
+    // circle crop + cover distorted it (Burhan 2026-12-30).
+    expect(img.style.borderRadius).toBe('8px');
+    expect(img.style.objectFit).toBe('contain');
     expect(document.querySelector('.cw-logo-monogram')).toBeNull();
   });
 

@@ -24,6 +24,7 @@ import {
   formUnits,
   isCatalogueForm,
   markCatalogueConflicts,
+  parseCatalogueRecords,
   quoteFromCatalogue,
 } from './catalogue';
 
@@ -234,4 +235,160 @@ export function quoteTenantProduct(
 ): CatalogueQuote | null {
   const rows = getCatalogueRows(db, tenantId, { productId });
   return quoteFromCatalogue(rows, qty, { ...opts, productId });
+}
+
+// ─── Live wiring (fasttrack basket/catalogue dec30) ─────────────
+// Until now nothing called the writer/reader: catalogue was a
+// tested island. These are the entry points the scanner, the
+// owner conflict queue and the chat quote path use.
+
+
+export interface CatalogueTextSource {
+  text: string;
+  sourceUrl?: string | null;
+}
+
+/**
+ * Scan/backfill entry: parse typed records out of crawled page
+ * texts (or stored KB chunks for a backfill) and write them as
+ * one scan batch. An empty parse writes NOTHING — a partial or
+ * failed crawl must never stale the existing catalogue.
+ */
+export function syncCatalogueFromTexts(
+  db: SqlDatabase,
+  tenantId: string,
+  sources: CatalogueTextSource[],
+  opts: { currencyHint?: string } = {},
+): CatalogueScanResult & { parsed: number; skipped: number } {
+  assertTenantId(tenantId);
+  const byId = new Map<string, ParsedCatalogueRow>();
+  let skipped = 0;
+  for (const source of sources) {
+    if (!source?.text) continue;
+    const parsed = parseCatalogueRecords(source.text, {
+      tenantId,
+      currencyHint: opts.currencyHint,
+      sourceUrl: source.sourceUrl || undefined,
+    });
+    skipped += parsed.skipped;
+    for (const row of parsed.rows) byId.set(row.id, row);
+  }
+  const rows = [...byId.values()];
+  if (!rows.length) {
+    return { written: 0, staleMarked: 0, conflicts: [], parsed: 0, skipped };
+  }
+  const result = writeCatalogueScan(db, tenantId, rows);
+  return { ...result, parsed: rows.length, skipped };
+}
+
+export interface CatalogueConflictGroup {
+  productId: string;
+  title: string;
+  form: CatalogueForm;
+  currency: string;
+  /** Every non-stale row in the group, cheapest first. */
+  rows: CatalogueRow[];
+}
+
+/**
+ * Owner conflict queue: product+form+currency groups that still
+ * disagree (a conflict-status row, or two live prices with no
+ * owner approval resolving them). Approved groups drop out —
+ * the disagreeing row stays conflict-status for audit but the
+ * quote path already resolves through the approved price.
+ */
+export function listCatalogueConflicts(
+  db: SqlDatabase,
+  tenantId: string,
+): CatalogueConflictGroup[] {
+  assertTenantId(tenantId);
+  const rows = getCatalogueRows(db, tenantId, { limit: 5000 })
+    .filter((r) => r.status !== 'stale');
+  const groups = new Map<string, CatalogueRow[]>();
+  for (const r of rows) {
+    const key = `${r.productId}|${r.form}|${r.currency}`;
+    groups.set(key, [...(groups.get(key) || []), r]);
+  }
+  const out: CatalogueConflictGroup[] = [];
+  for (const group of groups.values()) {
+    const prices = new Set(group.map((r) => r.priceCents));
+    if (prices.size < 2) continue;
+    const approvedPrices = new Set(
+      group.filter((r) => r.approvedByOwner).map((r) => r.priceCents));
+    // One approved price resolves the group; two approved
+    // prices is an owner data error and stays queued.
+    if (approvedPrices.size === 1) continue;
+    out.push({
+      productId: group[0].productId,
+      title: group[0].title,
+      form: group[0].form,
+      currency: group[0].currency,
+      rows: [...group].sort((a, b) => a.priceCents - b.priceCents),
+    });
+  }
+  return out.sort((a, b) => a.title.localeCompare(b.title));
+}
+
+function recomputeGroupStatuses(
+  db: SqlDatabase,
+  tenantId: string,
+  productId: string,
+): void {
+  const rows = getCatalogueRows(db, tenantId, { productId, limit: 5000 })
+    .filter((r) => r.status !== 'stale');
+  const marked = markCatalogueConflicts(rows);
+  const now = new Date().toISOString();
+  const stmt = db.prepare(
+    `UPDATE tenant_catalogue SET status = ?, updated_at = ?
+      WHERE tenant_id = ? AND id = ?`);
+  for (const row of marked.rows) stmt.run(row.status, now, tenantId, row.id);
+}
+
+/**
+ * Owner picks the true price: approve one row (tenant-bound —
+ * a foreign row id resolves to null, never a cross-tenant
+ * write). The approved price becomes quotable immediately;
+ * disagreeing rows stay conflict-status until a rescan drops
+ * them or the owner dismisses them.
+ */
+export function approveCataloguePrice(
+  db: SqlDatabase,
+  tenantId: string,
+  rowId: string,
+): CatalogueRow | null {
+  assertTenantId(tenantId);
+  ensureCatalogueSchema(db);
+  const bool = isPostgresDatabase(db) ? true : 1;
+  const now = new Date().toISOString();
+  const result = db.prepare(
+    `UPDATE tenant_catalogue
+        SET approved_by_owner = ?, status = 'active', updated_at = ?
+      WHERE tenant_id = ? AND id = ? AND status != 'stale'`,
+  ).run(bool, now, tenantId, rowId);
+  if (!result || result.changes === 0) return null;
+  const row = getCatalogueRows(db, tenantId, { limit: 5000 })
+    .find((r) => r.id === rowId) || null;
+  if (row) recomputeGroupStatuses(db, tenantId, row.productId);
+  return getCatalogueRows(db, tenantId, { limit: 5000 })
+    .find((r) => r.id === rowId) || null;
+}
+
+/** Owner dismisses a wrong/duplicate row: stale, never quotes. */
+export function dismissCatalogueRow(
+  db: SqlDatabase,
+  tenantId: string,
+  rowId: string,
+): CatalogueRow | null {
+  assertTenantId(tenantId);
+  ensureCatalogueSchema(db);
+  const now = new Date().toISOString();
+  const existing = getCatalogueRows(db, tenantId, { limit: 5000 })
+    .find((r) => r.id === rowId);
+  if (!existing) return null;
+  db.prepare(
+    `UPDATE tenant_catalogue SET status = 'stale', updated_at = ?
+      WHERE tenant_id = ? AND id = ?`,
+  ).run(now, tenantId, rowId);
+  recomputeGroupStatuses(db, tenantId, existing.productId);
+  return { ...existing, status: 'stale' };
 }

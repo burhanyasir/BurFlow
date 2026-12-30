@@ -20,6 +20,14 @@ export {
   llmFirstEnabled, classifyRoute, boundContext, verifyNumericClaims,
 } from './llm-first';
 export type { RouteDecision, ExactRouteReason, VerifyResult } from './llm-first';
+export {
+  llmRoutingEnabled, planRoute, escalationPlan, complexitySignals,
+  verifyRoutedReply, tenantCurrencyFromKb, estimateTurnCostUsd,
+  withinTierCostCap, nextLadderAction, TenantBudgetLedger,
+  ProviderCircuitBreaker, dailyCapFromEnv, DEFAULT_TIER_MODELS, TIER_BUDGETS,
+  paidLlmEnabled, resolveTierModel, RouteLogger, languageViaLlmInstruction, serverWrittenFacts,
+} from './llm-routing';
+export type { RoutePlan, RoutingTier, RoutingProvider, LadderFailure, LadderAction, RouteLogRecord } from './llm-routing';
 export * from './answer-core';
 export * from './quote-engine';
 export { detectCrisis, CRISIS_REPLY_EN, CRISIS_REPLY_ROMAN_URDU, CRISIS_REPLY_URDU } from './crisis-intercept';
@@ -86,7 +94,7 @@ export type {
   BundleGuardVerdict, UnavailableReason, UnavailableEvent,
   UnavailableClientCode, GoldenSeverity,
 } from './pilot-policy';
-export { chipLanguageFor, localizeChipLabel, localizeChips, extractProductCards } from './advanced-sales';
+export { chipLanguageFor, localizeChipLabel, localizeChips, extractProductCards, parseRequestedQuantity } from './advanced-sales';
 export {
   normalizeTenantCurrency, isTenantCurrencyCode, currencySymbolFor,
   currencyNameFor, detectCurrencyFromKnowledge, resolveTenantCurrency,

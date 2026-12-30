@@ -1,4 +1,4 @@
-import { comparePassword, hasUsablePassword } from '@conversation-engine/saas-core';
+import { comparePasswordAsync, hasUsablePassword } from '@conversation-engine/saas-core';
 
 /**
  * Re-authentication for irreversible / ownership-changing actions
@@ -19,14 +19,14 @@ import { comparePassword, hasUsablePassword } from '@conversation-engine/saas-co
  *   they follow the password path and can set a known password via
  *   password reset first.
  */
-export function verifyDestructiveConfirmation(
+export async function verifyDestructiveConfirmation(
   user: { email: string; passwordHash: string },
   body: unknown,
-): boolean {
+): Promise<boolean> {
   const { password, confirmEmail } = (body || {}) as Record<string, unknown>;
   if (hasUsablePassword(user.passwordHash)) {
     return typeof password === 'string' && password.length > 0
-      && comparePassword(password, user.passwordHash);
+      && await comparePasswordAsync(password, user.passwordHash);
   }
   return typeof confirmEmail === 'string'
     && confirmEmail.trim().toLowerCase() === user.email.toLowerCase();
