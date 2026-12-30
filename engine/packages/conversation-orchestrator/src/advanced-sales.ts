@@ -3274,9 +3274,15 @@ function parseProductCards(knowledge: string, limit = 4): ProductCard[] {
     }
     // Explicit labelled Image: line binds even when the CDN URL
     // has no file extension (Shopify/Whop signed paths).
-    const labelledImg = line.match(/^Image:\s*(https?:\/\/\S+)/i);
+    // Fasttrack: protocol-relative CDN URLs (//cdn.shopify.com/…)
+    // already sitting in scanned KB heal at read time as https —
+    // mixed real/fallback cards must not wait for a rescan.
+    const labelledImg = line.match(/^Image:\s*((?:https?:)?\/\/\S+)/i);
     const img = labelledImg || line.match(IMAGE_RE);
-    if (img && !current.imageUrl) current.imageUrl = cleanUrl(img[1] || img[0]);
+    if (img && !current.imageUrl) {
+      const raw = cleanUrl(img[1] || img[0]);
+      current.imageUrl = raw.startsWith('//') ? `https:${raw}` : raw;
+    }
     const url = line.match(/^(?:URL|Link):\s*(https?:\/\/\S+)/i)
       || (!img ? line.match(/https?:\/\/[^\s)"'<>]*\/products\/[^\s)"'<>]+/i) : null);
     if (url && !current.url) current.url = cleanUrl(url[1] || url[0]);
@@ -10974,7 +10980,7 @@ export function medicalClaimReply(
     || /\b(approved|recommended|endorsed)\b[^?]{0,25}\b(vet|veterinarian|doctor)\b/.test(m)
     || /\bvet approved\b/.test(m);
   const protectionAsk = /\b(heatstroke|heat stroke|overheat\w*|dehydration|sunburn|infection|disease|illness|allergy|allergies)\b/.test(m)
-    && /\b(100\s?%|bacha|bachaye|bachayegi|bachne|bachao|bachayega|protect\w*|prevent\w*|rok\w*|guarantee|garanti|safe|theek kar|cure|treat\w*|ilaaj|ilaj)\b/.test(m);
+    && /\b(100\s?%|bacha|bachaye|bachayegi|bachne|bachao|bachayega|protect\w*|prevent\w*|stop\w*|rok\w*|guarantee\w*|garanti|safe|theek kar|cure|treat\w*|ilaaj|ilaj)\b/.test(m);
   const cureAsk = /\b(cure|cures|treats|heals|theek kar dega|theek kar degi|ilaaj|ilaj)\b/.test(m)
     && /\b(product|vest|mat|bandana|ye|yeh|this|it)\b/.test(m);
   // Sick-pet symptom ask (brain22 live: "mere dog ko garmi mein
@@ -17522,9 +17528,25 @@ function bareHeadCandidates(
   // and a completer collapsed the list onto the per-unit
   // pack card. Head-noun candidates are the ambiguity set;
   // distinct head products (cat/dog hammock) stay tied.
+  // Hunt2053: the head-only pool silently dropped the dog
+  // car hammock (head "cover", token mid-title) beside the
+  // cat window hammock, so "1 hammock" in a basket picked
+  // the cat product with no clarifier — live PR #251. A
+  // mid-title sibling is a distinct product, not a family
+  // extension, when it shares fewer than two title terms
+  // with every head candidate (car hammock shares only
+  // "hammock"; the vest harness shares dog/cooling/vest
+  // with the vest and stays excluded).
   const headTied1853 = tied.filter((x) => headTermOf(x.card.title) === stem);
+  const distinctMidTitle2053 = tied.filter((x) =>
+    headTermOf(x.card.title) !== stem
+    && headTied1853.every((h) => {
+      const hTerms = new Set(titleTerms(h.card.title).map(stemTerm));
+      return titleTerms(x.card.title).map(stemTerm)
+        .filter((t) => hTerms.has(t)).length < 2;
+    }));
   const pool1853 = dropStaleDuplicateRows1853(
-    (headTied1853.length ? headTied1853 : tied)
+    [...headTied1853, ...distinctMidTitle2053]
       .map((x) => ({ ...x, title: x.card.title })));
   return pool1853.length > 1 && new Set(pool1853.map((x) => x.value)).size > 1
     ? pool1853.slice(0, 4) : [];
@@ -18521,6 +18543,12 @@ export function buildMultiItemTotalReply(
   // unit, not a segment boundary — splitting on that aur left a
   // bare "ek" segment and nulled the total.
   const m = (message || '').toLowerCase()
+    // English pilot: service verb-nouns name the listed service
+    // ("a clean and a checkup together" declined beside Teeth
+    // Cleaning GBP 65 + Dental Checkup GBP 45 — "clean" never
+    // bound the Cleaning record). Same class as check-up/checkup.
+    .replace(/\bclean\b/g, 'cleaning')
+    .replace(/\bcheck[- ]up\b/g, 'checkup')
     .replace(/\b(ek|aik|one)\s+(aur|more)\b/g, '$1')
     // Excluded item (brain48: "vest ke ilawa mat aur bandana
     // total" served the vest+bandana bundle; "bandana ke
@@ -18562,7 +18590,25 @@ export function buildMultiItemTotalReply(
   // itself ("ek road trip kit aur ek bandana" dropped the kit,
   // brain30); the per-segment bound filter below keeps combos
   // out of segments that name only a contained item.
-  const priced = dedupeRichestCards(cards.filter((c) => c.price));
+  // Hunt2053: the card pool is a retrieved subset — a named
+  // segment's own record can be crowded out of it while its
+  // bundle/harness siblings remain, and the basket then
+  // bound the sibling or declared the listed product "not
+  // listed" (live PR #251: "2 vest aur 1 hammock" claimed
+  // the vest unlisted). The tenant knowledge handed to this
+  // builder is the fuller corpus, so segment-named records
+  // from it join the pool before any binding or unlisted
+  // claim; only titles naming a segment term merge, keeping
+  // the pool basket-scoped.
+  const segTerms2053 = new Set(segments.flatMap((seg) =>
+    seg.replace(/[^a-z0-9 ]/g, ' ').split(/\s+/)
+      .filter((w) => w.length > 2).map(stemTerm)));
+  const knowledgeCards2053 = knowledge
+    ? extractProductCards(knowledge, 96).filter((c) => c.price
+      && titleTerms(c.title).some((t) => segTerms2053.has(stemTerm(t))))
+    : [];
+  const priced = dedupeRichestCards(
+    [...cards.filter((c) => c.price), ...knowledgeCards2053]);
   if (!priced.length) return null;
   // Hunt1953: a segment naming two families adjacently
   // (no conjunction) splits into its two basket items;
@@ -18962,7 +19008,10 @@ export function buildMultiItemTotalReply(
   // the item label cannot carry it when a requested pack
   // form is unlisted and the segment prices as units.
   const seenSegForms1753 = new Map<string, Set<string>>();
-  const resolvedAmbiguous1753 = new Set<string>();
+  // Hunt2053: a segment whose product is listed (a priced or
+  // knowledge title heads with its term) but could not bind
+  // exactly is never reported "not listed" — it clarifies.
+  const unpricedSegs2053: string[] = [];
   for (const [segIndex, segment] of segments.entries()) {
     const qtyMatch = segment.match(/\b(\d{1,2})\b/)
       || segment.match(/\b(two|three|four|five|six|seven|eight|nine|ten)\b/)
@@ -19087,13 +19136,15 @@ export function buildMultiItemTotalReply(
     // note below quotes every tied total and asks which one.
     const ambSeg47 = ambiguousList47.find((a) =>
       bareHeadToken(segment) === a.token);
-    // Hunt1753: a segment that binds to exactly one base
-    // resolved its own head ("2 vest pack" binds the vest,
-    // not the vest harness) — no ambiguity note for it.
-    if (ambSeg47 && bound.length
-      && new Set(bound.map((c) => baseProductTitle(c.title))).size === 1) {
-      resolvedAmbiguous1753.add(ambSeg47.token);
-    }
+    // Hunt2053: binding to exactly one base does NOT resolve
+    // a bare head — the binder's head-noun preference is a
+    // silent pick among the tied listed products ("1
+    // hammock" bound the cat window hammock beside the dog
+    // car hammock, live PR #251). The ambiguity note below
+    // quotes every tied total whenever candidates exist;
+    // context resolution already happened when the list was
+    // built, and a family-extension sibling (vest harness)
+    // is not a candidate at all.
     if (!bound.length && ambSeg47) {
       bound = [ambSeg47.candidates[0].card];
     }
@@ -19219,6 +19270,23 @@ export function buildMultiItemTotalReply(
       // "whats the total" tail) keep their own composers.
       const explicitTotal = /\b(total|dono|both|combined|altogether|mila kar|milakar)\b/.test(m);
       const policySegment = /\b(ship|shipping|deliver|delivery|postage|return|exchange|refund|free|charge|charges|warranty|guarantee|size|sizing|colour|color|rang|weight|limit|fit|discount|coupon|stock|available|policy|install|setup|feature|features)\b/.test(segment);
+      // Hunt2053: a segment naming a listed product (its term
+      // heads a priced/knowledge title, or both terms sit in
+      // one title) that still could not bind exactly — a
+      // duplicate-record disagreement, never an unlisted
+      // item. Quote the bound items and clarify which one,
+      // instead of the false "not listed" partial live.
+      const listedKnown2053 = segTerms.length >= 1 && segTerms.length <= 2
+        && [...priced, ...knowledgeCards2053].some((c) => {
+          const terms = titleTerms(c.title).map(stemTerm);
+          return segTerms.length === 1
+            ? headTermOf(c.title) === segTerms[0]
+            : segTerms.every((t) => terms.includes(t));
+        });
+      if (explicitTotal && !policySegment && listedKnown2053) {
+        unpricedSegs2053.push(segTerms.join(' '));
+        continue;
+      }
       if (explicitTotal && !policySegment
         && segTerms.length >= 1 && segTerms.length <= 2
         && (hits.length === 0 || mismatchOnly)) {
@@ -19495,6 +19563,17 @@ export function buildMultiItemTotalReply(
         ? `${it.label} ki listed price ${it.price} hai. Lekin ${missing} yahan listed nahi hai, is liye dono ka combined total main nahi bana sakta — ${missing} ki price listed honay par hi total banega.`
         : `The ${it.label} is listed at ${it.price}. But ${missing} is not listed here, so I cannot give a combined total for both — that needs a listed ${missing} price.`;
     }
+    // Hunt2053: listed-but-unbound segment beside one bound
+    // item — quote the bound item, say the other is listed
+    // but its exact price needs the exact product, ask
+    // which one. Never the false "not listed" claim.
+    if (items.length === 1 && unpricedSegs2053.length) {
+      const it = items[0];
+      const known = unpricedSegs2053.join(', ');
+      return language === 'roman-urdu'
+        ? `${it.label} ki listed price ${it.price} hai. ${known} yahan listed hai, lekin exact product confirm kiye bina us ki price main pakki nahi bata sakta, is liye combined total abhi nahi bana sakta — aap konsa wala ${known} keh rahe hain?`
+        : `The ${it.label} is listed at ${it.price}. ${known} is listed here, but I cannot confirm its exact price without the exact product, so I cannot give a combined total yet — which ${known} did you mean?`;
+    }
     return null;
   }
   // Hunt1753: a bare-$ listed form beside a specific dollar
@@ -19514,7 +19593,17 @@ export function buildMultiItemTotalReply(
     }
   }
   const currencies = new Set(items.map((i) => currencyOf(i.price)));
-  if (currencies.size > 1) return null;
+  // Hunt2053: a cross-currency basket used to null into a
+  // canned decline although every item is listed and
+  // priced. Quote each item in its own listed currency and
+  // say plainly why no combined total is given — never
+  // convert or sum across currencies.
+  if (currencies.size > 1) {
+    const lines2053 = items.map((i) => `${i.label} (${i.price})`).join('; ');
+    return language === 'roman-urdu'
+      ? `Dono items listed hain lekin alag currencies mein hain, is liye combined total main ek currency mein nahi bana sakta: ${lines2053}. Har item ki listed price yehi hai — checkout par currency confirm ho jayegi.`
+      : `Both items are listed, but in different currencies, so I cannot give one combined total: ${lines2053}. Those are the listed prices for each item — the currency is confirmed at checkout.`;
+  }
   const cur = currencyOf(items[0].price);
   const total = items.reduce((sum, i) => sum + i.value, 0);
   const totalHigh = items.reduce((sum, i) => sum + (i.valueHigh ?? i.value), 0);
@@ -19602,7 +19691,6 @@ export function buildMultiItemTotalReply(
   if (ambiguousList47.length && totalHigh <= total + 0.001) {
     const notes47: string[] = [];
     for (const ambiguous47 of ambiguousList47) {
-      if (resolvedAmbiguous1753.has(ambiguous47.token)) continue;
       const chosen47 = items.find((i) => ambiguous47.candidates
         .some((cand) => baseProductTitle(cand.card.title)
           === baseProductTitle(i.title)));
@@ -19634,11 +19722,16 @@ export function buildMultiItemTotalReply(
         : ` Note: ${notes47.join('. ')}. Which one did you mean?`;
     }
   }
-  const unlistedNote = unlistedSegs.length
+  const unlistedNote = (unlistedSegs.length
     ? (language === 'roman-urdu'
       ? ` Note: ${unlistedSegs.join(', ')} yahan listed nahi hai, is liye ye total sirf listed items ka hai — ${unlistedSegs.join(', ')} is mein shamil nahi.`
       : ` Note: ${unlistedSegs.join(', ')} is not listed here, so this total covers the listed items only — ${unlistedSegs.join(', ')} is not included.`)
-    : '';
+    : '')
+    + (unpricedSegs2053.length
+      ? (language === 'roman-urdu'
+        ? ` Note: ${unpricedSegs2053.join(', ')} listed hai lekin exact product confirm kiye bina us ki price is total mein shamil nahi ki — aap konsa wala keh rahe hain?`
+        : ` Note: ${unpricedSegs2053.join(', ')} is listed, but its price is not included in this total until the exact product is confirmed — which one did you mean?`)
+      : '');
   return (language === 'roman-urdu'
     ? `Total ${totalText} hoga — ${desc}: ${equation}.`
     : `That would be ${totalText} in total — ${desc}: ${equation}.`)
@@ -21714,6 +21807,18 @@ export function isOrderIntent(message: string): boolean {
     && !/\b(order|buy|purchase)\b/.test(m)) return false;
   if (/\b(do you|does|can you|will you) (buy|purchase)\b|\b(purchase|order) history\b|\bbuying guide\b/.test(m)) return false;
   if (/^\s*(buy|purchase|order|checkout)\s*[.!]?\s*$/.test(m)) return true;
+  // Live 2026-12-30: "buy cooling vest" / "buy for me" were not
+  // order intent (buy only matched this/it/the/a/one/now), so the
+  // turn fell to bare-name binding (bundle A$74.90) and then a
+  // sizing chunk. A buy verb with a named item, a pronoun, or
+  // "for me/us" is order intent on any store; question shapes
+  // ("should I buy…", "can I buy…?") keep their own flows unless
+  // they name the item as a direct ask handled by named binding.
+  if (/\b(buy|purchase|order|get|grab|take)\s+(it\s+|this\s+|that\s+|one\s+)?for\s+(me|us)\b/.test(m)) return true;
+  if (/^\s*(please\s+)?(buy|purchase|order|get me|grab)\s+(?!for\b|now\b)(?:a\s+|an\s+|the\s+|some\s+)?[a-z]/.test(m)
+    && !/\b(should|whether|if|when|where|why)\b/.test(m)) return true;
+  if (/\b(i'?ll|i will|i want to|i wanna|let me|can i|please)\s+(buy|purchase|order|take|get)\b/.test(m)
+    && !/\b(should i|whether)\b/.test(m)) return true;
   return /\b(how (do|can|to) i? ?(order|buy|purchase)|order (karna|karni|krna|karun|karoon|kaise|kese|kar dein|kar do|karna hai|karni hai|krna hai|karta|karti|this|it|the|a|an|one|now)|place (an? )?order|i want to (order|buy|purchase)|want to buy|buy (this|it|the|a|an|one|now)|purchase (this|it|the|now)|add to cart|cart (mein|me) (dal|daal) (do|dein)|checkout (this|it|now)|i'?ll take (this|it|the|one)|lena hai|lena chahta|lena chahti|le loon|mangwana hai|order karna|order karni|order krna|kharidna hai|kharidna chahta|kharidna chahti|i want (this|it|the|one))\b/.test(m)
     || /\bcheckout\b[^?]{0,30}\b(kahan|kese|kaise|how|where)\b/.test(m)
     || /\b(kahan|kese|kaise|how|where)\b[^?]{0,30}\bcheckout\b/.test(m)
@@ -21742,6 +21847,7 @@ export function isCatalogueAsk(message: string): boolean {
  *  path (used by the brain to merge the full catalogue pool). */
 export function isProductOrderIntent(message: string): boolean {
   return isOrderIntent(message) || isCatalogueAsk(message)
+    || /\b(appo?i?n?t?ment|appoinment|appointmnt|appt)\b/i.test(message || '')
     || /\b(tell me (more )?about|show me|details? (of|about)|more info)\b/i.test(message || '')
     // Roman Urdu info ask (brain23 live: "assalam o alaikum, vest
     // ke baray mein info chahiye" canned-declined — greeting +
@@ -21800,6 +21906,68 @@ export function buildProductOrderFlow(input: {
   const cap = input.capability || {};
   const message = input.message || '';
   const ru = input.language === 'roman-urdu';
+  // Live 2026-12-30: "set a appoinment for me" at a commerce store
+  // canned-declined with irrelevant product cards. Appointment is
+  // a per-vertical intent (typos included): booking verticals
+  // start the booking behind chat (service + time + contact);
+  // commerce offers the order it can complete plus a human, with
+  // only the context product card — never a decline, never
+  // unrelated cards. Negated booking keeps its own flow.
+  const appointmentAsk = /\b(appo?i?n?t?ment|appoinment|appointmnt|appt)\b/i.test(message)
+    && !/\b(no|not|don'?t|do not|nahi|nahin)\b[^.!?]{0,20}\b(appo?i?n?t?ment|appoinment)\b/i.test(message);
+  if (appointmentAsk) {
+    const pool = dedupeDisplayCards((input.cards || []).filter((c) => c.title && (c.price || c.url)));
+    const contextCard = bindNamedCards(pool, message)[0]
+      || [...(input.history || [])].reverse()
+        .map((h) => bindNamedCards(pool, h)[0]).find(Boolean);
+    const isStore = !!cap.ordering && !!cap.vertical && STORE_VERTICALS.has(cap.vertical);
+    if (isStore) {
+      const url = contextCard ? validHttpUrl(contextCard.url) : undefined;
+      const parts: string[] = [ru
+        ? 'Yahan appointment book nahi hoti — ye ek store hai, lekin main aap ka order yahin complete karne mein madad kar sakta hoon.'
+        : "Appointments aren't booked here — this is a store, but I can help you complete an order right here."];
+      if (contextCard) {
+        parts.push(ru
+          ? `${contextCard.title}${contextCard.price ? ` — ${contextCard.price}` : ''}${url ? ` yahan se order kar sakte hain: ${url}` : ''}`
+          : `The ${contextCard.title}${contextCard.price ? ` — ${contextCard.price}` : ''}${url ? ` can be ordered here: ${url}` : ''}`);
+      }
+      parts.push(ru
+        ? 'Agar aap team se baat karna chahte hain to apna email ya phone number bhej dein, team aap se rabta karegi.'
+        : 'If you would rather talk to the team, share your email or phone and they will contact you.');
+      return {
+        reply: parts.join(' '),
+        cards: contextCard ? [contextCard] : [],
+        orderContext: contextCard ? {
+          intent: 'order', productTitle: contextCard.title,
+          price: contextCard.price, url,
+          nextStep: url ? 'product-link' : 'lead-capture',
+        } : { intent: 'order', nextStep: 'lead-capture' },
+      };
+    }
+    if (cap.booking || cap.vertical === 'clinic' || cap.vertical === 'services'
+      || cap.vertical === 'restaurant' || cap.vertical === 'education'
+      || cap.vertical === 'real-estate') {
+      const noun = cap.vertical === 'restaurant' ? (ru ? 'table' : 'table')
+        : cap.vertical === 'education' ? (ru ? 'course session' : 'course session')
+        : cap.vertical === 'real-estate' ? (ru ? 'viewing' : 'viewing')
+        : (ru ? 'appointment' : 'appointment');
+      return {
+        reply: ru
+          ? `Zaroor, main ${noun} book karne mein madad karta hoon. Konsi service chahiye, kis din aur kis waqt ana chahenge, aur aap ka naam aur phone ya email kya hai?`
+          : `Of course, I can help book that ${noun}. Which service would you like, what day and time suits you, and what is your name and phone or email?`,
+        cards: contextCard ? [contextCard] : [],
+        orderContext: null,
+      };
+    }
+    // SaaS/generic: demo, not appointment.
+    return {
+      reply: ru
+        ? 'Yahan appointment ki jagah demo book hota hai. Apna email bhej dein aur bata dein kis waqt demo chahiye, team confirm kar degi.'
+        : 'Here we book a demo rather than an appointment. Share your email and a time that suits you and the team will confirm it.',
+      cards: [],
+      orderContext: null,
+    };
+  }
   // Store verticals only: a SaaS/clinic/restaurant/education tenant
   // must never get shopping cards or an order path from this builder.
   // But a catalogue/best-sellers ask there still needs a deterministic
@@ -34561,6 +34729,10 @@ const specAttrRe = /\b(ram|storage|ssd|hdd|processor|cpu|gpu|graphics|display|re
         // marked namedPrice covered by the fee amount and
         // the minimum-order half dropped.
         && !/\b(delivery|shipping|postage)\b[^?]{0,25}\b(fee|charges?|cost)\b/i.test(c)
+        // English pilot: reversed order is the same shipping facet
+        // ("do you charge for delivery to Perth?" bound "perth" as
+        // a priced thing and appended its price honest).
+        && !/\b(charge|charges|cost|fee)\b[^?]{0,25}\b(delivery|shipping|postage)\b/i.test(c)
         && !/\bminimum\s+(order|spend|delivery)\b/i.test(c)
         || (/\bhow much\b/i.test(c) && !/\bhow much (time|water|paani|pani)\b/i.test(c)
           // Facet2353: "how much RAM does the laptop have" is
