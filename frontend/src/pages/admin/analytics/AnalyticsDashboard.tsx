@@ -10,7 +10,7 @@ import { rateOrNull } from '../dashboard/dashboardMetrics';
 import { apiClient } from '../../../lib/api-client';
 import { BarChart3, AlertTriangle, RefreshCw } from 'lucide-react';
 import VisitorInsights from '../../../components/dash/VisitorInsights';
-import { analyticsNothingYet, conversationScanCoverageNote, revenueScanCoverageNote, visitorListCoverageNote } from '../../../lib/visitor-insights-core';
+import { analyticsNothingYet, conversationScanCoverageNote, formatRecordedMoney, revenueScanCoverageNote, visitorListCoverageNote } from '../../../lib/visitor-insights-core';
 import { useAuth } from '../../../lib/auth-context';
 import { canViewVisitorFunnel } from '../../../lib/owner-powers-core';
 
@@ -43,14 +43,6 @@ interface RevenueAttribution {
   };
   currencies: { currency: string; assistedRevenue: number; recordedDeals: number; averageDeal: number }[];
   bySource: { source: string; leads: number; recordedDeals: number }[];
-}
-
-function money(amount: number, currency: string): string {
-  try {
-    return new Intl.NumberFormat(undefined, { style: 'currency', currency, maximumFractionDigits: 0 }).format(amount);
-  } catch {
-    return `${currency} ${Math.round(amount).toLocaleString()}`;
-  }
 }
 
 function Section({ title, sub, children }: { title: string; sub?: string; children: ReactNode }) {
@@ -248,6 +240,9 @@ export default function AnalyticsDashboard() {
               {revenueScanCoverageNote(revenue)}
             </div>
           )}
+          {/* Visitors first — core product */}
+          <VisitorInsights kind={kind} />
+
           {/* The four numbers that matter */}
           <div className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
             <BigNumber
@@ -276,13 +271,13 @@ export default function AnalyticsDashboard() {
             </BigNumber>
             <BigNumber
               label={recordedRevenueLabel(kind)}
-              value={topCurrency ? `${money(topCurrency.assistedRevenue, topCurrency.currency)}${revenue?.truncated ? '+' : ''}` : '—'}
+              value={topCurrency ? `${formatRecordedMoney(topCurrency.assistedRevenue, topCurrency.currency)}${revenue?.truncated ? '+' : ''}` : '—'}
             >
               <Sub>
                 {revenueError
                   ? 'Could not be loaded'
                   : revenue && revenue.funnel.recordedDeals > 0
-                    ? `${revenue.funnel.recordedDeals} ${recordedDealNoun(kind, revenue.funnel.recordedDeals)}${revenue.funnel.revenueCoveragePct != null ? ` · ${revenue.funnel.revenueCoveragePct}% of ${store ? 'customers' : 'leads'}` : ''}${revenue.currencies.length > 1 ? ` · plus ${revenue.currencies.slice(1).map((c) => money(c.assistedRevenue, c.currency)).join(', ')}` : ''}`
+                    ? `${revenue.funnel.recordedDeals} ${recordedDealNoun(kind, revenue.funnel.recordedDeals)}${revenue.funnel.revenueCoveragePct != null ? ` · ${revenue.funnel.revenueCoveragePct}% of ${store ? 'customers' : 'leads'}` : ''}${revenue.currencies.length > 1 ? ` · plus ${revenue.currencies.slice(1).map((c) => formatRecordedMoney(c.assistedRevenue, c.currency)).join(', ')}` : ''}`
                     : revenue?.truncated
                       ? `None recorded in the newest leads loaded — older leads are not included · add one in Leads → ${recordDealActionLabel(kind)}`
                       : `None recorded yet — add one in Leads → ${recordDealActionLabel(kind)}`}
@@ -294,9 +289,6 @@ export default function AnalyticsDashboard() {
               )}
             </BigNumber>
           </div>
-
-          {/* Visitors first — core product */}
-          <VisitorInsights kind={kind} />
 
           {/* Main chart */}
           <Section

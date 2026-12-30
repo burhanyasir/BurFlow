@@ -294,6 +294,14 @@ export default function ExecutiveDashboard() {
           </DashboardSection>
         ) : (
           <>
+            {/* Visitors first: the core product, at a glance. Per-type
+                rows (cart/bought for a store, booking/demo for a
+                service, never cross-type) are gated inside the
+                panel, same as Home/Results. */}
+            <DashboardSection>
+              <VisitorInsights key={visitorRefresh} kind={kind} compact />
+            </DashboardSection>
+
             {/* Section 1: KPI / Metric Cards */}
             <DashboardSection>
               <DashboardKpiSection metrics={kpiMetrics} columns={6} />
@@ -305,14 +313,6 @@ export default function ExecutiveDashboard() {
                   {conversationScanCoverageNote(analyticsData, 'Chat numbers on this page')}
                 </p>
               )}
-            </DashboardSection>
-
-            {/* Visitors: the core product, at a glance. Per-type
-                rows (cart/bought for a store, booking/demo for a
-                service, never cross-type) are gated inside the
-                panel, same as Home/Results. */}
-            <DashboardSection>
-              <VisitorInsights key={visitorRefresh} kind={kind} compact />
             </DashboardSection>
 
             {/* Section 2: Charts row */}

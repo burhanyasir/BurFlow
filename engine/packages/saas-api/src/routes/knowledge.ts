@@ -374,7 +374,10 @@ Examples by industry:
 - Restaurant: ["Make a reservation", "View the menu", "Do you deliver?"]`;
 
   try {
-    const groq = new Groq({ apiKey: groqKey, timeout: LLM_STARTER_OPTIONS_TIMEOUT_MS });
+    // maxRetries 0 (lat1253): the SDK default 2 retries made the
+    // 8s timeout a ~25s awaited worst case (3 attempts + backoff)
+    // before the honest fallback chips served.
+    const groq = new Groq({ apiKey: groqKey, timeout: LLM_STARTER_OPTIONS_TIMEOUT_MS, maxRetries: 0 });
     const response = await groq.chat.completions.create({
       // llama-3.3-70b-versatile was retired from Groq — compound-mini is its
       // successor and returns plain JSON content.

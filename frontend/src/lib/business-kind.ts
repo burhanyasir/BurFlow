@@ -31,6 +31,8 @@ export {
   peopleNoun,
   personNoun,
   waitingPeopleLabel,
+  waitingPeopleBadgeText,
+  inboxTruncatedOlderPhrase,
   onboardingNextStepPhrase,
   onboardingSteerPhrase,
   firstChatQuestionPhrase,

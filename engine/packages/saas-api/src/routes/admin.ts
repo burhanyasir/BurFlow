@@ -96,10 +96,13 @@ function sessionTimeline(conversation: any, messages: any[], notes: SessionNote[
       content: 'Visitor requested a human agent',
     });
   }
-  if (conversation.takeoverAt) {
+  // dash1253: lastTakeoverAt survives release, so the takeover
+  // event stays on the timeline after the chat is handed back.
+  const takeoverAt = conversation.lastTakeoverAt || conversation.takeoverAt;
+  if (takeoverAt) {
     events.push({
       type: 'takeover' as const,
-      createdAt: conversation.takeoverAt,
+      createdAt: takeoverAt,
       actor: conversation.assignedAgentId || 'Agent',
       content: 'Human agent took over the conversation',
     });

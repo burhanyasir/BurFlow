@@ -60,7 +60,7 @@ export function DashButton({
 }) {
   const sizing =
     size === 'sm'
-      ? 'min-h-9 gap-1.5 px-3.5 text-[13px]'
+      ? 'min-h-11 gap-1.5 px-3.5 text-[13px]'
       : 'min-h-11 gap-2 px-4 text-sm sm:px-5';
   return (
     <button
@@ -230,8 +230,8 @@ export function StatCard({
       </span>
       <p className="mt-3 break-words font-display text-2xl font-bold tabular-nums tracking-tight sm:mt-4 sm:text-3xl">{value}</p>
       <p className="mt-1 text-[13px] leading-snug text-muted-foreground sm:text-sm">{label}</p>
-      {hint ? <p className="mt-2 text-xs text-muted-foreground/80">{hint}</p> : null}
-      {help ? <p className="mt-1 text-[11px] leading-snug text-muted-foreground/70">{help}</p> : null}
+      {hint ? <p className="mt-2 text-xs text-muted-foreground">{hint}</p> : null}
+      {help ? <p className="mt-1 text-[11px] leading-snug text-muted-foreground">{help}</p> : null}
     </>
   );
   const base =
@@ -241,7 +241,7 @@ export function StatCard({
       <button
         type="button"
         onClick={onClick}
-        aria-label={ariaLabel || label}
+        aria-label={ariaLabel || `${label}: ${value}`}
         className={`${base} w-full text-left transition duration-200 hover:-translate-y-0.5 hover:border-border-strong hover:shadow-lift focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background`}
       >
         {body}

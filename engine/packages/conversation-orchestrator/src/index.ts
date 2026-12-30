@@ -72,5 +72,24 @@ export * from './journey-telemetry';
 export { processConversationDirector } from './conversation-director';
 export type { ConversationStrategy, AgendaState, TopicLifecycle, TopicStatus, PendingQuestion, ProfileConfidence, CTATiming, ProfileConfidenceField } from './conversation-director';
 
+export {
+  proveBundle, onFactChange, applyFactChange, approveFactChange,
+  suppressedFactKeys, pendingFactChanges, clearFactChangesForTest,
+  guardBundleAnswer, classifyUnavailable, logUnavailable,
+  unavailableSnapshot, safeUnavailableClientCode, goldenSeverity,
+  criticalUpperBound, PILOT,
+} from './pilot-policy';
+export type {
+  FactBundle, BundleVerdict, FactSource, ChangeAction, BundleFactKey,
+  FactChange, QueuedFactChange, FactChangeQueue, BundleGuardInput,
+  BundleGuardVerdict, UnavailableReason, UnavailableEvent,
+  UnavailableClientCode, GoldenSeverity,
+} from './pilot-policy';
 export { chipLanguageFor, localizeChipLabel, localizeChips, extractProductCards } from './advanced-sales';
+export {
+  normalizeTenantCurrency, isTenantCurrencyCode, currencySymbolFor,
+  currencyNameFor, detectCurrencyFromKnowledge, resolveTenantCurrency,
+  tenantCurrencySymbol, formatTenantMoney,
+} from '@conversation-engine/core-types';
+export type { TenantCurrencyCode } from '@conversation-engine/core-types';
 export type { ChipLanguage } from './advanced-sales';

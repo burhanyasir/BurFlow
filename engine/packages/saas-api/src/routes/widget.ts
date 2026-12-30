@@ -133,6 +133,15 @@ const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const THEMES = ['light', 'dark', 'auto'] as const;
 const POSITIONS = ['bottom-right', 'bottom-left', 'right', 'left'] as const;
 const NOTIFY_THRESHOLDS = ['all', 'sales_qualified_only'] as const;
+// Widget UI locales (engine/packages/widget i18n LOCALES). Settings offers
+// only these; anything else stored by older/other writers is ignored so a
+// dead language choice can never reach visitors as a broken locale.
+const WIDGET_LOCALES = new Set([
+  'bg', 'hr', 'cs', 'da', 'nl', 'en', 'et', 'fi', 'fr', 'de',
+  'el', 'hu', 'ga', 'it', 'lv', 'lt', 'mt', 'pl', 'pt', 'ro',
+  'sk', 'sl', 'es', 'sv', 'ar', 'ur',
+]);
+
 const MAX_STR_LEN = 5000;
 const MAX_STARTER_OPTIONS = 10;
 const MAX_ALLOWED_DOMAINS = 20;
@@ -191,7 +200,7 @@ export function sanitizeWidgetConfig(body: unknown): SanitizeResult {
     'autoOpenDelay', 'customCss', 'notificationEmail', 'slackWebhookUrl',
     'customWebhookUrl', 'alertEmails',
     'notifyThreshold', 'businessProfile', 'suggestedActions',
-    'customPrimaryColor', 'customHeaderBg', 'autoDetectTheme',
+    'customPrimaryColor', 'customHeaderBg', 'autoDetectTheme', 'locale',
   ]);
   for (const key of Object.keys(raw)) {
     if (!KNOWN_KEYS.has(key)) return { ok: false, error: `Unknown field: ${key}` };
@@ -455,6 +464,21 @@ export function sanitizeWidgetConfig(body: unknown): SanitizeResult {
     data.businessProfile = sanitized;
   }
 
+  // Chat language / RTL selector (2026-12-30): locale was stored and
+  // served publicly but rejected here as an unknown field, so no
+  // dashboard selector could ever persist Arabic/Urdu. Only locales
+  // the widget UI ships; 'auto'/empty clears to visitor language
+  // (null so the repository actually clears the column).
+  if (raw.locale !== undefined) {
+    if (typeof raw.locale !== 'string') {
+      return { ok: false, error: 'locale must be a string' };
+    }
+    const clean = raw.locale.trim().toLowerCase();
+    if (!clean || clean === 'auto') data.locale = null;
+    else if (WIDGET_LOCALES.has(clean)) data.locale = clean;
+    else return { ok: false, error: `locale must be one of: auto, ${[...WIDGET_LOCALES].join(', ')}` };
+  }
+
   for (const key of Object.keys(data)) {
     if (data[key] === undefined) delete data[key];
   }
@@ -700,15 +724,6 @@ export function brandingFallbackFromTenant(tenant: any): TenantBrandingFallback 
   };
 }
 
-// Widget UI locales (engine/packages/widget i18n LOCALES). Settings offers
-// only these; anything else stored by older/other writers is ignored so a
-// dead language choice can never reach visitors as a broken locale.
-const WIDGET_LOCALES = new Set([
-  'bg', 'hr', 'cs', 'da', 'nl', 'en', 'et', 'fi', 'fr', 'de',
-  'el', 'hu', 'ga', 'it', 'lv', 'lt', 'mt', 'pl', 'pt', 'ro',
-  'sk', 'sl', 'es', 'sv', 'ar', 'ur',
-]);
-
 /**
  * Public locale: an explicit widget-config locale wins; otherwise the
  * owner's Settings chat language. 'en' is the stored default from every
@@ -717,8 +732,8 @@ const WIDGET_LOCALES = new Set([
  * every tenant who ever saved their business name.
  */
 export function resolvePublicLocale(config: any, branding?: TenantBrandingFallback): string | undefined {
-  const configured = publicCappedString(config?.locale, 35);
-  if (configured) return configured;
+  const configured = publicCappedString(config?.locale, 35)?.trim().toLowerCase();
+  if (configured && WIDGET_LOCALES.has(configured)) return configured;
   const language = typeof branding?.language === 'string' ? branding.language.trim().toLowerCase() : '';
   return language && language !== 'en' && WIDGET_LOCALES.has(language) ? language : undefined;
 }
@@ -754,6 +769,19 @@ export function resolveEffectiveWidgetColors(
   return { effectivePrimary, effectiveHeaderBg, ownerPrimaryColor };
 }
 
+// security153: one read-time shape for auto-open on every public
+// surface. publicWidgetConfig (POST /verify) already refused a
+// non-boolean autoOpen and clamped the delay, but GET /config and
+// GET /config/:tenantId replayed both raw — a bloated legacy/other-
+// writer value reached every unauthenticated visitor.
+export function publicAutoOpen(value: unknown): boolean | undefined {
+  return typeof value === 'boolean' ? value : undefined;
+}
+export function publicAutoOpenDelay(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value)
+    ? Math.min(60, Math.max(0, value)) : undefined;
+}
+
 export function publicWidgetConfig(
   config: any,
   hideBranding = false,
@@ -778,9 +806,8 @@ export function publicWidgetConfig(
     launcherText: publicCappedString(config.launcherText, 100),
     ...canonicalWidgetSurface(config),
     customCss: sanitizePublicCss(config.customCss, MAX_STR_LEN),
-    autoOpen: typeof config.autoOpen === 'boolean' ? config.autoOpen : undefined,
-    autoOpenDelay: typeof config.autoOpenDelay === 'number' && Number.isFinite(config.autoOpenDelay)
-      ? Math.min(60, Math.max(0, config.autoOpenDelay)) : undefined,
+    autoOpen: publicAutoOpen(config.autoOpen),
+    autoOpenDelay: publicAutoOpenDelay(config.autoOpenDelay),
     locale: resolvePublicLocale(config, branding),
     effectivePrimary,
     effectiveHeaderBg,
@@ -1559,8 +1586,8 @@ export function createWidgetRoutes(
         starterOptions,
         suggestedActions,
         customCss: sanitizePublicCss(config.customCss, MAX_STR_LEN),
-        autoOpen: config.autoOpen,
-        autoOpenDelay: config.autoOpenDelay,
+        autoOpen: publicAutoOpen(config.autoOpen),
+        autoOpenDelay: publicAutoOpenDelay(config.autoOpenDelay),
         locale: resolvePublicLocale(config, branding),
         effectivePrimary,
         effectiveHeaderBg,
@@ -1638,8 +1665,8 @@ export function createWidgetRoutes(
         starterOptions: surface.starterOptions,
         suggestedActions: surface.suggestedActions,
         customCss: sanitizePublicCss(config.customCss, MAX_STR_LEN),
-        autoOpen: config.autoOpen,
-        autoOpenDelay: config.autoOpenDelay,
+        autoOpen: publicAutoOpen(config.autoOpen),
+        autoOpenDelay: publicAutoOpenDelay(config.autoOpenDelay),
         locale: resolvePublicLocale(config, branding),
         effectivePrimary,
         effectiveHeaderBg,
@@ -1675,11 +1702,40 @@ export function createWidgetRoutes(
       if (!req.tenantId) {
         return res.status(400).json({ error: 'Tenant context required' });
       }
-      const config = widgetConfigRepo.get(req.tenantId);
+      const config: any = widgetConfigRepo.get(req.tenantId);
+      // Full editable config for the owner editor (2026-12-30): the
+      // dashboard previously loaded through the public visitor surface
+      // (widget token + GET /config), whose origin gate refuses the
+      // dashboard origin for every domain-restricted tenant and while
+      // paused — "Couldn't load your chat settings" on every retry.
+      // Owner/admin only here, never origin/paused gated, and still a
+      // whitelist: notification emails / webhook URLs never leave.
+      const settingsLanguageRaw = brandingFallbackFor(req.tenantId).language;
+      const settingsLanguage = typeof settingsLanguageRaw === 'string'
+        && WIDGET_LOCALES.has(settingsLanguageRaw.trim().toLowerCase())
+        && settingsLanguageRaw.trim().toLowerCase() !== 'en'
+        ? settingsLanguageRaw.trim().toLowerCase() : null;
       res.json({
         allowedDomains: Array.isArray(config?.allowedDomains) ? config.allowedDomains : [],
         allowlistRequired: config?.allowlistRequired === true,
         widgetPaused: config?.widgetPaused === true,
+        theme: (THEMES as readonly string[]).includes(config?.theme) ? config.theme : undefined,
+        position: (POSITIONS as readonly string[]).includes(config?.position) ? config.position : undefined,
+        primaryColor: publicHexColor(config?.primaryColor),
+        greeting: publicCappedString(config?.greeting, 500),
+        launcherText: publicCappedString(config?.launcherText, 100),
+        starterOptions: publicStarterOptions(config?.starterOptions),
+        businessProfile: publicBusinessProfile(config?.businessProfile),
+        autoOpen: publicAutoOpen(config?.autoOpen),
+        autoOpenDelay: publicAutoOpenDelay(config?.autoOpenDelay),
+        locale: typeof config?.locale === 'string' && WIDGET_LOCALES.has(config.locale.trim().toLowerCase())
+          ? config.locale.trim().toLowerCase() : null,
+        settingsLanguage,
+        detectedPrimaryColor: publicHexColor(config?.detectedPrimaryColor),
+        detectedHeaderBg: publicHexColor(config?.detectedHeaderBg),
+        customPrimaryColor: publicHexColor(config?.customPrimaryColor),
+        customHeaderBg: publicHexColor(config?.customHeaderBg),
+        autoDetectTheme: typeof config?.autoDetectTheme === 'boolean' ? config.autoDetectTheme : undefined,
       });
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'Owner widget config fetch failed');
@@ -1991,8 +2047,12 @@ export function createWidgetRoutes(
       const contextTenant = await raceChatMountStage(req, 'widget context tenant', () => resolveTenantRecordAsync(tenantId));
       res.json({
         tenantId: contextTenant ? (contextTenant.slug || null) : tenantId,
-        companyName: (await raceChatMountStage(req, 'widget context company', () => resolveCompanyNameAsync(tenantId, config?.companyName))) || null,
-        greeting: config?.greeting || null,
+        // security153: same read-time caps as /config — /context
+        // replayed a bloated stored greeting/company name raw to
+        // anyone holding a slug-minted widget token.
+        companyName: publicCappedString(
+          await raceChatMountStage(req, 'widget context company', () => resolveCompanyNameAsync(tenantId, config?.companyName)), 100) || null,
+        greeting: publicCappedString(config?.greeting, 500) || null,
         primaryColor: resolveEffectiveWidgetColors(config || {}, branding).ownerPrimaryColor || null,
         logoUrl: publicImageUrl(config?.logoUrl) || publicImageUrl(branding.logoUrl) || null,
         starterOptions: surface.starterOptions,

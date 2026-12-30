@@ -1664,6 +1664,106 @@ function hasUngroundedNonPriceClaim(reply: string, kbRaw: string): boolean {
     if (/\blowest price (?:anywhere|guaranteed|promise)\b|\blowest[- ]price guarantee\b|\bguarantee[ds]? (?:the )?lowest price\b/i.test(sentence)
       && !/\blowest price\b/i.test(kb)) return true;
 
+    // Attribute / certification claims (hunt1553): the ask side
+    // declines halal, gluten-free, health-fund, SOC 2/GDPR, gift
+    // wrapping, waterproof, free-trial and cancel-anytime asks
+    // when the knowledge never states them, but a composed reply
+    // ASSERTING the same attribute passed verification untouched
+    // ("halal certified", "SOC 2 certified, free 14-day trial",
+    // "vet approved, waterproof, gift wrapping free") — invented
+    // facts on the exact facets visitors ask about, and
+    // cross-vertical chips ("Free trial?") surviving the chip
+    // filter that shares this verifier. Each asserted attribute
+    // needs the same attribute stated non-negated in the tenant's
+    // own knowledge; the honest "X is not listed here" decline
+    // (attribute named, then not-listed, no positive assertion
+    // between) survives.
+    const ATTRIBUTE_CLAIMS: Array<{ claim: RegExp; evidence: RegExp; rawEvidence?: RegExp }> = [
+      { claim: /\bhalal\b/i, evidence: /\bhalal\b/i },
+      { claim: /\bkosher\b/i, evidence: /\bkosher\b/i },
+      { claim: /\bgluten[- ]free\b/i, evidence: /\bgluten[- ]free\b/i },
+      { claim: /\bdairy[- ]free\b/i, evidence: /\bdairy[- ]free\b/i },
+      { claim: /\bnut[- ]free\b/i, evidence: /\bnut[- ]free\b/i },
+      { claim: /\bsugar[- ]free\b/i, evidence: /\bsugar[- ]free\b/i },
+      { claim: /\bvegan\b/i, evidence: /\bvegan\b/i },
+      { claim: /\bvegetarian\b/i, evidence: /\bvegetarian\b/i },
+      { claim: /\bwaterproof\b/i, evidence: /\bwaterproof\b/i },
+      { claim: /\bwater[- ]resistant\b/i, evidence: /\bwater[- ]resistant\b/i },
+      { claim: /\bmachine[- ]washable\b/i, evidence: /\bmachine[- ]washable\b/i },
+      { claim: /\bbpa[- ]free\b/i, evidence: /\bbpa[- ]free\b/i },
+      { claim: /\bcruelty[- ]free\b/i, evidence: /\bcruelty[- ]free\b/i },
+      { claim: /\bhypoallergenic\b/i, evidence: /\bhypoallergenic\b/i },
+      { claim: /\bnon[- ]toxic\b/i, evidence: /\bnon[- ]toxic\b/i },
+      {
+        claim: /\borganic\s+(?:ingredients?|materials?|cotton|food|produce|products?)\b|\borganic[- ]certified\b|\bis organic\b/i,
+        evidence: /\borganic\b/i,
+      },
+      {
+        claim: /\bsafe for (?:puppies|kittens|babies|infants|children|pregnant|pregnancy)\b/i,
+        evidence: /\bsafe for (?:puppies|kittens|babies|infants|children|pregnant|pregnancy)\b/i,
+      },
+      {
+        claim: /\b(?:vet|veterinarian|dermatologist|doctor|dentist)[- ](approved|endorsed|recommended)\b|\b(?:approved|endorsed|recommended) by (?:a |our |local )?(?:vets?|veterinarians?|dermatologists?|doctors?|dentists?)\b|\bclinically (?:proven|tested)\b/i,
+        evidence: /\b(?:vet|veterinarian|dermatologist|doctor|dentist)[- ](approved|endorsed|recommended)\b|\b(?:approved|endorsed|recommended) by (?:a |our |local )?(?:vets?|veterinarians?|dermatologists?|doctors?|dentists?)\b|\bclinically (?:proven|tested)\b/i,
+      },
+      { claim: /\bsoc\s?2\b/i, evidence: /\bsoc\s?2\b/i },
+      { claim: /\biso\s?27001\b/i, evidence: /\biso\s?27001\b/i },
+      { claim: /\bgdpr\b/i, evidence: /\bgdpr\b/i },
+      { claim: /\bhipaa\b/i, evidence: /\bhipaa\b/i },
+      { claim: /\bpci[- ]?dss\b|\bpci compliant\b/i, evidence: /\bpci[- ]?dss\b|\bpci compliant\b/i },
+      { claim: /\bgift[- ]wrap(?:ping)?\b/i, evidence: /\bgift[- ]wrap(?:ping)?\b/i },
+      { claim: /\bgift cards?\b/i, evidence: /\bgift cards?\b/i },
+      {
+        claim: /\bfree\b[^.]{0,24}\btrial\b|\btrial\b[^.]{0,24}\bfree\b/i,
+        evidence: /\bfree\b[^.]{0,24}\btrial\b|\btrial\b[^.]{0,24}\bfree\b/i,
+      },
+      { claim: /\bcancel(?:s|led|ling)? anytime\b|\bcancel[- ]anytime\b/i, evidence: /\bcancel(?:s|led|ling)? anytime\b|\bcancel[- ]anytime\b/i },
+      // "No lock-in" evidence carries its own negation, so the
+      // non-negated evidence scan can never see it; match the
+      // listed phrase directly instead.
+      { claim: /\bno lock[- ]in\b/i, evidence: /\bno lock[- ]in\b/i, rawEvidence: /\bno lock[- ]in\b/i },
+      { claim: /\bhealth funds?\b/i, evidence: /\bhealth funds?\b/i },
+      {
+        claim: /\baccept(?:s|ed|ing)?\b[^.]{0,30}\binsurance\b|\binsurance (?:is )?accepted\b/i,
+        evidence: /\binsurance\b/i,
+      },
+      {
+        claim: /\bwalk[- ]ins?\b[^.]{0,24}\b(?:welcome|accepted|available)\b/i,
+        evidence: /\bwalk[- ]ins?\b/i,
+      },
+      {
+        claim: /\bfree (?:initial |first )?(?:consultation|consult)\b|\bconsultation is free\b/i,
+        evidence: /\bfree\b[^.]{0,24}\bconsultation\b|\bconsultation\b[^.]{0,24}\bfree\b/i,
+      },
+    ];
+    for (const attr of ATTRIBUTE_CLAIMS) {
+      const global = new RegExp(attr.claim.source,
+        attr.claim.flags.includes('g') ? attr.claim.flags : `${attr.claim.flags}g`);
+      for (const m of sentence.matchAll(global)) {
+        const at = m.index ?? 0;
+        if (isNegatedClaim(sentence, at)) continue;
+        // Honest-decline shape with a long attribute subject
+        // ("SOC2 / ISO 27001 / GDPR certification or compliance
+        // is not listed here"): not-listed in the same sentence
+        // with no positive assertion between the attribute and
+        // the not-listed tail. A positive claim beside an
+        // unrelated not-listed tail ("halal certified and the
+        // exact price is not listed") carries "certified" in
+        // between and still declines.
+        const after = sentence.slice(at + m[0].length);
+        const declineTail = after.match(
+          /^([^.]{0,70}?)\b(?:is|are) not listed\b/i)
+          || after.match(/^([^.]{0,70}?)\blisted nahi\b/i);
+        if (declineTail
+          && !/\b(certified|compliant|available|accepted|welcome|offered|included|proven|approved)\b/i
+            .test(declineTail[1])) continue;
+        const grounded = attr.rawEvidence
+          ? attr.rawEvidence.test(kbLower)
+          : kbHasNonNegated(attr.evidence);
+        if (!grounded) return true;
+      }
+    }
+
     // Vague social proof and founding claims: "thousands of happy
     // customers", "serving since 2015" and "a decade of experience"
     // are figures with the digits filed off.
