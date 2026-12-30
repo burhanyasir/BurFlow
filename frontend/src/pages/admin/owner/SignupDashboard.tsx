@@ -7,7 +7,7 @@ import { useAuth } from '../../../lib/auth-context';
 import { useToast } from '../../../components/ui/Toast';
 import { API_BASE } from '../../../lib/api-client';
 import { ownerFetchJson } from '../../../lib/owner-fetch-core';
-import { safeWebsiteHref } from '../../../lib/safe-url';
+import { safeWebsiteHref, safeMailtoHref } from '../../../lib/safe-url';
 import { Search, ChevronLeft, ChevronRight, RefreshCw, ExternalLink, X, AlertTriangle, Mail } from 'lucide-react';
 
 function ownerFetch<T>(path: string, init?: RequestInit): Promise<T> {
@@ -323,7 +323,7 @@ export default function SignupDashboard() {
                       Open website <ExternalLink className="size-3.5 shrink-0" />
                     </a>
                   )}
-                  <a href={`mailto:${item.email}`} className="inline-flex min-h-11 items-center gap-1.5 rounded-full border border-hairline bg-surface px-4 text-sm font-semibold text-foreground">
+                  <a href={safeMailtoHref(item.email)} className="inline-flex min-h-11 items-center gap-1.5 rounded-full border border-hairline bg-surface px-4 text-sm font-semibold text-foreground">
                     <Mail className="size-4" /> Email them
                   </a>
                   {item.tenantId && (
@@ -425,7 +425,7 @@ export default function SignupDashboard() {
                             </a>
                           )}
                           <a
-                            href={`mailto:${item.email}`}
+                            href={safeMailtoHref(item.email)}
                             className="inline-flex min-h-11 items-center gap-1 rounded-full border border-hairline bg-surface px-3 text-xs font-semibold text-foreground transition hover:bg-surface-2"
                             title={item.website ? 'Email this person' : 'Email them and ask for their website link'}
                           >

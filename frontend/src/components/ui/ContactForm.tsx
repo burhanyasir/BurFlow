@@ -5,6 +5,7 @@ import { Select } from './Select';
 import { Button } from './Button';
 import { useToast } from './Toast';
 import { apiClient } from '../../lib/api-client';
+import { PUBLIC_LEAD_TIMEOUT_MS } from '../../lib/poll-guard-core';
 import { cn } from '../../utils/cn';
 
 export interface ContactFormProps {
@@ -59,7 +60,7 @@ export function ContactForm({ className }: ContactFormProps) {
         company: form.company,
         volume: form.volume,
         message: form.message,
-      });
+      }, { timeoutMs: PUBLIC_LEAD_TIMEOUT_MS });
       addToast('Message sent successfully!', 'success');
       setForm({ name: '', email: '', company: '', volume: '', message: '' });
     } catch {

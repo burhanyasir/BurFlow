@@ -16,10 +16,15 @@ import { randomUUID } from 'crypto';
 import { join } from 'path';
 import { createLogger, generateRequestId, runWithContext, RequestContext, createContextLogger, metrics } from '@conversation-engine/logger';
 import { enrichWithConversationIntelligence } from './conversation-intelligence';
+import { shutdownExitCodeFor } from './shutdown-exit';
 import { createChatStreamHandler } from './chat-stream';
 import { createInternalAuth } from './internal-auth';
+import {
+  createFixedWindowLimiter, validatePipelineSignup, validatePipelineLogin,
+  PIPELINE_AUTH_LIMITS, DUMMY_PASSWORD_HASH,
+} from './auth-hardening';
 import { ResponseGenerator } from '@conversation-engine/response-generator';
-import { resolveLlmBaseUrl, resolveEnvPath } from '@conversation-engine/core-types';
+import { resolveLlmBaseUrl, resolveEnvPath, configureSqliteWalConnection, startSqliteWalCheckpointing, closeSqliteStoresBestEffort } from '@conversation-engine/core-types';
 import { createAdminRouter } from './admin-api';
 import { AdminStore } from './admin-store';
 import {
@@ -34,6 +39,7 @@ import { KnowledgeRetriever } from '@conversation-engine/knowledge-pipeline';
 import { createPrimaryDatabase, assertSaaSMigrationsApplied, UserRepository, TenantRepository, generateToken, generateVerificationToken, comparePassword, WebsiteScanRepository, ScannedPageRepository, KnowledgeBaseRepository, KbDocumentRepository, KbChunkRepository } from '@conversation-engine/saas-core';
 import { createWebsiteScanScheduler } from './scheduler';
 import { backgroundLoopStatuses } from './background-loops';
+import { guardServerListenErrors } from './http-listen-guard';
 import { usableBrainApiKey } from '@conversation-engine/conversation-orchestrator';
 
 const logger = createLogger('pipeline-orchestrator');
@@ -113,8 +119,10 @@ const groundingVerifier = new GroundingVerifier(piiDetector);
 // ─── Knowledge Pipeline ────────────────────────────────────────
 const knowledgeDbPath = join(DATA_DIR, 'knowledge.db');
 const knowledgeDb = new (require('better-sqlite3'))(knowledgeDbPath);
-knowledgeDb.pragma('journal_mode = WAL');
-knowledgeDb.pragma('busy_timeout = 5000');
+// Ops 2053: same shared WAL config + checkpoint interval as every
+// other orchestrator store (was journal_mode/busy_timeout only).
+configureSqliteWalConnection(knowledgeDb);
+const knowledgeWalCheckpoint = startSqliteWalCheckpointing(knowledgeDb);
 
 const knowledgeNormalizer = new ContentNormalizer();
 const knowledgeChunker = new ContentChunker();
@@ -786,12 +794,36 @@ const websiteScanScheduler = createWebsiteScanScheduler({
 websiteScanScheduler.start();
 scanSchedulerStatus = () => websiteScanScheduler.getStatus();
 
+// security151: this duplicate auth surface carries the same budgets
+// and policy as saas-api (see auth-hardening.ts) — unbounded, it was a
+// credential-stuffing / account-creation bypass around every saas-api
+// login/signup fence whenever :3456 is reachable (docker-compose
+// publishes it).
+const pipelineLoginIpEmailLimiter = createFixedWindowLimiter(PIPELINE_AUTH_LIMITS.loginIpEmail);
+const pipelineLoginEmailLimiter = createFixedWindowLimiter(PIPELINE_AUTH_LIMITS.loginEmail);
+const pipelineSignupIpLimiter = createFixedWindowLimiter(PIPELINE_AUTH_LIMITS.signupIp);
+const pipelineSignupGlobalLimiter = createFixedWindowLimiter(PIPELINE_AUTH_LIMITS.signupGlobal);
+
+function authRateLimited(res: express.Response, retryAfterSeconds: number) {
+  res.setHeader('Retry-After', String(retryAfterSeconds));
+  return res.status(429).json({
+    error: 'Too many attempts. Please try again later.',
+    code: 'RATE_LIMITED',
+    retryAfterSeconds,
+  });
+}
+
 app.post('/api/auth/signup', (req, res) => {
   try {
-    const { email, password, name, companyName } = req.body;
-    if (!email || !password || !name) {
-      return res.status(400).json({ error: 'email, password, and name are required' });
+    const ipBudget = pipelineSignupIpLimiter.consume(`signup-ip:${req.ip || 'unknown'}`);
+    if (!ipBudget.ok) return authRateLimited(res, ipBudget.retryAfterSeconds);
+    const globalBudget = pipelineSignupGlobalLimiter.consume('signup-global');
+    if (!globalBudget.ok) return authRateLimited(res, globalBudget.retryAfterSeconds);
+    const errors = validatePipelineSignup(req.body);
+    if (errors.length > 0) {
+      return res.status(400).json({ error: errors[0], errors });
     }
+    const { email, password, name, companyName } = req.body;
     const existing = userRepo.findByEmail(email);
     if (existing) {
       return res.status(409).json({ error: 'Email already registered' });
@@ -813,17 +845,38 @@ app.post('/api/auth/signup', (req, res) => {
 
 app.post('/api/auth/login', (req, res) => {
   try {
-    const { email, password } = req.body;
-    if (!email || !password) {
-      return res.status(400).json({ error: 'email and password are required' });
+    const errors = validatePipelineLogin(req.body);
+    if (errors.length > 0) {
+      return res.status(400).json({ error: errors[0], errors });
     }
+    const { email, password } = req.body;
+    const emailKey = String(email).trim().toLowerCase();
+    const ipEmailBudget = pipelineLoginIpEmailLimiter.consume(`login:${req.ip || 'unknown'}:${emailKey}`);
+    if (!ipEmailBudget.ok) return authRateLimited(res, ipEmailBudget.retryAfterSeconds);
+    const emailBudget = pipelineLoginEmailLimiter.consume(`login-email:${emailKey}`);
+    if (!emailBudget.ok) return authRateLimited(res, emailBudget.retryAfterSeconds);
     const user = userRepo.findByEmail(email);
-    if (!user || !comparePassword(password, user.passwordHash)) {
+    // Timing-equalised: unknown accounts pay the same bcrypt compare
+    // as a wrong password, so the response time cannot enumerate
+    // registered emails.
+    const passwordOk = comparePassword(password, user?.passwordHash || DUMMY_PASSWORD_HASH);
+    if (!user || !passwordOk) {
       return res.status(401).json({ error: 'Invalid credentials' });
     }
+    // Same operator switch as saas-api: when verification is enforced,
+    // this surface must not become the unverified-login bypass.
+    if (process.env.REQUIRE_EMAIL_VERIFICATION === 'true' && !user.emailVerified) {
+      return res.status(403).json({ error: 'Email not verified', code: 'EMAIL_NOT_VERIFIED' });
+    }
     const tenants = tenantRepo.findByOwner(user.id);
-    const primaryTenant = tenants[0];
-    const token = generateToken({ sub: user.id, email: user.email, name: user.name, tenantId: primaryTenant?.id, role: 'owner', tv: user.tokenVersion ?? 0 }, JWT_SECRET);
+    // Team-only members own no tenant; fall back to a member tenant
+    // (saas-api parity) and mint the DATABASE role — previously every
+    // login claimed 'owner', including a member with no tenant at all.
+    const primaryTenant = tenants[0] || tenantRepo.findByMember(user.id)[0];
+    const role = primaryTenant
+      ? (tenantRepo.roleForUser(primaryTenant.id, user.id) || 'viewer')
+      : 'viewer';
+    const token = generateToken({ sub: user.id, email: user.email, name: user.name, tenantId: primaryTenant?.id, role, tv: user.tokenVersion ?? 0 }, JWT_SECRET);
     res.json({
       user: { id: user.id, email: user.email, name: user.name },
       tenant: primaryTenant ? { id: primaryTenant.id, name: primaryTenant.name, slug: primaryTenant.slug, plan: primaryTenant.plan } : null,
@@ -890,15 +943,71 @@ if (require.main === module) {
       socket.destroy();
     }
   });
-  server.on('error', (err) => {
-    logger.error({ err, port: PORT }, 'HTTP server error');
+  // Ops 0953 (mirror saas-api): runtime accept error after listening
+  // is log-only, but a listen failure on the fixed internal port
+  // leaves this process alive on its knowledge/scan loops never
+  // answering PIPELINE_URL, and the supervisor's restart budget is
+  // never consumed. Exit 1 so the bounded restart path engages.
+  guardServerListenErrors(server, {
+    onError: (err) => logger.error({ err, port: PORT }, 'HTTP server error'),
+    onFatal: (err) => {
+      logger.error({ err, port: PORT }, 'HTTP server failed to listen — exiting for supervisor restart');
+      process.exit(1);
+    },
   });
 
   // ─── Graceful Shutdown ────────────────────────────────────
+  let shuttingDown = false;
+  let shutdownExitCode = 0;
   function shutdown(signal: string) {
+    // Ops 0353 (mirror saas-api): an uncaught exception during drain
+    // upgrades the exit code to failure; a second signal must not
+    // re-enter and re-run server.close(). The drain-complete exit
+    // uses the tracked code — previously hardcoded 0, so a crash
+    // (uncaughtException) reported a clean stop.
+    if (signal === 'UNCAUGHT_EXCEPTION') shutdownExitCode = 1;
+    if (shuttingDown) return;
+    shuttingDown = true;
+    shutdownExitCode = shutdownExitCodeFor(signal);
     logger.info({ signal }, 'Shutting down gracefully');
+    // Ops 1053: stop accepting new background work before draining
+    // HTTP (saas-api twin stops its workers the same way). Both
+    // loops start at module load and were never stopped here, so a
+    // knowledge poll (5s) or scan tick (60s) landing inside the
+    // up-to-10s drain claimed a document / started a scan that
+    // process.exit then cut mid-work — the document sat in
+    // 'processing' until the 30-minute stale lease reclaimed it.
+    // In-flight work has no abort seam and is untouched: it settles
+    // in the drain window or lease-reclaims exactly as before. A
+    // throwing stop must not block the drain/exit path.
+    try { knowledgeWorker.stop(); } catch (err) {
+      logger.error({ err }, 'Knowledge worker stop failed during shutdown');
+    }
+    try { websiteScanScheduler.stop(); } catch (err) {
+      logger.error({ err }, 'Website scan scheduler stop failed during shutdown');
+    }
+    // Ops 2053: close every SQLite store so each WAL checkpoints on
+    // the way out — shutdown previously closed none of the five.
+    // Best-effort per store; runs on the drained path and, if the
+    // drain hangs, on the force-exit path too.
+    let storesClosed = false;
+    const closeStores = () => {
+      if (storesClosed) return;
+      storesClosed = true;
+      closeSqliteStoresBestEffort(
+        [
+          { name: 'tenant-registry', close: () => tenantRegistry.close() },
+          { name: 'sessions', close: () => sessionStore.close() },
+          { name: 'admin', close: () => adminStore.close() },
+          { name: 'dedup', close: () => dedupStore.close() },
+          { name: 'knowledge', close: () => { knowledgeWalCheckpoint.stop(); knowledgeDb.close(); } },
+        ],
+        (name, err) => logger.error({ err, store: name }, 'SQLite store close failed during shutdown'),
+      );
+    };
     const forceExit = setTimeout(() => {
       logger.info('Forcing shutdown');
+      closeStores();
       process.exit(1);
     }, 10000).unref();
     // Drop idle pooled keep-alive sockets so close() is not held
@@ -915,8 +1024,9 @@ if (require.main === module) {
     server.close(() => {
       clearTimeout(forceExit);
       clearInterval(sweepTimer);
+      closeStores();
       logger.info('HTTP server closed');
-      process.exit(0);
+      process.exit(shutdownExitCode);
     });
     sweepIdle();
   }

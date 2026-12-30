@@ -1,12 +1,15 @@
 import { Router, Request, Response } from 'express';
 import type { AsyncSqlDatabase, SqlDatabase } from '@conversation-engine/saas-core';
+import { walCheckpointStatus } from '@conversation-engine/saas-core';
 import { createLogger } from '@conversation-engine/logger';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { installedEmailFrom, isCustomerDeliverableSender, isEmailConfigured, isMalformedMailKey, isPlaceholderMailKey } from '../services/email';
 import { encryptionKeyStatus } from '../services/db-connector';
 import { optionalEnvMissingCount, parseTrustProxy, resolveAppVersion, resolveBuildCommit } from '../utils/env-config';
 import { backgroundJobStatuses } from '../utils/background-jobs';
+import { bootKnowledgeCheckStatus } from '../utils/boot-health-check';
 import { chatTurnStats } from '../utils/chat-turn-stats';
+import { stageTimingStats } from '../utils/stage-timing';
 import { readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { healthProbeRateLimit, HEALTH_PROBE_MAX_PER_MIN } from '../middleware/rate-limit';
@@ -404,6 +407,23 @@ export function createHealthRoutes(db: SqlDatabase, opts: HealthRouteOptions = {
       // allHealthy (see background-jobs.ts): a monitor keyword-
       // checks the degraded status / staleJobs / backloggedJobs.
       backgroundJobs: backgroundJobStatuses(),
+      // Boot knowledge self-heal (ops 1853): the one-shot startup
+      // check that re-enqueues crawls for widget-configured tenants
+      // with 0 knowledge chunks was log-only, so a boot-time DB
+      // failure silently left tenants answering with no knowledge
+      // for the process lifetime. It retries with bounded backoff
+      // now; status/attempts/failed-tenant count only (no tenant
+      // ids), NOT part of allHealthy — a monitor keyword-checks
+      // '"bootKnowledge":{"status":"degraded"'.
+      bootKnowledge: bootKnowledgeCheckStatus(),
+      // WAL checkpoint maintenance (ops 1953): the prod knowledge
+      // SQLite file had no checkpoint interval and no journal size
+      // cap, and checkpoint failures on the SQLite fallback path were
+      // log-only — a wedged WAL (disk pressure, stale main file) read
+      // healthy. Status/counts/timestamps only (no paths), NOT part
+      // of allHealthy — a monitor keyword-checks
+      // '"walCheckpoint":{"status":"degraded"'.
+      walCheckpoint: walCheckpointStatus(),
       // Chat-turn outcomes (ops 1553): lag/uptime/DB/jobs could all
       // read healthy while every visitor turn hit the chat deadline
       // or fell back — the intermittent-unavailable rounds had no
@@ -420,6 +440,9 @@ export function createHealthRoutes(db: SqlDatabase, opts: HealthRouteOptions = {
       // errors rejecting visitors before the route) — the SELECT-1
       // database probe beside this cannot see those.
       chat: chatTurnStats(),
+      // Platform-dec30 (14): pre-brain vs brain stage split,
+      // counts/latencies only, same not-in-readiness rule.
+      chatStages: stageTimingStats(),
       // Ops-gate proof for the staged load harness: it refuses any
       // non-localhost stage PASS unless trustProxyTwoHops is true, so
       // the value must be emitted here — it never was, and the prod

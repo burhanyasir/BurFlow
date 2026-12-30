@@ -491,9 +491,13 @@ export function createBillingRoutes(
 
   router.get('/payment-history', billingAdmin, async (req: Request, res: Response) => {
     try {
-      const { invoices } = invoiceRepo.findByTenant(req.tenantId!);
-      const { payments } = paymentRepo.findByTenant(req.tenantId!);
-      res.json({ invoices, payments });
+      // dash0653-dec29: both repos cap at the newest 20 rows and
+      // return the full total beside the page — ship both totals so
+      // the Billing payment-history table can name its cut instead
+      // of posing as the complete record past ~20 monthly payments.
+      const { invoices, total: invoicesTotal } = invoiceRepo.findByTenant(req.tenantId!);
+      const { payments, total: paymentsTotal } = paymentRepo.findByTenant(req.tenantId!);
+      res.json({ invoices, payments, invoicesTotal, paymentsTotal });
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'Payment history fetch failed');
       res.status(500).json({ error: 'Failed to fetch payment history' });

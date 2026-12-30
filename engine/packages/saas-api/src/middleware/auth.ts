@@ -305,7 +305,9 @@ type OriginCheck =
 /**
  * Fail-closed origin check for one tenant.
  *
- * Legacy tenants with NO allowlist configured: allow. Legitimate
+ * Legacy tenants with NO allowlist configured: allow + rate-limited
+ * log by default, deny only under WIDGET_LEGACY_ALLOWLIST_MODE=deny
+ * (platform-dec30). Legitimate
  * embeds may not have configured one yet, and breaking them would take
  * real stores offline; the exposure is bounded by requiring the tenant to
  * exist and be servable (enforced by callers via the tenant repository),
@@ -322,7 +324,35 @@ type OriginCheck =
  * legacy tenant (every creation path now writes one) and stays
  * allow-all.
  */
-function evaluateOrigin(config: WidgetGateConfig | null, req: Request): OriginCheck {
+/**
+ * Legacy-allowlist migration mode (platform-dec30, problem 37):
+ * WIDGET_LEGACY_ALLOWLIST_MODE=log (default) keeps legacy tenants
+ * working but logs each distinct tenant+host once/hour so the
+ * operator can see who still needs an allowlist before flipping to
+ * =deny, which refuses legacy tenants with the same coded 403 as
+ * allowlistRequired (widget already treats it as terminal). Any
+ * other value = log (never silently deny live tenants on a typo).
+ * Rate limits on the chat/token mounts bound abuse meanwhile.
+ */
+export function legacyAllowlistMode(env: NodeJS.ProcessEnv = process.env): 'log' | 'deny' {
+  return (env.WIDGET_LEGACY_ALLOWLIST_MODE || '').trim().toLowerCase() === 'deny' ? 'deny' : 'log';
+}
+
+const legacyAllowlistLoggedAt = new Map<string, number>();
+const LEGACY_LOG_INTERVAL_MS = 60 * 60_000;
+const LEGACY_LOG_MAX = 2000;
+
+function logLegacyAllowlistUse(tenantId: string | undefined, host: string | null): void {
+  const key = `${tenantId || 'unknown'}|${host || 'no-origin'}`;
+  const now = Date.now();
+  const last = legacyAllowlistLoggedAt.get(key);
+  if (last && now - last < LEGACY_LOG_INTERVAL_MS) return;
+  if (legacyAllowlistLoggedAt.size >= LEGACY_LOG_MAX) legacyAllowlistLoggedAt.clear();
+  legacyAllowlistLoggedAt.set(key, now);
+  console.warn(`[auth] legacy widget tenant without domain allowlist: tenant=${tenantId || 'unknown'} host=${host || 'no-origin'} (set allowedDomains; WIDGET_LEGACY_ALLOWLIST_MODE=deny will refuse this)`);
+}
+
+function evaluateOrigin(config: WidgetGateConfig | null, req: Request, tenantId?: string): OriginCheck {
   if (config?.widgetPaused === true) {
     return { ok: false, status: 403, error: 'Widget is paused', code: 'WIDGET_PAUSED' };
   }
@@ -331,6 +361,10 @@ function evaluateOrigin(config: WidgetGateConfig | null, req: Request): OriginCh
     if (config?.allowlistRequired === true) {
       return { ok: false, status: 403, error: 'Domain not allowed', code: 'ALLOWLIST_NOT_CONFIGURED' };
     }
+    if (legacyAllowlistMode() === 'deny') {
+      return { ok: false, status: 403, error: 'Domain not allowed', code: 'ALLOWLIST_NOT_CONFIGURED' };
+    }
+    logLegacyAllowlistUse(tenantId, requestOriginHost(req));
     return { ok: true };
   }
   const host = requestOriginHost(req);
@@ -366,7 +400,7 @@ export function checkAllowedOrigin(
       return { ok: false, status: 503, error: 'Widget configuration unavailable' };
     }
   }
-  return evaluateOrigin(config, req);
+  return evaluateOrigin(config, req, tenantId);
 }
 
 /** Async-pool twin of checkAllowedOrigin (latency-0632): same cache,
@@ -399,7 +433,7 @@ async function checkAllowedOriginAsync(
       };
     }
   }
-  return evaluateOrigin(config, req);
+  return evaluateOrigin(config, req, tenantId);
 }
 
 /**

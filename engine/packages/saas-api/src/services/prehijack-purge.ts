@@ -5,6 +5,7 @@ import type {
 } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { revokeKeyInPipeline } from './pipeline-key-sync';
+import { appOriginDomain, invalidateWidgetAuthCache } from '../middleware/auth';
 
 const baseLogger = createLogger('saas-api:prehijack-purge');
 
@@ -39,6 +40,11 @@ export interface PrehijackPurgeResult {
   queuedScansCancelled: number;
   bookingRemindersCancelled: number;
   kbJobsCancelled: number;
+  embedDomainsCleared: number;
+  customDomainsCleared: number;
+  websiteSeedsCleared: number;
+  foreignMembershipsRemoved: number;
+  supportTicketsClosed: number;
 }
 
 /** Tables created lazily by their routes / PG migrations may not exist. */
@@ -92,7 +98,37 @@ function billingTableExists(db: SqlDatabase, table: string): boolean {
  * retry-waiting, or running crawl of a squatter-chosen site survived
  * the claim and the KB worker indexed its mutable content into the
  * claimed workspace; a running job also kept its attempt fence, so
- * its knowledge writes still landed after the claim).
+ * its knowledge writes still landed after the claim), and a planted
+ * widget embed origin (security138: security49 gated unverified
+ * allowedDomains adds on the widget-config route, but the website-
+ * seeding twins — signup websiteUrl, tenant create/PUT website,
+ * onboarding primaryWebsite — plant the same origin while unverified,
+ * so the squatter's site kept embedding the claimed workspace's
+ * widget after the claim: impersonation, quota burn, lead capture
+ * into the claimed workspace), and a planted agency customDomain
+ * (security139: security49 gated new unverified claims, but a domain
+ * planted pre-gate — or by a verified accomplice admin — survived
+ * the claim on the owned tenant, presenting a squatter-chosen domain
+ * in agency/owner surfaces and blocking the domain's legitimate
+ * agency owner with the globally-unique 409 until the claiming
+ * owner noticed and cleared it by hand), and a stored website seed
+ * (security140: the security138 reset leaves the allowlist
+ * app-host-only, which is exactly the onboarding reseed condition —
+ * a planted onboarding_progress.primary_website reseeded the
+ * squatter's origin on any later progress save, even one with an
+ * empty/absent website, and a planted settings.business.website
+ * was prefilled by the wizard's restore and seeded on save, so the
+ * embed purge undid itself; the boot reindex also crawls
+ * primary_website into an empty KB), and a seat in someone else's
+ * workspace (security141: the purge walks only owned tenants, so a
+ * pre-gate invite accept, an accomplice seating the squatter, or
+ * ownership transferred away to an accomplice — transfer demotes
+ * the previous owner to admin, taking the tenant out of
+ * findByOwner — left the claiming owner holding admin access to a
+ * third party's leads/conversations, with login tenant resolution
+ * able to land them in that workspace; invitation accept requires
+ * a verified email and the team router is verified-gated, so no
+ * current legit path seats an unverified account abroad).
  * When the mailbox owner
  * claims the account — Google sign-in or password reset against a
  * still-unverified account — everything planted in the workspaces the
@@ -116,7 +152,9 @@ export async function purgePrehijackPersistence(
     settingsSlackTargetsCleared: 0, followupSchedulesDisabled: 0,
     pendingBillingCancelled: 0, scanSchedulesDisarmed: 0,
     queuedScansCancelled: 0, bookingRemindersCancelled: 0,
-    kbJobsCancelled: 0,
+    kbJobsCancelled: 0, embedDomainsCleared: 0, customDomainsCleared: 0,
+    websiteSeedsCleared: 0, foreignMembershipsRemoved: 0,
+    supportTicketsClosed: 0,
   };
   const tenants = deps.tenantRepo.findByOwner(userId);
   for (const tenant of tenants) {
@@ -135,6 +173,43 @@ export async function purgePrehijackPersistence(
     // notification address: clear/reset to the claiming owner.
     deps.widgetConfigRepo.clearNotificationTargets(tenant.id);
     if (userEmail) deps.tenantRepo.update(tenant.id, { notificationEmail: userEmail });
+    // Embed origins planted while unverified (security138): reset the
+    // allowlist to the operator app host only (dashboard preview keeps
+    // working) with allowlistRequired=true, so a legacy allow-all row
+    // fail-closes instead of opening to every origin. A legit owner
+    // re-adds their domain in settings, or an onboarding progress
+    // re-save reseeds it from the stored website (app-host-only list
+    // meets the reseed condition). No config row = nothing planted
+    // through any current creation path; leave it absent rather than
+    // inventing branding. Cache invalidation so the planted origin
+    // stops minting now, not at the 60s auth-cache TTL.
+    const widgetConfig = deps.widgetConfigRepo.get(tenant.id);
+    if (widgetConfig) {
+      const app = appOriginDomain();
+      const keep = app ? [app] : [];
+      const current = Array.isArray(widgetConfig.allowedDomains)
+        ? widgetConfig.allowedDomains : [];
+      const planted = current.filter((d) => !keep.includes(d));
+      if (planted.length > 0 || widgetConfig.allowlistRequired !== true
+        || current.length !== keep.length) {
+        deps.widgetConfigRepo.upsert(tenant.id, {
+          allowedDomains: keep,
+          allowlistRequired: true,
+        });
+        invalidateWidgetAuthCache(tenant.id);
+        result.embedDomainsCleared += planted.length;
+      }
+    }
+    // Agency customDomain planted while unverified (security139):
+    // at purge time the account is still unverified, so no stored
+    // domain on an owned tenant has verified-owner provenance.
+    // Clear only the unique domain claim — white-label branding
+    // content stays for owner review, and a legit owner re-claims
+    // in one branding save after verifying.
+    if (tenant.customDomain) {
+      deps.tenantRepo.updateBranding(tenant.id, { customDomain: null });
+      result.customDomainsCleared += 1;
+    }
     // Tenant-settings exfil targets survive every other purge step:
     // the scheduled ROI report (security46: recipients + enabled
     // schedule, claimed workspace would keep emailing its lead/revenue
@@ -150,6 +225,7 @@ export async function purgePrehijackPersistence(
     let roiClearedHere = 0;
     let slackClearedHere = 0;
     let followupDisabledHere = 0;
+    let websiteSeedClearedHere = 0;
     const { applied } = deps.tenantRepo.mergeTenantSettings(tenant.id, (settings) => {
       const autopilot = settings.autopilot;
       const roi = autopilot && typeof autopilot === 'object' ? autopilot.roi : null;
@@ -162,13 +238,30 @@ export async function purgePrehijackPersistence(
       const followup = autopilot && typeof autopilot === 'object' ? autopilot.followup : null;
       const followupPlanted = Boolean(followup && typeof followup === 'object'
         && (followup.enabled || followup.autoQueue));
-      if (!roiPlanted && !slackPlanted && !emailAlertsSuppressed && !followupPlanted) return null;
+      // Stored website seed (security140): settings.business.website
+      // is returned by tenant GET, prefilled into the onboarding
+      // wizard by restoreWorkspace, and seeded into the embed
+      // allowlist by saveWorkspace — a planted value re-arms the
+      // security138-purged origin on the owner's first wizard save.
+      // Industry and the rest of business stay for owner review.
+      const business = settings.business && typeof settings.business === 'object'
+        ? settings.business : null;
+      const websiteSeedPlanted = Boolean(business
+        && typeof business.website === 'string' && business.website.trim() !== '');
+      if (!roiPlanted && !slackPlanted && !emailAlertsSuppressed && !followupPlanted
+        && !websiteSeedPlanted) return null;
       roiClearedHere = roiPlanted ? recipients.length : 0;
       slackClearedHere = slackPlanted ? 1 : 0;
       followupDisabledHere = followupPlanted ? 1 : 0;
+      websiteSeedClearedHere = websiteSeedPlanted ? 1 : 0;
       const next: Record<string, unknown> = { ...settings };
       if (slackPlanted) next.slackWebhookUrl = '';
       if (emailAlertsSuppressed) delete next.emailLeadAlerts;
+      if (websiteSeedPlanted) {
+        const nextBusiness = { ...business };
+        delete nextBusiness.website;
+        next.business = nextBusiness;
+      }
       if (roiPlanted || followupPlanted) {
         next.autopilot = {
           ...autopilot,
@@ -183,6 +276,22 @@ export async function purgePrehijackPersistence(
       result.roiRecipientsCleared += roiClearedHere;
       result.settingsSlackTargetsCleared += slackClearedHere;
       result.followupSchedulesDisabled += followupDisabledHere;
+      result.websiteSeedsCleared += websiteSeedClearedHere;
+    }
+  }
+  // Foreign memberships (security141): remove only the claimed
+  // user's own seat in tenants they do not own — the foreign
+  // workspace, its owner and its other members are untouched, and
+  // its owner can re-invite the mailbox owner (accept works once
+  // verified). A membership row whose tenant is gone is removed
+  // too. Own-tenant rows were handled by removeAllExcept above.
+  const ownedIds = new Set(tenants.map((t) => t.id));
+  for (const member of deps.teamMemberRepo.findByUser(userId)) {
+    if (ownedIds.has(member.tenantId)) continue;
+    const tenant = deps.tenantRepo.findById(member.tenantId);
+    if (tenant && tenant.ownerId === userId) continue;
+    if (deps.teamMemberRepo.remove(member.id, member.tenantId)) {
+      result.foreignMembershipsRemoved += 1;
     }
   }
   // Pending manual billing rows (security50): cancel, never delete —
@@ -211,6 +320,33 @@ export async function purgePrehijackPersistence(
         `UPDATE ${table} SET status = 'rejected', owner_notes = ?, updated_at = ? WHERE status = 'pending' AND (${clauses.join(' OR ')})`
       ).run(note, now, ...args) as any;
       result.pendingBillingCancelled += Number(res?.changes ?? 0);
+    }
+    // Planted support tickets (security142): the third email-keyed
+    // table. Ticket creation is authenticated-only, so a squatter
+    // files under the victim's email + tenant and the ticket survives
+    // the claim as an open item in the platform owner's inbox and the
+    // claiming owner's own list — an impersonation channel the owner
+    // can act on believing the mailbox owner asked. Close (never
+    // delete, same scope as the billing rows) every non-closed ticket;
+    // the audit trail stays and a legit user re-files after verifying.
+    if (billingTableExists(deps.db, 'support_tickets')) {
+      const clauses: string[] = [];
+      const args: unknown[] = [];
+      if (tenantIds.length) {
+        clauses.push(`tenant_id IN (${tenantIds.map(() => '?').join(', ')})`);
+        args.push(...tenantIds);
+      }
+      if (userEmail) {
+        clauses.push('lower(user_email) = lower(?)');
+        args.push(userEmail);
+      }
+      if (clauses.length) {
+        const res = deps.db.prepare(
+          `UPDATE support_tickets SET status = 'closed', updated_at = ?
+           WHERE status <> 'closed' AND (${clauses.join(' OR ')})`
+        ).run(now, ...args) as any;
+        result.supportTicketsClosed += Number(res?.changes ?? 0);
+      }
     }
     // Armed scanner schedules (security51): disarm, never delete —
     // scan history stays for owner review, but the scheduler must not
@@ -294,6 +430,22 @@ export async function purgePrehijackPersistence(
         now, now, ...tenantIds,
       ) as any;
       result.kbJobsCancelled += Number(cancelled?.changes ?? 0);
+    }
+    // Stored onboarding website seed (security140): clear, never
+    // delete the progress row — steps/business type stay for owner
+    // review, but PUT /onboarding/progress must not reseed the
+    // embed allowlist from a squatter-planted primary_website (the
+    // security138 app-host-only reset is exactly its reseed
+    // condition), and the boot reindex must not crawl that site
+    // into an empty KB. A legit owner re-enters their website once.
+    if (tenantIds.length && billingTableExists(deps.db, 'onboarding_progress')) {
+      const placeholders = tenantIds.map(() => '?').join(', ');
+      const cleared = deps.db.prepare(
+        `UPDATE onboarding_progress SET primary_website = NULL, updated_at = ?
+         WHERE tenant_id IN (${placeholders})
+           AND primary_website IS NOT NULL AND TRIM(primary_website) <> ''`
+      ).run(now, ...tenantIds) as any;
+      result.websiteSeedsCleared += Number(cleared?.changes ?? 0);
     }
   }
   createContextLogger(baseLogger).warn(

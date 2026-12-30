@@ -1,7 +1,7 @@
 /**
  * Background-job start-state + tick-staleness registry (ops 0553, 0632).
  *
- * The four background jobs start non-fatally inside the listen callback
+ * The background jobs start non-fatally inside the listen callback
  * in index.ts: a start failure was log-only, so /health/detailed
  * reported status ok while webhook delivery / autopilot / booking
  * reminders / KB indexing were dead — the exact silent-degradation
@@ -17,16 +17,36 @@
  * carries lastTickAt per job plus staleJobs (running, but last tick
  * older than a generous multiple of the job's cadence). Heartbeat
  * semantics per loop, chosen so a wedge cannot mask itself:
- * - webhookDelivery (15s pass, overlap-guarded): heartbeat when a pass
- *   actually begins; a skipped pass while one is wedged records nothing.
- * - kbIndex (15s poll, backoff cap 5min): heartbeat at each poll.
- * - bookingReminders (5min, NOT overlap-guarded): heartbeat on tick
- *   completion only — starts keep firing while every tick hangs, so a
- *   start heartbeat would never go stale. Seeded once at scheduler
- *   start so a first tick that wedges still ages into stale.
+ * - webhookDelivery (15s pass, overlap-guarded): seeded at worker
+ *   start, then heartbeat once a pass enumerates due deliveries and
+ *   on its completion (ops 1453) — the old pass-begin heartbeat never
+ *   went stale while due-listing threw every pass (DB down, backlog
+ *   probe reading -1 off the same DB); a skipped overlap records
+ *   nothing.
+ * - kbIndex (15s poll, backoff cap 5min): seeded at worker start,
+ *   then heartbeat once a claim cycle enumerates kb_jobs, or while
+ *   both concurrency slots are busy with in-flight crawls (ops
+ *   1553) — the old poll-begin heartbeat never went stale while
+ *   every claim threw (DB down, backlog probe reading -1 off the
+ *   same DB), because the 5min backoff cap sits under the 15min
+ *   stale threshold.
+ * - bookingReminders (5min, overlap-guarded ops 0753): heartbeat on
+ *   successful tick completion only (ops 1253) — a start heartbeat
+ *   would never go stale while every tick hangs, and a finally
+ *   heartbeat never went stale while every tick threw (tenant
+ *   enumeration down, reminders expiring unsent, health green).
+ *   Seeded once at scheduler start so a first tick that wedges or
+ *   fails still ages into stale.
+ * - refreshTokenCleanup (hourly sweep, ops 1753): seeded at start,
+ *   then heartbeat on successful sweep only — it was absent from
+ *   this registry entirely, so a persistent DELETE failure
+ *   accumulated expired refresh_tokens with health green.
  * - autopilot (hourly, overlap-guarded): seeded at scheduler start
- *   (first tick is an hour out), then heartbeat when a tick begins and
- *   when it finishes; a skipped overlap records nothing.
+ *   (first tick is an hour out), then heartbeat once a tick's tenant
+ *   enumeration succeeds and when it finishes (ops 1353) — the old
+ *   begin+finally heartbeat never went stale while every tick threw
+ *   at enumeration, and autopilot has no backlog probe to contradict
+ *   it; a skipped overlap records nothing.
  * A job that has never ticked (lastTickAt null) is never stale: the
  * start-state check already covers not_started/failed_to_start, and
  * autopilot legitimately waits an hour for its first tick.
@@ -45,6 +65,18 @@
  * (operator choice). Same class as pipeline knowledge-queue (0832)
  * and due-scan (1032) backlog in pipeline-orchestrator health.
  *
+ * Cleanup outcome (ops 1653): a job's retention sweep can fail
+ * while its main loop heartbeats fine (kbIndex purgeOldJobs DELETE
+ * denied/timing out while claims enumerate) — log-only, retrying
+ * only on the next daily tick, so completed/failed rows accumulated
+ * past retention with health green. Loops with a cleanup sweep
+ * record each attempt via recordBackgroundJobCleanup (kbIndex
+ * purge, and the refreshTokenCleanup sweep itself, ops 1753); the snapshot
+ * carries cleanupLastSuccessAt per job plus cleanupFailingJobs
+ * (running, >=3 consecutive failures — with the worker's 1h/2h/4h
+ * retry backoff that spans hours, not one transient hiccup) and
+ * degrades on it. Success resets the count. Timestamps/counts only.
+ *
  * Deliberately NOT part of readiness/allHealthy (ops-0453 health vs
  * readiness distinction): a config-disabled job must not 503 the API,
  * and restarting does not fix a failed start caused by config — a
@@ -55,7 +87,8 @@ export type BackgroundJobName =
   | 'webhookDelivery'
   | 'autopilot'
   | 'bookingReminders'
-  | 'kbIndex';
+  | 'kbIndex'
+  | 'refreshTokenCleanup';
 
 export type BackgroundJobState =
   | 'running'
@@ -69,6 +102,7 @@ export const BACKGROUND_JOB_NAMES: BackgroundJobName[] = [
   'autopilot',
   'bookingReminders',
   'kbIndex',
+  'refreshTokenCleanup',
 ];
 
 /**
@@ -81,6 +115,7 @@ export const BACKGROUND_JOB_STALE_AFTER_MS: Record<BackgroundJobName, number> = 
   autopilot: 3 * 60 * 60_000, // hourly tick -> 3x
   bookingReminders: 30 * 60_000, // 5min tick -> 6x
   kbIndex: 15 * 60_000, // 15s poll, 5min backoff cap -> 3x worst legit gap
+  refreshTokenCleanup: 3 * 60 * 60_000, // hourly sweep, 40m retry cap -> 3x
 };
 
 /**
@@ -115,6 +150,9 @@ export interface BackgroundJobBacklog {
   oldestDueAtMs: number | null;
 }
 
+/** Consecutive cleanup failures before health degrades (ops 1653). */
+export const BACKGROUND_JOB_CLEANUP_FAILURE_THRESHOLD = 3;
+
 interface JobEntry {
   state: BackgroundJobState;
   /** Live liveness probe for workers that expose one (kb/webhook). */
@@ -123,6 +161,10 @@ interface JobEntry {
   lastTickAtMs?: number;
   /** Queue backlog probe for jobs that drain a due queue (1232). */
   backlogProbe?: () => BackgroundJobBacklog;
+  /** Epoch ms of the last successful cleanup sweep (ops 1653). */
+  cleanupLastSuccessAtMs?: number;
+  /** Cleanup failures since the last success (ops 1653). */
+  cleanupConsecutiveFailures?: number;
 }
 
 const entries = new Map<BackgroundJobName, JobEntry>();
@@ -136,7 +178,13 @@ export function markBackgroundJob(
   // Preserve any heartbeat recorded before the mark: kb/webhook tick
   // synchronously inside worker.start(), before index.ts marks running.
   const prev = entries.get(name);
-  entries.set(name, { state, probe, lastTickAtMs: prev?.lastTickAtMs, backlogProbe: prev?.backlogProbe });
+  entries.set(name, {
+    state, probe,
+    lastTickAtMs: prev?.lastTickAtMs,
+    backlogProbe: prev?.backlogProbe,
+    cleanupLastSuccessAtMs: prev?.cleanupLastSuccessAtMs,
+    cleanupConsecutiveFailures: prev?.cleanupConsecutiveFailures,
+  });
 }
 
 /** Register a queue backlog probe (1232); survives later state marks. */
@@ -165,6 +213,25 @@ export function recordBackgroundJobTick(
   }
 }
 
+/** Record one cleanup-sweep attempt outcome (ops 1653). */
+export function recordBackgroundJobCleanup(
+  name: BackgroundJobName,
+  ok: boolean,
+  atMs: number = Date.now(),
+): void {
+  let entry = entries.get(name);
+  if (!entry) {
+    entry = { state: 'not_started' };
+    entries.set(name, entry);
+  }
+  if (ok) {
+    entry.cleanupLastSuccessAtMs = atMs;
+    entry.cleanupConsecutiveFailures = 0;
+  } else {
+    entry.cleanupConsecutiveFailures = (entry.cleanupConsecutiveFailures ?? 0) + 1;
+  }
+}
+
 export function backgroundJobStatuses(nowMs: number = Date.now()): {
   status: 'healthy' | 'degraded';
   jobs: Record<BackgroundJobName, BackgroundJobState>;
@@ -172,12 +239,16 @@ export function backgroundJobStatuses(nowMs: number = Date.now()): {
   staleJobs: BackgroundJobName[];
   backlogs: Partial<Record<BackgroundJobName, { dueCount: number; oldestDueAgeMs: number | null }>>;
   backloggedJobs: BackgroundJobName[];
+  cleanupLastSuccessAt: Record<BackgroundJobName, string | null>;
+  cleanupFailingJobs: BackgroundJobName[];
 } {
   const jobs = {} as Record<BackgroundJobName, BackgroundJobState>;
   const lastTickAt = {} as Record<BackgroundJobName, string | null>;
   const staleJobs: BackgroundJobName[] = [];
   const backlogs: Partial<Record<BackgroundJobName, { dueCount: number; oldestDueAgeMs: number | null }>> = {};
   const backloggedJobs: BackgroundJobName[] = [];
+  const cleanupLastSuccessAt = {} as Record<BackgroundJobName, string | null>;
+  const cleanupFailingJobs: BackgroundJobName[] = [];
   let degraded = false;
   for (const name of BACKGROUND_JOB_NAMES) {
     const entry = entries.get(name);
@@ -219,12 +290,26 @@ export function backgroundJobStatuses(nowMs: number = Date.now()): {
         backloggedJobs.push(name);
       }
     }
+    // Cleanup sweep (ops 1653): last success per job; a running job
+    // whose sweep keeps failing degrades even while its main loop
+    // heartbeats — retention silently not happening is the signal.
+    const cleanupMs = entry?.cleanupLastSuccessAtMs;
+    cleanupLastSuccessAt[name] = typeof cleanupMs === 'number' ? new Date(cleanupMs).toISOString() : null;
+    if (state === 'running'
+      && (entry?.cleanupConsecutiveFailures ?? 0) >= BACKGROUND_JOB_CLEANUP_FAILURE_THRESHOLD) {
+      cleanupFailingJobs.push(name);
+    }
     // disabled is an operator choice (env off), not degradation.
     if (state !== 'running' && state !== 'disabled') degraded = true;
   }
   if (staleJobs.length > 0) degraded = true;
   if (backloggedJobs.length > 0) degraded = true;
-  return { status: degraded ? 'degraded' : 'healthy', jobs, lastTickAt, staleJobs, backlogs, backloggedJobs };
+  if (cleanupFailingJobs.length > 0) degraded = true;
+  return {
+    status: degraded ? 'degraded' : 'healthy',
+    jobs, lastTickAt, staleJobs, backlogs, backloggedJobs,
+    cleanupLastSuccessAt, cleanupFailingJobs,
+  };
 }
 
 /** Test seam: back to the pre-listen all-not_started snapshot. */

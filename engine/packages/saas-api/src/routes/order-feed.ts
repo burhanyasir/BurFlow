@@ -28,7 +28,9 @@ interface OrderDb {
  * API key — never the public widget token) + the tenant guard, so
  * the tenant always comes from the verified credential; a tenant id
  * in the body is ignored. Body: { orderId, amount, currency,
- * status?, itemCount?, occurredAt?, source?, leadId? }.
+ * status?, itemCount?, occurredAt?, source?, leadId?, sessionKey? }
+ * (sessionKey = optional opaque widget session key captured at
+ * checkout; hashed tenant-scoped, never stored raw).
  *
  * Per-type gate: a known booking/SaaS workspace is refused here as
  * well as in the funnel summary, so "bought" data cannot even be

@@ -29,6 +29,15 @@ export interface QuotaGuardOptions {
    */
   isQuotaExemptTenant?: (tenantId: string, req: Request) => boolean;
   /**
+   * Separate daily cap for quota-exempt (demo) tenants
+   * (platform-dec30, problem 29): exemption from the monthly plan
+   * quota must not mean unbounded model spend from a public demo
+   * widget. Per-tenant UTC-day POST counter, in-memory (a restart
+   * resets the day count — this bounds abuse, it is not billing).
+   * Unset/<=0 = no daily cap (old behaviour).
+   */
+  demoDailyCap?: number;
+  /**
    * TTL for the per-tenant monthly-count cache. Default 45s (the
    * 30-60s band from the 2026-12-20 load hunt, mirroring the 30s
    * tenant-row cache). 0 disables caching (every POST re-reads).
@@ -69,6 +78,7 @@ export function createQuotaGuard(opts: QuotaGuardOptions): QuotaGuardHandler {
   // limit raise unblocks immediately and blocked tenants never wait
   // out the TTL. Errors are never cached and still fail closed.
   const countCache = new Map<string, { used: number; ts: number }>();
+  const demoDayCounts = new Map<string, { day: string; used: number }>();
 
   const isPromise = (v: unknown): v is Promise<unknown> =>
     !!v && typeof (v as any).then === 'function';
@@ -81,7 +91,26 @@ export function createQuotaGuard(opts: QuotaGuardOptions): QuotaGuardHandler {
     // count sync DB ops — at a 4-20s poll per visitor they were the
     // dominant blocking load (load P1-1/P1-2, 2026-12-19 hunt).
     if (req.method === 'GET' || req.method === 'HEAD') return next();
-    if (opts.isQuotaExemptTenant?.(tenantId, req)) return next();
+    if (opts.isQuotaExemptTenant?.(tenantId, req)) {
+      const cap = opts.demoDailyCap ?? 0;
+      if (cap > 0) {
+        const day = new Date().toISOString().slice(0, 10);
+        const entry = demoDayCounts.get(tenantId);
+        const used = entry && entry.day === day ? entry.used : 0;
+        if (used >= cap) {
+          const message = "This demo chat has reached today's limit, so I can't reply right now. Please try again tomorrow, or contact the business directly.";
+          return res.status(429).json({
+            error: 'Demo daily limit reached',
+            code: 'DEMO_DAILY_CAP_REACHED',
+            message,
+            response: message,
+          });
+        }
+        if (demoDayCounts.size >= QUOTA_COUNT_CACHE_MAX) demoDayCounts.clear();
+        demoDayCounts.set(tenantId, { day, used: used + 1 });
+      }
+      return next();
+    }
 
     const failClosed = (err: unknown) => {
       // Fail closed — reject if we can't verify quota. Ops 1853:

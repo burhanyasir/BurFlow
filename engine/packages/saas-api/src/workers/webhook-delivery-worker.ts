@@ -35,6 +35,8 @@ export interface WebhookDeliveryDeps {
   lookupImpl?: DnsLookupAll;
   timeoutMs?: number;
   batchSize?: number;
+  /** Fired once due deliveries are enumerated (ops 1453 heartbeat). */
+  onEnumerated?: () => void;
 }
 
 export interface WebhookDeliverySummary {
@@ -191,6 +193,8 @@ export async function processPendingWebhookDeliveries(
     logger.error({ err }, 'Failed to list pending webhook deliveries');
     return summary;
   }
+  // Enumeration succeeded: the pass is really running (ops 1453).
+  deps.onEnumerated?.();
 
   for (const delivery of due) {
     let claimed = false;
@@ -303,13 +307,29 @@ export class WebhookDeliveryWorker {
 
   start(): void {
     if (this.timer) return;
+    // Seed the heartbeat at start (ops 1453, reminder/autopilot
+    // shape): if due-listing fails from boot, the seed ages into
+    // stale instead of lastTickAt staying null (never stale).
+    recordBackgroundJobTick('webhookDelivery');
     const tick = () => {
       if (this.running) return;
       this.running = true;
-      // Tick heartbeat (ops 0632): only a pass that actually begins
-      // records — a skipped overlap must not mask a wedged pass.
-      recordBackgroundJobTick('webhookDelivery');
-      processPendingWebhookDeliveries(this.deps)
+      // Heartbeat only once due deliveries enumerate, and again on
+      // completion of an enumerated pass (ops 1453): the old
+      // pass-begin heartbeat stayed fresh while listPendingRetry
+      // threw every pass (DB down), so staleJobs never named
+      // webhookDelivery and the same-DB backlog probe read -1
+      // (never degrades) — health green, no delivery ever sent.
+      // A skipped overlap still records nothing (ops 0632).
+      let enumerated = false;
+      processPendingWebhookDeliveries({
+        ...this.deps,
+        onEnumerated: () => {
+          enumerated = true;
+          recordBackgroundJobTick('webhookDelivery');
+        },
+      })
+        .then(() => { if (enumerated) recordBackgroundJobTick('webhookDelivery'); })
         .catch((err) => logger.error({ err }, 'Webhook delivery pass failed'))
         .finally(() => { this.running = false; });
     };

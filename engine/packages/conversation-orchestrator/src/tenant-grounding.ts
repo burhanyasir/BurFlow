@@ -1,4 +1,4 @@
-import { analyzeFreeShipping, conditionalFreeReturnRecord, conditionalFreeReturnReply, freeShippingSentence, kbLines, kbLinesCrLf, kbSentencesCrLf, kbSentencesLinesNoQ, parseShippingScope, stemWord, termInText } from './advanced-sales';
+import { analyzeFreeShipping, conditionalFreeReturnRecord, conditionalFreeReturnReply, freeShippingSentence, kbLines, kbLinesCrLf, kbLowerCase, kbSentencesCrLf, kbSentencesLinesNoQ, parseShippingScope, stemWord, termInText } from './advanced-sales';
 
 export { stemWord, termInText } from './advanced-sales';
 import { INSTRUCTION_HIERARCHY, quarantineUntrusted, sanitizeProfileField, hasInstructionInjection } from './prompt-guard';
@@ -3337,7 +3337,7 @@ export function deterministicDecline(
     || /\b\d{1,3}\s?%\s*off\b/.test(m)) {
     const pct = (m.match(/\b(\d{1,3})\s?%\s*off\b/) || [])[1];
     const pctListed = pct
-      ? new RegExp(`(?<![\\d.])${pct}(?:\\.0+)?\\s*%\\s*(off|discount)`).test(kb.toLowerCase())
+      ? new RegExp(`(?<![\\d.])${pct}(?:\\.0+)?\\s*%\\s*(off|discount)`).test(kbLowerCase(kb))
       : false;
     if (!pctListed) {
       return say(

@@ -427,6 +427,9 @@ export interface VisitorFunnel {
   orderFeed?: {
     businessKind: 'store' | 'booking' | 'saas' | 'unknown';
     orders: number;
+    /** Bought orders linked to an anonymous visitor session (dashqa-dec30). */
+    linkedOrders?: number;
+    linkedSessions?: number;
     revenueByCurrency: { currency: string; amount: number; orders: number }[];
     truncated: boolean;
     /** Bounded order-scan coverage (sup0832); absent on old payloads. */

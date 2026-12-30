@@ -11,6 +11,7 @@ import { extractJsonLdText, formatShopifyProducts, linearRemoveHtmlComments, lin
 
 export { extractJsonLdText, formatShopifyProducts } from './structured-data';
 import { resolvePublicUrl, isPrivateHostname, isAllowedRedirectTarget } from './ssrf-guard';
+import { formatSalePolicyRecord, saleKeepScores, parseProductPriceRecords, detectPriceConflicts, formatPriceConflictAlert, evaluateShrinkGuard } from './kb-data-integrity';
 import { fetchPublicUrl } from './safe-fetch';
 import type { DnsLookupAll } from './ssrf-guard';
 
@@ -19,6 +20,12 @@ export interface CrawlPage {
   title: string;
   text: string;
   depth: number;
+  /** True when the per-scan text budget sliced this page's text
+   *  (ops 0453) or the response body was only partially read
+   *  (ops 0753 size cap / mid-body stream error): the tail was
+   *  never read, so the page must not replace its previous chunks
+   *  or advance its baseline hash. */
+  textTruncated?: boolean;
 }
 
 export interface ScannerOptions {
@@ -92,6 +99,8 @@ export interface DueScanProgress { phase: 'started' | 'settled' }
 export type DueScanProgressCallback = (progress: DueScanProgress) => void;
 
 export interface ScanStartOptions {
+  /** Owner override for the record-count shrink guard (D20). */
+  allowShrink?: boolean;
   crawlMode?: 'discover' | 'update';
   schedule?: ScanSchedule;
   maxDepth?: number;
@@ -213,7 +222,9 @@ export function cleanHtml(html: string): string {
   // Always emit typed record: announcement div text stays in body,
   // and brain precedence keys on the Sale policy label (PR236).
   const fresh = saleSentences;
-  return fresh.length ? `${fresh.map((s) => `Sale policy: ${s.replace(/[.\s]+$/, '')}.`).join('\n')}\n${body}` : body;
+  // Structured starts/ends/timezone beside the sentence (D17):
+  // answer-time active checks must not re-guess year/offset.
+  return fresh.length ? `${fresh.map((s) => formatSalePolicyRecord(s)).join('\n')}\n${body}` : body;
 }
 
 export function extractTitle(html: string): string {
@@ -244,13 +255,21 @@ export const MAX_TOTAL_CHUNKS = 8_000;
 export const MAX_CHUNKS_PER_PAGE = 500;
 export const DEFAULT_MAX_CONCURRENT_SCANS = 3;
 
-export function extractLinks(html: string, base: string, limit = MAX_LINKS_PER_PAGE): string[] {
+export function extractLinks(
+  html: string,
+  base: string,
+  limit = MAX_LINKS_PER_PAGE,
+  opts?: { onDropped?: (href: string) => void },
+): string[] {
   const links: string[] = [];
   const seenLinks = new Set<string>();
   let match: RegExpExecArray | null;
   LINK_PATTERN.lastIndex = 0;
   while ((match = LINK_PATTERN.exec(html)) !== null) {
-    if (links.length >= limit) break;
+    // Ops 1053: with no dropped-link listener keep the old fast
+    // break; with one, keep scanning the (already size-capped) body
+    // so links cut by the cap are reported instead of silent.
+    if (links.length >= limit && !opts?.onDropped) break;
     const raw = match[1].trim().replace(/&amp;/gi, '&');
     if (!raw || raw.startsWith('javascript:') || raw.startsWith('mailto:') || raw.startsWith('tel:') || raw.startsWith('#')) continue;
     try {
@@ -259,6 +278,13 @@ export function extractLinks(html: string, base: string, limit = MAX_LINKS_PER_P
       const href = resolved.toString();
       if (href.length > MAX_CRAWL_URL_CHARS) continue;
       if (seenLinks.has(href)) continue;
+      if (links.length >= limit) {
+        // Cut by the per-page cap. Not added to seenLinks (a link
+        // farm must not grow the set past the cap); a repeated
+        // dropped link re-reports and the caller dedupes.
+        opts?.onDropped?.(href);
+        continue;
+      }
       seenLinks.add(href);
       links.push(href);
     } catch {
@@ -360,6 +386,7 @@ export function mergeDuplicatePages(pages: CrawlPage[]): CrawlPage[] {
       existing.text = existing.text ? `${existing.text}\n\n${page.text}` : page.text;
     }
     if (!existing.title && page.title) existing.title = page.title;
+    if (page.textTruncated) existing.textTruncated = true;
     existing.depth = Math.min(existing.depth, page.depth);
   }
   return [...byUrl.values()];
@@ -438,6 +465,7 @@ export class WebsiteScannerService {
   private activeScans = 0;
   private scanWaiters: Array<() => void> = [];
   private tenantChains = new Map<string, Promise<void>>();
+  private allowShrinkScans = new Set<string>();
 
   constructor(
     private deps: ScannerDeps,
@@ -503,6 +531,7 @@ export class WebsiteScannerService {
       nextScanAt: computeNextScanAt(opts.schedule || 'manual'),
     });
 
+    if (opts.allowShrink) this.allowShrinkScans.add(scan.id);
     void this.runScan(scan.id).catch(() => {
       const latest = this.deps.scanRepo.findById(scan.id);
       if (latest && latest.status === 'queued') {
@@ -573,8 +602,47 @@ export class WebsiteScannerService {
           if (status === 'deleted') statusByUrl.delete(url);
         }
       }
-      this.persistPageStates(scan, statusByUrl, crawled);
-      const sync = await this.syncKnowledgeBase(scan, crawled, statusByUrl);
+      // Record-count shrink guard (D20): a crawl seeing less than
+      // half the baseline pages/products is a broken deploy or bot
+      // wall until the owner says otherwise — keep old knowledge,
+      // alert on the scan, sync nothing.
+      if (!this.allowShrinkScans.has(scan.id)) {
+        const baseline = this.deps.pageRepo.listLatestByTenant(scan.tenantId)
+          .filter((pg) => pg.status !== 'deleted' && scanHostKey(pg.url) === scanHostKey(scan.rootUrl));
+        const countProducts = (texts: string[]) => texts
+          .reduce((n, t) => n + (t.match(/^Product:/gim) || []).length, 0);
+        const verdicts = [
+          evaluateShrinkGuard({ previous: baseline.length, current: crawled.length, kind: 'pages' }),
+          evaluateShrinkGuard({
+            previous: countProducts(baseline.map((pg) => pg.content || '')),
+            current: countProducts(crawled.map((pg) => pg.text)),
+            kind: 'products',
+          }),
+        ];
+        const blocked = verdicts.find((v) => v.blocked);
+        if (blocked) {
+          this.deps.scanRepo.markFailed(scanId, blocked.alert!, scan.tenantId);
+          return this.deps.scanRepo.findById(scanId)!;
+        }
+      }
+      this.allowShrinkScans.delete(scan.id);
+      const completeCrawl = scan.crawlMode !== 'update'
+        && detailed.failures === 0 && !detailed.truncated
+        && crawled.filter((pg) => !/^Product:/m.test(pg.text)).length < scan.pageLimit;
+      const sync = await this.syncKnowledgeBase(scan, crawled, statusByUrl, {
+        completeCrawl,
+        textTruncatedUrls: crawled.filter((pg) => pg.textTruncated).map((pg) => pg.url),
+      });
+      // Ops 0353: persist the baseline only AFTER sync, and never for
+      // pages sync could not fully index (chunk-budget truncation).
+      // Persisting first advanced those pages' hash to the new content
+      // while their old/partial chunks stayed live; the next rescan
+      // diffed them 'unchanged' and stale facts served forever.
+      // Leaving them unpersisted makes the next rescan retry them.
+      const persistStatus = sync.incompleteUrls.length > 0
+        ? new Map([...statusByUrl].filter(([url]) => !sync.incompleteUrls.includes(url)))
+        : statusByUrl;
+      this.persistPageStates(scan, persistStatus, crawled);
       const chunksIndexed = sync.chunksWritten;
       const chunksSwept = this.sweepDeletedPages(scan, crawled, statusByUrl);
       if (chunksIndexed > 0 || chunksSwept > 0) {
@@ -675,6 +743,20 @@ export class WebsiteScannerService {
       notify('started');
       try {
         results.push(await this.runScan(scan.id));
+      } catch (err) {
+        // Ops 0653 poison isolation: runScan can throw outside
+        // runScanLocked's catch (row vanished after listDueScans,
+        // findById/markFailed faulting with the DB). listDueScans is
+        // oldest-first, so one such row headed every tick and aborted
+        // the pass before scans 2..20 — every other tenant's due
+        // rescan starved while the scheduler heartbeat stayed fresh.
+        // Log + skip like the sibling drains (reminder/autopilot/
+        // webhook per-item isolation); the row stays due, shows in
+        // the due-scan backlog, and retries next tick.
+        console.warn(
+          `[Scanner] due scan ${scan.id} failed before settling, skipping: ${
+            err instanceof Error ? err.message : String(err)}`,
+        );
       } finally {
         notify('settled');
       }
@@ -722,16 +804,32 @@ export class WebsiteScannerService {
     timeoutMs: number,
     deadlineAt?: number,
     isCancelled?: () => boolean,
-  ): Promise<string[]> {
+  ): Promise<{ urls: string[]; incomplete: boolean; droppedUrls: string[]; capped: boolean }> {
     const cap = Math.max(5, Math.ceil(pageLimit * 0.75));
     const collected: string[] = [];
+    // Ops 0853: the seed caps below (prioritised slice, 8 child
+    // sitemaps, 1000 locs) were silent — a previously seeded page
+    // pushed past a cap by site growth diffed 'deleted' and was swept
+    // though it still exists and is still listed. droppedUrls are the
+    // known URLs cut by the slice; capped means an unread remainder
+    // whose URLs are unknown. The caller blocks the sweep only when
+    // baseline knowledge is actually at stake.
+    let capped = false;
+    // Ops 0653: a sitemap (or child) that cannot be read proves
+    // nothing about deletion — pages seeded only from it would diff
+    // 'deleted' and be swept. Only 404/410 everywhere (genuinely no
+    // sitemap) or a readable sitemap is complete; a 5xx/timeout/
+    // bot-wall body is incomplete and the caller blocks the sweep.
+    let incomplete = false;
+    let rootUnreadable = false;
     // Sitemap URLs come from the scanned site (child sitemaps especially),
     // so they get the full fetchHtml treatment: assertPublicUrl on the
     // initial URL and every redirect hop, manual redirects, timeout, and
     // a capped body. redirect:'follow' + res.text() let a sitemap bounce
     // the scanner into private hosts or stream an unbounded body.
-    const fetchText = (url: string): Promise<string | null> =>
-      this.fetchHtml(fetchImpl, url, timeoutMs, false, true, deadlineAt);
+    const fetchText = (url: string) =>
+      this.fetchHtmlDetailed(fetchImpl, url, timeoutMs, false, true, deadlineAt);
+    const isSitemapXml = (xml: string) => /<(urlset|sitemapindex)[\s>]/i.test(xml);
 
     const parseLocs = (xml: string): string[] =>
       // Linear block scan, capped (old `<loc[^>]*>` regex quadratic
@@ -743,9 +841,21 @@ export class WebsiteScannerService {
 
     for (const path of ['/sitemap.xml', '/sitemap_index.xml', '/wp-sitemap.xml']) {
       if (collected.length > 0 || isCancelled?.()) break;
-      const xml = await fetchText(`${root.origin}${path}`);
-      if (!xml) continue;
-      const rawChildSitemaps = linearTagBlockInners(xml, 'sitemap', 100)
+      const { text: xml, status, bodyTruncated } = await fetchText(`${root.origin}${path}`);
+      if (!xml) {
+        if (status !== 404 && status !== 410) rootUnreadable = true;
+        continue;
+      }
+      if (!isSitemapXml(xml)) { rootUnreadable = true; continue; }
+      // Ops 0753: a size-capped sitemap body may have cut locs (or
+      // child sitemaps) off the tail — same incomplete verdict as a
+      // failed read, or sitemap-only pages beyond the cap get swept.
+      if (bodyTruncated) incomplete = true;
+      // One past the cap, so an overflowing index is detected instead
+      // of silently losing its tail children (ops0853).
+      const rawChildBlocks = linearTagBlockInners(xml, 'sitemap', 101);
+      if (rawChildBlocks.length > 100) capped = true;
+      const rawChildSitemaps = rawChildBlocks.slice(0, 100)
         .map((inner) => parseLocs(inner)[0])
         .filter((loc): loc is string => Boolean(loc));
       const childSitemaps = rawChildSitemaps
@@ -762,25 +872,46 @@ export class WebsiteScannerService {
       if (rawChildSitemaps.length > 0) {
         const rank = (u: string) => /product/i.test(u) ? 0 : /collection|categor/i.test(u) ? 1 : /page/i.test(u) ? 2 : 3;
         childSitemaps.sort((a, b) => rank(a) - rank(b));
-        for (const child of childSitemaps.slice(0, 8)) {
-          if (collected.length >= 1000 || isCancelled?.()) break;
-          const childXml = await fetchText(child);
-          if (childXml) collected.push(...parseLocs(childXml).slice(0, 1000 - collected.length));
+        if (childSitemaps.length > 8) capped = true;
+        for (const [childIndex, child] of childSitemaps.slice(0, 8).entries()) {
+          if (collected.length >= 1000) {
+            if (childIndex < Math.min(childSitemaps.length, 8)) capped = true;
+            break;
+          }
+          if (isCancelled?.()) break;
+          const { text: childXml, status: childStatus, bodyTruncated: childTruncated } = await fetchText(child);
+          if (childXml && isSitemapXml(childXml)) {
+            const childLocs = parseLocs(childXml);
+            if (childLocs.length > 1000 - collected.length
+              || linearTagBlockInners(childXml, 'loc', 1001).length > 1000) capped = true;
+            collected.push(...childLocs.slice(0, 1000 - collected.length));
+            if (childTruncated) incomplete = true;
+          } else if (childStatus !== 404 && childStatus !== 410) incomplete = true;
         }
       } else {
+        if (linearTagBlockInners(xml, 'loc', 1001).length > 1000) capped = true;
         collected.push(...parseLocs(xml).slice(0, 1000));
       }
     }
 
-    return [...new Set(collected)]
+    // A readable sitemap from a fallback path supersedes an earlier
+    // path's failure; no readable sitemap + a non-404 failure is not
+    // proof the sitemap (and its seeded pages) are gone.
+    if (collected.length === 0 && rootUnreadable) incomplete = true;
+    const prioritised = [...new Set(collected)]
       .filter((u) => {
         try {
           const parsed = new URL(u);
           return isSameOrigin(parsed, root) && !NON_HTML_EXTENSIONS.test(parsed.pathname);
         } catch { return false; }
       })
-      .sort((a, b) => this.urlPriority(b) - this.urlPriority(a))
-      .slice(0, cap);
+      .sort((a, b) => this.urlPriority(b) - this.urlPriority(a));
+    return {
+      urls: prioritised.slice(0, cap),
+      incomplete,
+      droppedUrls: prioritised.slice(cap),
+      capped,
+    };
   }
 
   async crawl(scan: WebsiteScan): Promise<CrawlPage[]> {
@@ -804,25 +935,92 @@ export class WebsiteScannerService {
     const seenCap = Math.max(50, Math.min(2_500, scan.pageLimit * QUEUE_CAP_MULTIPLE));
     const warnings: string[] = [];
     let truncated = false;
+    let textSlicedPages = 0;
+    let bodyTruncatedPages = 0;
     let totalTextChars = 0;
     const remainingMs = () => deadlineAt - Date.now();
 
     const seen = new Set<string>();
     const queue = new CrawlQueue();
+    const normalizeCrawlUrl = (u: string): string => {
+      try {
+        const parsed = new URL(u);
+        if (parsed.pathname !== '/') parsed.pathname = parsed.pathname.replace(/\/+$/, '');
+        return parsed.toString();
+      } catch { return u; }
+    };
+    // Ops 0953: the seenCap refusal was silent — a baseline page
+    // linked after a flood of dead links was dropped by our own
+    // queue budget, never fetched, diffed 'deleted' and swept when
+    // the dead links answered 404 and the crawl stayed under
+    // pageLimit. Record only refused URLs that are baseline pages
+    // (bounded by the baseline; loaded lazily on first refusal so
+    // ordinary scans pay nothing) and block the sweep below.
+    let baselineUrls: Set<string> | null = null;
+    const ensureBaselineUrls = (): Set<string> => {
+      if (baselineUrls === null) {
+        baselineUrls = new Set<string>();
+        try {
+          for (const pg of this.deps.pageRepo.listLatestByTenant(scan.tenantId)) {
+            if (pg.status !== 'deleted'
+              && scanHostKey(pg.url) === scanHostKey(scan.rootUrl)
+              // Product records refresh via the feed (ops0553).
+              && !/^Product:/m.test(pg.content || '')) {
+              baselineUrls.add(normalizeCrawlUrl(pg.url));
+            }
+          }
+        } catch { /* baseline unreadable — keep the old silent path */ }
+      }
+      return baselineUrls;
+    };
+    const queueCapDroppedBaseline = new Set<string>();
+    // Ops 1053: same silent-absence class one level up — the
+    // per-page link cap (MAX_LINKS_PER_PAGE) cut links before they
+    // ever reached enqueue(), so a baseline page linked only beyond
+    // the 500th link on its sole linking page diffed 'deleted' and
+    // swept when the links ahead of it answered 404, the queue cap
+    // was not hit and the crawl stayed under pageLimit.
+    const linkCapDroppedBaseline = new Set<string>();
     const enqueue = (url: string, depth: number) => {
       if (url.length > MAX_CRAWL_URL_CHARS) return;
-      if (seen.has(url) || seen.size >= seenCap) return;
+      if (seen.has(url)) return;
+      if (seen.size >= seenCap) {
+        const normalized = normalizeCrawlUrl(url);
+        if (ensureBaselineUrls().has(normalized)) queueCapDroppedBaseline.add(normalized);
+        return;
+      }
       seen.add(url);
       queue.push(url, depth, this.urlPriority(url));
     };
     // Homepage always first; sitemap seeds are capped/prioritised.
     enqueue(scan.rootUrl, 0);
+    let sitemapDroppedUrls: string[] = [];
+    let sitemapCapped = false;
     if (scan.maxDepth > 0) {
-      for (const seed of await this.sitemapSeedUrls(
+      const sitemap = await this.sitemapSeedUrls(
         root, scan.pageLimit, fetchImpl, timeoutMs, deadlineAt,
         () => this.deps.scanRepo.findById(scan.id)?.status === 'cancelled',
-      )) {
-        enqueue(seed, 1);
+      );
+      sitemapDroppedUrls = sitemap.droppedUrls;
+      sitemapCapped = sitemap.capped;
+      for (const seed of sitemap.urls) enqueue(seed, 1);
+      if (sitemap.incomplete) {
+        // Only warn/block when previous knowledge is at stake; a
+        // first scan of a sitemap-less-but-erroring site stays silent
+        // (same rule as the ops0553 product feed).
+        let hasBaseline = false;
+        try {
+          hasBaseline = this.deps.pageRepo.listLatestByTenant(scan.tenantId)
+            .some((pg) => pg.status !== 'deleted'
+              && scanHostKey(pg.url) === scanHostKey(scan.rootUrl));
+        } catch { /* baseline unreadable — keep the old silent path */ }
+        if (hasBaseline) {
+          truncated = true;
+          warnings.push(
+            'Sitemap could not be read this scan; previous page knowledge was kept ' +
+            'and the sitemap will be retried on the next scan.',
+          );
+        }
       }
     }
     const pages: CrawlPage[] = [];
@@ -880,9 +1078,24 @@ export class WebsiteScannerService {
               ? (visible ? `${visible}\n\n${structured}` : structured)
               : visible,
             depth: item.depth,
+            // Ops 0753: a body sliced at the size cap (or cut by a
+            // mid-body stream error) never read the tail — reuse the
+            // ops0453 textTruncated path so previous chunks survive
+            // and the baseline does not advance past the partial read.
+            ...(result.bodyTruncated ? { textTruncated: true } : {}),
           };
+          if (result.bodyTruncated) bodyTruncatedPages += 1;
           if (item.depth < scan.maxDepth) {
-            for (const link of extractLinks(html, item.url)) {
+            for (const link of extractLinks(html, item.url, MAX_LINKS_PER_PAGE, {
+              onDropped: (href) => {
+                let parsed: URL;
+                try { parsed = new URL(href); } catch { return; }
+                if (!isSameOrigin(parsed, root)) return;
+                if (NON_HTML_EXTENSIONS.test(parsed.pathname)) return;
+                const normalized = normalizeCrawlUrl(parsed.toString());
+                if (ensureBaselineUrls().has(normalized)) linkCapDroppedBaseline.add(normalized);
+              },
+            })) {
               let parsed: URL;
               try { parsed = new URL(link); } catch { continue; }
               if (!isSameOrigin(parsed, root)) continue;
@@ -903,6 +1116,8 @@ export class WebsiteScannerService {
           if (room <= 0) { truncated = true; continue; }
           if (page.text.length > room) {
             page.text = page.text.slice(0, room);
+            page.textTruncated = true;
+            textSlicedPages += 1;
             truncated = true;
           }
           totalTextChars += page.text.length;
@@ -910,6 +1125,97 @@ export class WebsiteScannerService {
         } else if (page) failures.set(page.url, 'no readable text');
       }
       onProgress?.({ pages: mergeDuplicatePages(pages), discovered: seen.size, failures: failures.size });
+    }
+
+    // Ops 0453: a slice on the last page(s) previously produced no
+    // warning at all (the budget warnings above only fire when the
+    // loop re-enters), so a scan that deleted tail facts looked clean.
+    if (textSlicedPages > 0) {
+      warnings.push(
+        `Scan hit its text budget (${maxTotalTextChars} characters): ${textSlicedPages} page(s) ` +
+        'were read only in part; their previous knowledge was kept where it existed ' +
+        'and they will be retried on the next scan.',
+      );
+    }
+    // Ops 0753: partial bodies also mean tail links were never seen,
+    // so absence in this crawl proves nothing — block the sweep too.
+    if (bodyTruncatedPages > 0) {
+      truncated = true;
+      warnings.push(
+        `${bodyTruncatedPages} page(s) exceeded the scanner's per-page size limit or could ` +
+        'not be read in full and were read only in part; their previous knowledge was kept ' +
+        'where it existed and they will be retried on the next scan.',
+      );
+    }
+
+    // Ops 0853: seed-cap absence proves nothing. Block the sweep
+    // only when a baseline page is actually missing from this crawl
+    // AND was cut by the seed slice (known dropped URL) or may sit in
+    // the unread sitemap remainder (capped). A baseline page that was
+    // link-discovered anyway, or genuinely removed from the sitemap,
+    // does not block — large sites keep sweeping real deletions.
+    if (sitemapDroppedUrls.length > 0 || sitemapCapped) {
+      const normalizeSeedUrl = (u: string): string => {
+        try {
+          const parsed = new URL(u);
+          if (parsed.pathname !== '/') parsed.pathname = parsed.pathname.replace(/\/+$/, '');
+          return parsed.toString();
+        } catch { return u; }
+      };
+      const dropped = new Set(sitemapDroppedUrls.map(normalizeSeedUrl));
+      const crawledUrls = new Set(pages.map((pg) => normalizeSeedUrl(pg.url)));
+      let seedCapAtStake = false;
+      try {
+        seedCapAtStake = this.deps.pageRepo.listLatestByTenant(scan.tenantId)
+          .some((pg) => pg.status !== 'deleted'
+            && scanHostKey(pg.url) === scanHostKey(scan.rootUrl)
+            // Product records refresh via the feed (ops0553), which
+            // has not run yet at this point — not a seed-cap stake.
+            && !/^Product:/m.test(pg.content || '')
+            && !crawledUrls.has(normalizeSeedUrl(pg.url))
+            && (sitemapCapped || dropped.has(normalizeSeedUrl(pg.url))));
+      } catch { /* baseline unreadable — keep the old silent path */ }
+      if (seedCapAtStake) {
+        truncated = true;
+        warnings.push(
+          'Sitemap is larger than the scanner seed budget for this scan; ' +
+          'previous page knowledge was kept for pages beyond the budget ' +
+          'and they will be retried on the next scan.',
+        );
+      }
+    }
+
+    // Ops 0953: queue-cap absence proves nothing either. Block the
+    // sweep only when a refused URL is a baseline page missing from
+    // this crawl; a genuinely unlinked page still sweeps and a first
+    // scan (no baseline) stays silent.
+    if (queueCapDroppedBaseline.size > 0) {
+      const crawledUrls = new Set(pages.map((pg) => normalizeCrawlUrl(pg.url)));
+      if ([...queueCapDroppedBaseline].some((u) => !crawledUrls.has(u))) {
+        truncated = true;
+        warnings.push(
+          'Link queue budget for this scan was reached before every linked page ' +
+          'could be queued; previous page knowledge was kept for pages beyond ' +
+          'the queue budget and they will be retried on the next scan.',
+        );
+      }
+    }
+
+    // Ops 1053: per-page link-cap absence proves nothing either.
+    // Block the sweep only when a link cut by the cap is a baseline
+    // page missing from this crawl; a genuinely unlinked page still
+    // sweeps and a first scan (no baseline) stays silent.
+    if (linkCapDroppedBaseline.size > 0) {
+      const crawledUrls = new Set(pages.map((pg) => normalizeCrawlUrl(pg.url)));
+      if ([...linkCapDroppedBaseline].some((u) => !crawledUrls.has(u))) {
+        truncated = true;
+        warnings.push(
+          'A page on this site links to more pages than the per-page link limit ' +
+          'for this scan, so some linked pages could not be queued; previous ' +
+          'page knowledge was kept for pages beyond the per-page link limit ' +
+          'and they will be retried on the next scan.',
+        );
+      }
     }
 
     if (pages.length === 0) {
@@ -920,30 +1226,63 @@ export class WebsiteScannerService {
 
     // Shopify-style product feed: labelled product records with exact
     // prices/variants/availability, in addition to crawled pages.
+    // Ops 0553: feed incompleteness must reach the deleted-page
+    // sweep. A transient feed failure (or records past the 100 cap)
+    // previously left failures/truncated untouched, so baseline
+    // product records absent from this scan diffed 'deleted' and
+    // their chunks were purged even though the products still
+    // exist. Only a feed that answered 404/410 proves removal; a
+    // site that never had product records stays silent as before.
+    let hadProductRecords = false;
     try {
-      const feedText = remainingMs() > 0
-        ? await this.fetchHtml(
+      hadProductRecords = this.deps.pageRepo.listLatestByTenant(scan.tenantId)
+        .some((pg) => pg.status !== 'deleted'
+          && scanHostKey(pg.url) === scanHostKey(scan.rootUrl)
+          && /^Product:/m.test(pg.content || ''));
+    } catch { /* baseline unreadable — keep the old silent path */ }
+    let feedStatus: number | undefined;
+    let feedRead = false;
+    try {
+      const feedResult = remainingMs() > 0
+        ? await this.fetchHtmlDetailed(
           fetchImpl, `${root.origin}/products.json?limit=250`, timeoutMs, true, false, deadlineAt,
         )
-        : null;
-      if (feedText && feedText.trim().startsWith('{')) {
-        const currency = normalizeCrawlCurrency(this.options.currency || process.env.CRAWL_CURRENCY);
-        const allRecords = formatShopifyProducts(JSON.parse(feedText), root.origin, currency);
-        const records = allRecords.slice(0, 100);
-        if (allRecords.length > records.length) {
-          warnings.push(
-            `Product feed truncated: indexed the first ${records.length} of ${allRecords.length} products ` +
-            `from /products.json; ${allRecords.length - records.length} product(s) were not indexed.` +
-            (allRecords.length >= 250
-              ? ' The feed page was full (250), so more products may exist beyond it.'
-              : ''),
-          );
-        }
-        for (const record of records) {
-          pages.push({ url: record.url, title: record.title, text: record.content, depth: 1 });
+        : { text: null, bodyTruncated: false };
+      feedStatus = feedResult.status;
+      const feedText = feedResult.text;
+      // Ops 0753: a size-capped feed body is an unread feed, not a
+      // smaller catalogue — fall through to the kept-knowledge path.
+      if (feedText && !feedResult.bodyTruncated && feedText.trim().startsWith('{')) {
+        const parsed = JSON.parse(feedText);
+        if (parsed && Array.isArray(parsed.products)) {
+          feedRead = true;
+          const currency = normalizeCrawlCurrency(this.options.currency || process.env.CRAWL_CURRENCY);
+          const allRecords = formatShopifyProducts(parsed, root.origin, currency);
+          const records = allRecords.slice(0, 100);
+          if (allRecords.length > records.length) {
+            truncated = true;
+            warnings.push(
+              `Product feed truncated: indexed the first ${records.length} of ${allRecords.length} products ` +
+              `from /products.json; ${allRecords.length - records.length} product(s) were not indexed.` +
+              (allRecords.length >= 250
+                ? ' The feed page was full (250), so more products may exist beyond it.'
+                : ''),
+            );
+          }
+          for (const record of records) {
+            pages.push({ url: record.url, title: record.title, text: record.content, depth: 1 });
+          }
         }
       }
-    } catch { /* not a Shopify storefront — pages already crawled */ }
+    } catch { /* malformed feed — handled as unread below */ }
+    if (!feedRead && hadProductRecords && feedStatus !== 404 && feedStatus !== 410) {
+      truncated = true;
+      warnings.push(
+        'Product feed could not be read this scan' +
+        (feedStatus ? ` (HTTP ${feedStatus})` : '') +
+        '; previous product knowledge was kept and the feed will be retried on the next scan.',
+      );
+    }
 
     if (scan.crawlMode === 'update') {
       const existing = this.deps.pageRepo.listLatestByTenant(scan.tenantId);
@@ -983,7 +1322,7 @@ export class WebsiteScannerService {
     acceptJson = false,
     acceptXml = false,
     deadlineAt?: number,
-  ): Promise<{ text: string | null; status?: number }> {
+  ): Promise<{ text: string | null; status?: number; bodyTruncated?: boolean }> {
     const MAX_REDIRECTS = 5;
     const MAX_RESPONSE_BYTES = 5 * 1024 * 1024; // 5MB
     let currentUrl = url;
@@ -1084,11 +1423,24 @@ export class WebsiteScannerService {
 
         // Enforce the size limit while streaming: buffering the whole
         // body and slicing afterwards is a memory DoS on hostile sites.
+        // Ops 0753: report when the cap (or a mid-body stream error)
+        // cut the body — callers previously ingested the head as the
+        // whole page/feed/sitemap, purging tail knowledge silently.
+        // Landing exactly on the cap counts as partial: completeness
+        // cannot be proven without reading past it.
         const cap = acceptXml ? 2 * 1024 * 1024 : MAX_RESPONSE_BYTES;
         const reader = (res as any).body?.getReader?.();
-        if (!reader) return { text: (await res.text()).slice(0, cap), status: res.status };
+        if (!reader) {
+          const full = await res.text();
+          return {
+            text: full.slice(0, cap),
+            status: res.status,
+            bodyTruncated: full.length > cap,
+          };
+        }
         const chunks: Uint8Array[] = [];
         let total = 0;
+        let bodyTruncated = false;
         try {
           for (;;) {
             const { done, value } = await reader.read();
@@ -1098,18 +1450,22 @@ export class WebsiteScannerService {
             chunks.push(value.length > room ? value.subarray(0, room) : value);
             total += value.length;
             if (total >= cap) {
+              bodyTruncated = true;
               try { await reader.cancel(); } catch { /* already closed */ }
               break;
             }
           }
         } catch {
-          /* partial body is still parseable */
+          // Partial body is still parseable, but it is partial.
+          bodyTruncated = true;
         }
+        const decoded = new TextDecoder('utf-8', { fatal: false })
+          .decode(Buffer.concat(chunks));
+        if (decoded.length > cap) bodyTruncated = true;
         return {
-          text: new TextDecoder('utf-8', { fatal: false })
-            .decode(Buffer.concat(chunks))
-            .slice(0, cap),
+          text: decoded.slice(0, cap),
           status: res.status,
+          bodyTruncated,
         };
       } catch {
         return { text: null };
@@ -1253,7 +1609,8 @@ export class WebsiteScannerService {
     scan: WebsiteScan,
     pages: CrawlPage[],
     statusByUrl: Map<string, ScannedPageStatus>,
-  ): Promise<{ chunksWritten: number; chunksTruncated: number; warning?: string }> {
+    opts: { completeCrawl?: boolean; textTruncatedUrls?: string[] } = {},
+  ): Promise<{ chunksWritten: number; chunksTruncated: number; incompleteUrls: string[]; warning?: string }> {
     const host = new URL(scan.rootUrl).hostname;
     let kb = this.deps.kbRepo.listByTenant(scan.tenantId)
       .find(k => k.name === `Website: ${host}`) || null;
@@ -1274,19 +1631,43 @@ export class WebsiteScannerService {
     const byUrl = new Map<string, { title: string; chunks: string[] }>();
     let plannedChunks = 0;
     let chunksTruncated = 0;
+    // Changed pages not fully indexed this scan (ops 0353): caller
+    // must not advance their baseline, or the next rescan diffs them
+    // 'unchanged' and the missing/stale chunks never heal.
+    const incompleteUrls: string[] = [];
+    const textTruncatedUrls = new Set(opts.textTruncatedUrls || []);
     for (const page of changed) {
+      // Ops 0453: the crawl text budget sliced this page before its
+      // tail was read. Indexing the head would delete the previous
+      // chunks (tail facts included) and persisting the sliced hash
+      // would strand the loss. An updated page keeps its previous
+      // full chunks; a new page indexes its head; neither advances
+      // its baseline, so the next scan retries the whole page.
+      if (textTruncatedUrls.has(page.url)) {
+        if (!incompleteUrls.includes(page.url)) incompleteUrls.push(page.url);
+        if (statusByUrl.get(page.url) === 'updated') continue;
+      }
       let pieces = chunkText(page.text, 1200, 100).filter((c) => c.trim());
       if (pieces.length > MAX_CHUNKS_PER_PAGE) {
         chunksTruncated += pieces.length - MAX_CHUNKS_PER_PAGE;
         pieces = pieces.slice(0, MAX_CHUNKS_PER_PAGE);
+        incompleteUrls.push(page.url);
       }
       const room = maxTotalChunks - plannedChunks;
-      if (room <= 0) { chunksTruncated += pieces.length; continue; }
+      if (room <= 0) {
+        chunksTruncated += pieces.length;
+        if (!incompleteUrls.includes(page.url)) incompleteUrls.push(page.url);
+        continue;
+      }
       if (pieces.length > room) {
         chunksTruncated += pieces.length - room;
         pieces = pieces.slice(0, room);
+        if (!incompleteUrls.includes(page.url)) incompleteUrls.push(page.url);
       }
-      if (pieces.length === 0) continue;
+      if (pieces.length === 0) {
+        if (!incompleteUrls.includes(page.url)) incompleteUrls.push(page.url);
+        continue;
+      }
       let entry = byUrl.get(page.url);
       if (!entry) { entry = { title: page.title, chunks: [] }; byUrl.set(page.url, entry); }
       entry.chunks.push(...pieces);
@@ -1370,28 +1751,61 @@ export class WebsiteScannerService {
     // Purge stale sale copies on THIS path too (PR234 purge lived
     // in persistCrawledPages, which dashboard scans never call),
     // including all-unchanged rescans.
+    // Superseded-sale purge (D17): any stored sale end the fresh
+    // crawl does not evidence is superseded — extended, shortened,
+    // or (complete crawl, no sale found) removed entirely.
     try {
-      const MONTHS: Record<string, number> = { jan:1,feb:2,mar:3,apr:4,may:5,jun:6,jul:7,aug:8,sep:9,sept:9,oct:10,nov:11,dec:12 };
-      let incomingMax = 0;
-      for (const p of pages) { const re=/\bsale ends?\s+(?:on\s+)?(\d{1,2})\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*(?:\s+((?:19|20)\d{2}))?/gi; let m: RegExpExecArray|null; while((m=re.exec(p.text))!==null){ incomingMax=Math.max(incomingMax,(m[3]?+m[3]:0)*10000+MONTHS[m[2].toLowerCase()]*100+(+m[1])); } }
-      if (incomingMax && this.deps.chunkRepo.purgeStaleSaleChunks(scan.tenantId, incomingMax) > 0) {
+      const incomingScores = saleKeepScores(pages.map((pg) => pg.text));
+      const purged = incomingScores.length > 0
+        ? this.deps.chunkRepo.purgeSupersededSaleChunks(scan.tenantId, incomingScores)
+        : opts.completeCrawl
+          ? this.deps.chunkRepo.purgeSupersededSaleChunks(scan.tenantId, null)
+          : 0;
+      if (purged > 0) {
         try { this.deps.onKnowledgeChanged?.(scan.tenantId); } catch { /* TTL */ }
       }
+    } catch { /* best-effort */ }
+    // Price conflicts (D16/D18): incoming labelled records vs each
+    // other and vs the stored KB — same product+pack+currency at
+    // two prices is an owner-review warning, never a silent pick.
+    let priceConflictWarnings: string[] = [];
+    try {
+      const sourceOf = (url: string) => {
+        try {
+          const host = new URL(url).hostname.toLowerCase();
+          if (host.includes('whop')) return 'whop';
+          if (host.includes('shopify') || host.includes('myshopify')) return 'shopify';
+        } catch { /* fall through */ }
+        return 'storefront';
+      };
+      const incoming = pages.flatMap((pg) => parseProductPriceRecords(pg.text, sourceOf(pg.url)));
+      const stored = this.deps.chunkRepo.listProductRecordChunks(scan.tenantId)
+        .flatMap((content) => parseProductPriceRecords(content, 'knowledge-base'));
+      // Only conflicts the incoming crawl participates in: a stored
+      // conflict this scan did not touch is not re-alerted forever.
+      const incomingKeys = new Set(incoming.map((r) => `${r.productKey}|${r.pack}|${r.currency}`));
+      priceConflictWarnings = detectPriceConflicts([...incoming, ...stored])
+        .filter((c) => incomingKeys.has(`${c.productKey}|${c.pack}|${c.currency}`))
+        .slice(0, 5)
+        .map(formatPriceConflictAlert);
     } catch { /* best-effort */ }
     const liveDocs = this.deps.docRepo.listByKnowledgeBase(kb.id, scan.tenantId)
       .filter((d) => (d.status as string) !== 'deleted');
     const hasChunks = liveDocs.some((d) => (d.chunkCount || 0) > 0) || chunksWritten > 0;
     this.deps.kbRepo.updateStatus(kb.id, hasChunks ? 'completed' : 'pending', liveDocs.length, scan.tenantId);
     const warnings = [
+      ...priceConflictWarnings,
       ...(chunksTruncated > 0
         ? [`Indexing truncated: ${chunksTruncated} chunk(s) beyond the per-scan budget ` +
-          `(${maxTotalChunks} chunks, ${MAX_CHUNKS_PER_PAGE} per page) were not indexed.`]
+          `(${maxTotalChunks} chunks, ${MAX_CHUNKS_PER_PAGE} per page) were not indexed; ` +
+          'the affected page(s) will be retried on the next scan.']
         : []),
       ...(embedWarning ? [embedWarning] : []),
     ];
     return {
       chunksWritten,
       chunksTruncated,
+      incompleteUrls,
       warning: warnings.length > 0 ? warnings.join(' ') : undefined,
     };
   }

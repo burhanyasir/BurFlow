@@ -36,7 +36,7 @@ describe('boot knowledge health check (latency-0432)', () => {
     const timer = scheduleBootKnowledgeHealthCheck(d, 60_000);
     expect(d.enqueueReindex).not.toHaveBeenCalled();
     expect(d.warn).not.toHaveBeenCalled();
-    clearTimeout(timer);
+    timer.stop();
     expect(BOOT_HEALTH_CHECK_DELAY_MS).toBeGreaterThanOrEqual(1000);
   });
 

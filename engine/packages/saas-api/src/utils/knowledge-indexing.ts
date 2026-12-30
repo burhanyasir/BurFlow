@@ -1,5 +1,6 @@
 import { randomUUID } from 'crypto';
 import type { SqlDatabase } from '@conversation-engine/saas-core';
+import { saleKeepScores } from '@conversation-engine/saas-core';
 
 /**
  * Shared knowledge indexing primitives: page chunking, keyword (BM25-ish)
@@ -273,14 +274,27 @@ export function rankChunks<T extends RankableChunk>(
   const K1 = 1.2;
   const B = 0.75;
   const N = docs.length;
+  // lat0453: per-query constants hoisted out of the per-chunk map.
+  // idf depends only on (term, df, N) — recomputing Math.log for every
+  // chunk x matched term (400-chunk chat corpus, 1000 on /search) and
+  // re-filtering namedTerms with a regex per term per priced chunk was
+  // identical work repeated hundreds of times per turn. Values are
+  // bit-identical; only the repetition is gone.
+  const idfByTerm = new Map<string, number>();
+  for (const term of queryTerms) {
+    const df = docFreq.get(term) || 0;
+    idfByTerm.set(term, Math.log(1 + (N - df + 0.5) / (df + 0.5)));
+  }
+  const namedTerms = priceIntent
+    ? queryTerms.filter((t) => !/^(price|cost|fee|rate|charge|discount|sale|offer|deal|much)$/.test(t))
+    : [];
 
   const ranked = docs.map(({ chunk, tf, length, contentLower, hasCurrencyAmount, isProductRecord }) => {
     let keywordScore = 0;
     for (const term of queryTerms) {
       const freq = tf.get(term) || 0;
       if (freq === 0) continue;
-      const df = docFreq.get(term) || 0;
-      const idf = Math.log(1 + (N - df + 0.5) / (df + 0.5));
+      const idf = idfByTerm.get(term) || 0;
       keywordScore += idf * ((freq * (K1 + 1)) / (freq + K1 * (1 - B + B * (length / avgLength))));
     }
     if (phrase.length >= 8 && contentLower.includes(phrase)) {
@@ -295,7 +309,6 @@ export function rankChunks<T extends RankableChunk>(
       // exact stemmed-token matches from the tf map — substring
       // matching let "vest" hit "investment" and "mat" hit
       // "material", boosting the wrong priced chunk.
-      const namedTerms = queryTerms.filter((t) => !/^(price|cost|fee|rate|charge|discount|sale|offer|deal|much)$/.test(t));
       const namedHits = namedTerms.filter((t) => tf.has(t)).length;
       if (namedTerms.length > 0 && namedHits === namedTerms.length) keywordScore += 4;
       else if (namedHits > 0) keywordScore += 2;
@@ -379,6 +392,9 @@ export interface PersistCrawledPagesOptions {
   /** Real embedding model label recorded when vectors are stored. */
   embeddingModel?: string;
   jobId?: string;
+  /** Complete discover crawl: absence of a sale record proves it
+   *  was removed, so stored sale records are purged (D17). */
+  completeCrawl?: boolean;
 }
 
 export interface PersistCrawledPagesResult {
@@ -836,6 +852,9 @@ function saleEndScores(text: string): number[] {
     const year = m[3] ? +m[3] : m[6] ? +m[6] : 0;
     if (day && month) scores.push(year * 10000 + month * 100 + day);
   }
+  for (const sm of text.matchAll(/Sale ends at:\s*(\d{4})-(\d{2})-(\d{2})/gi)) {
+    scores.push(+sm[1] * 10000 + (+sm[2]) * 100 + (+sm[3]));
+  }
   return scores;
 }
 
@@ -850,25 +869,31 @@ function saleEndScores(text: string): number[] {
  * a chunk left with nothing meaningful is deleted. Generic
  * for any tenant/sale; no later date evidenced, no purge.
  */
-function purgeStaleSaleChunks(db: SqlDatabase, tenantId: string, incomingMax: number): void {
-  if (!incomingMax) return;
+function purgeStaleSaleChunks(
+  db: SqlDatabase, tenantId: string, incomingScores: number[], completeCrawl = false,
+): void {
+  // Superseded semantics (D17): any stored sale end the crawl does
+  // not evidence is superseded (extended OR shortened); a complete
+  // crawl evidencing no sale purges the removed sale entirely.
+  if (!incomingScores.length && !completeCrawl) return;
   try {
     const rows = db.prepare(
       `SELECT id, content FROM kb_chunks WHERE tenant_id = ? AND LOWER(content) LIKE '%sale end%'`,
     ).all(tenantId) as Array<{ id: string; content: string }>;
-    // Dec->Jan extension: a Jan end beside a Dec end is next
-    // year's, so the Dec copy is the stale one.
-    const isStale = (s: number) => (incomingMax < 300 && s >= 1100 && s < 10000)
-      ? true
-      : (s < 300 && incomingMax >= 1100 && incomingMax < 10000) ? false : s < incomingMax;
+    const isKept = (score: number) => incomingScores.some((k) =>
+      k === score || (k % 10000 === score % 10000 && (k < 10000 || score < 10000)));
+    const isStale = (s: number) => !isKept(s);
     for (const row of rows) {
       const scores = saleEndScores(row.content);
       if (!scores.some(isStale)) continue;
+      const keptRemains = scores.some((x) => !isStale(x));
       const cleaned = row.content
         .split(/(?<=[.!?])\s+|\n+/)
         .filter((sentence) => {
           const s = saleEndScores(sentence);
-          return !(s.length && s.every(isStale));
+          if (s.length && s.every(isStale)) return false;
+          if (!keptRemains && /^Sale (starts at|ends at|timezone):/i.test(sentence.trim())) return false;
+          return true;
         })
         .join('\n')
         .trim();
@@ -931,7 +956,7 @@ export async function persistCrawledPages(
   }
   if (bySource.size === 0) return { chunksStored: 0, pagesStored: 0, embeddedChunks: 0, chunksTruncated };
 
-  const incomingSaleMax = Math.max(0, ...opts.pages.flatMap((p) => saleEndScores(p.content || '')));
+  const incomingSaleScores = saleKeepScores(opts.pages.map((p) => p.content || ''));
   // Unchanged-content short-circuit (security8): a duplicate upload
   // (content-hash dedupe returns no pipeline chunks, so the fallback
   // text re-persists) and an unchanged rescan page both re-embedded
@@ -975,7 +1000,7 @@ export async function persistCrawledPages(
     chunksSkippedUnchanged += info.chunks;
   }
   if (bySource.size === 0) {
-    purgeStaleSaleChunks(db, tenantId, incomingSaleMax);
+    purgeStaleSaleChunks(db, tenantId, incomingSaleScores, opts.completeCrawl);
     return {
       chunksStored: chunksSkippedUnchanged,
       pagesStored: unchanged.size,
@@ -1058,7 +1083,7 @@ export async function persistCrawledPages(
       `beyond the per-crawl budget (${MAX_PERSIST_CHUNKS_PER_CRAWL}) were not indexed.`,
     );
   }
-  purgeStaleSaleChunks(db, tenantId, incomingSaleMax);
+  purgeStaleSaleChunks(db, tenantId, incomingSaleScores, opts.completeCrawl);
   return {
     chunksStored: chunksStored + chunksSkippedUnchanged,
     pagesStored: bySource.size + unchanged.size,

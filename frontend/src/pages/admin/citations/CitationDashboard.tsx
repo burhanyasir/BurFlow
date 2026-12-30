@@ -15,7 +15,10 @@ interface OverviewData {
 
 interface ConfidenceBucket {
   range: string;
+  // dash1653-dec29: answers quoted from documents in this match
+  // band (citation-weighted), not a document count.
   count: number;
+  documents?: number;
   percentage: number;
 }
 
@@ -182,7 +185,8 @@ export default function CitationDashboard() {
             <Panel>
               <h2 className="text-lg font-bold tracking-tight">How well answers matched</h2>
               <p className="mt-1 text-sm text-muted-foreground">
-                How closely the quoted text matched each question. Many weak matches usually
+                How closely the quoted text matched each question, grouped by each
+                document's average match. Many weak matches usually
                 mean your business info is missing something visitors ask about.
               </p>
               <div className="mt-5">
@@ -228,7 +232,10 @@ export default function CitationDashboard() {
                               {CONFIDENCE_TEXT[label]}
                             </span>
                             <span className="tabular-nums text-muted-foreground">
-                              {count} {count === 1 ? 'document' : 'documents'} · {share}%
+                              {count.toLocaleString('en-US')} {count === 1 ? 'answer' : 'answers'} quoted
+                              {typeof bucket?.documents === 'number'
+                                ? ` from ${bucket.documents.toLocaleString('en-US')} ${bucket.documents === 1 ? 'document' : 'documents'}`
+                                : ''} · {share}%
                             </span>
                           </li>
                         );

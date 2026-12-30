@@ -127,7 +127,7 @@ export function ChatWidgetDemo() {
               </div>
               <div className="flex items-center justify-between border-t border-hairline px-4 py-2.5 text-[10px] text-muted-foreground">
                 <span className="inline-flex items-center gap-1"><Lock className="h-3 w-3" /> Encrypted</span>
-                <span className="inline-flex items-center gap-1"><Globe className="h-3 w-3" /> 40+ languages</span>
+                <span className="inline-flex items-center gap-1"><Globe className="h-3 w-3" /> 26 languages</span>
               </div>
               <div className="border-t border-hairline p-3">
                 <div className="flex items-center gap-2 rounded-full border border-hairline bg-white/[0.03] px-3 py-2 focus-within:ring-1 focus-within:ring-ring">

@@ -89,6 +89,11 @@ export function buildRevenueAttribution(
   bookings: AttributionBooking[],
   options: {
     startDate?: string; endDate?: string; truncated?: boolean;
+    /** dash1053-dec29: leads actually loaded vs the tenant's full
+     *  lead total, so the dashboard can name the newest-N-of-M cut
+     *  instead of a bare truncated flag it rendered only under the
+     *  sales-by-source section. */
+    scannedLeads?: number; totalLeads?: number;
     /** False for a known store: booking/demo counts are an
      *  appointment signal and must not leak into its ROI funnel
      *  (same server gate as the engagement funnel booking stage).
@@ -101,9 +106,26 @@ export function buildRevenueAttribution(
     (!options.endDate || iso.slice(0, 10) <= options.endDate);
   const periodLeads = leads.filter((lead) => inPeriod(lead.createdAt));
 
-  const entries = periodLeads
+  // A recorded sale belongs to the period it was recorded in
+  // (dash0353), same attribution as bookings above (sup2032) and
+  // the visitor funnel's Bought stage: filtering revenue by lead
+  // creation dropped a December sale recorded on a November lead
+  // (the normal record-an-outcome flow) from December entirely,
+  // and counted a January-recorded sale on a December lead as
+  // December's. Lead / qualified counts stay period-cohort counts.
+  // Legacy revenue without recordedAt falls back to lead creation
+  // (recordedRevenue); a garbage recordedAt is claimed by no
+  // period — lexicographic compare would sort 'not-a-date' after
+  // every ISO start date (sup0032-dash). No period = all-time.
+  const revenueInPeriod = (recordedAt: string) => {
+    if (!options.startDate && !options.endDate) return true;
+    if (!/^\d{4}-\d{2}-\d{2}/.test(recordedAt) || !Number.isFinite(Date.parse(recordedAt))) return false;
+    return inPeriod(recordedAt);
+  };
+  const entries = leads
     .map((lead) => ({ lead, revenue: recordedRevenue(lead) }))
-    .filter((e): e is { lead: AttributionLead; revenue: RecordedRevenue } => e.revenue !== null);
+    .filter((e): e is { lead: AttributionLead; revenue: RecordedRevenue } =>
+      e.revenue !== null && revenueInPeriod(e.revenue.recordedAt));
 
   const byCurrency = new Map<string, number[]>();
   for (const { revenue } of entries) {
@@ -129,7 +151,14 @@ export function buildRevenueAttribution(
     bySourceMap.set(source, row);
   }
   for (const { lead, revenue } of entries) {
-    const row = bySourceMap.get(lead.source || 'unknown')!;
+    // dash0353: a deal recorded in the period can sit on a lead
+    // created before it, whose source may have no period-cohort
+    // row yet — create it (leads: 0 for this period) instead of
+    // crashing or dropping the deal from its source.
+    const source = lead.source || 'unknown';
+    const row = bySourceMap.get(source)
+      || { source, leads: 0, recordedDeals: 0, totals: new Map<string, number>() };
+    bySourceMap.set(source, row);
     row.recordedDeals += 1;
     row.totals.set(revenue.currency, round2((row.totals.get(revenue.currency) || 0) + revenue.amount));
   }
@@ -171,6 +200,18 @@ export function buildRevenueAttribution(
   return {
     period: { startDate: options.startDate || null, endDate: options.endDate || null },
     truncated: options.truncated === true,
+    // Only a usable pair ships; anything else is null so the
+    // dashboard falls back to the flag wording, never invents.
+    scannedLeads: Number.isInteger(options.scannedLeads) && (options.scannedLeads as number) >= 0
+      && Number.isInteger(options.totalLeads)
+      && (options.totalLeads as number) >= (options.scannedLeads as number)
+      ? options.scannedLeads
+      : null,
+    totalLeads: Number.isInteger(options.scannedLeads) && (options.scannedLeads as number) >= 0
+      && Number.isInteger(options.totalLeads)
+      && (options.totalLeads as number) >= (options.scannedLeads as number)
+      ? options.totalLeads
+      : null,
     funnel: {
       leads: periodLeads.length,
       salesQualified: qualified,
@@ -178,7 +219,12 @@ export function buildRevenueAttribution(
       bookings: bookingCounts,
       bookingConfirmPct: pct(bookingCounts.confirmed, bookingCounts.confirmed + bookingCounts.declined),
       recordedDeals: entries.length,
-      revenueCoveragePct: pct(entries.length, periodLeads.length),
+      // Deals recorded in the period are not a subset of leads
+      // created in it (dash0353): past the cohort the ratio is
+      // not a coverage percent — refuse it, never print >100%.
+      revenueCoveragePct: entries.length <= periodLeads.length
+        ? pct(entries.length, periodLeads.length)
+        : null,
     },
     currencies,
     bySource,

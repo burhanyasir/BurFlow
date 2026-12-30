@@ -10,6 +10,7 @@ import {
   validateRequiredString, validateOptionalString, validateRequiredEnum, validateEnum,
 } from '../middleware/validate';
 import { adminOrOwner } from '../middleware/roles';
+import { isPublicHttpUrl, publicHttpUrl } from '../utils/website-url';
 
 const logger = createLogger('saas-api:trust');
 
@@ -50,6 +51,13 @@ function fileUrlError(fileUrl: unknown): string | null {
       return 'fileUrl must be an http(s) URL without embedded credentials';
     }
   } catch { return 'fileUrl must be a valid URL'; }
+  // security137: same public-host fence as every other stored URL
+  // (security131-136) — a private/loopback/.local fileUrl was stored
+  // and handed back by GET /dpa to any tenant member as a link into
+  // their own LAN.
+  if (!isPublicHttpUrl(fileUrl)) {
+    return 'fileUrl must point to a public host, not a private or local address';
+  }
   return null;
 }
 
@@ -186,7 +194,8 @@ export function createTrustRoutes(
   router.get('/compliance', (req: Request, res: Response) => {
     try {
       const docs = complianceRepo.listByTenant(req.tenantId!);
-      res.json(docs);
+      // security137: legacy rows may carry a non-public fileUrl.
+      res.json(docs.map((d) => ({ ...d, fileUrl: publicHttpUrl(d.fileUrl) ?? null })));
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'List compliance documents failed');
       res.status(500).json({ error: 'Failed to list compliance documents' });
@@ -199,7 +208,8 @@ export function createTrustRoutes(
     try {
       const dpa = dpaRepo.findByTenant(req.tenantId!);
       if (!dpa) return res.json(null);
-      res.json(dpa);
+      // security137: legacy rows may carry a non-public fileUrl.
+      res.json({ ...dpa, fileUrl: publicHttpUrl(dpa.fileUrl) ?? null });
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'Get DPA failed');
       res.status(500).json({ error: 'Failed to fetch DPA' });

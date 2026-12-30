@@ -9,6 +9,7 @@ import { fetchLeads, updateLeadCrm } from '../../../hooks/useConversationIntelli
 import { statusVariant, qualificationVariant } from '../../../types/conversation-intelligence';
 import type { LeadSummary } from '../../../types/conversation-intelligence';
 import { apiClient, fetchWithAuth } from '../../../lib/api-client';
+import { safeMailtoHref, safeTelHref } from '../../../lib/safe-url';
 import { useAuth } from '../../../lib/auth-context';
 import { canExportDashboardData, calendarResultMessage } from '../../../lib/owner-powers-core';
 import { downloadDashboardExport } from '../../../lib/owner-export';
@@ -111,8 +112,8 @@ function ContactLinks({ booking }: { booking: BookingRequest }) {
   if (!email && !phone) return <div className="text-xs text-muted-foreground">No contact</div>;
   return (
     <div className="text-xs">
-      {email && <a href={`mailto:${email}`} className="block break-all rounded py-0.5 text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">{email}</a>}
-      {phone && <a href={`tel:${phone.replace(/[^+\d]/g, '')}`} className="block rounded py-0.5 text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">{phone}</a>}
+      {email && <a href={safeMailtoHref(email)} className="block break-all rounded py-0.5 text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">{email}</a>}
+      {phone && <a href={safeTelHref(phone)} className="block rounded py-0.5 text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">{phone}</a>}
     </div>
   );
 }
@@ -807,12 +808,12 @@ export default function LeadInboxPage() {
                     </div>
                     <div className="mt-2 text-xs">
                       {lead.email ? (
-                        <a href={`mailto:${lead.email}`} className="block break-all rounded py-0.5 text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">{lead.email}</a>
+                        <a href={safeMailtoHref(lead.email)} className="block break-all rounded py-0.5 text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">{lead.email}</a>
                       ) : (
                         <span className="block text-muted-foreground">No email</span>
                       )}
                       {lead.phone ? (
-                        <a href={`tel:${lead.phone}`} className="block rounded py-0.5 text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">{lead.phone}</a>
+                        <a href={safeTelHref(lead.phone)} className="block rounded py-0.5 text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">{lead.phone}</a>
                       ) : (
                         <span className="block text-muted-foreground">No phone</span>
                       )}
@@ -900,12 +901,12 @@ export default function LeadInboxPage() {
                         </td>
                         <td className="py-3 text-foreground/80">
                           {lead.email ? (
-                            <a href={`mailto:${lead.email}`} className="block hover:underline" onClick={e => e.stopPropagation()}>{lead.email}</a>
+                            <a href={safeMailtoHref(lead.email)} className="block hover:underline" onClick={e => e.stopPropagation()}>{lead.email}</a>
                           ) : (
                             <span className="block text-muted-foreground">No email</span>
                           )}
                           {lead.phone ? (
-                            <a href={`tel:${lead.phone}`} className="flex min-h-6 items-center text-xs text-muted-foreground hover:underline" onClick={e => e.stopPropagation()}>{lead.phone}</a>
+                            <a href={safeTelHref(lead.phone)} className="flex min-h-6 items-center text-xs text-muted-foreground hover:underline" onClick={e => e.stopPropagation()}>{lead.phone}</a>
                           ) : (
                             <span className="block text-xs text-muted-foreground">No phone</span>
                           )}

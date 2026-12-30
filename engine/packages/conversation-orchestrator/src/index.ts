@@ -20,6 +20,7 @@ export {
   llmFirstEnabled, classifyRoute, boundContext, verifyNumericClaims,
 } from './llm-first';
 export type { RouteDecision, ExactRouteReason, VerifyResult } from './llm-first';
+export * from './answer-core';
 export { detectCrisis, CRISIS_REPLY_EN, CRISIS_REPLY_ROMAN_URDU, CRISIS_REPLY_URDU } from './crisis-intercept';
 export type { CrisisDetection, CrisisCategory, CrisisLanguage } from './crisis-intercept';
 export type { BrainInput, BrainOutput } from './conversation-brain';

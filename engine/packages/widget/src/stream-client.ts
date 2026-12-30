@@ -39,15 +39,21 @@ export const MONTHLY_SPEND_LIMIT_CODE = 'MONTHLY_SPEND_LIMIT_REACHED';
 export const MONTHLY_SPEND_LIMIT_MESSAGE =
   "This chat has reached its monthly response limit, so I can't reply right now. Please contact the business directly, or try again next month.";
 
-/** Month-terminal limit refusals: retrying cannot succeed. */
+// Demo daily cap (saas-api quota-guard demoDailyCap, platform-dec30):
+// day-terminal like the month limits — retrying today cannot succeed.
+export const DEMO_DAILY_CAP_CODE = 'DEMO_DAILY_CAP_REACHED';
+export const DEMO_DAILY_CAP_MESSAGE =
+  "This demo chat has reached today's limit, so I can't reply right now. Please try again tomorrow, or contact the business directly.";
+
+/** Month/day-terminal limit refusals: retrying cannot succeed. */
 export function isTerminalLimitCode(code: string | undefined): boolean {
-  return code === CONVERSATION_QUOTA_CODE || code === MONTHLY_SPEND_LIMIT_CODE;
+  return code === CONVERSATION_QUOTA_CODE || code === MONTHLY_SPEND_LIMIT_CODE || code === DEMO_DAILY_CAP_CODE;
 }
 
 export function terminalLimitMessage(code: string | undefined): string {
-  return code === MONTHLY_SPEND_LIMIT_CODE
-    ? MONTHLY_SPEND_LIMIT_MESSAGE
-    : CONVERSATION_QUOTA_MESSAGE;
+  if (code === MONTHLY_SPEND_LIMIT_CODE) return MONTHLY_SPEND_LIMIT_MESSAGE;
+  if (code === DEMO_DAILY_CAP_CODE) return DEMO_DAILY_CAP_MESSAGE;
+  return CONVERSATION_QUOTA_MESSAGE;
 }
 
 // Owner kill-switch / domain allowlist refusals (saas-api
@@ -171,10 +177,22 @@ export async function streamChat(options: StreamClientOptions): Promise<void> {
   // (live WagBreeze 2026-12-18, "book a demo").
   const refreshToken = async (): Promise<boolean> => {
     if (!tenantId) return false;
+    // Lat0653: bound the exchange like the JSON attempt (20s,
+    // headers + body inside the bound). It carried only the
+    // caller's outer signal, so one hung cold-wake socket froze
+    // the whole retry ladder past the 90s UI watchdog — no
+    // retry, no onError, terminal "temporarily unavailable".
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 20_000);
+    const onOuter = () => controller.abort();
+    if (signal) {
+      if (signal.aborted) controller.abort();
+      else signal.addEventListener('abort', onOuter, { once: true });
+    }
     try {
       const res = await fetch(
         `${apiUrl}/api/widget/public-token?tenantId=${encodeURIComponent(tenantId)}`,
-        { signal },
+        { signal: controller.signal },
       );
       if (!res?.ok) return false;
       const data = await res.json();
@@ -184,6 +202,9 @@ export async function streamChat(options: StreamClientOptions): Promise<void> {
       return true;
     } catch {
       return false;
+    } finally {
+      clearTimeout(timer);
+      if (signal) signal.removeEventListener('abort', onOuter);
     }
   };
 

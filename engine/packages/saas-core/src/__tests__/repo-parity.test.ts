@@ -710,7 +710,9 @@ describe('repo parity — citation analytics', () => {
       topDocName: 'pricing.pdf',
       topDocCount: 2,
       topDocHasLastCited: true,
-      high: 1,
+      // dash1653-dec29: distribution counts answers quoted
+      // (d1 quoted twice at high avg), not documents.
+      high: 2,
       low: 1,
       unused: 0,
     });

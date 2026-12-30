@@ -537,6 +537,15 @@ export function tryConsumeBookingVisitorEmail(
  * the ROI run records its failure honestly. In-process, like the
  * other rate limiters; single-instance deployment.
  */
+export interface EmailBudgetClaim {
+  ok: boolean;
+  /** On a rate-limit refusal: exact seconds until enough sliding-
+   *  window entries expire to admit this claim (ops0253 — the
+   *  follow-up/ROI 429s carried a code but no wait, unlike every
+   *  other 429). Absent when waiting cannot help (empty recipient). */
+  retryAfterSeconds?: number;
+}
+
 function makeRecipientEmailBudget(
   perRecipientMaxPerHour: number,
   globalMaxPerWindow: number,
@@ -552,58 +561,86 @@ function makeRecipientEmailBudget(
       if (v.length === 0) recipientSentAt.delete(k);
     }
   };
+  // Seconds until `sentAt` shrinks to `max - needed` entries, i.e.
+  // until the (length - (max - needed))-th oldest entry leaves the
+  // window (prune drops entries <= now - window, so an entry sent
+  // at T frees its slot at T + window). 0 when already admissible.
+  const waitSeconds = (
+    sentAt: number[], max: number, needed: number, windowMs: number, nowMs: number,
+  ): number => {
+    const excess = sentAt.length + needed - max;
+    if (excess <= 0) return 0;
+    const freesAt = sentAt[excess - 1] + windowMs;
+    return Math.max(1, Math.ceil((freesAt - nowMs) / 1000));
+  };
+  const claim = (recipient: string, nowMs: number = Date.now()): EmailBudgetClaim => {
+    const key = String(recipient || '').trim().toLowerCase();
+    if (!key) return { ok: false };
+    pruneSentAt(globalSentAt, nowMs - globalWindowMs);
+    const recipientCutoff = nowMs - perRecipientWindowMs;
+    const sentAt = recipientSentAt.get(key);
+    let recipientWait = 0;
+    if (sentAt) {
+      pruneSentAt(sentAt, recipientCutoff);
+      if (sentAt.length === 0) recipientSentAt.delete(key);
+      else recipientWait = waitSeconds(sentAt, perRecipientMaxPerHour, 1, perRecipientWindowMs, nowMs);
+    }
+    const globalWait = waitSeconds(globalSentAt, globalMaxPerWindow, 1, globalWindowMs, nowMs);
+    const retryAfterSeconds = Math.max(recipientWait, globalWait);
+    if (retryAfterSeconds > 0) return { ok: false, retryAfterSeconds };
+    const next = recipientSentAt.get(key) || [];
+    next.push(nowMs);
+    recipientSentAt.set(key, next);
+    globalSentAt.push(nowMs);
+    sweep(recipientCutoff);
+    return { ok: true };
+  };
+  const claimList = (recipients: string[], nowMs: number = Date.now()): EmailBudgetClaim => {
+    const keys: string[] = [];
+    const seen = new Set<string>();
+    for (const recipient of recipients) {
+      const key = String(recipient || '').trim().toLowerCase();
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      keys.push(key);
+    }
+    if (!keys.length) return { ok: false };
+    pruneSentAt(globalSentAt, nowMs - globalWindowMs);
+    const recipientCutoff = nowMs - perRecipientWindowMs;
+    let retryAfterSeconds = waitSeconds(
+      globalSentAt, globalMaxPerWindow, keys.length, globalWindowMs, nowMs);
+    for (const key of keys) {
+      const sentAt = recipientSentAt.get(key);
+      if (!sentAt) continue;
+      pruneSentAt(sentAt, recipientCutoff);
+      if (sentAt.length === 0) recipientSentAt.delete(key);
+      else {
+        retryAfterSeconds = Math.max(retryAfterSeconds,
+          waitSeconds(sentAt, perRecipientMaxPerHour, 1, perRecipientWindowMs, nowMs));
+      }
+    }
+    if (retryAfterSeconds > 0) return { ok: false, retryAfterSeconds };
+    for (const key of keys) {
+      const sentAt = recipientSentAt.get(key) || [];
+      sentAt.push(nowMs);
+      recipientSentAt.set(key, sentAt);
+      globalSentAt.push(nowMs);
+    }
+    sweep(recipientCutoff);
+    return { ok: true };
+  };
   return {
     /** Single-recipient claim (reminder / follow-up). */
+    claim,
     tryConsume(recipient: string, nowMs: number = Date.now()): boolean {
-      const key = String(recipient || '').trim().toLowerCase();
-      if (!key) return false;
-      pruneSentAt(globalSentAt, nowMs - globalWindowMs);
-      const recipientCutoff = nowMs - perRecipientWindowMs;
-      const sentAt = recipientSentAt.get(key);
-      if (sentAt) {
-        pruneSentAt(sentAt, recipientCutoff);
-        if (sentAt.length === 0) recipientSentAt.delete(key);
-        else if (sentAt.length >= perRecipientMaxPerHour) return false;
-      }
-      if (globalSentAt.length >= globalMaxPerWindow) return false;
-      const next = recipientSentAt.get(key) || [];
-      next.push(nowMs);
-      recipientSentAt.set(key, next);
-      globalSentAt.push(nowMs);
-      sweep(recipientCutoff);
-      return true;
+      return claim(recipient, nowMs).ok;
     },
     /** All-or-nothing list claim (ROI report): if any recipient is
      *  over their cap or the global budget cannot cover the whole
      *  list, nothing is claimed and no subset is mailed. */
+    claimList,
     tryConsumeList(recipients: string[], nowMs: number = Date.now()): boolean {
-      const keys: string[] = [];
-      const seen = new Set<string>();
-      for (const recipient of recipients) {
-        const key = String(recipient || '').trim().toLowerCase();
-        if (!key || seen.has(key)) continue;
-        seen.add(key);
-        keys.push(key);
-      }
-      if (!keys.length) return false;
-      pruneSentAt(globalSentAt, nowMs - globalWindowMs);
-      const recipientCutoff = nowMs - perRecipientWindowMs;
-      for (const key of keys) {
-        const sentAt = recipientSentAt.get(key);
-        if (!sentAt) continue;
-        pruneSentAt(sentAt, recipientCutoff);
-        if (sentAt.length === 0) recipientSentAt.delete(key);
-        else if (sentAt.length >= perRecipientMaxPerHour) return false;
-      }
-      if (globalSentAt.length + keys.length > globalMaxPerWindow) return false;
-      for (const key of keys) {
-        const sentAt = recipientSentAt.get(key) || [];
-        sentAt.push(nowMs);
-        recipientSentAt.set(key, sentAt);
-        globalSentAt.push(nowMs);
-      }
-      sweep(recipientCutoff);
-      return true;
+      return claimList(recipients, nowMs).ok;
     },
   };
 }
@@ -644,6 +681,12 @@ export function tryConsumeFollowupEmail(
 ): boolean {
   return followupEmailBudget.tryConsume(recipient, nowMs);
 }
+export function claimFollowupEmail(
+  recipient: string,
+  nowMs: number = Date.now(),
+): EmailBudgetClaim {
+  return followupEmailBudget.claim(recipient, nowMs);
+}
 
 // ROI: manual runs already cap at 10/hour/tenant (security60); a
 // legit owner listed on a few workspaces stays under 20/hour to
@@ -661,6 +704,12 @@ export function tryConsumeRoiEmail(
   nowMs: number = Date.now(),
 ): boolean {
   return roiEmailBudget.tryConsumeList(recipients, nowMs);
+}
+export function claimRoiEmail(
+  recipients: string[],
+  nowMs: number = Date.now(),
+): EmailBudgetClaim {
+  return roiEmailBudget.claimList(recipients, nowMs);
 }
 
 export function sanitizeEmailSubject(value: string): string {

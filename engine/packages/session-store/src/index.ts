@@ -1,6 +1,6 @@
 import Database from 'better-sqlite3';
 import { v4 as uuid } from 'uuid';
-import { StoreHealth } from '@conversation-engine/core-types';
+import { StoreHealth, configureSqliteWalConnection, startSqliteWalCheckpointing, SqliteWalCheckpointHandle } from '@conversation-engine/core-types';
 
 export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export const CLIENT_SESSION_RE = /^session_[A-Za-z0-9._:-]+$/;
@@ -35,11 +35,14 @@ export interface SessionStore {
 
 export class SqliteSessionStore implements SessionStore {
   private db: Database.Database;
+  private walCheckpoint: SqliteWalCheckpointHandle;
 
   constructor(dbPath: string) {
     this.db = new Database(dbPath);
-    this.db.pragma('journal_mode = WAL');
-    this.db.pragma('busy_timeout = 5000');
+    // Ops 2053: shared WAL config (journal_size_limit, FK, sync/temp)
+    // + periodic PASSIVE checkpoint; see core-types sqlite-connection.
+    configureSqliteWalConnection(this.db);
+    this.walCheckpoint = startSqliteWalCheckpointing(this.db);
     this.migrate();
   }
 
@@ -221,6 +224,7 @@ export class SqliteSessionStore implements SessionStore {
   }
 
   close(): void {
+    this.walCheckpoint.stop();
     this.db.close();
   }
 }

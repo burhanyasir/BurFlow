@@ -15,6 +15,7 @@ import type { KbJobQueue } from '../workers/kb-job-queue';
 import { purgePrehijackPersistence, type PrehijackPurgeDeps } from '../services/prehijack-purge';
 import { isExplicitDevOrTestEnv } from '../utils/env-config';
 import { normalizeWebsiteUrl } from '../utils/website-url';
+import { isSafeImageUrl, publicImageUrl } from '../utils/branding-validation';
 import { reauthRateLimit, tryConsumeAccountCreation } from '../middleware/rate-limit';
 
 const baseLogger = createLogger('saas-api:auth');
@@ -507,7 +508,9 @@ export function createAuthRoutes(userRepo: UserRepository, tenantRepo: TenantRep
       // a pool error 500s with no roles rather than guessing one.
       const roles = await Promise.all(tenants.map(t => roleForUser(t.id, user.id)));
       res.json({
-        user: { id: user.id, email: user.email, name: user.name, avatarUrl: user.avatarUrl, emailVerified: user.emailVerified },
+        // security135: legacy stored avatars that fail the public
+        // image guard are dropped, never handed back for auto-load.
+        user: { id: user.id, email: user.email, name: user.name, avatarUrl: publicImageUrl(user.avatarUrl) ?? null, emailVerified: user.emailVerified },
         tenants: tenants.map((t, i) => ({ id: t.id, name: t.name, slug: t.slug, plan: t.plan, subscriptionStatus: t.subscriptionStatus, role: roles[i] })),
         currentTenantId,
       });
@@ -527,7 +530,17 @@ export function createAuthRoutes(userRepo: UserRepository, tenantRepo: TenantRep
 
       const errors = [
         validateOptionalString(name, 'name', { maxLength: NAME_MAX }),
-        validateOptionalString(avatarUrl, 'avatarUrl', { maxLength: 500, pattern: /^https?:\/\//, patternMessage: 'Must be a valid URL' }),
+        validateOptionalString(avatarUrl, 'avatarUrl', { maxLength: 500 }),
+        // security135: the avatar is auto-loaded in other people's
+        // dashboards (admin user list), so it gets the same public-host
+        // image guard as widget/branding avatars — a private/loopback/
+        // local or credential-bearing host must never be stored. The
+        // http(s) requirement keeps the existing contract (no data: or
+        // relative widening through this route).
+        typeof avatarUrl === 'string' && avatarUrl.trim() !== ''
+          && !(/^https?:\/\//i.test(avatarUrl.trim()) && isSafeImageUrl(avatarUrl))
+          ? { field: 'avatarUrl', message: 'Must be a public http(s) image URL' }
+          : null,
       ].filter(Boolean);
 
       if (errors.length > 0) return validationError(res, errors as any);
@@ -537,7 +550,7 @@ export function createAuthRoutes(userRepo: UserRepository, tenantRepo: TenantRep
         return res.status(404).json({ error: 'User not found' });
       }
 
-      res.json({ user: { id: updated.id, email: updated.email, name: updated.name, avatarUrl: updated.avatarUrl } });
+      res.json({ user: { id: updated.id, email: updated.email, name: updated.name, avatarUrl: publicImageUrl(updated.avatarUrl) ?? null } });
     } catch (err: any) {
       createContextLogger(baseLogger).error({ err }, 'Update profile failed');
       res.status(500).json({ error: 'Failed to update profile' });
@@ -814,7 +827,7 @@ export function createAuthRoutes(userRepo: UserRepository, tenantRepo: TenantRep
       const googleSub = typeof profile.sub === 'string' && profile.sub.trim() ? profile.sub.trim() : '';
       if (!googleSub) return fail('google_profile_failed');
       const name = typeof profile.name === 'string' && profile.name.trim() ? profile.name.trim() : email.split('@')[0];
-      const avatarUrl = typeof profile.picture === 'string' && /^https:\/\//.test(profile.picture) ? profile.picture : undefined;
+      const avatarUrl = typeof profile.picture === 'string' && /^https:\/\//.test(profile.picture) && isSafeImageUrl(profile.picture) ? profile.picture : undefined;
 
       // Identity resolution: the bound Google subject wins over email.
       // - sub bound to account A, profile email belongs to account B:

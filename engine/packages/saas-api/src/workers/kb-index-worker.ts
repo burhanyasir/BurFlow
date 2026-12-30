@@ -10,7 +10,7 @@ import {
 import type { ParsedDocument } from '@conversation-engine/knowledge-pipeline';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { KbJobQueue, attemptFence, type KbJob } from './kb-job-queue';
-import { recordBackgroundJobTick } from '../utils/background-jobs';
+import { recordBackgroundJobTick, recordBackgroundJobCleanup } from '../utils/background-jobs';
 import { persistCrawledPages, embeddingProviderFromEnv, embeddingModelLabel, sweepStaleCrawlPagesDetailed, sweepBlockReason, sweepBlockedWarning, sweepMassDeleteWarning, SWEEP_FAILED_WARNING } from '../utils/knowledge-indexing';
 
 /** Deterministic crawl failure: retrying will not produce chunks. */
@@ -69,6 +69,10 @@ export interface KbIndexWorkerDeps {
  * persisted in PostgreSQL.
  */
 const CLEANUP_INTERVAL_MS = 24 * 60 * 60 * 1000; // 24 hours
+// Failed cleanup retries with bounded backoff (ops 1653) instead of
+// waiting for the next daily tick: 1h, 2h, 4h, then capped at 6h.
+const CLEANUP_RETRY_BASE_MS = 60 * 60 * 1000;
+const CLEANUP_RETRY_CAP_MS = 6 * 60 * 60 * 1000;
 const JOB_RETENTION_DAYS = 30;
 
 export class KbIndexWorker {
@@ -76,7 +80,8 @@ export class KbIndexWorker {
   private deps: KbIndexWorkerDeps;
   private running = false;
   private pollTimer: ReturnType<typeof setTimeout> | null = null;
-  private cleanupTimer: ReturnType<typeof setInterval> | null = null;
+  private cleanupTimer: ReturnType<typeof setTimeout> | null = null;
+  private consecutiveCleanupFailures = 0;
   private activeJobs = new Map<string, AbortController>();
   private consecutivePollFailures = 0;
 
@@ -90,16 +95,18 @@ export class KbIndexWorker {
   start(): void {
     if (this.running) return;
     this.running = true;
+    // Heartbeat seed (ops 1553): a worker whose claim cycle fails
+    // from boot ages into stale instead of null = never stale.
+    recordBackgroundJobTick('kbIndex');
     createContextLogger(baseLogger).info(
       { pollInterval: POLL_INTERVAL_MS, maxConcurrency: MAX_CONCURRENCY },
       'KB index worker started',
     );
     this.poll();
 
-    // Run cleanup once on boot, then every 24 hours
+    // Run cleanup once on boot; runCleanup reschedules itself —
+    // daily after success, bounded-backoff retry after failure.
     this.runCleanup();
-    this.cleanupTimer = setInterval(() => this.runCleanup(), CLEANUP_INTERVAL_MS);
-    if (this.cleanupTimer.unref) this.cleanupTimer.unref();
   }
 
   stop(): void {
@@ -109,7 +116,7 @@ export class KbIndexWorker {
       this.pollTimer = null;
     }
     if (this.cleanupTimer) {
-      clearInterval(this.cleanupTimer);
+      clearTimeout(this.cleanupTimer);
       this.cleanupTimer = null;
     }
     // Abort any in-flight jobs. Reason 'shutdown' lets processJob
@@ -144,13 +151,36 @@ export class KbIndexWorker {
   // ── Cleanup ──────────────────────────────────────────────────
 
   private runCleanup(): void {
+    // Ops 1653: failure was log-only with the next attempt a full
+    // day away, so a cleanup-specific failure (DELETE denied /
+    // timing out while claims still enumerate, DB not ready at
+    // boot) left rows accumulating past retention with health
+    // green. Record every outcome for /health/detailed
+    // (cleanupFailingJobs degrades at 3 consecutive failures) and
+    // retry with bounded backoff; success returns to daily.
+    let nextDelayMs = CLEANUP_INTERVAL_MS;
     try {
       const deleted = this.queue.purgeOldJobs(JOB_RETENTION_DAYS);
+      this.consecutiveCleanupFailures = 0;
+      recordBackgroundJobCleanup('kbIndex', true);
       if (deleted > 0) {
         createContextLogger(baseLogger).info({ deleted, retentionDays: JOB_RETENTION_DAYS }, 'kb_jobs cleanup completed');
       }
     } catch (err) {
-      createContextLogger(baseLogger).error({ err }, 'kb_jobs cleanup failed');
+      this.consecutiveCleanupFailures += 1;
+      recordBackgroundJobCleanup('kbIndex', false);
+      nextDelayMs = Math.min(
+        CLEANUP_RETRY_CAP_MS,
+        CLEANUP_RETRY_BASE_MS * 2 ** (this.consecutiveCleanupFailures - 1),
+      );
+      createContextLogger(baseLogger).error(
+        { err, consecutiveCleanupFailures: this.consecutiveCleanupFailures, nextCleanupMs: nextDelayMs },
+        'kb_jobs cleanup failed — retrying with backoff',
+      );
+    }
+    if (this.running) {
+      this.cleanupTimer = setTimeout(() => this.runCleanup(), nextDelayMs);
+      if (this.cleanupTimer.unref) this.cleanupTimer.unref();
     }
   }
 
@@ -158,16 +188,26 @@ export class KbIndexWorker {
 
   private poll(): void {
     if (!this.running) return;
-    // Tick heartbeat (ops 0632): poll loop alive, incl. backoff cycles.
-    recordBackgroundJobTick('kbIndex');
 
     let delay = POLL_INTERVAL_MS;
     try {
       // Lease reclaim: a crashed/deployed worker must not leave jobs
       // 'running' forever (which also blocks re-enqueue via dedupe).
       try { this.queue.reclaimStaleRunning(); } catch { /* claim below surfaces DB errors */ }
+      // Tick heartbeat (ops 0632, semantics ops 1553): only once a
+      // claim cycle enumerates kb_jobs, or while both slots are busy
+      // with in-flight crawls (their pile-up is the backlog probe's
+      // signal, ops 1432). The old poll-begin heartbeat refreshed
+      // through every failing claim — backoff caps at 5min, under
+      // the 15min stale threshold — so a dead DB read healthy.
+      let heartbeated = false;
+      const heartbeat = () => {
+        if (!heartbeated) { heartbeated = true; recordBackgroundJobTick('kbIndex'); }
+      };
+      if (this.activeJobs.size >= MAX_CONCURRENCY) heartbeat();
       while (this.activeJobs.size < MAX_CONCURRENCY) {
         const job = this.queue.claimNext();
+        heartbeat();
         if (!job) break;
 
         // Fire-and-forget with independent error handling

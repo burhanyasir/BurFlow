@@ -36,10 +36,21 @@ export interface KbJob {
 export interface KbJobAttemptFence {
   startedAt: string | null;
   retryCount: number;
+  // security121: owning tenant, stamped by attemptFence(job) so every
+  // worker write is tenant-fenced in SQL — a caller holding a foreign
+  // job id (with a matching started_at/retry_count) can no longer
+  // heartbeat/complete/fail/release another tenant's job. Optional so
+  // hand-built legacy fences keep exact old behaviour.
+  tenantId?: string;
 }
 
 export function attemptFence(job: KbJob): KbJobAttemptFence {
-  return { startedAt: job.startedAt, retryCount: job.retryCount };
+  return { startedAt: job.startedAt, retryCount: job.retryCount, tenantId: job.tenantId };
+}
+
+/** security121: SQL tenant fence fragment + params for a scope. */
+function tenantFence(tenantId?: string): { sql: string; args: string[] } {
+  return tenantId ? { sql: ' AND tenant_id = ?', args: [tenantId] } : { sql: '', args: [] };
 }
 
 export interface EnqueueCrawlJobOpts {
@@ -215,23 +226,25 @@ export class KbJobQueue {
    * cannot write over its own retry.
    */
   isCurrentAttempt(jobId: string, fence: KbJobAttemptFence): boolean {
+    const tf = tenantFence(fence.tenantId);
     const row = this.db.prepare(
       `SELECT id FROM kb_jobs
-       WHERE id = ? AND status = 'running' AND started_at IS NOT DISTINCT FROM ? AND retry_count = ?`,
-    ).get(jobId, fence.startedAt, fence.retryCount) as { id: string } | undefined;
+       WHERE id = ? AND status = 'running' AND started_at IS NOT DISTINCT FROM ? AND retry_count = ?${tf.sql}`,
+    ).get(jobId, fence.startedAt, fence.retryCount, ...tf.args) as { id: string } | undefined;
     return !!row;
   }
 
-  markCompleted(jobId: string, result: Record<string, unknown>, fence?: KbJobAttemptFence): boolean {
+  markCompleted(jobId: string, result: Record<string, unknown>, fence?: KbJobAttemptFence, tenantId?: string): boolean {
     const now = new Date().toISOString();
+    const tf = tenantFence(tenantId ?? fence?.tenantId);
     const res = fence
       ? this.db.prepare(
         `UPDATE kb_jobs SET status = 'completed', result = ?, completed_at = ?, updated_at = ?
-         WHERE id = ? AND status = 'running' AND started_at IS NOT DISTINCT FROM ? AND retry_count = ?`,
-      ).run(JSON.stringify(result), now, now, jobId, fence.startedAt, fence.retryCount) as { changes?: number }
+         WHERE id = ? AND status = 'running' AND started_at IS NOT DISTINCT FROM ? AND retry_count = ?${tf.sql}`,
+      ).run(JSON.stringify(result), now, now, jobId, fence.startedAt, fence.retryCount, ...tf.args) as { changes?: number }
       : this.db.prepare(
-        `UPDATE kb_jobs SET status = 'completed', result = ?, completed_at = ?, updated_at = ? WHERE id = ? AND status = 'running'`,
-      ).run(JSON.stringify(result), now, now, jobId) as { changes?: number };
+        `UPDATE kb_jobs SET status = 'completed', result = ?, completed_at = ?, updated_at = ? WHERE id = ? AND status = 'running'${tf.sql}`,
+      ).run(JSON.stringify(result), now, now, jobId, ...tf.args) as { changes?: number };
     const applied = (res.changes ?? 0) > 0;
     if (applied) createContextLogger(baseLogger).info({ jobId }, 'Job completed');
     else createContextLogger(baseLogger).warn({ jobId }, 'markCompleted ignored — attempt superseded');
@@ -243,19 +256,20 @@ export class KbJobQueue {
    * job so status endpoints can surface it before completion. Stored in
    * the result column; markCompleted overwrites it with the final result.
    */
-  updateProgress(jobId: string, progress: Record<string, unknown>, fence?: KbJobAttemptFence): void {
+  updateProgress(jobId: string, progress: Record<string, unknown>, fence?: KbJobAttemptFence, tenantId?: string): void {
     try {
+      const tf = tenantFence(tenantId ?? fence?.tenantId);
       if (fence) {
         // Fenced: a superseded attempt must not heartbeat the lease
         // (updated_at) of the retry that replaced it.
         this.db.prepare(
           `UPDATE kb_jobs SET result = ?, updated_at = ?
-           WHERE id = ? AND status = 'running' AND started_at IS NOT DISTINCT FROM ? AND retry_count = ?`,
-        ).run(JSON.stringify(progress), new Date().toISOString(), jobId, fence.startedAt, fence.retryCount);
+           WHERE id = ? AND status = 'running' AND started_at IS NOT DISTINCT FROM ? AND retry_count = ?${tf.sql}`,
+        ).run(JSON.stringify(progress), new Date().toISOString(), jobId, fence.startedAt, fence.retryCount, ...tf.args);
       } else {
         this.db.prepare(
-          `UPDATE kb_jobs SET result = ?, updated_at = ? WHERE id = ? AND status = 'running'`,
-        ).run(JSON.stringify(progress), new Date().toISOString(), jobId);
+          `UPDATE kb_jobs SET result = ?, updated_at = ? WHERE id = ? AND status = 'running'${tf.sql}`,
+        ).run(JSON.stringify(progress), new Date().toISOString(), jobId, ...tf.args);
       }
     } catch { /* progress is best-effort */ }
   }
@@ -268,24 +282,29 @@ export class KbJobQueue {
    */
   releaseForShutdown(jobId: string, fence: KbJobAttemptFence): boolean {
     const now = new Date().toISOString();
+    const tf = tenantFence(fence.tenantId);
     const res = this.db.prepare(
       `UPDATE kb_jobs
        SET status = 'pending', error_message = ?, next_retry_at = ?, started_at = NULL, updated_at = ?
-       WHERE id = ? AND status = 'running' AND started_at IS NOT DISTINCT FROM ? AND retry_count = ?`,
-    ).run('Interrupted by worker shutdown; will resume', now, now, jobId, fence.startedAt, fence.retryCount) as { changes?: number };
+       WHERE id = ? AND status = 'running' AND started_at IS NOT DISTINCT FROM ? AND retry_count = ?${tf.sql}`,
+    ).run('Interrupted by worker shutdown; will resume', now, now, jobId, fence.startedAt, fence.retryCount, ...tf.args) as { changes?: number };
     return (res.changes ?? 0) > 0;
   }
 
-  markFailed(jobId: string, error: string, opts?: { permanent?: boolean; fence?: KbJobAttemptFence }): boolean {
+  markFailed(jobId: string, error: string, opts?: { permanent?: boolean; fence?: KbJobAttemptFence; tenantId?: string }): boolean {
     const log = createContextLogger(baseLogger);
-    const job = this.getById(jobId);
+    // security121: scoped read — a foreign job is indistinguishable
+    // from missing and never reaches the fail/retry writes below.
+    const scopeTenantId = opts?.tenantId ?? opts?.fence?.tenantId;
+    const job = this.getById(jobId, scopeTenantId);
     if (!job || job.status !== 'running') return false;
     if (opts?.fence && (job.startedAt !== opts.fence.startedAt || job.retryCount !== opts.fence.retryCount)) {
       log.warn({ jobId }, 'markFailed ignored — attempt superseded');
       return false;
     }
-    const fenceSql = opts?.fence ? ' AND started_at IS NOT DISTINCT FROM ? AND retry_count = ?' : '';
-    const fenceArgs = opts?.fence ? [opts.fence.startedAt, opts.fence.retryCount] : [];
+    const tf = tenantFence(scopeTenantId);
+    const fenceSql = (opts?.fence ? ' AND started_at IS NOT DISTINCT FROM ? AND retry_count = ?' : '') + tf.sql;
+    const fenceArgs = [...(opts?.fence ? [opts.fence.startedAt, opts.fence.retryCount] : []), ...tf.args];
 
     // Deterministic failures (e.g. crawl produced zero chunks) will not
     // fix themselves on retry — fail visibly at once instead of hiding
@@ -363,8 +382,12 @@ export class KbJobQueue {
 
   // ── Helpers ───────────────────────────────────────────────────
 
-  getById(id: string): KbJob | null {
-    const row = this.db.prepare('SELECT * FROM kb_jobs WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+  // security121: optional tenantId scopes the id-keyed read in SQL —
+  // the crawl-status route compared tenantId only after loading the
+  // foreign row (payload/result/error). Unscoped legacy calls unchanged.
+  getById(id: string, tenantId?: string): KbJob | null {
+    const tf = tenantFence(tenantId);
+    const row = this.db.prepare(`SELECT * FROM kb_jobs WHERE id = ?${tf.sql}`).get(id, ...tf.args) as Record<string, unknown> | undefined;
     return row ? this.rowToJob(row) : null;
   }
 

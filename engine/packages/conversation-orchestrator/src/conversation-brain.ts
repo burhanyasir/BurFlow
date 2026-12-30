@@ -90,18 +90,42 @@ import {
   buildComparisonAnswer, buildTotalsAnswer, buildSizeAnswer, buildObjectionAnswer, bindNamedCards,
   qualificationPrompt, detectSalesIntent, ProductCard, Citation,
   isComboBundle, isWrongSizeAsk, isReturnPolicyAsk, parseRequestedQuantity, buildQuantityAnswer,
-  ensureQuantityTotal, correctNamedPriceHeadline, buildWrongSizeExchangeAnswer, buildReturnPolicyAnswer, returnPolicyNotListedReply, vagueBestProductReply, barePriceAskReply, featuresReply, catalogueListReply, isCatalogueListAsk, isGenericOverviewAsk, absentOfferingExistenceReply, unlistedPolicyItemReply, assemblyServiceReply, installSetupReply, bookingHowToReply, planDetailReply, planLimitReply, planComparisonReply, productPriceSizeReply, deliveryEstimateReply, sizedProductPriceReply, shippingHalfReply, verticalCapabilityReply, followUpFeatureReply, namedSinglePriceReply, warrantyReply, paymentMethodReply, saasRefundReply, planChangeReply, leadCaptureReply, clientCountReply, singlePlanPriceReply, postOrderAddressChangeReply, mechanismSuitabilityReply, sizeChartReply, orderTrackingReply, productCareReply, ageSuitabilityReply, allergenReply, assemblyNeedReply, assemblyChargeReply, includedContentsReply, giftShippingReply, storeScopeReply, saasStoreScopeReply, dealsReply, brain0553TypedReply, composePlanPricingReply, planRatesRecommendReply, saasCapabilityReply, burflowProductKnowledge, aiIdentityReply, competitorComparisonReply, freePlanDurationReply, subscriptionCancelReply, languageSupportReply, staffLanguageReply, unlistedSizeReply, normalizeUrduScript, isMultiItemTotalAsk,
+  ensureQuantityTotal, correctNamedPriceHeadline, buildWrongSizeExchangeAnswer, buildReturnPolicyAnswer, returnPolicyNotListedReply, vagueBestProductReply, barePriceAskReply, featuresReply, catalogueListReply, isCatalogueListAsk, isGenericOverviewAsk, absentOfferingExistenceReply, unlistedPolicyItemReply, assemblyServiceReply, installSetupReply, bookingHowToReply, planDetailReply, planLimitReply, planComparisonReply, productPriceSizeReply, deliveryEstimateReply, sizedProductPriceReply, shippingHalfReply, verticalCapabilityReply, followUpFeatureReply, namedSinglePriceReply, warrantyReply, paymentMethodReply, saasRefundReply, planChangeReply, leadCaptureReply, clientCountReply, singlePlanPriceReply, postOrderAddressChangeReply, mechanismSuitabilityReply, compatibilitySuitabilityReply, sizeChartReply, orderTrackingReply, productCareReply, ageSuitabilityReply, allergenReply, assemblyNeedReply, assemblyChargeReply, includedContentsReply, giftShippingReply, storeScopeReply, saasStoreScopeReply, dealsReply, brain0553TypedReply, composePlanPricingReply, planRatesRecommendReply, saasCapabilityReply, burflowProductKnowledge, aiIdentityReply, competitorComparisonReply, freePlanDurationReply, subscriptionCancelReply, languageSupportReply, staffLanguageReply, unlistedSizeReply, normalizeUrduScript, isMultiItemTotalAsk,
   termInText, kbLines, cleanDisplayTitle, decodeHtmlEntities, buildProductOrderFlow, isProductOrderIntent, ProductOrderFlow, OrderContext,
   buildPackDisambiguationAnswer, buildStatedFactsRecall, extractStatedFacts,
   singleVariantPrice, mergeProductCard, packSizeOfCard, parseNegatedIntent, buildPetHeatReply, parseShippingScope, negatedProductSwitchReply, petAgeSpeciesSafetyReply, medicalClaimReply, haggleReply, originReply, bundlePriceReply, privacyDataReply, sellForMeReply,
   isIntentChangeToPricing, everydayParaphraseReply, verticalTypedReply, ambiguousBindingReply, supportHoursReply, supportResponseReply, venueWifiReply, petBringReply, venueParkingReply,
-  categoryMissCompletion, compoundTwoQuestionCompletion, grandTotalWithDeliveryCompletion, conditionalConsequenceCompletion, variantStockCompletion, comparisonCompletion, objectionTrustCompletion, verticalDetailCompletion, postPurchaseAccountCompletion, giftBulkCorporateCompletion, suitabilitySafetyCareCompletion, paymentTermsCompletion, multiTurnCorrectionCompletion, verticalOutcomeTermsCompletion, postPurchaseResidualCompletion, privacySecurityCompletion, serviceTermsCompletion, accessibilityInclusionCompletion, environmentSustainabilityCompletion, childcarePetTradesCompletion, realEstateAutoTravelCompletion, educationFitnessSalonCompletion, cleaningRemovalistEventsCompletion, legalAccountingFinanceCompletion, alliedHealthCompletion, tradesSpecificCompletion, homeImprovementCompletion, hireSkipStorageCompletion, funeralPhotoFloristCompletion, homeCareSupportMealsCompletion, smashWindscreenTowDetailingCompletion, insuranceBrokerAdviserCompletion, pharmacyChemistCompletion, drivingSchoolCompletion, swimSchoolCompletion, martialArtsCompletion, musicLessonsCompletion, danceStudioCompletion, gymnasticsCompletion, tennisCompletion, horseRidingCompletion, codingCompletion, childcareResidualCompletion, artClassesCompletion, migrationAgentCompletion, carRentalCompletion, cookingClassesCompletion, chessClassesCompletion, tattooStudioCompletion, escapeRoomCompletion, dryCleaningCompletion, locksmithCompletion, acupunctureCompletion, coworkingCompletion, surfLessonsCompletion, bowlingEntertainmentCompletion, goKartPaintballCompletion, rockClimbingCompletion, axeThrowingCompletion, iceSkatingCompletion, indoorSkydivingCompletion, archeryCompletion, padelCompletion, karaokeCompletion, battingCageCompletion, rollerSkatingCompletion, pickleballCompletion, squashCompletion, trampolineParkCompletion, vrArcadeCompletion, brain151ResidualCompletion, brain152ResidualCompletion, brain156ResidualCompletion, brain159ResidualCompletion,
+  categoryMissCompletion, compoundTwoQuestionCompletion, grandTotalWithDeliveryCompletion, minimumOrderQuantityCompletion, taxExclusiveTotalCompletion, spendThresholdGiftCompletion, conditionalConsequenceCompletion, variantStockCompletion, comparisonCompletion, objectionTrustCompletion, verticalDetailCompletion, postPurchaseAccountCompletion, giftBulkCorporateCompletion, suitabilitySafetyCareCompletion, paymentTermsCompletion, multiTurnCorrectionCompletion, verticalOutcomeTermsCompletion, postPurchaseResidualCompletion, privacySecurityCompletion, serviceTermsCompletion, accessibilityInclusionCompletion, environmentSustainabilityCompletion, childcarePetTradesCompletion, realEstateAutoTravelCompletion, educationFitnessSalonCompletion, cleaningRemovalistEventsCompletion, legalAccountingFinanceCompletion, alliedHealthCompletion, tradesSpecificCompletion, homeImprovementCompletion, hireSkipStorageCompletion, funeralPhotoFloristCompletion, homeCareSupportMealsCompletion, smashWindscreenTowDetailingCompletion, insuranceBrokerAdviserCompletion, pharmacyChemistCompletion, drivingSchoolCompletion, swimSchoolCompletion, martialArtsCompletion, musicLessonsCompletion, danceStudioCompletion, gymnasticsCompletion, tennisCompletion, horseRidingCompletion, codingCompletion, childcareResidualCompletion, artClassesCompletion, migrationAgentCompletion, carRentalCompletion, cookingClassesCompletion, chessClassesCompletion, tattooStudioCompletion, escapeRoomCompletion, dryCleaningCompletion, locksmithCompletion, acupunctureCompletion, coworkingCompletion, surfLessonsCompletion, bowlingEntertainmentCompletion, goKartPaintballCompletion, rockClimbingCompletion, axeThrowingCompletion, iceSkatingCompletion, indoorSkydivingCompletion, archeryCompletion, padelCompletion, karaokeCompletion, battingCageCompletion, rollerSkatingCompletion, pickleballCompletion, squashCompletion, trampolineParkCompletion, vrArcadeCompletion, brain151ResidualCompletion, brain152ResidualCompletion, brain156ResidualCompletion, brain159ResidualCompletion,
 } from './advanced-sales';
 import { filterToolPageKnowledge } from './tool-chunks';
 import {
   llmFirstEnabled, classifyRoute, boundContext, verifyNumericClaims,
   llmFirstCacheKey, llmFirstCacheGet, llmFirstCacheSet,
 } from './llm-first';
+import {
+  classifyIntent, clarifyBeforeDecline, greetingReply as greetingTemplateReply, logDecline,
+  resolveFollowUp, sessionContextKey,
+  sessionSlotsFromHistory,
+} from './answer-core';
+
+/**
+ * Bounded retrieval fetch. Dual search (original + Roman Urdu
+ * rewrite, RRF-merged) lives in the knowledge provider's
+ * getRelevantKnowledge (Claude plan problem 10), so every caller
+ * gets it; here we only bound the wait.
+ */
+async function dualRetrieve(
+  kbProvider: any,
+  query: string,
+  tenantKey: string,
+): Promise<string> {
+  try {
+    return await Promise.race([
+      kbProvider.getRelevantKnowledge(query, tenantKey),
+      new Promise<string>((resolve) => setTimeout(() => resolve(''), 1_400)),
+    ]) || '';
+  } catch { return ''; }
+}
 
 /** Test seam: inject a fake LLM caller for llm-first evals. */
 let llmFirstCallerOverride: ((systemPrompt: string, messages: Anthropic.MessageParam[]) => Promise<string>) | null = null;
@@ -2298,9 +2322,10 @@ function logActiveProvider(): void {
 }
 logActiveProvider();
 
-// Answers must stay grounded in the tenant's own knowledge — keep
-// sampling near-deterministic instead of provider defaults (~1.0).
-const ANSWER_TEMPERATURE = 0.2;
+// Answers must stay grounded in the tenant's own knowledge —
+// deterministic sampling (temperature 0, Claude plan problem 9):
+// the same question on the same KB must give the same answer.
+const ANSWER_TEMPERATURE = 0;
 
 const anthropicApiKey = usableBrainApiKey(process.env.ANTHROPIC_API_KEY, 'anthropic');
 const anthropicClient = anthropicApiKey
@@ -2706,6 +2731,51 @@ async function processConversationBrainInner(input: BrainInput): Promise<BrainOu
     };
   }
 
+  // Greeting route (Claude plan problem 8): whole-message salam/
+  // AoA/hi forms brain164 does not cover answer from template with
+  // NO KB retrieval and NO model call. Greeting + question returns
+  // null from greetingReply and the question owns the turn below.
+  const greetingOnly = greetingTemplateReply(message,
+    (businessProfile as any)?.companyName || undefined);
+  if (greetingOnly) {
+    const memoryG = fromLegacyMemory(legacyMemory);
+    const ciG = buildMinimalCIResult(memoryG, message);
+    memoryG.turnCount++;
+    return {
+      responseText: greetingOnly,
+      cta: { primaryCTA: 'none' as CTAType, label: '', link: '' },
+      quickReplies: [],
+      uiState: { buttons: [], suggestedActions: [] },
+      suggestedOptions: [],
+      productCards: [],
+      citations: [],
+      memory: memoryG,
+      legacyMemory: {
+        ...legacyMemory,
+        turns: [...legacyMemory.turns, { message, response: greetingOnly, polarity: 0, frustration: 0.1, urgency: 0.1, timestamp: Date.now() }],
+        topics: memoryG.topicsExplained.map(t => t.topic),
+        qualificationState: { ...memoryG.qualificationCollected },
+        objections: memoryG.objectionsHandled,
+        persona: ciG.persona?.persona ?? 'unknown',
+        lastGoal: memoryG.lastGoal,
+        lastGoalStreak: memoryG.lastGoalStreak,
+      },
+      plan: {
+        customerIntent: 'learning' as CustomerIntent,
+        funnelStage: memoryG.funnelStage,
+        conversationStage: memoryG.currentStage || 'greeting',
+        buyerRole: memoryG.buyerRole || 'unknown',
+        goal: 'answer_question' as ConversationGoal,
+        topicsToDiscuss: [],
+        missingQualification: [],
+      },
+      validation: { valid: true, issues: [] },
+      ciResult: ciG,
+      orchestratorResult: ciG as any,
+      extractedLead: {},
+    };
+  }
+
   // Lat1232 chip=typed one intent pipeline (different-method class
   // 2): starter chips took median 8.80s live vs typed 1.17s not
   // because deterministic composers miss chip wording, but because
@@ -2866,13 +2936,13 @@ async function processConversationBrainInner(input: BrainInput): Promise<BrainOu
     try {
       const tenantKey = tenantId || 'default';
       let retrieved = '';
+      // Session state (problem 11): a follow-up resolves against
+      // the remembered product; the cache key carries that context
+      // so a follow-up never serves a stateless cached reply.
+      const slotsLf = sessionSlotsFromHistory(legacyMemory.turns || []);
+      const effectiveLf = resolveFollowUp(message, slotsLf) || message;
       if (kbProvider.getRelevantKnowledge) {
-        try {
-          retrieved = await Promise.race([
-            kbProvider.getRelevantKnowledge(message, tenantKey),
-            new Promise<string>((resolve) => setTimeout(() => resolve(''), 1_400)),
-          ]) || '';
-        } catch { retrieved = ''; }
+        retrieved = await dualRetrieve(kbProvider, effectiveLf, tenantKey);
       }
       if (!retrieved && kbProvider.getBusinessKnowledge) {
         retrieved = kbProvider.getBusinessKnowledge(tenantKey) || '';
@@ -2887,7 +2957,8 @@ async function processConversationBrainInner(input: BrainInput): Promise<BrainOu
       }
       if (retrieved.trim()) {
         const context = boundContext(retrieved);
-        const cacheKey = llmFirstCacheKey(tenantKey, message, context);
+        const cacheKey = llmFirstCacheKey(tenantKey, effectiveLf, context,
+          detectVisitorLanguage(message, []), sessionContextKey(slotsLf));
         let replyLf = llmFirstCacheGet(cacheKey);
         if (!replyLf) {
           const langLf = detectVisitorLanguage(message, []);
@@ -2919,6 +2990,13 @@ async function processConversationBrainInner(input: BrainInput): Promise<BrainOu
           }
           if (replyLf) {
             const verifiedLf = verifyNumericClaims(replyLf, retrieved, message);
+            if (!verifiedLf.ok) {
+              logDecline({
+                tenantId: tenantKey,
+                intent: classifyIntent(message).intent,
+                reason: `numeric-verifier:${verifiedLf.unverified.join(',').slice(0, 80)}`,
+              });
+            }
             replyLf = verifiedLf.ok ? verifiedLf.reply : '';
             if (replyLf) llmFirstCacheSet(cacheKey, replyLf);
           }
@@ -3909,14 +3987,12 @@ buyingIntentDetected: memory.buyingIntentDetected,
   // question half still retrieves and answers normally.
   if (!earlyDeterministic && !fillerReply && tenantOwnKnowledge && kbProvider?.getRelevantKnowledge) {
     try {
-      groundingKnowledge = await Promise.race([
-        kbProvider.getRelevantKnowledge(effectiveQuery, tenantId || 'default'),
-        // Price/quantity asks answer deterministically from the
-        // ranked pool; a 3.5s race routinely lost to retrieval
-        // latency live and fell back to a dump missing the product.
-        new Promise<string>((resolve) => setTimeout(() => resolve(''),
-          1_400)),
-      ]);
+      // Dual search: original + Roman Urdu rewrite, RRF-merged
+      // (problem 10); each leg keeps the 1.4s bound — price/
+      // quantity asks answer deterministically from the ranked
+      // pool and a long race lost to retrieval latency live.
+      groundingKnowledge = await dualRetrieve(
+        kbProvider, effectiveQuery, tenantId || 'default');
     } catch (err) {
       console.error(`[Brain] getRelevantKnowledge failed for tenant ${tenantId}:`, err);
     }
@@ -4158,6 +4234,13 @@ buyingIntentDetected: memory.buyingIntentDetected,
         `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
         visitorLanguage)
       || mechanismSuitabilityReply(routingMessage, capability,
+        `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        visitorLanguage)
+      // Brain2253: work-on/for/with suitability ("for a
+      // French bulldog / on a cat / with a harness") is
+      // compatibility — listed evidence quoted, otherwise
+      // facet-named honest, never efficacy proof or canned.
+      || compatibilitySuitabilityReply(routingMessage, capability,
         `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
         visitorLanguage)
       || sizeChartReply(routingMessage, capability,
@@ -9861,6 +9944,59 @@ funnelStage: ciResult.funnelStage,
       }
     } catch {}
   }
+  // Brain0753: a quoted total below this tenant's listed
+  // minimum order quantity names the minimum beside the
+  // total — never a plain below-minimum total the tenant
+  // will not accept.
+  if (tenantOwnKnowledge && !fillerReply
+    && !clinicSafetyReply(message, visitorLanguage)) {
+    try {
+      const completion = minimumOrderQuantityCompletion(
+        routingMessage,
+        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        visitorLanguage,
+        enrichedResponse);
+      if (completion?.append
+        && !enrichedResponse.includes(completion.append.slice(0, 40))) {
+        enrichedResponse = `${enrichedResponse} ${completion.append}`;
+      }
+    } catch {}
+  }
+  // Brain0853: a quoted total for a listed plus-GST/VAT/tax
+  // price derives the tax-inclusive total from the listed
+  // rate (or names plus-tax with no invented rate) — never
+  // a tax-excluded figure presented as the final total.
+  if (tenantOwnKnowledge && !fillerReply
+    && !clinicSafetyReply(message, visitorLanguage)) {
+    try {
+      const completion = taxExclusiveTotalCompletion(
+        routingMessage,
+        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        visitorLanguage,
+        enrichedResponse);
+      if (completion?.append
+        && !enrichedResponse.includes(completion.append.slice(0, 40))) {
+        enrichedResponse = `${enrichedResponse} ${completion.append}`;
+      }
+    } catch {}
+  }
+  // Brain1053: a listed spend-threshold free gift concludes
+  // from the quoted total when the visitor asks about it —
+  // never a total with the gift half silently dropped.
+  if (tenantOwnKnowledge && !fillerReply
+    && !clinicSafetyReply(message, visitorLanguage)) {
+    try {
+      const completion = spendThresholdGiftCompletion(
+        routingMessage,
+        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        visitorLanguage,
+        enrichedResponse);
+      if (completion?.append
+        && !enrichedResponse.includes(completion.append.slice(0, 40))) {
+        enrichedResponse = `${enrichedResponse} ${completion.append}`;
+      }
+    } catch {}
+  }
   // Brain173: a disambiguation list is never replaced by a
   // late completion re-binding one option single (quantity
   // completion totalled only the stale fountain record).
@@ -10004,7 +10140,32 @@ funnelStage: ciResult.funnelStage,
   // checks above keep the English sentinel; only the shipped
   // text localizes).
   if (enrichedResponse === OUT_OF_KNOWLEDGE_REPLY) {
-    enrichedResponse = outOfKnowledgeReply(visitorLanguage, declineVertical(capability), message);
+    // Decline last, logged (Claude plan problem 4): every canned
+    // decline records tenant + intent + reason; when the visitor
+    // named terms matching 2+ listed options, a clarifying
+    // template naming the real options ships instead of the bare
+    // decline. Unpublished-fact declines stay honest declines.
+    const declineIntent = classifyIntent(message);
+    logDecline({
+      tenantId: tenantId || 'default',
+      intent: declineIntent.intent,
+      reason: 'out-of-knowledge',
+    });
+    let clarify: string | null = null;
+    try {
+      const listedTitles = extractProductCards(groundingKnowledge || '', 96)
+        .map((c) => c.title).filter(Boolean);
+      const matching = listedTitles.filter((t) =>
+        declineIntent.productTerms.some((term) =>
+          new RegExp(`\\b${term.replace(/[^a-z0-9]/g, '')}`, 'i').test(t)));
+      if (matching.length >= 2) {
+        clarify = clarifyBeforeDecline({
+          message, listedOptions: matching, language: visitorLanguage,
+        });
+      }
+    } catch { clarify = null; }
+    enrichedResponse = clarify
+      || outOfKnowledgeReply(visitorLanguage, declineVertical(capability), message);
   }
 
   return {
@@ -10119,6 +10280,9 @@ export function buildTimeoutFallback(input: BrainInput): BrainOutput {
       if (answer) {
         applyCompletion(compoundTwoQuestionCompletion(input.message, kbAll, lang, answer));
         applyCompletion(grandTotalWithDeliveryCompletion(input.message, kbAll, lang, answer));
+        applyCompletion(minimumOrderQuantityCompletion(input.message, kbAll, lang, answer));
+        applyCompletion(taxExclusiveTotalCompletion(input.message, kbAll, lang, answer));
+        applyCompletion(spendThresholdGiftCompletion(input.message, kbAll, lang, answer));
         applyCompletion(objectionTrustCompletion(input.message, kbAll, lang, answer));
         applyCompletion(privacySecurityCompletion(input.message, kbAll, lang, answer));
         applyCompletion(brain151ResidualCompletion(input.message, kbAll, lang, answer));

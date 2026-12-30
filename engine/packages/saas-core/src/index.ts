@@ -1,4 +1,10 @@
-export { createDatabase } from './db/database';
+export {
+  createDatabase, configureSqliteConnection, startWalCheckpointing,
+  walCheckpointStatus, WAL_JOURNAL_SIZE_LIMIT_BYTES,
+} from './db/database';
+export type {
+  WalCheckpointHandle, WalCheckpointHandleStatus, WalCheckpointStatus,
+} from './db/database';
 export { SqliteDatabase } from './db/sqlite';
 export type {
   SqlDatabase, SqlStatement, SqlRunResult, DatabaseDialect,
@@ -46,7 +52,7 @@ export {
   LeadRepository,
   WebsiteScanRepository, ScannedPageRepository, KbChunkRepository,
   INDEXED_KB_DOCUMENT_STATUSES, PROCESSING_KB_DOCUMENT_STATUSES,
-  SignupEventRepository,
+  SignupEventRepository, assertTenantId,
 } from './db/repositories';
 export type { LeadUpsertData, LeadUpsertOutcome } from './db/repositories';
 export {
@@ -77,6 +83,16 @@ export type {
 } from './services/website-scanner';
 export { BrandExtractor } from './services/brand-extractor';
 export { linearRemoveHtmlComments } from './services/structured-data';
+export {
+  parseSaleRecords, saleStatusAt, pickSaleRecord, formatSalePolicyRecord, saleEndScores, saleKeepScores,
+  parseProductPriceRecords, detectPriceConflicts, dedupeProductPriceRecords,
+  formatPriceConflictAlert, normalizeProductKey, evaluateShrinkGuard,
+  verifyRescanToken, lastSyncedAt,
+} from './services/kb-data-integrity';
+export type {
+  SaleRecord, SaleStatus, ProductPriceRecord, PriceConflict,
+  DedupedProductRow, ShrinkGuardVerdict,
+} from './services/kb-data-integrity';
 export { assertPublicUrl, resolvePublicUrl, createPublicUrlResolver, isPrivateHostname, isPrivateIpAddress, isAllowedUrlPort, isAllowedRedirectTarget, SsrfBlockedError } from './services/ssrf-guard';
 export type { AssertPublicUrlOptions, DnsLookupAll, ResolvedPublicUrl, PublicUrlResolver } from './services/ssrf-guard';
 export { fetchPublicUrl } from './services/safe-fetch';

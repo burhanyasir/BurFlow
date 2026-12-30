@@ -1,5 +1,5 @@
 import { Router, Request, Response } from 'express';
-import { TenantRepository, UserRepository, WidgetConfigRepository, generateToken, ResourceLimitError } from '@conversation-engine/saas-core';
+import { TenantRepository, UserRepository, WidgetConfigRepository, ApiKeyRepository, generateToken, ResourceLimitError, isPrivateHostname, isAllowedUrlPort } from '@conversation-engine/saas-core';
 import type { SqlDatabase, AsyncSqlDatabase } from '@conversation-engine/saas-core';
 import { canonicalBusinessType } from '@conversation-engine/conversation-orchestrator';
 import { purgeTenantKnowledgePipeline } from '../utils/knowledge-indexing';
@@ -17,6 +17,8 @@ import { initialAllowedDomains, allowedDomainsForWebsite, appOriginDomain, inval
 import { invalidateTenantCache } from '../middleware/tenant';
 import { reauthRateLimit } from '../middleware/rate-limit';
 import { sanitizeAutopilotConfig, isNewAutopilotPlant } from '../services/copilot-autopilot';
+import { revokeTenantKeysInPipeline } from '../services/pipeline-key-sync';
+import { collectTenantDeletionIds } from '../utils/tenant-deletion';
 
 /**
  * settings is stored as a wholesale JSON object, but settings.branding
@@ -54,6 +56,64 @@ function brandingSettingsError(settings: unknown): string | null {
   return null;
 }
 
+/**
+ * security137: wholesale settings carried two stored URLs past every
+ * guard their dedicated twins have. settings.slackWebhookUrl is the
+ * lead-alert dispatch target (Settings > Notifications; the widget-
+ * config twin has a save-time https/public-host guard) yet accepted
+ * http://, private/loopback hosts, credentials, nonstandard ports and
+ * javascript: verbatim; settings.business.website bypassed the
+ * security133 website guard the top-level `website` field on this
+ * same route goes through. Only a NEW/changed value is judged —
+ * round-tripping a legacy stored value and clearing stay open so
+ * wholesale settings saves never break (security47 rule).
+ */
+function settingsUrlError(settings: unknown, current: unknown): string | null {
+  if (!settings || typeof settings !== 'object' || Array.isArray(settings)) return null;
+  const s = settings as Record<string, unknown>;
+  const cur = (current && typeof current === 'object' && !Array.isArray(current)
+    ? current : {}) as Record<string, unknown>;
+  const slack = s.slackWebhookUrl;
+  if (slack !== undefined && slack !== null && slack !== cur.slackWebhookUrl) {
+    if (typeof slack !== 'string') return 'settings.slackWebhookUrl must be a string';
+    const clean = slack.trim();
+    if (clean) {
+      if (clean.length > 2048 || /[\s\u0000-\u001f\u007f]/.test(clean)) {
+        return 'settings.slackWebhookUrl must be a valid https URL';
+      }
+      let url: URL;
+      try { url = new URL(clean); } catch { return 'settings.slackWebhookUrl must be a valid https URL'; }
+      if (url.protocol !== 'https:') return 'settings.slackWebhookUrl must be an https URL';
+      if (url.username || url.password) return 'settings.slackWebhookUrl must not contain embedded credentials';
+      if (process.env.ALLOW_PRIVATE_WEBHOOK_URLS !== 'true' && isPrivateHostname(url.hostname)) {
+        return 'settings.slackWebhookUrl must point to a public host, not a private or local address';
+      }
+      if (process.env.WEBHOOK_ALLOW_NONSTANDARD_PORTS !== 'true' && !isAllowedUrlPort(url)) {
+        return 'settings.slackWebhookUrl must use the standard port for its scheme (443)';
+      }
+    }
+  }
+  const business = s.business;
+  if (business && typeof business === 'object' && !Array.isArray(business)) {
+    const website = (business as Record<string, unknown>).website;
+    const curBusiness = (cur.business && typeof cur.business === 'object' && !Array.isArray(cur.business)
+      ? cur.business : {}) as Record<string, unknown>;
+    if (website !== undefined && website !== null && website !== '' && website !== curBusiness.website) {
+      let hasCredentials = false;
+      if (typeof website === 'string') {
+        try {
+          const parsed = new URL(/^https?:\/\//i.test(website.trim()) ? website.trim() : `https://${website.trim()}`);
+          hasCredentials = Boolean(parsed.username || parsed.password);
+        } catch { /* normalizeWebsite below rejects it */ }
+      }
+      if (hasCredentials || !normalizeWebsite(website)) {
+        return 'settings.business.website must be a valid public website URL';
+      }
+    }
+  }
+  return null;
+}
+
 const baseLogger = createLogger('saas-api:tenants');
 
 // Tenant ids are UUIDs (agency-created) or app-generated ids like
@@ -77,7 +137,7 @@ function tenantBusiness(tenant: { settings: unknown }): { website?: string; indu
   };
 }
 
-export function createTenantRoutes(tenantRepo: TenantRepository, userRepo: UserRepository, jwtSecret?: string, opts?: { knowledgeDb?: SqlDatabase | null; widgetConfigRepo?: WidgetConfigRepository; asyncDb?: AsyncSqlDatabase | null }): Router {
+export function createTenantRoutes(tenantRepo: TenantRepository, userRepo: UserRepository, jwtSecret?: string, opts?: { knowledgeDb?: SqlDatabase | null; widgetConfigRepo?: WidgetConfigRepository; asyncDb?: AsyncSqlDatabase | null; apiKeyRepo?: ApiKeyRepository }): Router {
   const router = Router();
 
   // Latency hunt-2353: the PUT gate's DB-role read rides the async
@@ -300,6 +360,10 @@ export function createTenantRoutes(tenantRepo: TenantRepository, userRepo: UserR
       if (brandingError) {
         errors.push({ field: 'settings.branding', message: brandingError } as any);
       }
+      const settingsUrlErr = settingsUrlError(settings, tenant.settings);
+      if (settingsUrlErr) {
+        errors.push({ field: 'settings', message: settingsUrlErr } as any);
+      }
 
       if (errors.length > 0) return validationError(res, errors as any);
 
@@ -346,7 +410,7 @@ export function createTenantRoutes(tenantRepo: TenantRepository, userRepo: UserR
     }
   });
 
-  router.delete('/:id', reauthRateLimit, (req: Request, res: Response) => {
+  router.delete('/:id', reauthRateLimit, async (req: Request, res: Response) => {
     try {
       if (!req.user) return res.status(401).json({ error: 'Not authenticated' });
 
@@ -362,15 +426,29 @@ export function createTenantRoutes(tenantRepo: TenantRepository, userRepo: UserR
       if (!owner || !verifyDestructiveConfirmation(owner, req.body)) {
         return res.status(400).json({ error: DESTRUCTIVE_CONFIRMATION_ERROR });
       }
+      // security143/144: capture live keys before the cascade destroys
+      // their prefixes; their synced pipeline copies authenticate
+      // independently and must be revoked or they outlive the tenant.
+      // Agency child workspaces cascade-delete with the parent, so
+      // every purge below runs for each descendant too.
+      const deletionIds = collectTenantDeletionIds(tenantRepo, [tenant.id]);
+      const liveKeysByTenant = new Map(deletionIds.map((id) => [
+        id, opts?.apiKeyRepo ? opts.apiKeyRepo.findByTenant(id) : [],
+      ]));
       tenantRepo.delete(tenant.id);
-      invalidateWidgetAuthCache(tenant.id);
-      invalidateTenantCache(tenant.id);
-      // security97: drop every other in-process per-tenant cache
-      // (knowledge corpus, widget config, chat drafts/state, ...).
-      clearTenantDeletionCaches(tenant.id);
-      // The knowledge pipeline (snapshots/vectors with the full text of
-      // the customer's site) lives outside the tenant FK cascade.
-      const purged = purgeTenantKnowledgePipeline(opts?.knowledgeDb, tenant.id);
+      let purged: Record<string, number> = {};
+      for (const id of deletionIds) {
+        await revokeTenantKeysInPipeline(id, liveKeysByTenant.get(id) || []);
+        invalidateWidgetAuthCache(id);
+        invalidateTenantCache(id);
+        // security97: drop every other in-process per-tenant cache
+        // (knowledge corpus, widget config, chat drafts/state, ...).
+        clearTenantDeletionCaches(id);
+        // The knowledge pipeline (snapshots/vectors with the full text of
+        // the customer's site) lives outside the tenant FK cascade.
+        const result = purgeTenantKnowledgePipeline(opts?.knowledgeDb, id);
+        if (id === tenant.id) purged = result;
+      }
       createContextLogger(baseLogger).info({ tenantId: tenant.id, purged }, 'Workspace deleted');
       res.json({ message: 'Tenant deleted' });
     } catch (err: any) {

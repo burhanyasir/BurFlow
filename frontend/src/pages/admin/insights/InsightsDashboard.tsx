@@ -5,7 +5,7 @@ import { DashboardLayout } from '../../../components/dashboard';
 import { PageHead, DashButton, Panel, StatCard } from '../../../components/dash/ui';
 import { fetchWithAuth } from '../../../lib/api-client';
 import { progressAttrs } from '../../../hooks/progressCore';
-import { conversationScanCoverageNote, type ConversationScanCoverage } from '../../../lib/visitor-insights-core';
+import { conversationScanCoverageNote, usageHistoryCoverageNote, type ConversationScanCoverage } from '../../../lib/visitor-insights-core';
 
 interface UsageCurrent {
   currentMonthConversations: number;
@@ -141,6 +141,7 @@ export default function InsightsDashboard() {
   const navigate = useNavigate();
   const [usage, setUsage] = useState<UsageCurrent | null>(null);
   const [history, setHistory] = useState<UsageHistoryItem[]>([]);
+  const [historyTotalMonths, setHistoryTotalMonths] = useState<number | undefined>(undefined);
   const [insights, setInsights] = useState<InsightItem[]>([]);
   const [trends, setTrends] = useState<TrendItem[]>([]);
   const [scanCoverage, setScanCoverage] = useState<ConversationScanCoverage | null>(null);
@@ -172,9 +173,14 @@ export default function InsightsDashboard() {
     const historyBody = historyRes.status === 'fulfilled' && historyRes.value.ok
       ? await historyRes.value.json().catch(() => null) : null;
     if (historyBody) {
-      setHistory(historyBody);
+      // dash1153-dec29: the route ships the full month total beside
+      // the newest-12 page; a legacy bare-array payload still renders
+      // its rows, with no total invented for the coverage note.
+      setHistory(Array.isArray(historyBody) ? historyBody : historyBody.history || []);
+      setHistoryTotalMonths(Array.isArray(historyBody) ? undefined : historyBody.totalMonths);
     } else {
       setHistory([]);
+      setHistoryTotalMonths(undefined);
       nextErrors.history = 'Usage history could not be loaded.';
     }
 
@@ -380,6 +386,9 @@ export default function InsightsDashboard() {
                       </tbody>
                     </table>
                   </div>
+                  {usageHistoryCoverageNote(history.length, historyTotalMonths) && (
+                    <p className="mt-3 text-xs text-muted-foreground">{usageHistoryCoverageNote(history.length, historyTotalMonths)}</p>
+                  )}
                 </>
               )}
             </div>

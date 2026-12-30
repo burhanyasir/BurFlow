@@ -2939,6 +2939,10 @@ async function main() {
       // Ops 1553 added checks.chat (checks 7->8): chat-turn outcomes
       // (answered/fallback/error-fallback, slow, first-turn) were
       // invisible while visitor turns fell back.
+      // Ops 1653: backgroundJobs 6->8 (cleanupLastSuccessAt +
+      // cleanupFailingJobs); the length pin below was stale at 4
+      // since backlogs/backloggedJobs (1232/1432) made it 6, so
+      // every staged run aborted at warmup as "not this API".
       bodyShapeBad: !!health.body && typeof health.body === 'object' && !(
         Object.keys(health.body).length === 16
         && ['status', 'service', 'version', 'database', 'commit', 'rssMb', 'heapUsedMb', 'heapTotalMb',
@@ -2953,8 +2957,8 @@ async function main() {
           'uptime', 'checks', 'startedAt', 'timestamp']
           .every((k) => k in detailed.body)
         && !!detailed.body.checks && typeof detailed.body.checks === 'object'
-        && Object.keys(detailed.body.checks).length === 8
-        && ['database', 'email', 'dataSourceEncryption', 'migrations', 'ops', 'eventLoop', 'backgroundJobs', 'chat'].every((k) => k in detailed.body.checks)
+        && Object.keys(detailed.body.checks).length === 9
+        && ['database', 'email', 'dataSourceEncryption', 'migrations', 'ops', 'eventLoop', 'backgroundJobs', 'bootKnowledge', 'chat', 'walCheckpoint'].every((k) => k in detailed.body.checks)
         && Object.keys(detailed.body.checks.database || {}).every((k) => ['status', 'latencyMs', 'asyncPool'].includes(k))
         && Object.keys(detailed.body.checks.email || {}).length === 2
         && Object.keys(detailed.body.checks.dataSourceEncryption || {}).length === 1
@@ -2968,7 +2972,7 @@ async function main() {
         && Object.keys(detailed.body.checks.ops || {}).length === 4
         && Number.isInteger(detailed.body.checks.ops?.optionalEnvMissingCount)
         && Object.keys(detailed.body.checks.eventLoop || {}).length === 3
-        && Object.keys(detailed.body.checks.backgroundJobs || {}).length === 4
+        && Object.keys(detailed.body.checks.backgroundJobs || {}).length === 8
         && ['healthy', 'degraded'].includes(detailed.body.checks.backgroundJobs?.status)
         && ['webhookDelivery', 'autopilot', 'bookingReminders', 'kbIndex'].every((k) =>
           ['running', 'disabled', 'failed_to_start', 'not_started', 'stopped']
@@ -2976,6 +2980,7 @@ async function main() {
         && ['webhookDelivery', 'autopilot', 'bookingReminders', 'kbIndex'].every((k) =>
           detailed.body.checks.backgroundJobs?.lastTickAt?.[k] === null
           || typeof detailed.body.checks.backgroundJobs?.lastTickAt?.[k] === 'string')
+        && Array.isArray(detailed.body.checks.backgroundJobs?.cleanupFailingJobs)
         && Array.isArray(detailed.body.checks.backgroundJobs?.staleJobs)
         && detailed.body.checks.backgroundJobs.staleJobs.every((k) =>
           ['webhookDelivery', 'autopilot', 'bookingReminders', 'kbIndex'].includes(k))

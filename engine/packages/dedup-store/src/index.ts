@@ -1,5 +1,5 @@
 import Database from 'better-sqlite3';
-import { StoreHealth } from '@conversation-engine/core-types';
+import { StoreHealth, configureSqliteWalConnection, startSqliteWalCheckpointing, SqliteWalCheckpointHandle } from '@conversation-engine/core-types';
 
 export interface DedupEntry {
   tenantId: string;
@@ -39,14 +39,21 @@ function sanitizeTenantId(tenantId: string): string | null {
 
 export class SqliteDedupStore implements DedupStore {
   private db: Database.Database;
+  private walCheckpoint: SqliteWalCheckpointHandle;
   private cleanupTimer: ReturnType<typeof setInterval>;
 
   constructor(dbPath: string) {
     this.db = new Database(dbPath);
-    this.db.pragma('journal_mode = WAL');
-    this.db.pragma('busy_timeout = 5000');
+    // Ops 2053: shared WAL config (journal_size_limit, FK, sync/temp)
+    // + periodic PASSIVE checkpoint; see core-types sqlite-connection.
+    configureSqliteWalConnection(this.db);
+    this.walCheckpoint = startSqliteWalCheckpointing(this.db);
     this.migrate();
     this.cleanupTimer = setInterval(() => this.cleanup(), 60000);
+    // Ops 1153: unref like every sibling sweep (WAL checkpoint,
+    // kb_jobs cleanup, refresh-token cleanup) — a maintenance timer
+    // must never be what keeps the process alive.
+    if (this.cleanupTimer.unref) this.cleanupTimer.unref();
   }
 
   private migrate(): void {
@@ -158,7 +165,20 @@ export class SqliteDedupStore implements DedupStore {
   }
 
   private cleanup(): void {
-    this.db.prepare('DELETE FROM dedup_cache WHERE expires_at <= ?').run(Date.now());
+    // Ops 1153: guard the sweep — this sync DELETE runs inside a
+    // timer callback, so a locked/full SQLite file threw out of the
+    // timer as uncaughtException and the orchestrator's process
+    // handler shut the whole pipeline down (exit 1) over a
+    // maintenance sweep whose failure only costs expired rows
+    // surviving one more minute. Same shape as the kb_jobs cleanup,
+    // WAL checkpoint and ops0853 refresh-token cleanup guards; the
+    // cadence continues so the next tick retries.
+    try {
+      this.db.prepare('DELETE FROM dedup_cache WHERE expires_at <= ?').run(Date.now());
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      console.warn(`[dedup-store] cleanup sweep failed, will retry next tick: ${msg}`);
+    }
   }
 
   async health(): Promise<StoreHealth> {
@@ -173,6 +193,7 @@ export class SqliteDedupStore implements DedupStore {
 
   close(): void {
     clearInterval(this.cleanupTimer);
+    this.walCheckpoint.stop();
     this.db.close();
   }
 }

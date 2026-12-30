@@ -9,6 +9,7 @@ import { Avatar } from '../../../components/ui/Avatar';
 import { Skeleton } from '../../../components/ui/Skeleton';
 import { useToast } from '../../../components/ui/Toast';
 import { useAuth } from '../../../lib/auth-context';
+import { isSessionMine, isSessionHeldByOther, agentSessionStateLabel } from '../../../lib/agent-inbox-core';
 import { SingleFlight } from '../../../lib/poll-guard-core';
 import { Inbox, MessageSquare } from 'lucide-react';
 import {
@@ -42,16 +43,11 @@ function displayName(session: AgentSession): string {
   return session.visitorName || (session.visitorEmail ? session.visitorEmail.split('@')[0] : 'Anonymous visitor');
 }
 
-function stateLabel(state: AgentSession['sessionState']): string {
-  if (state === 'human_takeover') return 'You are replying';
-  if (state === 'closed') return 'Closed';
-  return 'Agent is replying';
-}
-
 export default function AgentInboxPage() {
   const navigate = useNavigate();
   const { addToast } = useToast();
-  const { tenant } = useAuth();
+  const { tenant, user } = useAuth();
+  const myId = user?.id;
 
   const [sessions, setSessions] = useState<AgentSession[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -219,14 +215,19 @@ export default function AgentInboxPage() {
 
   const visibleSessions = sessions.filter(s => {
     if (filter === 'needs') return s.needsTakeover;
-    if (filter === 'active') return s.sessionState === 'human_takeover';
+    if (filter === 'active') return isSessionMine(s, myId);
     return true;
   });
 
   const needsCount = sessions.filter(s => s.needsTakeover).length;
-  const activeCount = sessions.filter(s => s.sessionState === 'human_takeover').length;
+  const activeCount = sessions.filter(s => isSessionMine(s, myId)).length;
 
-  const isTakenOver = selected?.sessionState === 'human_takeover';
+  // dash1553: human_takeover with no assigned agent is a visitor
+  // waiting for a person, not this member replying — only the
+  // assigned agent can send (the message route 403s otherwise),
+  // so composer/hand-back key on assignment, not the state.
+  const isTakenOver = selected ? isSessionMine(selected, myId) : false;
+  const heldByOther = selected ? isSessionHeldByOther(selected, myId) : false;
   const inputDisabled = !selected || selected.sessionState === 'closed';
 
   return (
@@ -306,8 +307,8 @@ export default function AgentInboxPage() {
                         {session.visitorEmail || session.sessionId.slice(0, 8) + '…'}
                       </div>
                       <div className="mt-2 flex items-center gap-1.5 flex-wrap">
-                        <Badge variant={session.sessionState === 'human_takeover' ? 'danger' : 'neutral'} size="sm">
-                          {stateLabel(session.sessionState)}
+                        <Badge variant={isSessionMine(session, myId) ? 'danger' : session.needsTakeover ? 'warning' : 'neutral'} size="sm">
+                          {agentSessionStateLabel(session, myId)}
                         </Badge>
                         {session.pendingHandoff ? (
                           <Badge variant="warning" size="sm">Waiting for you</Badge>
@@ -357,7 +358,7 @@ export default function AgentInboxPage() {
                     <div className="flex items-center gap-2">
                       <h2 className="text-sm font-bold text-foreground truncate"><bdi>{displayName(selected)}</bdi></h2>
                       <Badge variant={isTakenOver ? 'danger' : 'neutral'} size="sm" dot>
-                        {stateLabel(selected.sessionState)}
+                        {agentSessionStateLabel(selected, myId)}
                       </Badge>
                     </div>
                     <p className="text-xs text-muted-foreground truncate">
@@ -374,7 +375,7 @@ export default function AgentInboxPage() {
                   {isTakenOver ? (
                     <DashButton variant="ghost" disabled={busy} onClick={handleRelease}>{busy ? 'Handing back…' : 'Hand back to agent'}</DashButton>
                   ) : (
-                    <DashButton disabled={busy || selected.sessionState === 'closed'} onClick={handleTakeover}>
+                    <DashButton disabled={busy || heldByOther || selected.sessionState === 'closed'} onClick={handleTakeover}>
                       {busy ? 'Starting…' : 'Reply yourself'}
                     </DashButton>
                   )}
@@ -423,7 +424,7 @@ export default function AgentInboxPage() {
               <div className="px-4 py-3 border-t border-hairline bg-surface sm:px-5">
                 {!isTakenOver && selected.sessionState !== 'closed' && (
                   <p id="agent-reply-hint" className="text-[11px] text-muted-foreground mb-2">
-                    Choose “Reply yourself” above to answer the visitor directly.
+                    {heldByOther ? 'A teammate is replying to this visitor.' : 'Choose “Reply yourself” above to answer the visitor directly.'}
                   </p>
                 )}
                 <label htmlFor="agent-reply" className="sr-only">Reply to visitor</label>

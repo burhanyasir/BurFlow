@@ -1045,8 +1045,15 @@ export function getVisitorFunnelSummary(
   // one raw group each, so fetch wide and merge rows that redact to
   // the same page before the top-10 cut — merging after a LIMIT 10
   // let distinct pre-fix tokens crowd the tenant's own pages out.
-  // Merged sessions sum the per-variant distinct counts (exact when
-  // variants belong to different visitors, the reset/magic case).
+  // Merged sessions are the distinct union across variants
+  // (dash0753-dec29): summing per-variant distinct counts counted
+  // one visitor twice when their views merged from two raw groups
+  // (two reset/magic links in one session, or /services stored
+  // under two pageTypes across a widget update) — "2 views ·
+  // 2 visits" for a single visit, past totalSessions itself. The
+  // aggregate ships each group's distinct session hashes (server-
+  // side only, never in the payload) so the merge can union them;
+  // hashes are hex, so the comma join cannot split one.
   // The LIMIT 1000 bounds raw groups before that merge, so past
   // 1,000 distinct groups a variant-split page can undercount or
   // miss the ranking with no sign anything was cut (sup1032, the
@@ -1067,10 +1074,13 @@ export function getVisitorFunnelSummary(
        ) AS top_path_groups`,
     )
     .get(tenantId, since) as any)?.c) || 0;
+  const sessionListExpr = db.dialect === 'postgres'
+    ? `string_agg(DISTINCT ${sessionExpr}, ',')`
+    : `group_concat(DISTINCT ${sessionExpr})`;
   const topPathsRows = db
     .prepare(
       `SELECT ${pathExpr} AS path, ${pageTypeExpr} AS page_type, COUNT(*) AS views,
-              COUNT(DISTINCT ${sessionExpr}) AS sessions
+              ${sessionListExpr} AS session_list
        FROM analytics_events
        WHERE tenant_id = ? AND event = 'visitor_page_view' AND occurred_at >= ?
          ${topPathsGate}
@@ -1081,7 +1091,7 @@ export function getVisitorFunnelSummary(
     .all(tenantId, since) as any[];
   const topPathsScannedGroups = topPathsRows.length;
   const topPathsTruncated = topPathsTotalGroups > topPathsScannedGroups;
-  const topPathsByPage = new Map<string, { path: string; pageType: string; views: number; sessions: number }>();
+  const topPathsByPage = new Map<string, { path: string; pageType: string; views: number; sessionSet: Set<string> }>();
   for (const row of topPathsRows) {
     const path = sanitizePath(row.path);
     // dash0353: type derives from the sanitized path, so legacy
@@ -1089,13 +1099,21 @@ export function getVisitorFunnelSummary(
     // instead of splitting /services into a phantom 'cart' row.
     const pageType = classifyPageType(path);
     const key = `${path}\n${pageType}`;
-    const entry = topPathsByPage.get(key) || { path, pageType, views: 0, sessions: 0 };
+    const entry = topPathsByPage.get(key)
+      || { path, pageType, views: 0, sessionSet: new Set<string>() };
     entry.views += Number(row.views) || 0;
-    entry.sessions += Number(row.sessions) || 0;
+    // A null list means every view in the group was hashless
+    // (legacy row) — views count, no visit is invented. An empty
+    // string is one stored empty hash, which COUNT(DISTINCT)
+    // counted as a session before; keep that reading.
+    if (typeof row.session_list === 'string') {
+      for (const hash of row.session_list.split(',')) entry.sessionSet.add(hash);
+    }
     topPathsByPage.set(key, entry);
   }
   const topPathsTotal = topPathsByPage.size;
   const topPaths = [...topPathsByPage.values()]
+    .map(({ sessionSet, ...page }) => ({ ...page, sessions: sessionSet.size }))
     .sort((a, b) => b.views - a.views || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
     .slice(0, 10);
 
@@ -1672,6 +1690,10 @@ export function getVisitorFunnelSummary(
     ? {
         businessKind,
         orders: orderFeedSummary.orders,
+        // dashqa-dec30: bought orders the store linked to an
+        // anonymous visitor session (counts only, never the hash).
+        linkedOrders: orderFeedSummary.linkedOrders,
+        linkedSessions: orderFeedSummary.linkedSessions,
         revenueByCurrency: orderFeedSummary.revenueByCurrency,
         truncated: orderFeedSummary.truncated,
         // sup0832: scanned/total for both bounded order scans, so

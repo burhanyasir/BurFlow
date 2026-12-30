@@ -109,7 +109,35 @@ export function recordVisitorNotification(
   outcome: { forStatus: string },
   expectedDecidedAt?: string | null,
 ): { lead: Lead | null; applied: boolean } {
-  return mergeLeadMetadata(repo, leadId, tenantId, (metadata) => {
+  return mergeLeadMetadata(
+    repo, leadId, tenantId,
+    visitorNotificationMutate(leadId, bookingId, outcome, expectedDecidedAt));
+}
+
+/** Async-pool twin of `recordVisitorNotification` (hunt0253): identical
+ *  mutate/guards, driven by the awaited CAS seam. */
+export function recordVisitorNotificationAsync(
+  mergeAsync: LeadMetadataMergeAsync,
+  leadId: string,
+  tenantId: string,
+  bookingId: string,
+  outcome: { forStatus: string },
+  expectedDecidedAt?: string | null,
+): Promise<{ lead: Lead | null; applied: boolean }> {
+  return mergeAsync(
+    leadId, tenantId,
+    visitorNotificationMutate(leadId, bookingId, outcome, expectedDecidedAt));
+}
+
+/** Shared visitor-notification mutate builder so the sync/async merges
+ *  cannot drift. */
+function visitorNotificationMutate(
+  leadId: string,
+  bookingId: string,
+  outcome: { forStatus: string },
+  expectedDecidedAt?: string | null,
+): (metadata: Record<string, any>) => Record<string, any> | null {
+  return (metadata) => {
     const booking = findBookingCopy(metadata, leadId, bookingId);
     if (!booking) return null;
     if (booking.status !== outcome.forStatus) return null;
@@ -119,7 +147,7 @@ export function recordVisitorNotification(
       ...b, visitorNotification: outcome,
     }));
     return metadata;
-  });
+  };
 }
 
 /**

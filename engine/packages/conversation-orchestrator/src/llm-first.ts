@@ -27,6 +27,11 @@
 //  5. Tenant-scoped answer cache (tenant + message + KB hash), so a
 //     cached reply can never cross tenants or survive a KB change.
 
+import {
+  answerCacheKey, classifyIntent, derivedAmountGrounded, greetingReply,
+  normalizeQuestion,
+} from './answer-core';
+
 export function llmFirstEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   const v = (env.BURFLOW_LLM_FIRST || '').trim();
   if (!v) return true; // default ON (Burhan 2026-12-27); explicit off rolls back
@@ -34,6 +39,7 @@ export function llmFirstEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
 }
 
 export type ExactRouteReason =
+  | 'greeting'
   | 'quantity-total'
   | 'price'
   | 'plan-pricing'
@@ -55,6 +61,20 @@ const NUM_WORD = '(?:\\d+|one|two|three|four|five|six|seven|eight|nine|ten|do|te
  */
 export function classifyRoute(rawMessage: string): RouteDecision {
   const m = ` ${String(rawMessage || '').toLowerCase().replace(/\s+/g, ' ')} `;
+
+  // Greetings (salam/AoA/hi...) never retrieve KB and never reach the
+  // model: template route, problem 8.
+  if (greetingReply(String(rawMessage || ''))) {
+    return { route: 'exact', reason: 'greeting' };
+  }
+  // Intent+product first (problem 3): a bare quantity ask with the
+  // price word omitted ("3 vests?", "teen vest?") is exact quantity
+  // maths, and a features/how-it-works intent is general even when a
+  // facet word (included/effective) rides along.
+  const intent = classifyIntent(String(rawMessage || ''));
+  if (intent.intent === 'quantity-total') {
+    return { route: 'exact', reason: 'quantity-total' };
+  }
 
   // Safety / emergency wording keeps deterministic intercepts.
   if (/\b(emergency|urgent help|bleeding|unconscious|overheat|heat ?stroke|choking|poison|suicid|self.?harm)\b/.test(m)) {
@@ -135,21 +155,6 @@ function numbersIn(text: string): number[] {
   return out;
 }
 
-function derivedFrom(a: number, kbNumbers: number[]): boolean {
-  // Sum / difference / small product of two KB numbers (annual saving
-  // 348-278=70, pack total 99.95+59.95, 12 monthly payments 29*12).
-  // Calendar constants (12 months) are not tenant facts.
-  for (const x of kbNumbers) {
-    if (Math.abs(x * 12 - a) < 0.011 || Math.abs(x / 12 - a) < 0.011) return true;
-    for (const y of kbNumbers) {
-      if (Math.abs(x + y - a) < 0.011) return true;
-      if (Math.abs(Math.abs(x - y) - a) < 0.011) return true;
-      if (y <= 12 && Math.abs(x * y - a) < 0.011) return true;
-    }
-  }
-  return false;
-}
-
 export interface VerifyResult {
   ok: boolean;
   reply: string;
@@ -172,8 +177,13 @@ export function verifyNumericClaims(reply: string, kb: string, visitorMessage = 
   const kbLower = String(kb || '').toLowerCase();
   const unverified: string[] = [];
 
-  const grounded = (n: number): boolean =>
-    allowed.has(n) || derivedFrom(n, kbNumbers);
+  // Number-check (problems 2/15): a derived amount grounds only via
+  // a shown equation with listed operands, calendar arithmetic, or
+  // a sentence-scoped sum/difference stating an operand — never any
+  // two unrelated KB numbers summing to an invented total.
+  const groundedIn = (n: number, sentence: string): boolean =>
+    allowed.has(n)
+    || derivedAmountGrounded(n, reply, new Set(kbNumbers), [], sentence);
 
   const sentences = String(reply || '').split(/(?<=[.!?])\s+|\n+/).filter((s) => s.trim());
   const kept: string[] = [];
@@ -185,12 +195,16 @@ export function verifyNumericClaims(reply: string, kb: string, visitorMessage = 
     // Money amounts.
     for (const match of sentence.matchAll(/(?:A\$|US\$|NZ\$|CA\$|\$|€|£|AUD|USD|EUR|GBP|PKR|Rs\.?)\s?(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+\.\d+|\d+)/gi)) {
       const n = Number(match[1].replace(/,/g, ''));
-      if (!grounded(n)) { bad = match[0]; break; }
+      if (!groundedIn(n, sentence)) { bad = match[0]; break; }
     }
-    // Percents.
+    // Percents: bound as a percent in the KB, not any KB number
+    // that happens to equal it (a 40 in a price is not 40% off).
     if (!bad) {
       for (const match of sentence.matchAll(/(\d+(?:\.\d+)?)\s?%/g)) {
-        if (!grounded(Number(match[1]))) { bad = match[0]; break; }
+        const n = Number(match[1]);
+        const bound = new RegExp(`\\b${n}\\s?%|\\b${n}\\s+percent\\b`).test(kbLower)
+          || derivedAmountGrounded(n, reply, new Set(kbNumbers), [], sentence);
+        if (!bound) { bad = match[0]; break; }
       }
     }
     // Calendar dates: "31 Dec", "December 31", ISO.
@@ -213,14 +227,27 @@ export function verifyNumericClaims(reply: string, kb: string, visitorMessage = 
       for (const match of sentence.matchAll(/(\d+(?:\.\d+)?)\s?(days?|business days?|hours?|hrs?|minutes?|mins?|weeks?|months?|years?|kg|g|cm|mm|inches|inch|litres?|liters?|ml|conversations?|messages?|users?|seats?|team members?|din|ghante|haftay|mahine|saal)\b/gi)) {
         // 12 months is a calendar constant, not a tenant fact.
         if (Number(match[1]) === 12 && /month|mahine/i.test(match[2])) continue;
-        if (!grounded(Number(match[1]))) { bad = match[0]; break; }
+        // Unit-bound: the number must sit beside that unit in the
+        // KB (exact or range endpoint). A bare KB number elsewhere
+        // (the 2 in 2-Pack) never grounds "2 days delivery".
+        const n = Number(match[1]);
+        const unit = match[2].toLowerCase().replace(/s$/, '');
+        const unitAlt = unit === 'day' || unit === 'din' ? '(?:business\s+)?days?|din'
+          : unit === 'hour' || unit === 'hr' || unit === 'ghante' ? 'hours?|hrs?|ghante'
+            : unit === 'month' || unit === 'mahine' ? 'months?|mahine'
+              : unit === 'year' || unit === 'saal' ? 'years?|saal'
+                : `${unit}s?`;
+        const bound = new RegExp(`\\b${n}(?:\\.0+)?\\s*(?:-|–|to)?\\s*(?:\\d+\\s*)?(?:${unitAlt})\\b`).test(kbLower)
+          || new RegExp(`\\b\\d+\\s*(?:-|–)\\s*${n}\\s*(?:${unitAlt})\\b`).test(kbLower)
+          || numbersIn(visitorMessage).includes(n);
+        if (!bound) { bad = match[0]; break; }
       }
     }
     // Bare large/decimal numbers not covered above.
     if (!bad) {
       for (const match of sentence.matchAll(/\d+\.\d+|\d{3,}/g)) {
         const n = Number(match[0]);
-        if (!grounded(n)) { bad = match[0]; break; }
+        if (!groundedIn(n, sentence)) { bad = match[0]; break; }
       }
     }
 
@@ -247,15 +274,21 @@ const CACHE_TTL_MS = 10 * 60 * 1000;
 const CACHE_MAX = 500;
 const answerCache = new Map<string, { reply: string; at: number }>();
 
-function hashText(text: string): string {
-  let h = 5381;
-  for (let i = 0; i < text.length; i++) h = ((h << 5) + h + text.charCodeAt(i)) >>> 0;
-  return h.toString(36);
+export function llmFirstCacheKey(
+  tenantId: string,
+  message: string,
+  kb: string,
+  locale = 'en',
+  contextKey = '',
+): string {
+  // Tenant + KB content hash (KB version) + locale + normalized
+  // question + session context (problem 9/11).
+  return answerCacheKey({
+    tenantId, kbContent: kb, locale, question: message, contextKey,
+  });
 }
 
-export function llmFirstCacheKey(tenantId: string, message: string, kb: string): string {
-  return `${tenantId}|${hashText(kb)}|${message.trim().toLowerCase().replace(/\s+/g, ' ')}`;
-}
+export { normalizeQuestion };
 
 export function llmFirstCacheGet(key: string, now = Date.now()): string | null {
   const hit = answerCache.get(key);

@@ -130,8 +130,14 @@ export function claimBulkExport(req: Request, res: Response): boolean {
   if (claim.allowed) return true;
   res.setHeader('Retry-After', String(claim.retryAfterSec));
   res.setHeader('RateLimit-Reset', String(claim.retryAfterSec));
+  // Ops 2353: coded body + retryAfterSeconds like every other
+  // refusal (RATE_LIMITED ops2253) — the wait was header-only and
+  // the cross-origin dashboard client reading the body saw neither
+  // a code to branch on nor how long to wait.
   res.status(429).json({
     error: 'Too many exports right now. Please wait a few minutes and try the export again.',
+    code: 'EXPORT_RATE_LIMITED',
+    retryAfterSeconds: claim.retryAfterSec,
   });
   return false;
 }

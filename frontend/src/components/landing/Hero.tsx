@@ -59,7 +59,7 @@ function ConversationCard() {
       <div className="mt-6 flex items-center justify-between border-t border-hairline pt-4 text-xs text-muted-foreground">
         <div className="flex items-center gap-3">
           <span className="inline-flex items-center gap-1"><Lock className="h-3 w-3" /> Encrypted</span>
-          <span className="inline-flex items-center gap-1"><Globe className="h-3 w-3" /> 40+ languages</span>
+          <span className="inline-flex items-center gap-1"><Globe className="h-3 w-3" /> 26 languages</span>
         </div>
         <span className="inline-flex items-center gap-1"><Lock className="h-3 w-3 text-emerald-400" /> Session memory active</span>
       </div>

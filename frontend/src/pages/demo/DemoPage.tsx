@@ -8,6 +8,7 @@ import { Textarea } from '../../components/ui/Textarea';
 import { Button } from '../../components/ui/Button';
 import { useToast } from '../../components/ui/Toast';
 import { apiClient } from '../../lib/api-client';
+import { PUBLIC_LEAD_TIMEOUT_MS } from '../../lib/poll-guard-core';
 import { SITE_URL } from '../../lib/site';
 import { cn } from '../../utils/cn';
 
@@ -86,7 +87,7 @@ export default function DemoPage() {
         preferredTime: timeSlot,
         timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
         focus: form.message,
-      });
+      }, { timeoutMs: PUBLIC_LEAD_TIMEOUT_MS });
       addToast('Demo requested! Our team will confirm your slot by email.', 'success');
       setForm({ name: '', email: '', company: '', teamSize: '', date: '', message: '' });
     } catch {

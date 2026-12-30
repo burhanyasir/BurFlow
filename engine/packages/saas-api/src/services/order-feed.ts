@@ -237,6 +237,15 @@ export interface SanitizedOrderEvent {
   source: string;
   /** Optional BurFlow lead this order belongs to (dedupe vs manual revenue). */
   leadId?: string;
+  /**
+   * Optional visitor-session link (dashqa-dec30): tenant-scoped hash
+   * of the ephemeral widget session key the store captured at
+   * checkout (e.g. a cart attribute), same scheme as the visitor
+   * sessionHash, so a bought order can be counted against the
+   * anonymous session that produced it. Raw key never stored; no
+   * identity is attached — owners only ever see linked counts.
+   */
+  sessionHash?: string;
   occurredAt: string;
 }
 
@@ -344,6 +353,21 @@ export function validateOrderEvent(
     leadId = input.leadId;
   }
 
+  // Optional session link: the same opaque key shape the visitor
+  // batch accepts (services/visitor-behavior SESSION_KEY_RE). An
+  // email/phone-shaped value is refused, never hashed into storage
+  // as a pseudo-identifier.
+  let sessionHash: string | undefined;
+  if (input.sessionKey !== undefined && input.sessionKey !== null && input.sessionKey !== '') {
+    if (typeof input.sessionKey !== 'string' || !/^[A-Za-z0-9_-]{8,128}$/.test(input.sessionKey)) {
+      return { ok: false, error: 'sessionKey must be the opaque 8-128 character visitor session key', field: 'sessionKey' };
+    }
+    sessionHash = createHash('sha256')
+      .update(`${tenantId}:${input.sessionKey}`)
+      .digest('hex')
+      .slice(0, 32);
+  }
+
   const orderHash = createHash('sha256')
     .update(`${tenantId}:order:${orderId}`)
     .digest('hex')
@@ -359,6 +383,7 @@ export function validateOrderEvent(
       ...(itemCount !== undefined ? { itemCount } : {}),
       source,
       ...(leadId !== undefined ? { leadId } : {}),
+      ...(sessionHash !== undefined ? { sessionHash } : {}),
       occurredAt,
     },
   };
@@ -449,7 +474,8 @@ export function recordOrderEvent(
       && Number(props.amount || 0) === Number(event.amount || 0)
       && String(props.currency || '') === String(event.currency || '')
       && Date.parse(at) === eventMs
-      && (event.leadId === undefined || String(props.leadId || '') === event.leadId));
+      && (event.leadId === undefined || String(props.leadId || '') === event.leadId)
+      && (event.sessionHash === undefined || String(props.sessionHash || '') === event.sessionHash));
     // The 20-row window above only holds the newest events: after
     // >20 corrections the original payload falls out of it, and a
     // window-only exact check appends a row on every stale retry
@@ -467,6 +493,9 @@ export function recordOrderEvent(
       const leadCondition = event.leadId === undefined
         ? ''
         : `AND COALESCE(${jsonExpr('leadId')}, '') = ?`;
+      const sessionCondition = event.sessionHash === undefined
+        ? ''
+        : `AND COALESCE(${jsonExpr('sessionHash')}, '') = ?`;
       const matches = db
         .prepare(
           `SELECT occurred_at FROM analytics_events
@@ -475,12 +504,13 @@ export function recordOrderEvent(
              AND ${jsonExpr('status')} = ?
              AND ${amountExpr} = ?
              AND COALESCE(${jsonExpr('currency')}, '') = ?
-             ${leadCondition}`,
+             ${leadCondition} ${sessionCondition}`,
         )
         .all(
           tenantId, event.orderHash, event.status,
           Number(event.amount || 0), String(event.currency || ''),
           ...(event.leadId === undefined ? [] : [event.leadId]),
+          ...(event.sessionHash === undefined ? [] : [event.sessionHash]),
         ) as any[];
       exactInHistory = matches.some((row) => Date.parse(String(row.occurred_at || '')) === eventMs);
     }
@@ -494,11 +524,16 @@ export function recordOrderEvent(
   // order. A bare retry that omits leadId never erases a known link.
   const leadLinkChanges = event.leadId !== undefined
     && String(latest?.leadId || '') !== event.leadId;
+  // Same for the session link: a repost that only adds/moves it must
+  // append, or the bought order never joins its visitor session; a
+  // bare retry omitting sessionKey never erases a known link.
+  const sessionLinkChanges = event.sessionHash !== undefined
+    && String(latest?.sessionHash || '') !== event.sessionHash;
   if (latest
     && latest.status === event.status
     && Number(latest.amount || 0) === Number(event.amount || 0)
     && String(latest.currency || '') === String(event.currency || '')
-    && !leadLinkChanges) {
+    && !leadLinkChanges && !sessionLinkChanges) {
     return { recorded: false, duplicate: true };
   }
   const { occurredAt, ...properties } = event;
@@ -525,6 +560,10 @@ export interface OrderFeedSummary {
    * (continuation notice only) does not dedupe this window.
    */
   leadIds: string[];
+  /** Counted in-window orders carrying a visitor-session link. */
+  linkedOrders: number;
+  /** Distinct anonymous visitor sessions behind those orders. */
+  linkedSessions: number;
   /**
    * True when a bounded scan actually cut events off (sup0832):
    * total > scanned on the in-window scan, or on the pre-window
@@ -552,7 +591,7 @@ export function summarizeOrderFeed(
   since: string,
 ): OrderFeedSummary {
   const empty: OrderFeedSummary = {
-    orders: 0, revenueByCurrency: [], leadIds: [], truncated: false,
+    orders: 0, revenueByCurrency: [], leadIds: [], linkedOrders: 0, linkedSessions: 0, truncated: false,
     scannedEvents: 0, totalEvents: 0,
     preWindowScannedEvents: 0, preWindowTotalEvents: 0,
   };
@@ -600,6 +639,11 @@ export function summarizeOrderFeed(
   // lead dedupes.
   const linkedLatest = new Map<string, any>();
   const linkedLatestAt = new Map<string, string>();
+  // Same tracking for the session link: refund/partial notices are
+  // usually bare, so the link is read off the latest session-linked
+  // event, never only the bare latest event.
+  const sessionLinkedLatest = new Map<string, any>();
+  const sessionLinkedLatestAt = new Map<string, string>();
   const eventsByHash = new Map<string, { status: string; at: string; seq: number }[]>();
   for (const row of rows) {
     let props: any = {};
@@ -625,6 +669,13 @@ export function summarizeOrderFeed(
         linkedLatestAt.set(hash, at);
       }
     }
+    if (typeof props.sessionHash === 'string' && props.sessionHash) {
+      const prevLinked = sessionLinkedLatest.get(hash);
+      if (!prevLinked || eventBeats(props, at, prevLinked, sessionLinkedLatestAt.get(hash) || '')) {
+        sessionLinkedLatest.set(hash, props);
+        sessionLinkedLatestAt.set(hash, at);
+      }
+    }
   }
   // Window attribution: an order belongs to the window in which it
   // BECAME a bought order. If it was already counted before `since`
@@ -645,6 +696,8 @@ export function summarizeOrderFeed(
   // exists on the pre-window event.
   const preLinkedLatest = new Map<string, any>();
   const preLinkedLatestAt = new Map<string, string>();
+  const preSessionLinkedLatest = new Map<string, any>();
+  const preSessionLinkedLatestAt = new Map<string, string>();
   let preScannedEvents = 0;
   let preTotalEvents = 0;
   if (latest.size > 0) {
@@ -687,6 +740,13 @@ export function summarizeOrderFeed(
             preLinkedLatestAt.set(hash, at);
           }
         }
+        if (typeof props.sessionHash === 'string' && props.sessionHash) {
+          const prevLinked = preSessionLinkedLatest.get(hash);
+          if (!prevLinked || eventBeats(props, at, prevLinked, preSessionLinkedLatestAt.get(hash) || '')) {
+            preSessionLinkedLatest.set(hash, props);
+            preSessionLinkedLatestAt.set(hash, at);
+          }
+        }
       }
     } catch {
       // Pre-window state unreadable: keep the in-window result
@@ -697,6 +757,7 @@ export function summarizeOrderFeed(
       preLatestStatus.clear();
       preLatestProps.clear();
       preLinkedLatest.clear();
+      preSessionLinkedLatest.clear();
     }
   }
   const belongsToEarlierWindow = (hash: string): boolean => {
@@ -722,6 +783,8 @@ export function summarizeOrderFeed(
 
   const byCurrency = new Map<string, { currency: string; amount: number; orders: number }>();
   const leadIds = new Set<string>();
+  const linkedSessionHashes = new Set<string>();
+  let linkedOrders = 0;
   let orders = 0;
   // The order's current lead link: the latest lead-linked event,
   // in-window first (it is newer than any pre-window link).
@@ -746,6 +809,11 @@ export function summarizeOrderFeed(
     orders += 1;
     const leadId = linkedLeadId(hash);
     if (leadId) leadIds.add(leadId);
+    const sessionLinked = sessionLinkedLatest.get(hash) || preSessionLinkedLatest.get(hash);
+    if (sessionLinked && typeof sessionLinked.sessionHash === 'string' && sessionLinked.sessionHash) {
+      linkedOrders += 1;
+      linkedSessionHashes.add(sessionLinked.sessionHash);
+    }
     const amount = Number(props.amount);
     const currency = typeof props.currency === 'string' ? props.currency : '';
     if (Number.isFinite(amount) && amount > 0 && /^[A-Z]{3}$/.test(currency)) {
@@ -759,6 +827,8 @@ export function summarizeOrderFeed(
     orders,
     revenueByCurrency: [...byCurrency.values()].sort((a, b) => b.amount - a.amount),
     leadIds: [...leadIds],
+    linkedOrders,
+    linkedSessions: linkedSessionHashes.size,
     truncated: totalEvents > rows.length
       || (preTotalEvents > preScannedEvents
         && [...latest.keys()].some((hash) => !preLatestStatus.has(hash))),

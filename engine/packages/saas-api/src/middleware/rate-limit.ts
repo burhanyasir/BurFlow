@@ -206,8 +206,15 @@ const LIVENESS_PATHS = new Set([
 
 export function isGlobalRateLimitExempt(req: Request): boolean {
   if (req.path.startsWith('/api/admin')) return true;
-  return (req.method === 'GET' || req.method === 'HEAD')
-    && LIVENESS_PATHS.has(req.path);
+  if (req.method !== 'GET' && req.method !== 'HEAD') return false;
+  // Express routing is case-insensitive and trailing-slash tolerant,
+  // so /health/, /HEALTH and /api/Live reach the same liveness
+  // handlers — the exemption must cover every spelling the router
+  // serves or a trailing-slash monitor is capped after all (ops0253).
+  // Normalising before the exact-set check keeps detailed/ready
+  // capped in every spelling.
+  const path = req.path.toLowerCase().replace(/\/$/, '');
+  return LIVENESS_PATHS.has(path);
 }
 
 export interface RateLimitOptions {

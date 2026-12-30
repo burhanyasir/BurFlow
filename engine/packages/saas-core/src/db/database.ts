@@ -7,48 +7,172 @@ export function createDatabase(dbPath: string): Database.Database {
   if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
 
   const db = new Database(dbPath);
+  configureSqliteConnection(db);
+  migrate(db);
+  startWalCheckpointing(db, dbPath);
+  return db;
+}
+
+/**
+ * Ops 1953: one WAL configuration for every SQLite file the process
+ * opens. The prod knowledge-pipeline db (the only SQLite file when
+ * the primary is PostgreSQL) was opened directly in saas-api with
+ * journal_mode=WAL only — no journal_size_limit, so its WAL file
+ * never shrank below the burst high-water mark of a crawl publish
+ * for the whole process lifetime (SQLite default is -1 = unlimited),
+ * and no checkpoint interval (below). Direct opens must go through
+ * here so the two paths cannot drift again.
+ */
+export const WAL_JOURNAL_SIZE_LIMIT_BYTES = 64 * 1024 * 1024;
+
+export function configureSqliteConnection(db: Database.Database): void {
   db.pragma('journal_mode = WAL');
   db.pragma('busy_timeout = 5000');
   db.pragma('synchronous = NORMAL');
   db.pragma('temp_store = MEMORY');
   db.pragma('foreign_keys = ON');
-  migrate(db);
-  setupWalCheckpointing(db, dbPath);
-  return db;
+  db.pragma(`journal_size_limit = ${WAL_JOURNAL_SIZE_LIMIT_BYTES}`);
 }
 
 const WAL_CHECKPOINT_INTERVAL_MS = 15 * 60 * 1000;
+const WAL_CHECKPOINT_INITIAL_DELAY_MS = 30 * 1000;
 
-let walCheckpointStarted = false;
+export interface WalCheckpointHandleStatus {
+  attempts: number;
+  consecutiveFailures: number;
+  lastCheckpointAt: string | null;
+  lastErrorAt: string | null;
+  totalCheckpointedFrames: number;
+  lastBusyFrames: number;
+}
 
-function setupWalCheckpointing(db: Database.Database, dbPath: string): void {
-  if (walCheckpointStarted) return;
-  walCheckpointStarted = true;
+export interface WalCheckpointHandle {
+  stop: () => void;
+  status: () => WalCheckpointHandleStatus;
+}
 
-  const interval = setInterval(() => {
+export interface WalCheckpointStatus {
+  status: 'pending' | 'healthy' | 'degraded';
+  databases: number;
+  lastCheckpointAt: string | null;
+  lastErrorAt: string | null;
+  maxConsecutiveFailures: number;
+}
+
+// Ops 1953: registry of live checkpoint handles for health visibility.
+// Counts/timestamps only — db paths never leave the process (the
+// health endpoint is unauthenticated).
+const walCheckpointHandles = new Set<WalCheckpointHandle>();
+
+/**
+ * Periodic PASSIVE WAL checkpoint for one SQLite connection.
+ *
+ * Autocheckpoint (default 1000 pages) only fires on later writes, so
+ * after a crawl-publish burst the frames sit in the WAL indefinitely
+ * and the main file stays stale; this folds them on a timer instead.
+ * Every database gets its own interval — the previous module-global
+ * boolean meant only the first database in the process ever got one,
+ * and the directly-opened prod knowledge db got none at all.
+ * Failures are recorded for walCheckpointStatus() (health), not just
+ * logged. A closed db self-stops silently so shutdown/test teardown
+ * never records phantom failures.
+ */
+export function startWalCheckpointing(
+  db: Database.Database,
+  dbPath: string,
+  options: { intervalMs?: number; initialDelayMs?: number } = {},
+): WalCheckpointHandle {
+  const state: WalCheckpointHandleStatus = {
+    attempts: 0,
+    consecutiveFailures: 0,
+    lastCheckpointAt: null,
+    lastErrorAt: null,
+    totalCheckpointedFrames: 0,
+    lastBusyFrames: 0,
+  };
+  let stopped = false;
+  let initialTimer: ReturnType<typeof setTimeout> | null = null;
+  let interval: ReturnType<typeof setInterval> | null = null;
+
+  const handle: WalCheckpointHandle = {
+    stop: () => {
+      if (stopped) return;
+      stopped = true;
+      if (initialTimer) clearTimeout(initialTimer);
+      if (interval) clearInterval(interval);
+      walCheckpointHandles.delete(handle);
+    },
+    status: () => ({ ...state }),
+  };
+
+  const tick = (): void => {
+    if (stopped) return;
+    if (!db.open) {
+      handle.stop();
+      return;
+    }
+    state.attempts += 1;
     try {
       const rows = db.pragma('wal_checkpoint(PASSIVE)') as Array<Record<string, unknown>>;
-      let hasFrames = false;
+      let ckptFrames = 0;
       let busy = 0;
       for (const row of rows) {
-        const ckpt = Number(row.ckpt ?? 0);
+        // Column is `checkpointed` — the old code read `ckpt`, which
+        // is always undefined, so frame counts always read 0.
+        ckptFrames += Number(row.checkpointed ?? row.ckpt ?? 0);
         busy += Number(row.busy ?? 0);
-        if (ckpt > 0) hasFrames = true;
       }
-      if (hasFrames) {
+      state.consecutiveFailures = 0;
+      state.lastCheckpointAt = new Date().toISOString();
+      state.totalCheckpointedFrames += ckptFrames;
+      state.lastBusyFrames = busy;
+      if (ckptFrames > 0) {
         console.warn(`[db] WAL checkpoint for ${dbPath} processed frames; busy=${busy}`);
       } else if (busy > 0) {
         console.warn(`[db] WAL checkpoint for ${dbPath} skipped ${busy} busy frames (could not checkpoint without contention)`);
       }
     } catch (error: unknown) {
+      state.consecutiveFailures += 1;
+      state.lastErrorAt = new Date().toISOString();
       const msg = error instanceof Error ? error.message : String(error);
       console.warn(`[db] WAL checkpoint failed for ${dbPath}: ${msg}`);
     }
-  }, WAL_CHECKPOINT_INTERVAL_MS);
+  };
 
-  if (typeof interval.unref === 'function') {
-    interval.unref();
+  initialTimer = setTimeout(tick, options.initialDelayMs ?? WAL_CHECKPOINT_INITIAL_DELAY_MS);
+  initialTimer.unref?.();
+  interval = setInterval(tick, options.intervalMs ?? WAL_CHECKPOINT_INTERVAL_MS);
+  interval.unref?.();
+  walCheckpointHandles.add(handle);
+  return handle;
+}
+
+/** Aggregate checkpoint health across registered SQLite files. */
+export function walCheckpointStatus(): WalCheckpointStatus {
+  let lastCheckpointAt: string | null = null;
+  let lastErrorAt: string | null = null;
+  let maxConsecutiveFailures = 0;
+  for (const handle of walCheckpointHandles) {
+    const s = handle.status();
+    if (s.lastCheckpointAt && (!lastCheckpointAt || s.lastCheckpointAt > lastCheckpointAt)) {
+      lastCheckpointAt = s.lastCheckpointAt;
+    }
+    if (s.lastErrorAt && (!lastErrorAt || s.lastErrorAt > lastErrorAt)) {
+      lastErrorAt = s.lastErrorAt;
+    }
+    maxConsecutiveFailures = Math.max(maxConsecutiveFailures, s.consecutiveFailures);
   }
+  return {
+    status: maxConsecutiveFailures > 0
+      ? 'degraded'
+      : walCheckpointHandles.size === 0
+        ? 'pending'
+        : 'healthy',
+    databases: walCheckpointHandles.size,
+    lastCheckpointAt,
+    lastErrorAt,
+    maxConsecutiveFailures,
+  };
 }
 
 const LEADS_TABLE_DDL = `

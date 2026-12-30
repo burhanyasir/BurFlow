@@ -57,9 +57,16 @@ export class FileConfigStore implements ConfigStore {
     if (!existsSync(tenantDir)) mkdirSync(tenantDir, { recursive: true });
 
     // Serialize version calculation per tenant to prevent TOCTOU race.
-    // Chain promises so the next call waits for the full operation to complete.
-    const prevLock = this.versionLocks.get(tenantId) || Promise.resolve(0);
-    const operation = prevLock.then(async () => {
+    // Chain promises so the next call waits for the full operation to
+    // complete. The chain must recover from a failed save (ops0553):
+    // chaining with .then(fn) alone meant one rejected save (disk
+    // full, rename failure) poisoned the tenant permanently — every
+    // later save chained onto the rejected promise, never ran its
+    // write, and replayed the stale error until process restart,
+    // even after the fault cleared. Same recovery shape as the
+    // async-sqlite and reminder-dispatch chains.
+    const prevLock = this.versionLocks.get(cleanId) || Promise.resolve(0);
+    const write = async (): Promise<number> => {
       const existingVersions = existsSync(tenantDir)
         ? readdirSync(tenantDir).filter(f => f.match(/^v(\d+)\.json$/)).map(f => parseInt(f.match(/^v(\d+)\.json$/)![1]))
         : [];
@@ -70,15 +77,26 @@ export class FileConfigStore implements ConfigStore {
       const json = JSON.stringify(data, null, 2);
 
       // Atomic write: write to temp file, then rename (atomic on most filesystems)
-      const latestTmp = this.latestPath(tenantId) + '.tmp';
-      writeFileSync(this.versionPath(tenantId, nextVersion), json);
+      const latestTmp = this.latestPath(cleanId) + '.tmp';
+      writeFileSync(this.versionPath(cleanId, nextVersion), json);
       writeFileSync(latestTmp, json);
-      renameSync(latestTmp, this.latestPath(tenantId));
+      renameSync(latestTmp, this.latestPath(cleanId));
 
       return nextVersion;
-    });
-    // Store the chained promise so subsequent calls wait for this one
-    this.versionLocks.set(tenantId, operation);
+    };
+    const operation = prevLock.then(write, write);
+    // Store the chained promise so subsequent calls wait for this one,
+    // then release the entry once settled (ops0553): retaining it kept
+    // the last save's closure — the full config JSON — alive per tenant
+    // for the process lifetime. Only delete if still the current
+    // entry, so a newer queued save keeps its place in the chain.
+    this.versionLocks.set(cleanId, operation);
+    const release = () => {
+      if (this.versionLocks.get(cleanId) === operation) {
+        this.versionLocks.delete(cleanId);
+      }
+    };
+    operation.then(release, release);
 
     return operation;
   }

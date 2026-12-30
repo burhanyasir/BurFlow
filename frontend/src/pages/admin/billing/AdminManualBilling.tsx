@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { DashboardLayout } from '../../../components/dashboard';
 import type { NavItem } from '../../../components/dashboard';
@@ -6,6 +6,7 @@ import { PageHead, DashButton, Panel, EmptyState } from '../../../components/das
 import { useAuth } from '../../../lib/auth-context';
 import { API_BASE } from '../../../lib/api-client';
 import { ownerFetchJson } from '../../../lib/owner-fetch-core';
+import { manualBillingTenantCoverageNote } from '../../../lib/owner-powers-core';
 import { useToast } from '../../../components/ui/Toast';
 import { cn } from '../../../utils/cn';
 import { CreditCard, Check, RefreshCw, Search, Users, AlertTriangle, X } from 'lucide-react';
@@ -70,15 +71,26 @@ export default function AdminManualBilling() {
   const workspaceName = tenant?.name || 'Conversation Engine';
 
   const [tenants, setTenants] = useState<TenantInfo[]>([]);
+  const [tenantsTotal, setTenantsTotal] = useState<number | null>(null);
+  const [appliedSearch, setAppliedSearch] = useState('');
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
+  const loadSeq = useRef(0);
   const [activating, setActivating] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const loadTenants = useCallback(async () => {
+  // Search runs server-side (?search= scans every tenant, dash1753):
+  // the list itself caps at the newest 100, so filtering the loaded
+  // page in the browser made older businesses unreachable here and
+  // reported a false "no match" for them (dash1253-dec29).
+  const loadTenants = useCallback(async (term: string) => {
+    const seq = ++loadSeq.current;
     setLoading(true); setError(null);
     try {
-      const res = await ownerFetch<{ tenants: OwnerTenant[]; total: number }>('/tenants?limit=100');
+      const res = await ownerFetch<{ tenants: OwnerTenant[]; total: number }>(`/tenants?limit=100${term ? `&search=${encodeURIComponent(term)}` : ''}`);
+      if (seq !== loadSeq.current) return;
+      setAppliedSearch(term);
+      setTenantsTotal(typeof res.total === 'number' ? res.total : null);
       setTenants((res.tenants || []).map(t => ({
         tenantId: t.id,
         tenantName: t.name,
@@ -88,13 +100,18 @@ export default function AdminManualBilling() {
         currentPeriodEnd: t.currentPeriodEnd,
       })));
     } catch (err: any) {
+      if (seq !== loadSeq.current) return;
       setError(err.message || 'Failed to load tenants');
     } finally {
-      setLoading(false);
+      if (seq === loadSeq.current) setLoading(false);
     }
   }, []);
 
-  useEffect(() => { loadTenants(); }, [loadTenants]);
+  useEffect(() => {
+    const term = search.trim();
+    const timer = setTimeout(() => { void loadTenants(term); }, term ? 300 : 0);
+    return () => clearTimeout(timer);
+  }, [search, loadTenants]);
 
   const handleActivate = async (tenant: TenantInfo, plan: (typeof PLAN_OPTIONS)[number]) => {
     // Plan changes take effect immediately — always confirm first.
@@ -103,7 +120,7 @@ export default function AdminManualBilling() {
     try {
       await ownerFetch(`/tenants/${tenant.tenantId}/plan`, { method: 'POST', body: JSON.stringify({ plan: plan.id }) });
       addToast(`Plan updated to ${plan.id} — subscription active`, 'success');
-      await loadTenants();
+      await loadTenants(appliedSearch);
     } catch (err: any) {
       setError(err.message || 'Failed to activate plan');
       addToast(err.message || 'Activation failed', 'error');
@@ -112,11 +129,9 @@ export default function AdminManualBilling() {
     }
   };
 
-  const filtered = tenants.filter(t =>
-    t.tenantName.toLowerCase().includes(search.toLowerCase()) ||
-    t.ownerEmail.toLowerCase().includes(search.toLowerCase()) ||
-    t.tenantId.toLowerCase().includes(search.toLowerCase())
-  );
+  const coverageNote = !loading && !error
+    ? manualBillingTenantCoverageNote(tenants.length, tenantsTotal, Boolean(appliedSearch))
+    : null;
 
   return (
     <DashboardLayout sidebarItems={NAV_ITEMS} onNavigate={(item) => item.href && navigate(item.href)} workspaceName={workspaceName} userName={user?.name} userEmail={user?.email} onLogout={logout} onSettings={() => navigate('/dashboard/settings')}>
@@ -124,7 +139,7 @@ export default function AdminManualBilling() {
         <PageHead
           title="Manual Billing"
           sub="Platform owner only — activate or change plans for customer workspaces running their AI sales agent"
-          actions={<DashButton variant="ghost" onClick={loadTenants}><RefreshCw className="size-4" /> Refresh</DashButton>}
+          actions={<DashButton variant="ghost" onClick={() => void loadTenants(search.trim())}><RefreshCw className="size-4" /> Refresh</DashButton>}
         />
 
         {error && (
@@ -156,20 +171,24 @@ export default function AdminManualBilling() {
           </div>
         </Panel>
 
+        {coverageNote && (
+          <p role="status" className="text-sm text-muted-foreground">{coverageNote}</p>
+        )}
+
         {loading ? (
           <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
             {[0, 1, 2].map(i => <div key={i} className="h-48 animate-pulse rounded-2xl border border-hairline bg-surface" />)}
           </div>
-        ) : filtered.length === 0 ? (
+        ) : tenants.length === 0 ? (
           <EmptyState
             icon={<Users className="size-6" />}
-            title={search ? 'No tenants match your search' : 'No tenants found'}
-            body={search ? 'Try a different search term.' : 'There are no tenants in the system yet.'}
-            actions={search ? <DashButton variant="ghost" onClick={() => setSearch('')}>Clear search</DashButton> : undefined}
+            title={appliedSearch ? 'No tenants match your search' : 'No tenants found'}
+            body={appliedSearch ? 'Every business was searched — try a different search term.' : 'There are no tenants in the system yet.'}
+            actions={appliedSearch ? <DashButton variant="ghost" onClick={() => setSearch('')}>Clear search</DashButton> : undefined}
           />
         ) : (
           <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
-            {filtered.map(t => (
+            {tenants.map(t => (
               <article key={t.tenantId} className="space-y-4 rounded-3xl border border-hairline bg-surface p-5 shadow-soft">
                 <div className="flex items-start justify-between">
                   <div>

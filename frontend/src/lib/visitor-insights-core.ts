@@ -34,6 +34,33 @@ export function visitorExitJourneyRows(
 }
 
 /**
+ * Daily visitors chart window (dash0453-dec29). The summary API
+ * ships every day the 30-day window touches (31 buckets, dash1432)
+ * so the chart can account for the 30-day headline; both panels
+ * slice to the last 14 days for legibility. That cut must be named
+ * in the heading — under a "visits in the last 30 days" title an
+ * unlabelled 14-day chart silently sums to less than the headline
+ * whenever a visit landed 15-30 days ago. The heading names the
+ * days actually charted (a short legacy series never claims 14),
+ * and an all-zero last fortnight still returns a chart: traffic
+ * that stopped is measured zero the owner must see, not a section
+ * that vanishes. No daily data at all returns null (no section).
+ */
+export function visitorDailyChart(
+  dailySessions: { date: string; sessions: number; pageViews: number }[] | null | undefined,
+): {
+  days: { date: string; sessions: number; pageViews: number }[];
+  heading: string;
+} | null {
+  if (!dailySessions || dailySessions.length === 0) return null;
+  const days = dailySessions.slice(-14);
+  return {
+    days,
+    heading: `Visitors each day — last ${days.length} day${days.length === 1 ? '' : 's'}`,
+  };
+}
+
+/**
  * Coverage note for a presentation-cut list (dash0953): the API
  * ships the top 10 entry/exit/most-viewed pages and top 8
  * journeys, the panel slices again to 5/3 (journeys 4/3), and the
@@ -46,21 +73,35 @@ export function visitorExitJourneyRows(
  * (or nothing shown) renders nothing. Totals are computed server-
  * side after the per-kind commerce gate, so the note can never
  * count a gated cart/checkout page for a clinic/SaaS owner.
+ *
+ * dash0853-dec29: when the scan behind the total was truncated
+ * (journeysTruncated for entry/exit/journeys, topPathsTruncated
+ * for most-viewed), M itself is only a floor — it counts distinct
+ * pages/journeys in the newest scanned activity, and older
+ * activity can hold distinct entries it never saw. The note must
+ * say "at least M" then, and must not go silent when shown == M:
+ * a truncated scan cannot prove the list complete. The separate
+ * truncation note ("counts may be lower") does not cure an exact
+ * M printed under the list itself.
  */
 export function visitorListCoverageNote(
   shown: number,
   shipped: number,
   total: number | null | undefined,
   noun: string,
+  totalIsFloor?: boolean | null,
 ): string | null {
   if (!Number.isFinite(shown) || shown <= 0) return null;
   if (typeof total === 'number' && Number.isFinite(total) && total >= shipped) {
+    if (totalIsFloor) {
+      return `Showing the top ${shown} of at least ${total.toLocaleString('en-US')} ${noun}.`;
+    }
     return total > shown
       ? `Showing the top ${shown} of ${total.toLocaleString('en-US')} ${noun}.`
       : null;
   }
-  return shipped > shown
-    ? `Showing the top ${shown} of at least ${shipped.toLocaleString('en-US')} ${noun}.`
+  return shipped > shown || totalIsFloor
+    ? `Showing the top ${shown} of at least ${Math.max(shipped, shown).toLocaleString('en-US')} ${noun}.`
     : null;
 }
 
@@ -81,6 +122,66 @@ export function usageHistoryCoverageNote(
   return total > shown
     ? `Showing the newest ${shown} of ${total.toLocaleString('en-US')} months. Older months are not shown.`
     : null;
+}
+
+/**
+ * dash0653-dec29: payment history is capped at the newest 20
+ * invoices + 20 payments server-side (findByTenant limit 20,
+ * created_at DESC). The route now ships both full totals beside the
+ * page; name each cut separately, stay silent when a side is
+ * complete, and never invent a total on a legacy/corrupt payload
+ * (missing, non-integer, or total below shown).
+ */
+export function paymentHistoryCoverageNote(
+  invoicesShown: number,
+  invoicesTotal: number | null | undefined,
+  paymentsShown: number,
+  paymentsTotal: number | null | undefined,
+): string | null {
+  const cut = (shown: number, total: number | null | undefined, noun: string) =>
+    Number.isInteger(shown) && shown > 0
+    && typeof total === 'number' && Number.isInteger(total) && total > shown
+      ? `the newest ${shown} of ${total.toLocaleString('en-US')} ${noun}`
+      : null;
+  const parts = [
+    cut(invoicesShown, invoicesTotal, 'invoices'),
+    cut(paymentsShown, paymentsTotal, 'payments'),
+  ].filter((p): p is string => p !== null);
+  return parts.length > 0
+    ? `Showing ${parts.join(' and ')}. Older records are not shown.`
+    : null;
+}
+
+/**
+ * dash1053-dec29: revenue attribution loads only the newest
+ * 10,000 leads server-side (searchLeads created_at DESC) and
+ * ships truncated past it, but Results rendered that flag only
+ * under the sales-by-source section — absent exactly when no
+ * loaded lead had a recorded deal, so the leads/revenue tiles
+ * read as exact totals with older leads silently excluded.
+ * The route now ships scanned/total leads beside the flag;
+ * name the cut exactly, stay honest without numbers on a
+ * legacy payload, silent when complete. Amounts are positive
+ * by validation, so capped lead/deal/revenue counts are floors.
+ */
+export function revenueScanCoverageNote(
+  revenue: {
+    truncated?: boolean | null;
+    scannedLeads?: number | null;
+    totalLeads?: number | null;
+  } | null | undefined,
+): string | null {
+  if (!revenue) return null;
+  const scanned = revenue.scannedLeads;
+  const total = revenue.totalLeads;
+  if (typeof scanned === 'number' && Number.isInteger(scanned) && scanned > 0
+    && typeof total === 'number' && Number.isInteger(total) && total > scanned) {
+    return `Lead and recorded-revenue numbers below cover your newest ${scanned.toLocaleString('en-US')} of ${total.toLocaleString('en-US')} leads only — older leads are not included, so they may be lower than the real totals.`;
+  }
+  if (revenue.truncated === true) {
+    return 'Lead and recorded-revenue numbers below cover your newest leads only — older leads are not included, so they may be lower than the real totals.';
+  }
+  return null;
 }
 
 /** Scan-coverage fields the analytics/insights APIs ship beside

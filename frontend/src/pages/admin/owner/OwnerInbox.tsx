@@ -2,6 +2,9 @@ import { useState, useEffect, useCallback } from 'react';
 import { cn } from '../../../utils/cn';
 import { API_BASE } from '../../../lib/api-client';
 import { ownerFetchJson } from '../../../lib/owner-fetch-core';
+import { safeMailtoHref } from '../../../lib/safe-url';
+import { safeImageUrl } from '../../../lib/branding-safe';
+import { ownerTranscriptCoverageNote } from '../../../lib/owner-powers-core';
 import { HBar } from '../../../components/dash/charts';
 import {
   Inbox, MessageSquare, CreditCard, Send, CheckCircle, XCircle,
@@ -91,17 +94,24 @@ export default function OwnerInbox() {
   // so badges/"All clear" must read waitingTotal, not the loaded page.
   const [ticketsTotal, setTicketsTotal] = useState<number | null>(null);
   const [ticketsWaitingTotal, setTicketsWaitingTotal] = useState<number | null>(null);
+  const [convsTotal, setConvsTotal] = useState<number | null>(null);
   const [paymentsTotal, setPaymentsTotal] = useState<number | null>(null);
   const [paymentsWaitingTotal, setPaymentsWaitingTotal] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
 
   const [selectedTicket, setSelectedTicket] = useState<SupportTicket | null>(null);
   const [ticketMessages, setTicketMessages] = useState<SupportMessage[]>([]);
+  // Exact ticket-thread total (dash2053): the endpoint ships the
+  // latest 200 messages; past that the cut must be named, not hidden.
+  const [ticketMessagesTotal, setTicketMessagesTotal] = useState<number | null>(null);
   const [newMessage, setNewMessage] = useState('');
   const [sending, setSending] = useState(false);
 
   const [selectedConv, setSelectedConv] = useState<AgentConversation | null>(null);
   const [convMessages, setConvMessages] = useState<ChatMessage[]>([]);
+  // Exact transcript total (dash1353): the endpoint ships the latest
+  // 100 messages; past that the cut must be named, not hidden.
+  const [convMessagesTotal, setConvMessagesTotal] = useState<number | null>(null);
   const [convReply, setConvReply] = useState('');
   const [sendingConvReply, setSendingConvReply] = useState(false);
 
@@ -117,7 +127,7 @@ export default function OwnerInbox() {
     setLoading(true);
     const [ticketsRes, chatRes, paymentsRes] = await Promise.allSettled([
       ownerFetch<{ tickets: SupportTicket[]; total?: number; waitingTotal?: number }>('/tickets'),
-      ownerFetch<{ conversations: AgentConversation[] }>('/agent-conversations?limit=50'),
+      ownerFetch<{ conversations: AgentConversation[]; total?: number }>('/agent-conversations?limit=50'),
       ownerFetch<{ payments: PaymentConfirmation[]; total?: number; waitingTotal?: number }>('/payments'),
     ]);
     if (ticketsRes.status === 'fulfilled') {
@@ -125,7 +135,10 @@ export default function OwnerInbox() {
       setTicketsTotal(typeof ticketsRes.value.total === 'number' ? ticketsRes.value.total : null);
       setTicketsWaitingTotal(typeof ticketsRes.value.waitingTotal === 'number' ? ticketsRes.value.waitingTotal : null);
     }
-    if (chatRes.status === 'fulfilled') setChatConvs(chatRes.value.conversations || []);
+    if (chatRes.status === 'fulfilled') {
+      setChatConvs(chatRes.value.conversations || []);
+      setConvsTotal(typeof chatRes.value.total === 'number' ? chatRes.value.total : null);
+    }
     if (paymentsRes.status === 'fulfilled') {
       setPayments(paymentsRes.value.payments || []);
       setPaymentsTotal(typeof paymentsRes.value.total === 'number' ? paymentsRes.value.total : null);
@@ -153,10 +166,12 @@ export default function OwnerInbox() {
     setSelectedConv(null);
     setSelectedPayment(null);
     setTicketMessages([]);
+    setTicketMessagesTotal(null);
     setMessagesLoading(true);
     try {
-      const res = await ownerFetch<{ messages: SupportMessage[] }>(`/tickets/${ticket.id}`);
+      const res = await ownerFetch<{ messages: SupportMessage[]; total?: number }>(`/tickets/${ticket.id}`);
       setTicketMessages(res.messages || []);
+      setTicketMessagesTotal(typeof res.total === 'number' ? res.total : null);
     } catch (err: any) {
       setError(err?.message || 'Could not load this support conversation. Retry before replying.');
     } finally { setMessagesLoading(false); }
@@ -170,8 +185,9 @@ export default function OwnerInbox() {
         method: 'POST', body: JSON.stringify({ content: newMessage.trim() }),
       });
       setNewMessage('');
-      const res = await ownerFetch<{ messages: SupportMessage[] }>(`/tickets/${selectedTicket.id}`);
+      const res = await ownerFetch<{ messages: SupportMessage[]; total?: number }>(`/tickets/${selectedTicket.id}`);
       setTicketMessages(res.messages || []);
+      setTicketMessagesTotal(typeof res.total === 'number' ? res.total : null);
       await loadInbox();
     } catch (err: any) { setError(err?.message || 'Reply was not sent — your draft is kept below.'); } finally { setSending(false); }
   };
@@ -195,8 +211,9 @@ export default function OwnerInbox() {
     setConvMessages([]);
     setMessagesLoading(true);
     try {
-      const res = await ownerFetch<{ messages: ChatMessage[] }>(`/agent-conversations/${conv.id}/messages`);
+      const res = await ownerFetch<{ messages: ChatMessage[]; total?: number }>(`/agent-conversations/${conv.id}/messages`);
       setConvMessages(res.messages || []);
+      setConvMessagesTotal(typeof res.total === 'number' ? res.total : null);
     } catch (err: any) {
       setError(err?.message || 'Could not load this visitor chat. Retry before replying.');
     } finally { setMessagesLoading(false); }
@@ -210,8 +227,9 @@ export default function OwnerInbox() {
         method: 'POST', body: JSON.stringify({ content: convReply.trim() }),
       });
       setConvReply('');
-      const res = await ownerFetch<{ messages: ChatMessage[] }>(`/agent-conversations/${selectedConv.id}/messages`);
+      const res = await ownerFetch<{ messages: ChatMessage[]; total?: number }>(`/agent-conversations/${selectedConv.id}/messages`);
       setConvMessages(res.messages || []);
+      setConvMessagesTotal(typeof res.total === 'number' ? res.total : null);
     } catch (err: any) { setError(err?.message || 'Reply was not sent — your draft is kept below.'); } finally { setSendingConvReply(false); }
   };
 
@@ -350,8 +368,8 @@ export default function OwnerInbox() {
               </div>
             ) :
             <>
-            {sortedConvs.length >= 50 && (
-              <p className="border-b border-hairline px-4 py-2 text-xs text-muted-foreground">Showing the 50 most recent visitor chats — older chats, if any, are not listed here.</p>
+            {convsTotal !== null && convsTotal > sortedConvs.length && (
+              <p className="border-b border-hairline px-4 py-2 text-xs text-muted-foreground">Showing {sortedConvs.length} of {convsTotal} visitor chats — the most recent first. Older chats are not listed here.</p>
             )}
             {sortedConvs.map(c => (
               <button key={c.id} aria-current={selectedConv?.id === c.id || undefined} onClick={() => openConversation(c)} className={cn('w-full border-b border-hairline px-4 py-3 text-left transition hover:bg-surface-2', selectedConv?.id === c.id && 'bg-surface-2')}>
@@ -431,11 +449,14 @@ export default function OwnerInbox() {
                 </div>
               </div>
 
-              {selectedPayment.screenshot_url ? (
+              {safeImageUrl(selectedPayment.screenshot_url) ? (
                 <div className="space-y-2">
                   <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">Payment proof they sent</p>
                   <div className="rounded-xl border border-hairline overflow-hidden">
-                    <img src={selectedPayment.screenshot_url} alt="Payment proof sent by the customer" className="w-full max-h-[500px] object-contain bg-black/20" />
+                    {/* Customer-supplied stored URL (security131): render
+                        only through safeImageUrl, and send no Referer —
+                        the proof host must not learn the owner inbox URL. */}
+                    <img src={safeImageUrl(selectedPayment.screenshot_url)} referrerPolicy="no-referrer" alt="Payment proof sent by the customer" className="w-full max-h-[500px] object-contain bg-black/20" />
                   </div>
                 </div>
               ) : (
@@ -472,7 +493,7 @@ export default function OwnerInbox() {
                   <p className="text-xs text-muted-foreground">{selectedTicket.user_email} &middot; {fmtDate(selectedTicket.created_at)}</p>
                 </div>
                 <div className="flex gap-2">
-                  <a href={`mailto:${selectedTicket.user_email}`} className="inline-flex min-h-11 items-center gap-1.5 rounded-lg border border-hairline bg-surface-2 px-3 py-1.5 text-sm text-muted-foreground transition hover:bg-surface">
+                  <a href={safeMailtoHref(selectedTicket.user_email)} className="inline-flex min-h-11 items-center gap-1.5 rounded-lg border border-hairline bg-surface-2 px-3 py-1.5 text-sm text-muted-foreground transition hover:bg-surface">
                     <Mail className="size-4" /> Email
                   </a>
                   <button type="button" onClick={() => closeTicket(selectedTicket)} disabled={actionBusy !== null} aria-busy={actionBusy === 'close'} className="inline-flex min-h-11 items-center gap-1.5 rounded-lg border border-hairline bg-surface-2 px-3 py-1.5 text-sm text-muted-foreground transition hover:bg-surface disabled:cursor-not-allowed disabled:opacity-60">
@@ -488,6 +509,11 @@ export default function OwnerInbox() {
               )}
               {!messagesLoading && ticketMessages.length === 0 && (
                 <p className="text-sm text-muted-foreground">No messages in this conversation yet.</p>
+              )}
+              {ownerTranscriptCoverageNote(ticketMessages.length, ticketMessagesTotal) && (
+                <p role="status" className="text-xs text-muted-foreground">
+                  {ownerTranscriptCoverageNote(ticketMessages.length, ticketMessagesTotal)}
+                </p>
               )}
               {ticketMessages.map(m => (
                 <div key={m.id} className={cn('max-w-[92%] sm:max-w-[80%] rounded-2xl px-4 py-3', m.sender_type === 'owner' ? 'ml-auto bg-primary/10 border border-primary/20' : 'bg-surface-2 border border-hairline')}>
@@ -529,6 +555,11 @@ export default function OwnerInbox() {
               )}
               {!messagesLoading && convMessages.length === 0 && (
                 <p className="text-sm text-muted-foreground">No messages in this conversation yet.</p>
+              )}
+              {ownerTranscriptCoverageNote(convMessages.length, convMessagesTotal) && (
+                <p role="status" className="text-xs text-muted-foreground">
+                  {ownerTranscriptCoverageNote(convMessages.length, convMessagesTotal)}
+                </p>
               )}
               {convMessages.map(m => (
                 <div key={m.id} className={cn('max-w-[92%] sm:max-w-[80%] rounded-2xl px-4 py-3', m.role === 'user' ? 'bg-surface-2 border border-hairline' : m.sender === 'agent' ? 'ml-auto bg-warning-300/10 border border-warning-300/20' : 'ml-auto bg-primary/10 border border-primary/20')}>

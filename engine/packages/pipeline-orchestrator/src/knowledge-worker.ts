@@ -170,7 +170,7 @@ export class KnowledgeWorker {
           logger.warn({ documentId }, 'No content registered for queued document; marked failed');
           throw new Error(message);
         }
-        const result = await this.pipeline.processDocument(documentId, stored.content, stored.chunkingConfig, stored.embeddingConfig, { claimed: true });
+        const result = await this.pipeline.processDocument(documentId, stored.content, stored.chunkingConfig, stored.embeddingConfig, { claimed: true, tenantId });
 
         this.adminStore.upsertDocument({
           documentId,
@@ -232,7 +232,7 @@ export class KnowledgeWorker {
 
     for (const doc of docs) {
       try {
-        await this.pipeline.processParsedDocument(documentId, doc, undefined, undefined, { claimed: true });
+        await this.pipeline.processParsedDocument(documentId, doc, undefined, undefined, { claimed: true, tenantId });
       } catch (err: any) {
         logger.warn({ documentId, tenantId, url: doc.metadata?.sourceUrl, err: err.message }, 'Failed to process crawled page, continuing');
       }

@@ -206,8 +206,47 @@ function stripHtmlLinear(html: string): string {
     .replace(/\n{3,}/g, '\n\n')
     .trim();
   const fresh = saleRecords.filter((s) => !body.includes(s));
+  // Structured ends/timezone beside the sentence (D17 mirror of
+  // saas-core formatSalePolicyRecord; this package cannot depend
+  // on saas-core). Yearless dates resolve to the closest year.
+  const structured = (sentence: string): string => {
+    const lines = [`Sale policy: ${sentence.replace(/[.\s]+$/, '')}.`];
+    const MONTHS: Record<string, number> = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, sept: 9, oct: 10, nov: 11, dec: 12 };
+    const OFFSETS: Record<string, number> = { AEDT: 11, AEST: 10, ACDT: 10.5, ACST: 9.5, AWST: 8, UTC: 0, GMT: 0, EST: -5, EDT: -4, PST: -8, PDT: -7, PKT: 5 };
+    const a = sentence.match(/\b(\d{1,2})\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*(?:\s+((?:19|20)\d{2}))?/i);
+    const b = sentence.match(/\b(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\s+(\d{1,2})(?:,?\s+((?:19|20)\d{2}))?/i);
+    const day = a ? +a[1] : b ? +b[2] : 0;
+    const month = a ? MONTHS[a[2].toLowerCase()] : b ? MONTHS[b[1].toLowerCase()] : 0;
+    if (!day || !month) return lines.join('\n');
+    let year = a?.[3] ? +a[3] : b?.[3] ? +b[3] : 0;
+    if (!year) {
+      const now = new Date();
+      year = now.getUTCFullYear();
+      let bestDist = Infinity;
+      for (const cand of [year - 1, year, year + 1]) {
+        const dist = Math.abs(Date.UTC(cand, month - 1, day) - now.getTime());
+        if (dist < bestDist) { bestDist = dist; year = cand; }
+      }
+    }
+    const tz = sentence.match(/\b(AEDT|AEST|ACDT|ACST|AWST|UTC|GMT|EST|EDT|PST|PDT|PKT)\b/)?.[1]?.toUpperCase();
+    const time = sentence.match(/\b(\d{1,2}):(\d{2})\s*(am|pm)?\b/i);
+    let hour = 23; let minute = 59;
+    if (time) {
+      hour = +time[1]; minute = +time[2];
+      const mer = (time[3] || '').toLowerCase();
+      if (mer === 'pm' && hour < 12) hour += 12;
+      if (mer === 'am' && hour === 12) hour = 0;
+    }
+    const offset = tz ? (OFFSETS[tz] ?? 0) : 0;
+    const pad = (n: number) => String(n).padStart(2, '0');
+    const sign = offset < 0 ? '-' : '+';
+    const abs = Math.abs(offset);
+    lines.push(`Sale ends at: ${year}-${pad(month)}-${pad(day)}T${pad(hour)}:${pad(minute)}:00${sign}${pad(Math.floor(abs))}:${pad(Math.round((abs % 1) * 60))}`);
+    if (tz) lines.push(`Sale timezone: ${tz}`);
+    return lines.join('\n');
+  };
   return fresh.length
-    ? `${fresh.map((s) => `Sale policy: ${s.replace(/[.\s]+$/, '')}.`).join('\n')}\n\n${body}`
+    ? `${fresh.map(structured).join('\n')}\n\n${body}`
     : body;
 }
 

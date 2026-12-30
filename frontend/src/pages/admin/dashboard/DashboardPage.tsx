@@ -19,7 +19,7 @@ import { funnelLabel } from '../../../types/conversation-intelligence';
 import { useOnboarding } from '../../../hooks/useOnboarding';
 import { useBusinessKind, shouldShowBookingRow, customersLabel, readyToActLabel, customerStageLabel, peopleNoun, personNoun, waitingPeopleLabel, type BusinessKind } from '../../../lib/business-kind';
 import { fetchWithAuth } from '../../../lib/api-client';
-import { rateOrNull, coverageOrNull, countOrNull } from './dashboardMetrics';
+import { rateOrNull, coverageOrNull, countOrNull, loadedWindowCoversSince, floorCountLabel } from './dashboardMetrics';
 import VisitorInsights from '../../../components/dash/VisitorInsights';
 import { visitorHasRecordedActivity, conversationScanCoverageNote } from '../../../lib/visitor-insights-core';
 import { canViewVisitorFunnel } from '../../../lib/owner-powers-core';
@@ -182,17 +182,37 @@ export default function DashboardPage() {
   // Sessions are capped at the latest 200. The week-over-week trend is
   // only honest if that window reaches back past 14 days (or holds
   // every chat); otherwise the previous week would be undercounted.
+  const oldestLoadedMs = useMemo(
+    () => (sessions.length === 0
+      ? null
+      : Math.min(...sessions.map((s) => new Date(s.createdAt).getTime()))),
+    [sessions],
+  );
   const windowComplete = useMemo(() => {
     if (totalSessions <= sessions.length) return true;
-    if (sessions.length === 0) return false;
-    const oldest = Math.min(...sessions.map((s) => new Date(s.createdAt).getTime()));
-    return oldest <= startOfDayOffset(13);
-  }, [sessions, totalSessions]);
-  const chatsToday = typeof dashboard?.conversationsToday === 'number'
+    if (oldestLoadedMs === null) return false;
+    return oldestLoadedMs <= startOfDayOffset(13);
+  }, [sessions.length, totalSessions, oldestLoadedMs]);
+  // The weekly count itself is exact under a weaker condition than
+  // the trend: every chat is loaded, or the oldest loaded chat
+  // predates the 7-day window (then no this-week chat sits past
+  // the 200 cap). Otherwise it is a floor — the status sentence
+  // must not claim it exactly (dash0953-dec29).
+  const thisWeekComplete = loadedWindowCoversSince(
+    totalSessions, sessions.length, oldestLoadedMs, startOfDayOffset(6),
+  );
+  const chatsTodayFromServer = typeof dashboard?.conversationsToday === 'number';
+  const chatsToday = chatsTodayFromServer
     ? dashboard.conversationsToday
     : sessionsKnown
       ? dailyCounts[6]
       : null;
+  // The server count is exact; the capped-list fallback is a floor
+  // when today's chats may sit past the loaded window.
+  const chatsTodayIsFloor = !chatsTodayFromServer && chatsToday !== null
+    && !loadedWindowCoversSince(
+      totalSessions, sessions.length, oldestLoadedMs, startOfDayOffset(0),
+    );
 
   // ── Where chats got to (analytics stages, else latest sessions) ──
   const funnel = useMemo(() => {
@@ -283,7 +303,7 @@ export default function DashboardPage() {
       : !dashboard?.widgetInstalled && !onboardingLoading
         ? `Put chat on your website so ${peopleNoun(kind)} can start talking to your agent.`
         : chatsThisWeek > 0
-          ? `Your agent handled ${chatsThisWeek} chat${chatsThisWeek === 1 ? '' : 's'} this week${attentionTotal === 0 && !inboxTruncated ? ' and nothing needs you right now' : ''}.`
+          ? `Your agent handled ${floorCountLabel(chatsThisWeek, thisWeekComplete)} chat${chatsThisWeek === 1 ? '' : 's'} this week${attentionTotal === 0 && !inboxTruncated ? ' and nothing needs you right now' : ''}.`
           : totalSessions > 0
             ? `No chats yet this week${attentionTotal === 0 && !inboxTruncated ? ' — and nothing needs you right now' : ''}.`
             : `Chat is live on your website and waiting for the first ${personNoun(kind)}.`;
@@ -408,7 +428,7 @@ export default function DashboardPage() {
           <div className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
             <BigNumber
               label="Chats this week"
-              value={sessionsKnown ? chatsThisWeek.toLocaleString() : '—'}
+              value={sessionsKnown ? `${chatsThisWeek.toLocaleString()}${thisWeekComplete ? '' : '+'}` : '—'}
               trend={sessionsKnown && windowComplete
                 ? <TrendChip current={chatsThisWeek} previous={chatsPreviousWeek} />
                 : undefined}
@@ -451,10 +471,14 @@ export default function DashboardPage() {
             ) : (
               <BigNumber
                 label="Chats today"
-                value={chatsToday === null ? '—' : chatsToday.toLocaleString()}
+                value={chatsToday === null ? '—' : `${chatsToday.toLocaleString()}${chatsTodayIsFloor ? '+' : ''}`}
                 onClick={() => navigate('/dashboard/conversations')}
               >
-                <p className="mt-1.5 text-xs text-muted-foreground">Since midnight</p>
+                <p className="mt-1.5 text-xs text-muted-foreground">
+                  {chatsTodayIsFloor
+                    ? `Since midnight · from your latest ${sessions.length} chats`
+                    : 'Since midnight'}
+                </p>
               </BigNumber>
             )}
           </div>
