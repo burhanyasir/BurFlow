@@ -585,18 +585,176 @@ export interface ShadowCompareResult {
   answerToSend: string;
   /** Structured log record for the wiring point to emit. */
   logRecord: Record<string, unknown>;
+  /** Fixship2042 shadow gates: measured, never enforced. */
+  gates: ShadowGateMeasurement;
+}
+
+/**
+ * Shadow gate measurement (fixship2042): the three gates the
+ * live wiring will enforce — catalogue coverage, clarify, and
+ * verifier claim-binding — measured on every shadow turn so
+ * the go-live decision rests on rates, not anecdotes. Pure
+ * observation: nothing here changes answerToSend.
+ */
+export interface ShadowGateMeasurement {
+  coverage: {
+    rowsTotal: number;
+    rowsActive: number;
+    rowsConflict: number;
+    rowsStale: number;
+    /** Active / total rows (0 when no rows). */
+    activeRatio: number;
+    productCount: number;
+    /** Unit sizes the active rows offer, ascending. */
+    formsAvailable: number[];
+    /** Active rows can compose exactly `qty` units. */
+    exactQtyCovered: boolean;
+  };
+  clarify: {
+    needed: boolean;
+    reason: string | null;
+    detailCount: number;
+  };
+  verifier: {
+    catalogue: {
+      action: ClaimBindingResult['action'];
+      unboundCount: number;
+      equationFailureCount: number;
+    };
+    legacy: {
+      action: ClaimBindingResult['action'];
+      unboundCount: number;
+      equationFailureCount: number;
+    };
+  };
+}
+
+function measureShadowGates(
+  input: ComposeQuantityTurnInput,
+  outcome: QuantityTurnOutcome,
+  legacyAnswer: string,
+): ShadowGateMeasurement {
+  const rows = input.rows.filter((r) =>
+    (!input.productId || r.productId === input.productId)
+    && (!input.tenantId || r.tenantId === input.tenantId));
+  const active = rows.filter((r) => r.status === 'active');
+  const formsAvailable = [...new Set(
+    active.map((r) => r.size).filter((s) => Number.isInteger(s) && s >= 1),
+  )].sort((a, b) => a - b);
+  // Exact-qty coverage over active form sizes (unbounded reuse
+  // of a form, same composition the quote engine performs).
+  const reachable = new Array<boolean>(Math.max(input.qty, 0) + 1).fill(false);
+  if (reachable.length) reachable[0] = true;
+  for (let n = 1; n < reachable.length; n++) {
+    reachable[n] = formsAvailable.some(
+      (s) => s <= n && reachable[n - s]);
+  }
+  const quote = outcome.kind === 'quote' ? outcome.quote : null;
+  const catalogueBinding = bindMoneyClaims(
+    outcome.answer, { rows, quote });
+  const legacyBinding = bindMoneyClaims(
+    legacyAnswer, { rows, quote });
+  return {
+    coverage: {
+      rowsTotal: rows.length,
+      rowsActive: active.length,
+      rowsConflict: rows.filter((r) => r.status === 'conflict').length,
+      rowsStale: rows.filter((r) => r.status === 'stale').length,
+      activeRatio: rows.length ? active.length / rows.length : 0,
+      productCount: new Set(rows.map((r) => r.productId)).size,
+      formsAvailable,
+      exactQtyCovered: input.qty >= 1 && !!reachable[input.qty],
+    },
+    clarify: {
+      needed: outcome.kind === 'clarify',
+      reason: outcome.kind === 'clarify' ? outcome.reason : null,
+      detailCount: outcome.kind === 'quote' ? 0 : outcome.detail.length,
+    },
+    verifier: {
+      catalogue: {
+        action: catalogueBinding.action,
+        unboundCount: catalogueBinding.unbound.length,
+        equationFailureCount: catalogueBinding.equationFailures.length,
+      },
+      legacy: {
+        action: legacyBinding.action,
+        unboundCount: legacyBinding.unbound.length,
+        equationFailureCount: legacyBinding.equationFailures.length,
+      },
+    },
+  };
+}
+
+export interface ShadowGateSummary {
+  total: number;
+  outcomes: { quote: number; clarify: number; handoff: number };
+  diffs: Record<ShadowDiff, number>;
+  clarifyRate: number;
+  handoffRate: number;
+  exactCoverageRate: number;
+  meanActiveRatio: number;
+  verifierCataloguePassRate: number;
+  verifierLegacyPassRate: number;
+  legacyUnboundTurns: number;
+}
+
+/** Aggregate shadow gate measurements into go-live rates. */
+export function summarizeShadowGateMeasurements(
+  results: ShadowCompareResult[],
+): ShadowGateSummary {
+  const total = results.length;
+  const rate = (n: number) => (total ? n / total : 0);
+  const diffs: Record<ShadowDiff, number> = {
+    match: 0, 'legacy-single-price': 0, 'legacy-wrong-total': 0,
+    'legacy-missing-total': 0, 'catalogue-clarify': 0,
+    'catalogue-handoff': 0,
+  };
+  for (const r of results) diffs[r.diff]++;
+  return {
+    total,
+    outcomes: {
+      quote: results.filter((r) => r.outcome.kind === 'quote').length,
+      clarify: results.filter((r) => r.outcome.kind === 'clarify').length,
+      handoff: results.filter((r) => r.outcome.kind === 'handoff').length,
+    },
+    diffs,
+    clarifyRate: rate(results.filter((r) => r.gates.clarify.needed).length),
+    handoffRate: rate(
+      results.filter((r) => r.outcome.kind === 'handoff').length),
+    exactCoverageRate: rate(
+      results.filter((r) => r.gates.coverage.exactQtyCovered).length),
+    meanActiveRatio: total
+      ? results.reduce((sum, r) => sum + r.gates.coverage.activeRatio, 0)
+        / total
+      : 0,
+    verifierCataloguePassRate: rate(results.filter(
+      (r) => r.gates.verifier.catalogue.action === 'pass').length),
+    verifierLegacyPassRate: rate(results.filter(
+      (r) => r.gates.verifier.legacy.action === 'pass').length),
+    legacyUnboundTurns: results.filter(
+      (r) => r.gates.verifier.legacy.unboundCount > 0).length,
+  };
 }
 
 function legacyTotalCents(answer: string): number | null {
   const money = String.raw`(?:(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|₹|¥)\s?\d[\d,]*(?:\.\d{1,2})?|[A-Z]{3}\s?\d[\d,]*(?:\.\d{1,2})?|\d[\d,]*(?:\.\d{1,2})?\s[A-Z]{3}(?![A-Za-z]))`;
-  const m = String(answer || '').match(
+  // Try each shape until one yields a real money claim: the
+  // first pattern alone matched "total for 3" as a money token
+  // ("for" + 3) and returned null without trying the composed
+  // "The total for 3 vests is A$159.90" shape, misclassifying
+  // matches as legacy-single-price in shadow measurement.
+  const patterns = [
     new RegExp(String.raw`(?:total(?: is| of|:)?\s*|total\s+)(${money})`, 'i'),
-  ) || String(answer || '').match(
+    new RegExp(String.raw`\btotal\b[^.!?]{0,40}?\bis\s+(${money})`, 'i'),
     new RegExp(String.raw`(${money})\s*(?:in total|total)`, 'i'),
-  );
-  if (!m) return null;
-  const claims = moneyClaimsIn(m[1]);
-  return claims.length ? claims[0].cents : null;
+  ];
+  for (const pattern of patterns) {
+    const m = String(answer || '').match(pattern);
+    if (!m) continue;
+    const claims = moneyClaimsIn(m[1]);
+    if (claims.length) return claims[0].cents;
+  }
+  return null;
 }
 
 export function shadowCompareQuantityTurn(input: ComposeQuantityTurnInput & {
@@ -618,6 +776,7 @@ export function shadowCompareQuantityTurn(input: ComposeQuantityTurnInput & {
     const claims = moneyClaimsIn(input.legacyAnswer);
     diff = input.qty >= 2 && claims.length ? 'legacy-single-price' : 'legacy-missing-total';
   }
+  const gates = measureShadowGates(input, outcome, input.legacyAnswer);
   const logRecord: Record<string, unknown> = {
     event: 'quote-engine-shadow',
     message: input.message,
@@ -629,6 +788,7 @@ export function shadowCompareQuantityTurn(input: ComposeQuantityTurnInput & {
     legacyTotalCents: legacyTotal,
     catalogueTotalCents: catalogueTotal,
     catalogueAnswer: outcome.answer,
+    gates,
   };
   try { input.log?.(logRecord); } catch { /* shadow never breaks a reply */ }
   return {
@@ -637,5 +797,6 @@ export function shadowCompareQuantityTurn(input: ComposeQuantityTurnInput & {
     catalogueTotalCents: catalogueTotal,
     answerToSend: input.legacyAnswer,
     logRecord,
+    gates,
   };
 }

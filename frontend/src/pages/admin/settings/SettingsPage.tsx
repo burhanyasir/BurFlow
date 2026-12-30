@@ -16,6 +16,11 @@ import { canRemoveTeamMember } from '../../../lib/owner-powers-core';
 import { cn } from '../../../utils/cn';
 import { progressAttrs } from '../../../hooks/progressCore';
 import { safeHexColor, safeImageUrl } from '../../../lib/branding-safe';
+import {
+  SETTINGS_LANGUAGE_OPTIONS, settingsLanguageChoice,
+  tenantLoadErrorKind, isTransientTenantLoadError,
+  type TenantLoadErrorKind,
+} from '../../../lib/settings-tenant-core';
 import { toCsv } from '../../../lib/csv';
 import {
   SETTINGS_TABS_IN_DISPLAY_ORDER, SETTINGS_TAB_GROUPS, SETTINGS_TAB_LABELS,
@@ -66,22 +71,20 @@ function SettingsEmpty({ icon, title, description, primaryAction }: {
 
 type Tab = SettingsTab;
 
-// Chat language options are exactly the locales the widget UI ships
-// (engine/packages/widget i18n). 'en' is stored as the default and means
-// auto: the widget follows each visitor's language with English fallback
-// (see resolvePublicLocale server-side). Languages the widget cannot
+// Chat language options are exactly the 26 locales the widget UI ships
+// (engine/packages/widget i18n), Arabic/Urdu labelled right-to-left
+// (RTL) and listed right after Auto — the same list as the "Chat on
+// your website" editor. Settings previously offered a partial
+// 8-language list with no RTL label, so the RTL selector read as
+// missing. 'en' is stored as the default and means auto: the widget
+// follows each visitor's language with English fallback (see
+// resolvePublicLocale server-side). Languages the widget cannot
 // render (ja/zh/ko were offered here before) are not listed — a
 // control that cannot take effect must not be offered.
 // There is deliberately no timezone control: nothing read the stored
 // value (bookings use the visitor's timezone, dashboard dates the
 // browser's), so the select was removed rather than kept as decoration.
-const LANGUAGES = [
-  { value: 'en', label: 'Auto — visitor language (English fallback)' },
-  { value: 'es', label: 'Spanish' },
-  { value: 'fr', label: 'French' }, { value: 'de', label: 'German' },
-  { value: 'it', label: 'Italian' }, { value: 'pt', label: 'Portuguese' },
-  { value: 'ar', label: 'Arabic' }, { value: 'ur', label: 'Urdu' },
-];
+const LANGUAGES = SETTINGS_LANGUAGE_OPTIONS;
 
 // Category values map to the backend's resourceType filter. Only
 // categories the audit log actually records are offered (dash0553):
@@ -155,8 +158,49 @@ interface TenantRecord {
 }
 
 async function fetchTenant(tenantId: string): Promise<TenantRecord> {
-  const res = await apiClient.get<{ tenant: TenantRecord }>(`/tenants/${tenantId}`);
-  return { ...res.tenant, settings: res.tenant.settings || {} };
+  // One retry on a transient failure only (cold-wake timeout, gateway
+  // 502/503, network drop): the first settings load after the API has
+  // slept used to fail outright — toast over an empty Appearance form.
+  // Access/other errors are never retried; they surface inline with a
+  // Retry button (TenantLoadError) instead of an empty editable form.
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const res = await apiClient.get<{ tenant: TenantRecord }>(`/tenants/${tenantId}`);
+      if (!res.tenant || typeof res.tenant !== 'object') {
+        throw new Error('Business details response was incomplete');
+      }
+      const settings = res.tenant.settings;
+      return {
+        ...res.tenant,
+        settings: settings && typeof settings === 'object' && !Array.isArray(settings)
+          ? settings : {},
+      };
+    } catch (err) {
+      if (attempt === 0 && isTransientTenantLoadError(err)) {
+        await new Promise(r => setTimeout(r, 1200));
+        continue;
+      }
+      throw err;
+    }
+  }
+}
+
+/** Inline load failure for the tenant-backed sections: an honest
+ *  error with Retry, never an empty form that looks like lost data.
+ *  Access failures say retrying will not help. */
+function TenantLoadError({ title, kind, onRetry }: {
+  title: string; kind: TenantLoadErrorKind; onRetry: () => void;
+}) {
+  return (
+    <SettingsEmpty
+      icon={<AlertTriangle className="size-6" />}
+      title={title}
+      description={kind === 'access'
+        ? 'Your account does not have access to these settings for this workspace, so they cannot be shown or changed here. Nothing was changed — ask the workspace owner if you need access.'
+        : 'This is a loading error, not empty settings — your saved details were not changed. Editing stays paused until they load, so defaults can never overwrite them.'}
+      primaryAction={kind === 'access' ? undefined : { label: 'Retry', onClick: onRetry }}
+    />
+  );
 }
 
 /**
@@ -290,28 +334,29 @@ function WorkspaceSection() {
   const [workspaceSlug, setWorkspaceSlug] = useState('');
   const [language, setLanguage] = useState('en');
   const [loading, setLoading] = useState(true);
-  const [loadFailed, setLoadFailed] = useState(false);
+  const [loadError, setLoadError] = useState<TenantLoadErrorKind | null>(null);
+  const loadFailed = loadError !== null;
   const [saving, setSaving] = useState(false);
 
-  useEffect(() => {
+  const load = useCallback(async () => {
     if (!tenant?.id) { setLoading(false); return; }
-    let cancelled = false;
-    fetchTenant(tenant.id)
-      .then(t => {
-        if (cancelled) return;
-        setWorkspaceName(t.name || '');
-        setWorkspaceSlug(t.slug || '');
-        // A stored language the widget cannot render (older options)
-        // falls back to auto instead of showing a blank select.
-        if (typeof t.settings.language === 'string'
-          && LANGUAGES.some(l => l.value === t.settings.language)) {
-          setLanguage(t.settings.language);
-        }
-      })
-      .catch(() => { if (!cancelled) { setLoadFailed(true); addToast('Failed to load your business details', 'error'); } })
-      .finally(() => { if (!cancelled) setLoading(false); });
-    return () => { cancelled = true; };
-  }, [tenant?.id, addToast]);
+    setLoading(true);
+    setLoadError(null);
+    try {
+      const t = await fetchTenant(tenant.id);
+      setWorkspaceName(t.name || '');
+      setWorkspaceSlug(t.slug || '');
+      // A stored language the widget cannot render (older options)
+      // falls back to auto instead of showing a blank select.
+      setLanguage(settingsLanguageChoice(t.settings.language));
+    } catch (err) {
+      setLoadError(tenantLoadErrorKind(err));
+    } finally {
+      setLoading(false);
+    }
+  }, [tenant?.id]);
+
+  useEffect(() => { load(); }, [load]);
 
   const handleSave = async () => {
     if (!tenant?.id || loadFailed) return;
@@ -334,6 +379,8 @@ function WorkspaceSection() {
       <SettingsCardContent>
         {loading ? (
           <div className="space-y-3 max-w-xl">{[1, 2, 3].map(i => <Skeleton key={i} variant="text" className="!h-10" />)}</div>
+        ) : loadError ? (
+          <TenantLoadError title="Couldn't load your business details" kind={loadError} onRetry={load} />
         ) : (
         <div className="space-y-5 max-w-xl">
           <Input label="Business name" value={workspaceName} onChange={e => setWorkspaceName(e.target.value)} />
@@ -345,7 +392,7 @@ function WorkspaceSection() {
           </div>
           <div>
             <Select label="Chat language" options={LANGUAGES} value={language} onChange={e => setLanguage(e.target.value)} />
-            <p className="mt-1.5 text-xs text-muted-foreground">Language of the chat window on your website. Auto follows each visitor's browser language.</p>
+            <p className="mt-1.5 text-xs text-muted-foreground">Language of the chat window on your website. Auto follows each visitor's browser language. Arabic and Urdu switch the chat to a right-to-left (RTL) layout.</p>
           </div>
           <Button onClick={handleSave} loading={saving} disabled={loadFailed || !workspaceName.trim()}>Save Changes</Button>
         </div>
@@ -363,29 +410,33 @@ function BrandingSection() {
   const [primaryColor, setPrimaryColor] = useState('#A8244B');
   const [secondaryColor, setSecondaryColor] = useState('#C94F72');
   const [loading, setLoading] = useState(true);
-  const [loadFailed, setLoadFailed] = useState(false);
+  const [loadError, setLoadError] = useState<TenantLoadErrorKind | null>(null);
+  const loadFailed = loadError !== null;
   const [saving, setSaving] = useState(false);
 
-  useEffect(() => {
+  const load = useCallback(async () => {
     if (!tenant?.id) { setLoading(false); return; }
-    let cancelled = false;
-    fetchTenant(tenant.id)
-      .then(t => {
-        if (cancelled) return;
-        const branding = t.settings.branding || {};
-        setCompanyName(branding.companyName || t.settings.companyName || t.name || '');
-        setLogoUrl(branding.logoUrl || t.settings.logoUrl || '');
-        // Legacy/other-writer rows may hold non-hex colours; only a plain
-        // hex value may reach the colour inputs / save payload.
-        const storedPrimary = safeHexColor(branding.primaryColor || t.settings.primaryColor);
-        if (storedPrimary) setPrimaryColor(storedPrimary);
-        const storedSecondary = safeHexColor(branding.secondaryColor || t.settings.secondaryColor);
-        if (storedSecondary) setSecondaryColor(storedSecondary);
-      })
-      .catch(() => { if (!cancelled) { setLoadFailed(true); addToast('Failed to load branding settings', 'error'); } })
-      .finally(() => { if (!cancelled) setLoading(false); });
-    return () => { cancelled = true; };
-  }, [tenant?.id, addToast]);
+    setLoading(true);
+    setLoadError(null);
+    try {
+      const t = await fetchTenant(tenant.id);
+      const branding = t.settings.branding || {};
+      setCompanyName(branding.companyName || t.settings.companyName || t.name || '');
+      setLogoUrl(branding.logoUrl || t.settings.logoUrl || '');
+      // Legacy/other-writer rows may hold non-hex colours; only a plain
+      // hex value may reach the colour inputs / save payload.
+      const storedPrimary = safeHexColor(branding.primaryColor || t.settings.primaryColor);
+      if (storedPrimary) setPrimaryColor(storedPrimary);
+      const storedSecondary = safeHexColor(branding.secondaryColor || t.settings.secondaryColor);
+      if (storedSecondary) setSecondaryColor(storedSecondary);
+    } catch (err) {
+      setLoadError(tenantLoadErrorKind(err));
+    } finally {
+      setLoading(false);
+    }
+  }, [tenant?.id]);
+
+  useEffect(() => { load(); }, [load]);
 
   const handleSave = async () => {
     if (!tenant?.id || loadFailed) return;
@@ -413,6 +464,8 @@ function BrandingSection() {
       <SettingsCardContent>
         {loading ? (
           <div className="space-y-3 max-w-xl">{[1, 2, 3].map(i => <Skeleton key={i} variant="text" className="!h-10" />)}</div>
+        ) : loadError ? (
+          <TenantLoadError title="Couldn't load your appearance settings" kind={loadError} onRetry={load} />
         ) : (
         <div className="space-y-5 max-w-xl">
           <Input label="Company Name" value={companyName} onChange={e => setCompanyName(e.target.value)} placeholder="Acme Inc." />
@@ -1264,23 +1317,27 @@ function NotificationsSection() {
   const [emailLeadAlerts, setEmailLeadAlerts] = useState(true);
   const [slackWebhookUrl, setSlackWebhookUrl] = useState('');
   const [loading, setLoading] = useState(true);
-  const [loadFailed, setLoadFailed] = useState(false);
+  const [loadError, setLoadError] = useState<TenantLoadErrorKind | null>(null);
+  const loadFailed = loadError !== null;
   const [saving, setSaving] = useState(false);
 
-  useEffect(() => {
+  const load = useCallback(async () => {
     if (!tenant?.id) { setLoading(false); return; }
-    let cancelled = false;
-    fetchTenant(tenant.id)
-      .then(t => {
-        if (cancelled) return;
-        const st = t.settings;
-        if (typeof st.emailLeadAlerts === 'boolean') setEmailLeadAlerts(st.emailLeadAlerts);
-        if (typeof st.slackWebhookUrl === 'string') setSlackWebhookUrl(st.slackWebhookUrl);
-      })
-      .catch(() => { if (!cancelled) { setLoadFailed(true); addToast('Failed to load notification settings', 'error'); } })
-      .finally(() => { if (!cancelled) setLoading(false); });
-    return () => { cancelled = true; };
-  }, [tenant?.id, addToast]);
+    setLoading(true);
+    setLoadError(null);
+    try {
+      const t = await fetchTenant(tenant.id);
+      const st = t.settings;
+      if (typeof st.emailLeadAlerts === 'boolean') setEmailLeadAlerts(st.emailLeadAlerts);
+      if (typeof st.slackWebhookUrl === 'string') setSlackWebhookUrl(st.slackWebhookUrl);
+    } catch (err) {
+      setLoadError(tenantLoadErrorKind(err));
+    } finally {
+      setLoading(false);
+    }
+  }, [tenant?.id]);
+
+  useEffect(() => { load(); }, [load]);
 
   const handleSave = async () => {
     if (!tenant?.id || loadFailed) return;
@@ -1307,6 +1364,8 @@ function NotificationsSection() {
       <SettingsCardContent>
         {loading ? (
           <div className="space-y-3 max-w-xl">{[1, 2, 3].map(i => <Skeleton key={i} variant="text" className="!h-10" />)}</div>
+        ) : loadError ? (
+          <TenantLoadError title="Couldn't load your notification settings" kind={loadError} onRetry={load} />
         ) : (
         <div className="space-y-6 max-w-xl">
           <div className="flex items-center justify-between gap-4">

@@ -557,8 +557,23 @@ export default function WidgetDashboard() {
           <div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
             <Panel>
               <h2 className="text-lg font-bold tracking-tight">Appearance</h2>
-              <p className="mt-1 text-sm text-muted-foreground">Pick a brand colour and where the chat button sits.</p>
+              <p className="mt-1 text-sm text-muted-foreground">Chat language first — Arabic and Urdu switch the chat to a right-to-left (RTL) layout — then brand colour and where the chat button sits.</p>
               <div className="mt-6 space-y-5">
+                <div>
+                  <label htmlFor="widget-locale" className="mb-2 block text-xs font-semibold uppercase tracking-wider text-muted-foreground">Chat language — Arabic/Urdu are right-to-left (RTL)</label>
+                  <select id="widget-locale" value={locale} onChange={e => setLocale(e.target.value)} className="min-h-11 w-full rounded-full border border-hairline bg-surface px-4 text-sm text-foreground outline-none transition focus:border-primary/40">
+                    {WIDGET_LOCALE_OPTIONS.map(o => (
+                      <option key={o.value} value={o.value}>{o.label}</option>
+                    ))}
+                  </select>
+                  <p className="mt-1.5 text-xs text-muted-foreground">
+                    {isRtlWidgetLocale(locale)
+                      ? 'Right-to-left layout: the chat window, messages and buttons mirror for Arabic/Urdu readers.'
+                      : locale === 'auto' && settingsLanguage
+                        ? `Auto uses your Settings language (${widgetLocaleLabel(settingsLanguage) || settingsLanguage}) until you pick a language here.`
+                        : 'Auto follows each visitor’s browser language. Arabic and Urdu switch the chat to a right-to-left (RTL) layout.'}
+                  </p>
+                </div>
                 <div>
                   <span id="widget-primary-color-label" className="mb-2 block text-xs font-semibold uppercase tracking-wider text-muted-foreground">Primary color</span>
                   <div className="flex flex-wrap gap-2.5" role="group" aria-labelledby="widget-primary-color-label">
@@ -630,21 +645,6 @@ export default function WidgetDashboard() {
                   <select id="widget-position" value={position} onChange={e => setPosition(e.target.value as 'right' | 'left')} className="min-h-11 w-full rounded-full border border-hairline bg-surface px-4 text-sm text-foreground outline-none transition focus:border-primary/40">
                     <option value="right">Right</option><option value="left">Left</option>
                   </select>
-                </div>
-                <div>
-                  <label htmlFor="widget-locale" className="mb-2 block text-xs font-semibold uppercase tracking-wider text-muted-foreground">Chat language</label>
-                  <select id="widget-locale" value={locale} onChange={e => setLocale(e.target.value)} className="min-h-11 w-full rounded-full border border-hairline bg-surface px-4 text-sm text-foreground outline-none transition focus:border-primary/40">
-                    {WIDGET_LOCALE_OPTIONS.map(o => (
-                      <option key={o.value} value={o.value}>{o.label}</option>
-                    ))}
-                  </select>
-                  <p className="mt-1.5 text-xs text-muted-foreground">
-                    {isRtlWidgetLocale(locale)
-                      ? 'Right-to-left layout: the chat window, messages and buttons mirror for Arabic/Urdu readers.'
-                      : locale === 'auto' && settingsLanguage
-                        ? `Auto uses your Settings language (${widgetLocaleLabel(settingsLanguage) || settingsLanguage}) until you pick a language here.`
-                        : 'Auto follows each visitor’s browser language. Arabic and Urdu switch the chat to a right-to-left (RTL) layout.'}
-                  </p>
                 </div>
               </div>
             </Panel>
