@@ -1270,7 +1270,7 @@ export class ChatWidget {
       html.cw-widget-open .cw-bubble { display:none !important; visibility:hidden !important; opacity:0 !important; pointer-events:none !important; }
       html.cw-widget-open .cw-preopen-panel { display:none !important; visibility:hidden !important; opacity:0 !important; pointer-events:none !important; }
       .cw-bubble-hidden { display:none !important; visibility:hidden !important; opacity:0 !important; pointer-events:none !important; }
-      .cw-container { display:none !important; flex-direction:column !important; overflow:hidden !important; }
+      .cw-container { display:none !important; flex-direction:column !important; overflow:hidden !important; width:min(380px,calc(100vw - 24px)) !important; max-width:min(380px,calc(100vw - 24px)) !important; }
       .cw-messages { flex:1 1 0 !important; min-height:0 !important; overflow-y:auto !important; }
       .cw-input-area { flex-shrink:0 !important; }
       .cw-action-panel { flex-shrink:0 !important; }
@@ -2747,6 +2747,15 @@ export class ChatWidget {
     }
   }
 
+  private headerMonogram(): HTMLDivElement {
+    const mono = document.createElement('div');
+    mono.className = 'cw-logo cw-logo-monogram';
+    mono.setAttribute('aria-hidden', 'true');
+    mono.textContent = (String(this.headerTitleText() || '').trim()[0] || 'B').toUpperCase();
+    mono.style.cssText = 'width:30px;height:30px;border-radius:50%;flex-shrink:0;display:grid;place-items:center;background:#fff;color:var(--cw-primary-color,#006248);font-size:14px;font-weight:800;border:1px solid rgba(255,255,255,0.25);box-sizing:border-box;';
+    return mono;
+  }
+
   private createHeader(): HTMLDivElement {
     const header = document.createElement('div');
     header.className = 'cw-header';
@@ -2757,6 +2766,10 @@ export class ChatWidget {
 
     const info = document.createElement('div');
     info.style.cssText = 'display:flex;align-items:center;gap:9px;min-width:0;';
+    // Avatar slot always present, same 30px circle every tenant:
+    // tenant logo when configured/scanned, else a monogram initial
+    // (BurFlow homepage tenant had no logoUrl, so its header sat
+    // bare beside WagBreeze's logo — Burhan 2026-12-30).
     const logoUrl = sanitizeWidgetImageUrl(this.config.logoUrl || this.config.avatarUrl);
     if (logoUrl) {
       const logo = document.createElement('img');
@@ -2764,9 +2777,12 @@ export class ChatWidget {
       logo.alt = '';
       capImageReferrer(logo);
       logo.style.cssText = 'width:30px;height:30px;border-radius:50%;object-fit:cover;flex-shrink:0;background:#fff;border:1px solid rgba(255,255,255,0.25);';
+      logo.addEventListener('error', () => logo.replaceWith(this.headerMonogram()));
       logo.src = logoUrl;
       info.appendChild(logo);
       this.headerLogoEl = logo;
+    } else {
+      info.appendChild(this.headerMonogram());
     }
     const dot = document.createElement('span');
     dot.setAttribute('aria-hidden', 'true');
@@ -4260,6 +4276,24 @@ export class ChatWidget {
   }
 
 
+  /** Graceful card media fallback when the tenant record has no
+   *  usable image: tenant-accent tint, image icon and product
+   *  initial — same 92px media area/radius as a real photo, never
+   *  a bare letter on grey. Layout/typography identical for every
+   *  tenant; only the accent colour is tenant branding. */
+  private cardMediaFallback(title: unknown): HTMLDivElement {
+    const placeholder = document.createElement('div');
+    placeholder.className = 'cw-card-media-placeholder';
+    placeholder.setAttribute('aria-hidden', 'true');
+    placeholder.style.cssText = 'width:100%;height:92px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;background:linear-gradient(135deg,color-mix(in srgb, var(--cw-primary-color,#006248) 16%, white),color-mix(in srgb, var(--cw-primary-color,#006248) 6%, white));color:var(--cw-primary-color,#006248);';
+    placeholder.innerHTML = '<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="8.5" cy="10" r="1.5"/><path d="m21 15-4.5-4.5L6 21"/></svg>';
+    const initial = document.createElement('span');
+    initial.textContent = (String(title || '').trim()[0] || '•').toUpperCase();
+    initial.style.cssText = 'font-size:13px;font-weight:800;letter-spacing:0.08em;line-height:1;';
+    placeholder.appendChild(initial);
+    return placeholder;
+  }
+
   /** Product cards + source citations from the tenant's own chunks,
    *  rendered under the answer: image, title, price, view link. */
   private renderProductCards(msgEl: HTMLDivElement): void {
@@ -4301,18 +4335,12 @@ export class ChatWidget {
           img.loading = 'eager';
           img.decoding = 'async';
           img.style.cssText = 'width:100%;height:92px;object-fit:cover;display:block;background:#F3F4F6;';
-          img.addEventListener('error', () => img.remove());
+          // Broken image swaps to the same graceful fallback as a
+          // missing one — never a collapsed/uneven card top.
+          img.addEventListener('error', () => img.replaceWith(this.cardMediaFallback(card.title)));
           el.appendChild(img);
         } else {
-          // No image in the tenant's own record: uniform media area
-          // with the product initial (brand-mark style) instead of a
-          // blank/uneven card top next to imaged cards.
-          const placeholder = document.createElement('div');
-          placeholder.className = 'cw-card-media-placeholder';
-          placeholder.setAttribute('aria-hidden', 'true');
-          placeholder.textContent = (String(card.title || '').trim()[0] || '•').toUpperCase();
-          placeholder.style.cssText = 'width:100%;height:92px;display:grid;place-items:center;background:color-mix(in srgb, var(--cw-primary-color,#006248) 10%, white);color:var(--cw-primary-color,#006248);font-size:28px;font-weight:800;';
-          el.appendChild(placeholder);
+          el.appendChild(this.cardMediaFallback(card.title));
         }
         const body = document.createElement('div');
         body.style.cssText = 'padding:8px;display:flex;flex-direction:column;gap:2px;';
@@ -4330,7 +4358,7 @@ export class ChatWidget {
           // with a localized sr-only label, both <bdi>-isolated so an
           // RTL panel cannot reorder the amounts (fe2232).
           const price = document.createElement('div');
-          price.style.cssText = 'font-size:12.5px;font-weight:700;color:#0f766e;display:flex;gap:6px;flex-wrap:wrap;align-items:baseline;';
+          price.style.cssText = 'font-size:12.5px;font-weight:700;color:var(--cw-primary-color,#006248);display:flex;gap:6px;flex-wrap:wrap;align-items:baseline;';
           const current = document.createElement('bdi');
           current.textContent = card.price;
           price.appendChild(current);
@@ -4363,7 +4391,7 @@ export class ChatWidget {
         if (safeUrl) {
           const view = document.createElement('div');
           chromeLabelWithIcon(view, this.cardCta(card.title).viewLabel, 'arrow', this.config.locale);
-          view.style.cssText = 'font-size:11.5px;font-weight:600;color:#0f766e;margin-top:2px;';
+          view.style.cssText = 'font-size:11.5px;font-weight:600;color:var(--cw-primary-color,#006248);margin-top:2px;';
           body.appendChild(view);
         } else if (card.title) {
           // A card without a URL was a dead end. Give it a real next
@@ -4377,7 +4405,7 @@ export class ChatWidget {
           ask.className = 'cw-card-cta cw-card-order';
           ask.dataset.ctaKind = cta.kind;
           chromeLabelWithIcon(ask, cta.label, 'arrow', this.config.locale);
-          ask.style.cssText = 'font-size:11.5px;font-weight:600;color:#0f766e;margin-top:2px;padding:4px 0;min-height:44px;background:none;border:none;cursor:pointer;text-align:start;font-family:inherit;';
+          ask.style.cssText = 'font-size:11.5px;font-weight:600;color:var(--cw-primary-color,#006248);margin-top:2px;padding:4px 0;min-height:44px;background:none;border:none;cursor:pointer;text-align:start;font-family:inherit;';
           ask.addEventListener('click', () => {
             this.sendPromptText(cta.payload);
           });
@@ -4408,7 +4436,7 @@ export class ChatWidget {
         a.href = safeUrl; a.target = '_blank'; a.rel = 'noopener noreferrer';
         a.textContent = c.label || safeUrl;
         this.appendNewTabWarning(a);
-        a.style.cssText = 'color:#0f766e;text-decoration:underline;';
+        a.style.cssText = 'color:var(--cw-primary-color,#006248);text-decoration:underline;';
         cite.appendChild(a);
       }
       msgEl.appendChild(cite);
@@ -6221,6 +6249,7 @@ export class ChatWidget {
     }
     const logoUrl = sanitizeWidgetImageUrl(this.config.logoUrl || this.config.avatarUrl);
     if (logoUrl) {
+      this.headerEl?.querySelector('.cw-logo-monogram')?.remove();
       if (!this.headerLogoEl) {
         // headerTitleEl sits in the text column; its parent is the
         // header info flex row the initial-render logo lives in.
@@ -6241,8 +6270,12 @@ export class ChatWidget {
       }
       if (this.headerLogoEl) this.headerLogoEl.src = logoUrl;
     } else if (this.headerLogoEl) {
-      this.headerLogoEl.remove();
+      const mono = this.headerMonogram();
+      this.headerLogoEl.replaceWith(mono);
       this.headerLogoEl = null;
+    } else if (this.headerEl && !this.headerEl.querySelector('.cw-logo')) {
+      const info = this.headerTitleEl?.parentElement?.parentElement;
+      info?.insertBefore(this.headerMonogram(), info.firstChild);
     }
   }
 
