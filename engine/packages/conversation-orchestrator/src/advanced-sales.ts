@@ -13718,8 +13718,19 @@ function bindNamedCardsUncached(cards: ProductCard[], message: string): ProductC
     if (hits >= 2 && comboBaseTokens.length && !isComboBundle(card.title)
       && base && comboBaseTokens.some((toks) =>
         base.split(' ').every((t) => toks.has(t)))) score -= 4;
-    return { card, index, score, hits, ratio: terms.length ? hits / terms.length : 0 };
-  }).filter((s) => s.hits >= 1 && (s.ratio >= 0.34 || s.score >= 0.9));
+    // RootCause15: a "+" combo whose other component the
+    // visitor never named ("buy cooling vest" -> Vest +
+    // Bandana Bundle live PR #255, standalone record crowded
+    // out of the ranked pool) is not the named product, however
+    // short its title scores. It binds only when every
+    // component head is named or a bundle was asked for.
+    const unnamedComboPart = !wantsCombo && /\s\+\s/.test(card.title)
+      && card.title.split(/\s\+\s/).some((part) => {
+        const head = headTermOf(part.replace(/\b(bundle|combo)\b/gi, ''));
+        return !!head && !m.includes(` ${head} `) && !m.includes(` ${head}s `);
+      });
+    return { card, index, score, hits, unnamedComboPart, ratio: terms.length ? hits / terms.length : 0 };
+  }).filter((s) => !s.unnamedComboPart && s.hits >= 1 && (s.ratio >= 0.34 || s.score >= 0.9));
   // A two-term name ("cooling vest") must not bind a one-term
   // neighbour ("cooling bandana") into the answer.
   const maxHits = Math.max(0, ...scored.map((x) => x.hits));
@@ -19331,7 +19342,12 @@ export function buildMultiItemTotalReply(
           return segTerms.length === 1
             ? headTermOf(c.title) === segTerms[0]
             : segTerms.every((t) => terms.includes(t));
-        });
+        })
+        // RootCause15: any title-term hit (bundle/modifier
+        // sibling in a ranked subset, standalone record
+        // crowded out) proves the item is listed somewhere —
+        // clarify, never "not listed" (live PR #255 vest).
+        || (segTerms.length >= 1 && segTerms.length <= 2 && hits.length > 0);
       if (explicitTotal && !policySegment && listedKnown2053) {
         unpricedSegs2053.push(segTerms.join(' '));
         continue;
@@ -22205,7 +22221,18 @@ export function buildProductOrderFlow(input: {
     && /\b(suitable|safe|fit|chalega|chalegi|theek rahega)\b/i.test(message)) return null;
   if (!order && !catalogueAsk && !(named && (detailAsk || bareNamed))) return null;
 
-  const priceBit = (c: ProductCard) => (c.price ? ` — ${c.price}` : '');
+  // RootCause15: a range headline (single–pack variants) on an
+  // order ask for the named product quotes its listed Single
+  // price, never the range as if it were the price.
+  const priceBit = (c: ProductCard) => {
+    if (!c.price) return '';
+    if (c.price.includes('–') && !/\bpacks?\b/i.test(message)) {
+      const single15 = (c.variantPrices || [])
+        .find((vp) => /\bsingle\b/i.test(vp.variant))?.price;
+      if (single15) return ` — ${single15}`;
+    }
+    return ` — ${c.price}`;
+  };
   const shippingBit = () => {
     if (!/\b(ship|shipping|deliver|delivery|postage)\b/i.test(message)) return '';
     const sentence = freeShippingSentence(

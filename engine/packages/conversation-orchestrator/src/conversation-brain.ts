@@ -5149,6 +5149,50 @@ buyingIntentDetected: memory.buyingIntentDetected,
       }
     } catch {}
   }
+  // RootCause15: exact turns (order / basket / quantity) bind
+  // from this pool, but live it can be a ranked subset only —
+  // dump cache cold (async warm timed out on a cold instance)
+  // and the named standalone record crowded out, leaving its
+  // bundle/sibling to bind ("buy cooling vest" -> bundle
+  // A$74.90) or the segment to read "not listed" (mixed
+  // basket vest, live PR #255 despite shipped fixes whose
+  // fixtures fed the full dump as retrieval). When a named
+  // segment has no standalone priced card in the pool, rescue
+  // it with targeted retrieval per segment (pack-retrieval
+  // pattern) and merge cards + grounding before any binding.
+  if (tenantOwnKnowledge && kbProvider?.getRelevantKnowledge
+    && (productOrderTurn || quantityNeedsDump)) {
+    const stop15 = new Set(['buy', 'purchase', 'order', 'get', 'grab', 'take', 'please', 'total', 'kitna', 'kitne', 'kitni', 'hoga', 'hogi', 'price', 'cost', 'how', 'much', 'the', 'for', 'me', 'us', 'ek', 'aik', 'one', 'two', 'three', 'do', 'teen', 'char', 'chaar', 'pack', 'single', 'bundle', 'combo', 'chahiye', 'mujhe', 'hai', 'hain', 'ka', 'ki', 'ke', 'aur', 'and', 'plus', 'with', 'sath', 'saath']);
+    const segTerms15 = routingMessage.toLowerCase()
+      .split(/\b(?:aur|and|plus)\b|\+|,/)
+      .map((seg) => seg.replace(/[^a-z0-9 ]/g, ' ').split(/\s+/)
+        .filter((w) => w.length > 2 && !/^\d+$/.test(w) && !stop15.has(w)))
+      .filter((terms) => terms.length >= 1 && terms.length <= 4)
+      .slice(0, 4);
+    const missing15 = segTerms15.filter((terms) => !allCards.some((c) =>
+      c.price && !/\bbundle\b|\bcombo\b|\s\+\s/i.test(c.title)
+      && terms.every((t) => new RegExp(`\\b${t}`, 'i').test(c.title))));
+    if (missing15.length) {
+      try {
+        const rescued15 = await Promise.all(missing15.map((terms) =>
+          Promise.race([
+            kbProvider.getRelevantKnowledge!(
+              `${terms.join(' ')} price product`, tenantId || 'default'),
+            new Promise<string>((resolve) => setTimeout(() => resolve(''), 1_400)),
+          ]).catch(() => '')));
+        for (const text15 of rescued15) {
+          if (!text15) continue;
+          for (const card of extractProductCards(text15, 24)) {
+            const existing = allCards.find(
+              (c) => c.title.toLowerCase() === card.title.toLowerCase());
+            if (existing) mergeProductCard(existing, card);
+            else allCards.push(card);
+          }
+          groundingKnowledge = `${groundingKnowledge}\n${text15}`;
+        }
+      } catch {}
+    }
+  }
   // Price answer was extracted from ranked chunks before the dump
   // merge; when the dump was needed, re-extract over the merged
   // corpus so the named product's own record can headline instead

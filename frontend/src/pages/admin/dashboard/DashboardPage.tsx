@@ -21,6 +21,7 @@ import { useBusinessKind, shouldShowBookingRow, customersLabel, readyToActLabel,
 import { fetchWithAuth } from '../../../lib/api-client';
 import { rateOrNull, coverageOrNull, countOrNull, loadedWindowCoversSince, floorCountLabel } from './dashboardMetrics';
 import VisitorInsights from '../../../components/dash/VisitorInsights';
+import CommandCentre from '../../../components/dash/CommandCentre';
 import { visitorHasRecordedActivity, conversationScanCoverageNote } from '../../../lib/visitor-insights-core';
 import { canViewVisitorFunnel } from '../../../lib/owner-powers-core';
 
@@ -435,6 +436,19 @@ export default function DashboardPage() {
         <div className="space-y-6">
           {/* ── Visitors first: the core product, above chat numbers ── */}
           <VisitorInsights kind={kind} compact />
+
+          {/* Command Centre (Burhan pick A): rich analytics from
+              the same already-fetched data — revenue attribution,
+              conversion, cohorts, busy hours, agent health, alerts. */}
+          <CommandCentre
+            kind={kind}
+            visitor={visitor.data}
+            analytics={analyticsData}
+            sessions={sessions}
+            groundedRate={groundedRate}
+            unanswered={inbox ? inbox.counts.unanswered : null}
+            handoffWaiting={inbox ? inbox.counts.handoff : null}
+          />
 
           {/* ── Four big numbers ── */}
           <div className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">

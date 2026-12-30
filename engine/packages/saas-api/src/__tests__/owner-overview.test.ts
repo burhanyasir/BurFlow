@@ -99,6 +99,11 @@ describe('owner overview', () => {
     expect(res.body.knowledge.tenantsWithoutKnowledge).toBe(2);
     expect(res.body.whop.checkoutTotal).toBe(6);
     expect(res.body.system.database).toBe('connected');
+    expect(res.body.ops.period).toMatch(/^\d{4}-\d{2}$/);
+    expect(res.body.ops.usage.messages).toBe(0);
+    expect(res.body.ops.knowledgeGaps).toBe(0);
+    expect(Array.isArray(res.body.ops.topQuestions)).toBe(true);
+    expect(Array.isArray(res.body.ops.auditRecent)).toBe(true);
   });
 
   it('tenant list filters by plan and carries leads/usage', async () => {

@@ -9,6 +9,7 @@ import { API_BASE } from '../../../lib/api-client';
 import { ownerFetchJson } from '../../../lib/owner-fetch-core';
 import { isOwnerSessionError } from '../../../lib/owner-session-core';
 import { usageHistoryCoverageNote } from '../../../lib/visitor-insights-core';
+import { ownerCommandView, ownerOpsView, type OwnerOpsInput } from '../../../lib/owner-command-centre-core';
 import { ownerTenantsQuery, ownerTenantListFiltered, ownerTenantListCoverageNote, type OwnerTenantListFilters } from '../../../lib/owner-powers-core';
 import {
   Crown,
@@ -133,6 +134,7 @@ interface PlatformStats {
   topTenants?: { id: string; name: string; conversations: number }[];
   whop?: { checkoutConfigured: number; checkoutTotal: number; planIdsConfigured: number; webhookSecretSet: boolean; portalUrl: string; ready: boolean };
   system?: { status: string; database: string; dbLatencyMs: number | null; uptimeSeconds: number; nodeEnv: string; version: string };
+  ops?: OwnerOpsInput | null;
   generatedAt?: string;
 }
 
@@ -226,16 +228,16 @@ function planBadgeClasses(plan: string): string {
   switch (plan) {
     case 'starter': return 'bg-info-300/20 text-info-300 border-info-300/30';
     case 'pro': return 'bg-purple-500/20 text-purple-300 border-purple-500/30';
-    case 'advanced': return 'bg-warning-300/20 text-warning-300 border-warning-300/30';
+    case 'advanced': return 'bg-primary/20 text-primary border-primary/30';
     default: return 'bg-surface-2 text-muted-foreground border-hairline';
   }
 }
 
 function statusBadgeClasses(status: string): string {
   switch (status) {
-    case 'active': return 'bg-success/20 text-success-300 border-success/30';
+    case 'active': return 'bg-success/20 text-success border-success/30';
     case 'trialing': return 'bg-info-300/20 text-info-300 border-info-300/30';
-    case 'past_due': return 'bg-warning-300/20 text-warning-300 border-warning-300/30';
+    case 'past_due': return 'bg-primary/20 text-primary border-primary/30';
     case 'cancelled': return 'bg-error-300/20 text-error-300 border-error-300/30';
     case 'expired': return 'bg-error-300/20 text-error-300 border-error-300/30';
     case 'paused': return 'bg-surface-2 text-muted-foreground border-hairline';
@@ -283,7 +285,7 @@ function ToastContainer({ toasts, onRemove }: { toasts: { id: number; message: s
           key={t.id}
           className={cn(
             'flex items-center gap-3 rounded-xl border px-4 py-3 text-sm font-medium shadow-lift backdrop-blur-sm transition-all',
-            t.type === 'success' ? 'border-success/30 bg-success/10 text-success-300' : 'border-error-300/30 bg-error-300/10 text-error-300',
+            t.type === 'success' ? 'border-success/30 bg-success/10 text-success' : 'border-error-300/30 bg-error-300/10 text-error-300',
           )}
         >
           {t.type === 'success' ? <CheckCircle className="size-4 shrink-0" /> : <AlertTriangle className="size-4 shrink-0" />}
@@ -345,8 +347,8 @@ function LoginView({ onLogin }: { onLogin: (user: OwnerUser) => void }) {
     <div className="flex min-h-screen items-center justify-center bg-background px-4">
       <div className="w-full max-w-md space-y-8">
         <div className="text-center">
-          <div className="mx-auto mb-4 flex size-16 items-center justify-center rounded-2xl border border-warning-300/30 bg-warning-300/10">
-            <Crown className="size-8 text-warning-300" />
+          <div className="mx-auto mb-4 flex size-16 items-center justify-center rounded-2xl border border-primary/30 bg-primary/10">
+            <Crown className="size-8 text-primary" />
           </div>
           <h1 className="font-display text-3xl font-bold tracking-tight text-foreground">Owner Login</h1>
           <p className="mt-2 text-sm text-muted-foreground">Only for the BurFlow owner. Sign in to see businesses, plan requests and support messages.</p>
@@ -370,7 +372,7 @@ function LoginView({ onLogin }: { onLogin: (user: OwnerUser) => void }) {
               placeholder="owner@example.com"
               autoComplete="username"
               autoFocus
-              className="h-12 w-full rounded-xl border border-hairline bg-surface-2 px-4 text-sm text-foreground placeholder:text-muted-foreground transition focus:border-warning-300/50 focus:outline-none focus:ring-1 focus:ring-warning-600"
+              className="h-12 w-full rounded-xl border border-hairline bg-surface-2 px-4 text-sm text-foreground placeholder:text-muted-foreground transition focus:border-primary/50 focus:outline-none focus:ring-1 focus:ring-primary"
             />
           </div>
 
@@ -384,7 +386,7 @@ function LoginView({ onLogin }: { onLogin: (user: OwnerUser) => void }) {
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="Enter password"
                 autoComplete="current-password"
-                className="h-12 w-full rounded-xl border border-hairline bg-surface-2 px-4 pr-12 text-sm text-foreground placeholder:text-muted-foreground transition focus:border-warning-300/50 focus:outline-none focus:ring-1 focus:ring-warning-600"
+                className="h-12 w-full rounded-xl border border-hairline bg-surface-2 px-4 pr-12 text-sm text-foreground placeholder:text-muted-foreground transition focus:border-primary/50 focus:outline-none focus:ring-1 focus:ring-primary"
               />
               <button
                 type="button"
@@ -401,7 +403,7 @@ function LoginView({ onLogin }: { onLogin: (user: OwnerUser) => void }) {
           <button
             type="submit"
             disabled={loading}
-            className="flex h-12 w-full items-center justify-center gap-2 rounded-xl bg-warning-300/20 border border-warning-300/30 text-warning-300 font-semibold text-sm transition hover:bg-warning-300/30 disabled:opacity-50 disabled:cursor-not-allowed"
+            className="flex h-12 w-full items-center justify-center gap-2 rounded-xl bg-primary/20 border border-primary/30 text-primary font-semibold text-sm transition hover:bg-primary/30 disabled:opacity-50 disabled:cursor-not-allowed"
           >
             {loading ? (
               <>
@@ -1099,8 +1101,8 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
       <header className="sticky top-0 z-40 border-b border-hairline bg-background/80 backdrop-blur-xl">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-x-3 gap-y-2 px-4 py-3 sm:h-16 sm:flex-nowrap sm:px-6 sm:py-0">
           <div className="flex items-center gap-3">
-            <div className="flex size-9 items-center justify-center rounded-xl border border-warning-300/30 bg-warning-300/10">
-              <Crown className="size-5 text-warning-300" />
+            <div className="flex size-9 items-center justify-center rounded-xl border border-primary/30 bg-primary/10">
+              <Crown className="size-5 text-primary" />
             </div>
             <div>
               <h1 className="font-display text-base font-bold tracking-tight sm:text-lg">BurFlow owner panel</h1>
@@ -1122,7 +1124,7 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
             >
               <Inbox className="size-3.5" /> Support & payments
               {inboxWaiting && inboxWaiting.tickets + inboxWaiting.payments > 0 && (
-                <span aria-label={`${inboxWaiting.tickets + inboxWaiting.payments} waiting for you`} className="rounded-full bg-warning-300/20 px-1.5 py-0.5 text-xs font-bold text-warning-300">{inboxWaiting.tickets + inboxWaiting.payments}</span>
+                <span aria-label={`${inboxWaiting.tickets + inboxWaiting.payments} waiting for you`} className="rounded-full bg-primary/20 px-1.5 py-0.5 text-xs font-bold text-primary">{inboxWaiting.tickets + inboxWaiting.payments}</span>
               )}
             </button>
             <a
@@ -1136,12 +1138,6 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
               className="flex min-h-11 items-center gap-1.5 rounded-xl px-3 py-2.5 text-xs font-medium text-muted-foreground transition hover:bg-surface-2 hover:text-foreground"
             >
               <Users className="size-3.5" /> Signups
-            </a>
-            <a
-              href="/dashboard/billing/manual"
-              className="flex min-h-11 items-center gap-1.5 rounded-xl px-3 py-2.5 text-xs font-medium text-muted-foreground transition hover:bg-surface-2 hover:text-foreground"
-            >
-              <CreditCard className="size-3.5" /> Manual billing
             </a>
             <button
               onClick={() => { loadData(); loadRequests(); }}
@@ -1203,12 +1199,12 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
         )}
         {/* Needs your attention — only shown when something is waiting */}
         {!loading && attentionItems.length > 0 && (
-          <section aria-labelledby="owner-attention-heading" className="rounded-3xl border border-warning-300/30 bg-warning-300/5 p-5 sm:p-6">
+          <section aria-labelledby="owner-attention-heading" className="rounded-3xl border border-primary/30 bg-primary/5 p-5 sm:p-6">
             <h2 id="owner-attention-heading" className="font-display text-lg font-bold tracking-tight">Needs your attention</h2>
             <ul className="mt-4 space-y-3">
               {attentionItems.map((item) => (
                 <li key={item.key} className="flex flex-wrap items-center gap-3 rounded-2xl border border-hairline bg-surface px-4 py-3">
-                  <span className="grid size-10 shrink-0 place-items-center rounded-full bg-warning-300/20 text-base font-bold tabular-nums text-warning-300">{item.count}</span>
+                  <span className="grid size-10 shrink-0 place-items-center rounded-full bg-primary/20 text-base font-bold tabular-nums text-primary">{item.count}</span>
                   <span className="min-w-0 flex-1">
                     <span className="block text-sm font-semibold text-foreground">{item.count} {item.title}</span>
                     <span className="block text-xs leading-relaxed text-muted-foreground">{item.detail}</span>
@@ -1225,6 +1221,136 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
           </section>
         )}
 
+
+        {/* Owner Command Centre (Burhan 2026-12-30) — same style as
+            business Command Centre, existing colors, measured-or-null. */}
+        {!loading && (() => {
+          const cc = ownerCommandView(statsOk ? platformStats : null, {
+            planRequests: pendingPlanRequests,
+            tickets: inboxWaiting?.tickets ?? 0,
+            payments: inboxWaiting?.payments ?? 0,
+            known: waitingKnown,
+          });
+          const fmt = (v: number | null) => v === null ? '—' : v.toLocaleString();
+          const pc = (v: number | null) => v === null ? 'not measured yet' : `${v}%`;
+          const go = (t: string) => t === 'inbox' ? setView('inbox') : scrollToId(t === 'health' ? 'owner-system-health' : 'owner-businesses');
+          return (
+          <section aria-label="Owner command centre" className="rounded-3xl border border-hairline bg-surface p-5 shadow-soft sm:p-6">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="font-display text-lg font-bold tracking-tight">Command Centre</h2>
+                <p className="mt-0.5 text-xs text-muted-foreground">Businesses, revenue, waiting, health and analytics in one place.</p>
+              </div>
+              <span className={cn('rounded-full px-3 py-1.5 text-xs font-bold', cc.healthScore !== null && cc.healthScore >= 85 ? 'bg-success/20 text-success' : 'bg-primary/20 text-primary')}>
+                Health {cc.healthScore === null ? '—' : `${cc.healthScore}/100`} · {cc.healthLabel}
+              </span>
+            </div>
+            <div className="mt-4 grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-5">
+              <BigNumber label="Businesses" value={fmt(cc.businesses)}><p className="mt-1.5 text-xs text-muted-foreground">{fmt(cc.active)} active · {pc(cc.paidPct)} on a paid plan</p></BigNumber>
+              <BigNumber label="Monthly plan value (estimate)" value={cc.mrr === null ? '—' : formatCurrency(cc.mrr)}><p className="mt-1.5 text-xs text-muted-foreground">Not money collected.{cc.mrrPerPaid !== null ? ` ${formatCurrency(cc.mrrPerPaid)} per paid business.` : ''}</p></BigNumber>
+              <BigNumber label="Waiting for you" value={fmt(cc.waitingTotal)} onClick={() => go('inbox')}><p className="mt-1.5 text-xs text-muted-foreground">{cc.waiting.planRequests} plan · {cc.waiting.tickets} support · {cc.waiting.payments} payment proofs</p></BigNumber>
+              <BigNumber label="Chats · 30 days" value={fmt(cc.chats30d)}><p className="mt-1.5 text-xs text-muted-foreground">{fmt(cc.growth7d.chats)} in 7 days · {cc.chatsPerBusiness ?? '—'} per business</p></BigNumber>
+              <BigNumber label="Leads · 30 days" value={fmt(cc.leads30d)}><p className="mt-1.5 text-xs text-muted-foreground">{pc(cc.chatToLeadPct)} chat→lead · {fmt(cc.growth7d.leads)} in 7 days</p></BigNumber>
+            </div>
+            <div className="mt-4 grid gap-4 lg:grid-cols-3">
+              <div className="rounded-2xl bg-surface-2 p-4">
+                <h3 className="text-sm font-bold">Business funnel</h3>
+                <div className="mt-3 space-y-3">{cc.funnel.map((f) => (
+                  <HBar key={f.label} label={`${f.label} · ${fmt(f.count)}`} value={f.count ?? 0} max={Math.max(cc.businesses ?? 1, 1)} muted={f.label !== 'On a paid plan'} />
+                ))}</div>
+                {cc.biggestDrop && <p className="mt-3 text-xs text-muted-foreground">Biggest drop: {cc.biggestDrop.from} → {cc.biggestDrop.to} ({cc.biggestDrop.dropPct}% drop).</p>}
+              </div>
+              <div className="rounded-2xl bg-surface-2 p-4">
+                <h3 className="text-sm font-bold">Alerts</h3>
+                <ul className="mt-3 space-y-2">{cc.alerts.map((a) => (
+                  <li key={a.text}><button type="button" onClick={() => go(a.target)} className="flex min-h-11 w-full items-center gap-2 rounded-xl px-2 text-left text-sm transition hover:bg-surface">
+                    <span className={cn('size-2 shrink-0 rounded-full', a.level === 'action' ? 'bg-error-300' : a.level === 'watch' ? 'bg-primary' : 'bg-success')} />
+                    <span>{a.text}</span></button></li>
+                ))}</ul>
+                <p className="mt-3 text-xs text-muted-foreground">Knowledge coverage {pc(cc.knowledgeCoveragePct)} · {fmt(cc.failedFiles)} failed files · {fmt(cc.noInfo)} businesses with no information.</p>
+              </div>
+              <div className="rounded-2xl bg-surface-2 p-4">
+                <h3 className="text-sm font-bold">Busiest businesses</h3>
+                {cc.topBusinesses.length === 0
+                  ? <p className="mt-3 text-sm text-muted-foreground">No business has had a visitor chat yet.</p>
+                  : <ul className="mt-2 space-y-1">{cc.topBusinesses.map((t) => (
+                    <li key={t.id}><button type="button" onClick={() => { setSearch(t.id); scrollToId('owner-businesses'); }} className="flex min-h-11 w-full items-center justify-between gap-3 rounded-xl px-2 text-left text-sm transition hover:bg-surface">
+                      <span className="min-w-0 truncate font-semibold"><bdi>{t.name}</bdi></span>
+                      <span className="shrink-0 tabular-nums text-muted-foreground">{t.conversations.toLocaleString()} chats{t.sharePct !== null ? ` · ${t.sharePct}%` : ''}</span>
+                    </button></li>))}</ul>}
+              </div>
+            </div>
+          </section>);
+        })()}
+
+        {/* Owner operations (Burhan 2026-12-30: aur features) —
+            churn/trial, usage+LLM cost, errors/latency, gaps,
+            top questions, leads, support SLA, audit, alerts. */}
+        {!loading && (() => {
+          const ov = ownerOpsView(statsOk ? platformStats : null, chartTenants);
+          const ops = ov.ops;
+          const nm = <p className="mt-3 text-sm text-muted-foreground">Not measured yet.</p>;
+          const bizBtn = (id: string, name: string | null, right: string) => (
+            <button type="button" onClick={() => { setSearch(id); scrollToId('owner-businesses'); }} className="flex min-h-11 w-full items-center justify-between gap-3 rounded-xl px-2 text-left text-sm transition hover:bg-surface">
+              <span className="min-w-0 truncate font-semibold"><bdi>{name || 'Business'}</bdi></span>
+              <span className="shrink-0 tabular-nums text-muted-foreground">{right}</span>
+            </button>);
+          return (
+          <section aria-label="Owner operations" className="rounded-3xl border border-hairline bg-surface p-5 shadow-soft sm:p-6">
+            <h2 className="font-display text-lg font-bold tracking-tight">Owner operations</h2>
+            <p className="mt-0.5 text-xs text-muted-foreground">Churn risk, trials, usage and LLM cost, errors, knowledge gaps, support and audit — measured or shown as not measured.</p>
+            {ov.alerts.length > 0 && <ul className="mt-4 space-y-2">{ov.alerts.map((a) => (
+              <li key={a.text}><button type="button" onClick={() => a.target === 'inbox' ? setView('inbox') : scrollToId(a.target === 'health' ? 'owner-system-health' : 'owner-businesses')} className="flex min-h-11 w-full items-center gap-2 rounded-xl bg-surface-2 px-3 text-left text-sm transition hover:bg-surface">
+                <span className={cn('size-2 shrink-0 rounded-full', a.level === 'action' ? 'bg-error-300' : 'bg-primary')} /><span>{a.text}</span></button></li>))}</ul>}
+            <div className="mt-4 grid gap-4 lg:grid-cols-3">
+              <div className="rounded-2xl bg-surface-2 p-4">
+                <h3 className="text-sm font-bold">Churn risk & trial expiry</h3>
+                {ov.churnRisk.length === 0 ? <p className="mt-3 text-sm text-muted-foreground">No business shows a churn-risk signal.</p>
+                  : <ul className="mt-2 space-y-1">{ov.churnRisk.map((t) => <li key={t.id}>{bizBtn(t.id, t.name, t.reasons.join(' · '))}</li>)}</ul>}
+                {ov.trialExpiry.length > 0 && <p className="mt-3 text-xs text-muted-foreground">Trials ending soon: {ov.trialExpiry.map((t) => `${t.name} (${(t.days ?? 0) < 0 ? 'ended' : `${t.days}d`})`).join(', ')}.</p>}
+              </div>
+              <div className="rounded-2xl bg-surface-2 p-4">
+                <h3 className="text-sm font-bold">Usage & LLM cost{ops?.period ? ` · ${ops.period}` : ''}</h3>
+                {!ops?.usage ? nm : <>
+                  <p className="mt-3 text-sm"><strong>{formatCurrency(ops.usage.costUsd)}</strong> recorded LLM cost · {ops.usage.messages.toLocaleString()} messages · {ops.usage.tokens.toLocaleString()} tokens</p>
+                  <p className="mt-1 text-xs text-muted-foreground">{ov.costPerBusiness !== null ? `${formatCurrency(ov.costPerBusiness)} per business` : ''}{ov.costPerChat !== null ? ` · ${formatCurrency(ov.costPerChat)} per message` : ''}</p>
+                  <ul className="mt-2 space-y-1">{ov.usageShare.map((u) => <li key={u.id}>{bizBtn(u.id, u.name, `${formatCurrency(u.costUsd)}${u.sharePct !== null ? ` · ${u.sharePct}%` : ''}`)}</li>)}</ul></>}
+              </div>
+              <div className="rounded-2xl bg-surface-2 p-4">
+                <h3 className="text-sm font-bold">Errors & latency · 7 days</h3>
+                {ops?.unavailable7d == null && !ops?.latency7d ? nm : <>
+                  <p className="mt-3 text-sm"><strong>{ops?.unavailable7d ?? '—'}</strong> unavailable/fallback replies{ov.unavailablePct !== null ? ` (${ov.unavailablePct}% of ${ops?.assistantReplies7d?.toLocaleString()} replies)` : ''}</p>
+                  <p className="mt-1 text-xs text-muted-foreground">{ops?.latency7d ? `Reply latency avg ${(ops.latency7d.avgMs / 1000).toFixed(1)}s · slowest ${(ops.latency7d.maxMs / 1000).toFixed(1)}s · ${ops.latency7d.samples.toLocaleString()} measured replies` : 'Latency not measured yet.'}</p></>}
+              </div>
+              <div className="rounded-2xl bg-surface-2 p-4">
+                <h3 className="text-sm font-bold">Knowledge gaps per business</h3>
+                {ops?.knowledgeGaps == null ? nm : <>
+                  <p className="mt-3 text-sm"><strong>{ops.knowledgeGaps.toLocaleString()}</strong> unanswered questions waiting</p>
+                  <ul className="mt-2 space-y-1">{(ops.gapsByBusiness ?? []).map((g) => <li key={g.id}>{bizBtn(g.id, g.name, `${g.gaps} gaps`)}</li>)}</ul></>}
+              </div>
+              <div className="rounded-2xl bg-surface-2 p-4">
+                <h3 className="text-sm font-bold">Top questions & leads · 30 days</h3>
+                {!ops?.topQuestions?.length && !ops?.leadsByBusiness?.length ? nm : <>
+                  <ul className="mt-2 space-y-1">{(ops?.topQuestions ?? []).map((q) => (
+                    <li key={q.question} className="flex min-h-11 items-center justify-between gap-3 px-2 text-sm"><span dir="auto" className="min-w-0 truncate">{q.question}</span><span className="shrink-0 tabular-nums text-muted-foreground">{q.asks}×</span></li>))}</ul>
+                  <ul className="mt-2 space-y-1">{(ops?.leadsByBusiness ?? []).map((l) => <li key={l.id}>{bizBtn(l.id, l.name, `${l.leads} leads`)}</li>)}</ul>
+                  {ov.planValuePerLead !== null && <p className="mt-2 text-xs text-muted-foreground">Monthly plan value (estimate) per lead: {formatCurrency(ov.planValuePerLead)} — not money collected.</p>}</>}
+              </div>
+              <div className="rounded-2xl bg-surface-2 p-4">
+                <h3 className="text-sm font-bold">Support SLA & audit log</h3>
+                {!ops?.support && !ops?.auditRecent?.length ? nm : <>
+                  {ops?.support && <button type="button" onClick={() => setView('inbox')} className="mt-2 flex min-h-11 w-full items-center justify-between gap-3 rounded-xl px-2 text-left text-sm transition hover:bg-surface">
+                    <span><strong>{ops.support.open}</strong> open tickets{ops.support.openOver24h ? ` · ${ops.support.openOver24h} over 24h` : ''}</span>
+                    <span className="shrink-0 text-muted-foreground">{ov.supportOldestAgeH !== null ? `oldest ${ov.supportOldestAgeH}h` : ''}</span></button>}
+                  <ul className="mt-2 space-y-1">{(ops?.auditRecent ?? []).map((a, i) => (
+                    <li key={`${a.createdAt}-${i}`} className="flex min-h-11 items-center justify-between gap-3 px-2 text-sm">
+                      <span className="min-w-0 truncate">{humanise(a.event)} · {humanise(a.resource)}{a.tenantName ? <> · <bdi>{a.tenantName}</bdi></> : ''}</span>
+                      <span className="shrink-0 text-xs text-muted-foreground">{formatDate(a.createdAt)}</span></li>))}</ul></>}
+              </div>
+            </div>
+          </section>);
+        })()}
+
         {!loading && <OwnerPowers notify={addToast} initialTenants={chartOk ? { tenants: chartTenants, total: chartTotal } : null} onShowPastDue={() => { setStatusFilter('past_due'); scrollToId('owner-businesses'); }} />}
 
         {/* Subscription Requests */}
@@ -1232,16 +1358,16 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
           <div id="owner-plan-requests" className="scroll-mt-24 rounded-2xl border border-hairline bg-surface p-5 sm:p-6">
             <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
               <div className="flex items-center gap-3">
-                <div className="flex size-8 items-center justify-center rounded-lg bg-warning-300/10">
-                  <CreditCard className="size-4 text-warning-300" />
+                <div className="flex size-8 items-center justify-center rounded-lg bg-primary/10">
+                  <CreditCard className="size-4 text-primary" />
                 </div>
                 <h2 className="font-display text-sm font-bold tracking-tight">Plan requests</h2>
                 {subRequests.length > 0 && requestTab === 'pending' && (
-                  <span className="rounded-full bg-warning-300/20 px-2 py-0.5 text-xs font-bold text-warning-300">{subRequests.length}</span>
+                  <span className="rounded-full bg-primary/20 px-2 py-0.5 text-xs font-bold text-primary">{subRequests.length}</span>
                 )}
               </div>
               <div className="flex gap-2">
-                <button onClick={() => { setRequestTab('pending'); }} className={`min-h-11 rounded-lg px-3 py-1.5 text-xs font-medium transition ${requestTab === 'pending' ? 'bg-warning-300/20 text-warning-300' : 'text-muted-foreground hover:text-foreground'}`}>Waiting for you</button>
+                <button onClick={() => { setRequestTab('pending'); }} className={`min-h-11 rounded-lg px-3 py-1.5 text-xs font-medium transition ${requestTab === 'pending' ? 'bg-primary/20 text-primary' : 'text-muted-foreground hover:text-foreground'}`}>Waiting for you</button>
                 <button onClick={() => { setRequestTab('all'); }} className={`min-h-11 rounded-lg px-3 py-1.5 text-xs font-medium transition ${requestTab === 'all' ? 'bg-surface-2 text-foreground' : 'text-muted-foreground hover:text-foreground'}`}>All requests</button>
               </div>
             </div>
@@ -1271,14 +1397,14 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center gap-2">
                         <p className="text-sm font-medium truncate">{req.user_email}</p>
-                        <span className={`rounded-full px-2 py-0.5 text-xs font-bold ${req.status === 'pending' ? 'bg-warning-300/20 text-warning-300' : req.status === 'approved' ? 'bg-success-300/20 text-success-300' : 'bg-error-300/20 text-error-300'}`}>{requestStatusLabel(req.status)}</span>
+                        <span className={`rounded-full px-2 py-0.5 text-xs font-bold ${req.status === 'pending' ? 'bg-primary/20 text-primary' : req.status === 'approved' ? 'bg-success/20 text-success' : 'bg-error-300/20 text-error-300'}`}>{requestStatusLabel(req.status)}</span>
                       </div>
                       <p className="text-xs text-muted-foreground mt-0.5">Wants the <strong className="text-foreground">{planLabel(req.requested_plan)}</strong> plan{req.billing_period ? `, paid ${['year', 'yearly', 'annual'].includes(req.billing_period) ? 'yearly' : 'monthly'}` : ''}{req.user_name ? ` · ${req.user_name}` : ''}</p>
                       <p className="text-xs text-muted-foreground/60 mt-0.5">{req.created_at ? new Date(req.created_at).toLocaleString() : ''}</p>
                     </div>
                     {req.status === 'pending' && (
                       <div className="flex gap-2">
-                        <button type="button" disabled={requestAction === req.id} aria-busy={requestAction === req.id} onClick={() => handleApproveRequest(req.id, `\u2068${req.user_email}\u2069 · ${planLabel(req.requested_plan)} plan`)} className="inline-flex min-h-11 items-center gap-1.5 rounded-lg bg-success-300/20 px-4 py-1.5 text-sm font-semibold text-success-300 hover:bg-success-300/30 transition disabled:opacity-50">{requestAction === req.id ? <><Loader2 className="size-4 animate-spin" /> Working…</> : 'Approve & start plan'}</button>
+                        <button type="button" disabled={requestAction === req.id} aria-busy={requestAction === req.id} onClick={() => handleApproveRequest(req.id, `\u2068${req.user_email}\u2069 · ${planLabel(req.requested_plan)} plan`)} className="inline-flex min-h-11 items-center gap-1.5 rounded-lg bg-success/20 px-4 py-1.5 text-sm font-semibold text-success hover:bg-success/30 transition disabled:opacity-50">{requestAction === req.id ? <><Loader2 className="size-4 animate-spin" /> Working…</> : 'Approve & start plan'}</button>
                         <button type="button" disabled={requestAction === req.id} aria-busy={requestAction === req.id} onClick={() => handleRejectRequest(req.id, `\u2068${req.user_email}\u2069 · ${planLabel(req.requested_plan)} plan`)} className="inline-flex min-h-11 items-center rounded-lg bg-error-300/20 px-4 py-1.5 text-sm font-semibold text-error-300 hover:bg-error-300/30 transition disabled:opacity-50">Reject</button>
                       </div>
                     )}
@@ -1361,7 +1487,7 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
                   <dt className="text-[13px] text-muted-foreground">BurFlow</dt>
                   <dd className="mt-1 font-semibold">
                     {platformStats?.system ? (
-                      <span className={platformStats.system.status === 'ok' ? 'text-success-300' : 'text-error-300'}>
+                      <span className={platformStats.system.status === 'ok' ? 'text-success' : 'text-error-300'}>
                         {platformStats.system.status === 'ok' ? 'Working' : humanise(platformStats.system.status)}
                       </span>
                     ) : '—'}
@@ -1378,7 +1504,7 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
                   <dt className="text-[13px] text-muted-foreground">Paid checkout</dt>
                   <dd className="mt-1 font-semibold">
                     {platformStats?.whop ? (
-                      <span className={platformStats.whop.ready ? 'text-success-300' : 'text-warning-300'}>
+                      <span className={platformStats.whop.ready ? 'text-success' : 'text-primary'}>
                         {platformStats.whop.ready ? 'Ready to sell' : 'Not ready to sell yet'}
                       </span>
                     ) : '—'}
@@ -1921,7 +2047,7 @@ function TenantDetailPanel({ detail, loading, error, onRetry }: { detail: Tenant
               <div className="flex justify-between">
                 <span className="text-muted-foreground">Email verified</span>
                 {detail.owner?.emailVerified ? (
-                  <span className="flex items-center gap-1 text-success-300"><CheckCircle className="size-3" /> Yes</span>
+                  <span className="flex items-center gap-1 text-success"><CheckCircle className="size-3" /> Yes</span>
                 ) : (
                   <span className="flex items-center gap-1 text-muted-foreground"><XCircle className="size-3" /> No</span>
                 )}
@@ -2077,7 +2203,7 @@ function TenantDetailPanel({ detail, loading, error, onRetry }: { detail: Tenant
                     </div>
                     <span className={cn(
                       "inline-flex items-center rounded-full border px-2 py-0.5 text-xs font-medium",
-                      m.role === "owner" ? "bg-warning-300/20 text-warning-300 border-warning-300/30" :
+                      m.role === "owner" ? "bg-primary/20 text-primary border-primary/30" :
                       m.role === "admin" ? "bg-info-300/20 text-info-300 border-info-300/30" :
                       "bg-surface-2 text-muted-foreground border-hairline"
                     )}>
@@ -2137,7 +2263,7 @@ export default function OwnerAdminPanel() {
     return (
       <div className="flex min-h-screen items-center justify-center bg-background text-foreground">
         <div className="text-center">
-          <div className="mx-auto mb-4 size-8 animate-spin rounded-full border-2 border-hairline border-t-warning-300" />
+          <div className="mx-auto mb-4 size-8 animate-spin rounded-full border-2 border-hairline border-t-primary" />
           <p className="text-sm text-muted-foreground">Checking your sign-in…</p>
         </div>
       </div>
