@@ -40,7 +40,7 @@ describe('long visitor journey keeps its exit leg (dash0232)', () => {
         ];
         for (const s of sessions) {
           const batch = validateVisitorBatch({
-            consent: 'not_denied',
+            consent: 'granted',
             sessionKey: s.sessionKey,
             events: [
               ...s.paths.map((path, i) => ({ type: 'page_view', path, seq: i + 1 })),

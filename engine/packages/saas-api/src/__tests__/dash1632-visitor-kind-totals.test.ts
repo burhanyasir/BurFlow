@@ -65,7 +65,7 @@ describe('per-type visitor totals server gate (dash1632)', () => {
           },
         ];
         for (const b of batches) {
-          const batch = validateVisitorBatch({ consent: 'not_denied', ...b }, tenantId);
+          const batch = validateVisitorBatch({ consent: 'granted', ...b }, tenantId);
           expect(batch.ok).toBe(true);
           if (batch.ok) recordVisitorEvents(db as any, tenantId, batch.batch);
         }

@@ -1243,21 +1243,41 @@ export function europeanTopicReply(
  * existing composers; compound second halves (shipping/demo/
  * refund/…) yield to the existing compound flows.
  */
-const CURRENCY_FORMS: Array<[RegExp, string, string]> = [
-  // [pattern, display label, listed-currency marker it matches]
-  [/\b(us|u\.s\.|american)\s+dollars?\b|\busd\b/, 'US dollars', 'US$'],
-  [/\b(new zealand|nz)\s+dollars?\b|\bnzd\b/, 'New Zealand dollars (NZD)', 'NZ$'],
-  [/\b(canadian)\s+dollars?\b|\bcad\b/, 'Canadian dollars (CAD)', 'CA$'],
-  [/\b(australian)\s+dollars?\b|\baud\b/, 'Australian dollars (AUD)', 'A$'],
-  [/\b(british\s+)?pounds?(\s+sterling)?\b|\bgbp\b/, 'British pounds', '£'],
-  [/\beuros?\b|\beur\b/, 'euros', '€'],
-  [/\bdirhams?\b|\baed\b/, 'dirhams', 'AED'],
-  [/\briyals?\b|\bsar\b/, 'riyals', 'SAR'],
-  [/\brupees?\b|\brupay\b|\bpkr\b|\binr\b/, 'rupees', 'Rs'],
-  [/\byen\b|\bjpy\b/, 'yen', '¥'],
-  [/\brand\b|\bzar\b/, 'rand', 'R'],
-  [/\b(swiss\s+)?francs?\b|\bchf\b/, 'francs', 'CHF'],
+const CURRENCY_FORMS: Array<[RegExp, string, string, string]> = [
+  // [pattern, display label, listed-currency marker, ISO code]
+  // Hunt 0253: identity is code = symbol = name (EUR = € =
+  // euros, GBP = £ = British pounds/sterling, USD = US$ = US
+  // dollars, AUD = A$ = Australian dollars) — a price already
+  // listed in the asked currency is NOT a conversion.
+  [/\b(us|u\.s\.|american)\s+dollars?\b|\busd\b/, 'US dollars', 'US$', 'USD'],
+  [/\b(new zealand|nz|kiwi)\s+dollars?\b|\bnzd\b/, 'New Zealand dollars (NZD)', 'NZ$', 'NZD'],
+  [/\b(canadian)\s+dollars?\b|\bcad\b/, 'Canadian dollars (CAD)', 'CA$', 'CAD'],
+  [/\b(australian|aussie)\s+dollars?\b|\baud\b/, 'Australian dollars (AUD)', 'A$', 'AUD'],
+  [/\b(british\s+)?pounds?(\s+sterling)?\b|\bsterling\b|\bgbp\b/, 'British pounds', '£', 'GBP'],
+  [/\beuros?\b|\beur\b/, 'euros', '€', 'EUR'],
+  [/\bdirhams?\b|\baed\b/, 'dirhams', 'AED', 'AED'],
+  [/\briyals?\b|\bsar\b/, 'riyals', 'SAR', 'SAR'],
+  [/\brupees?\b|\brupay\b|\bpkr\b|\binr\b/, 'rupees', 'Rs', 'PKR'],
+  [/\byen\b|\bjpy\b/, 'yen', '¥', 'JPY'],
+  [/\brand\b|\bzar\b/, 'rand', 'R', 'ZAR'],
+  [/\b(swiss\s+)?francs?\b|\bchf\b/, 'francs', 'CHF', 'CHF'],
+  [/\bhong kong\s+dollars?\b|\bhkd\b/, 'Hong Kong dollars (HKD)', 'HK$', 'HKD'],
 ];
+
+/** ISO code of a listed price string, whatever form it takes
+ * ("EUR 79.95", "€79.95", "GBP 45.00", "A$59.95", "$49"). */
+function currencyCodeOfPrice(price: string): string {
+  const token = String(price || '').trim()
+    .match(/^(A\$|US\$|NZ\$|CA\$|HK\$|AUD|USD|EUR|GBP|NZD|CAD|AED|SAR|PKR|INR|JPY|ZAR|CHF|HKD|€|£|¥|Rs\.?|\$)/i)?.[1];
+  if (!token) return '';
+  const symbolCode: Record<string, string> = {
+    'A$': 'AUD', 'US$': 'USD', 'NZ$': 'NZD', 'CA$': 'CAD', 'HK$': 'HKD',
+    '€': 'EUR', '£': 'GBP', '¥': 'JPY', 'Rs': 'PKR', 'Rs.': 'PKR',
+    // Bare '$' stays unknown: a $49 plan asked in US dollars
+    // keeps its honest conversion note (brain175).
+  };
+  return symbolCode[token] || token.toUpperCase();
+}
 
 /**
  * Brain176 (live retest 11:38 PKT 2026-12-25) — currency/typo
@@ -1281,7 +1301,56 @@ const CURRENCY_FORMS: Array<[RegExp, string, string]> = [
  * subset-title duplicates at the same price are one offer.
  * Core-generic, this tenant's KB only.
  */
-type PricedProduct = { title: string; price: string };
+type PricedProduct = { title: string; price: string; desc?: string };
+
+/** Numeric amount of a listed price, currency marker ignored. */
+function priceAmountOf(price: string): number {
+  const n = parseFloat(String(price || '').replace(/[^0-9.]/g, ''));
+  return Number.isFinite(n) ? n : NaN;
+}
+
+/**
+ * Currency0432 (hunt 03:53 PKT 2026-12-31): the same product
+ * scanned twice, once keeping its currency marker and once
+ * losing it ("XL Pet Cooling Mat — A$64.95" beside
+ * "XL Pet Cooling Mat — $64.95"), read as two products and
+ * forced a needless "konsa wala" clarifier. Same normalised
+ * title + same amount is ONE offer whatever marker each record
+ * carries; keep the tenant-currency record (majority explicit
+ * code across this KB's priced products), else an explicit-code
+ * record over a bare-$, else the first. Same title at genuinely
+ * different amounts still surfaces both — that conflict is real.
+ */
+function dedupeCurrencySplitDuplicates(
+  products: PricedProduct[],
+): PricedProduct[] {
+  const codeCounts = new Map<string, number>();
+  for (const p of products) {
+    const code = currencyCodeOfPrice(p.price);
+    if (code) codeCounts.set(code, (codeCounts.get(code) || 0) + 1);
+  }
+  const tenantCode = [...codeCounts.entries()]
+    .sort((a, b) => b[1] - a[1])[0]?.[0] || '';
+  const rank = (p: PricedProduct): number => {
+    const code = currencyCodeOfPrice(p.price);
+    if (tenantCode && code === tenantCode) return 2;
+    return code ? 1 : 0;
+  };
+  const byKey = new Map<string, PricedProduct>();
+  const order: string[] = [];
+  for (const p of products) {
+    const key = `${p.title.toLowerCase().replace(/\s+/g, ' ').trim()}|${priceAmountOf(p.price)}`;
+    const prev = byKey.get(key);
+    if (!prev) { byKey.set(key, p); order.push(key); continue; }
+    if (rank(p) > rank(prev)) {
+      // Keep the richer description whichever record wins.
+      byKey.set(key, { ...p, desc: p.desc || prev.desc });
+    } else if (!prev.desc && p.desc) {
+      byKey.set(key, { ...prev, desc: p.desc });
+    }
+  }
+  return order.map((k) => byKey.get(k) as PricedProduct);
+}
 
 function parsePricedProducts(kb: string): PricedProduct[] {
   const products: PricedProduct[] = [];
@@ -1311,11 +1380,24 @@ function parsePricedProducts(kb: string): PricedProduct[] {
       : /^(eur|gbp|cad)$/i.test(priceM[1]) ? `${priceM[1].toUpperCase()} `
       : priceM[1];
     const price = `${cur}${priceM[2]}`;
-    if (products.some((p) => p.title.toLowerCase() === title.toLowerCase()
-      && p.price === price)) continue;
-    products.push({ title, price });
+    // Description segment for purpose halves (Currency0432):
+    // unlabelled text in this product's own block, policy /
+    // shipping lines excluded, best title-token overlap wins.
+    const desc = block.split(/\n|\|/)
+      .map((x) => x.replace(/^\[[^\]]*\]\s*/, '').trim())
+      .filter((x) => x.length >= 25 && x.length <= 300
+        && !/^(product|service|dish|course|treatment|item|price|variant|url|link|sku)\s*:/i.test(x)
+        && !/\b(shipping|delivery|refund|return|exchange|warranty)\b/i.test(x)
+        && !/https?:\/\//i.test(x))
+      .sort((a, b) => {
+        const overlap = (x: string) => title.toLowerCase()
+          .split(/[^a-z0-9]+/).filter((t) => t.length >= 4
+            && x.toLowerCase().includes(t)).length;
+        return overlap(b) - overlap(a);
+      })[0];
+    products.push({ title, price, desc });
   }
-  return products;
+  return dedupeCurrencySplitDuplicates(products);
 }
 
 const TITLE_TOKEN_STOP = new Set(['australia', 'australian', 'pet', 'the', 'for', 'with', 'pack']);
@@ -1403,9 +1485,15 @@ function tiedPricedProducts(
   const kept: PricedProduct[] = [];
   for (const p of byTokens) {
     const pTokens = new Set(titleTokensOf(p.title));
-    const duplicate = kept.some((q) => q.price === p.price
+    // Currency0432: same amount under a different marker is the
+    // same offer too ("…Vest Australia" A$59.95 beside "…Vest"
+    // $59.95) — amount equality, not price-string equality. An
+    // explicit-currency record replaces a bare-$ one.
+    const dupIdx = kept.findIndex((q) => priceAmountOf(q.price) === priceAmountOf(p.price)
       && titleTokensOf(q.title).every((t) => pTokens.has(t)));
-    if (!duplicate) kept.push(p);
+    if (dupIdx < 0) kept.push(p);
+    else if (!currencyCodeOfPrice(kept[dupIdx].price)
+      && currencyCodeOfPrice(p.price)) kept[dupIdx] = p;
   }
   return tied.filter((p) => kept.includes(p));
 }
@@ -1418,7 +1506,7 @@ export function currencyConversionReply(
   if (!m || m.length > 240) return null;
   const hit = CURRENCY_FORMS.find(([re]) => re.test(m));
   if (!hit) return null;
-  const [, label, marker] = hit;
+  const [, label, marker, askedCode] = hit;
   // Conversion/payment context only — a bare currency mention
   // ("I have 50 dirhams") is not a conversion ask.
   const curSrc = hit[0].source;
@@ -1459,19 +1547,24 @@ export function currencyConversionReply(
   // Priced product blocks in this tenant's KB.
   const products = parsePricedProducts(kb);
 
-  const listedCurrency = products[0]?.price.match(/^(A\$|US\$|NZ\$|CA\$|\$|€|£)/)?.[1]
+  const listedCurrency = products[0]?.price.match(/^(A\$|US\$|NZ\$|CA\$|HK\$|AUD|USD|EUR|GBP|NZD|CAD|AED|SAR|PKR|JPY|ZAR|CHF|HKD|€|£|¥|\$)/i)?.[1]
     || (plans.size > 0 ? '$' : '');
-  // Same currency as listed: exact asks keep the existing price
-  // composer. Brain175: a typo'd named item ("vestt prcie in
-  // AUD?") still binds its listed price here, with no conversion
-  // note — the typo path yields on currency words, so nothing
-  // else would answer it.
-  const sameCurrency = !!listedCurrency && listedCurrency === marker;
-  const note = sameCurrency ? ''
-    : ru
-      ? `${label} mein conversion yahan listed nahi hai, is liye main exchange rate ka andaza nahi lagaunga — checkout par jo currency listed hai wahi lagegi.`
-      : `A conversion to ${label} is not listed here, so I will not guess an exchange rate — the currency listed at checkout is the one that applies.`;
+  // Hunt 0253: same-currency identity by ISO code, per bound
+  // item — "EUR 79.95" asked in euros and "GBP 45.00" asked in
+  // pounds previously read as foreign because the listed marker
+  // regex only knew symbols, so a conversion disclaimer was
+  // appended to a price already in the asked currency.
+  const listedCode = products[0] ? currencyCodeOfPrice(products[0].price) : '';
+  const sameCurrency = !!listedCode && listedCode === askedCode;
+  const conversionNote = ru
+    ? `${label} mein conversion yahan listed nahi hai, is liye main exchange rate ka andaza nahi lagaunga — checkout par jo currency listed hai wahi lagegi.`
+    : `A conversion to ${label} is not listed here, so I will not guess an exchange rate — the currency listed at checkout is the one that applies.`;
+  const note = sameCurrency ? '' : conversionNote;
   const suffix = note ? ` ${note}` : '';
+  // Per-item suffix: in a mixed-currency KB the bound item's own
+  // currency decides, not the first product in the dump.
+  const suffixFor = (price: string) =>
+    (currencyCodeOfPrice(price) === askedCode ? '' : ` ${conversionNote}`);
   // Real words one edit from a plan/product/intent word must
   // never fuzzy-bind ("started paying in euros", "best in
   // euros", "advance payment in euros").
@@ -1508,13 +1601,13 @@ export function currencyConversionReply(
     if (namedPlans.length > 1) {
       const list = namedPlans.map((x) => `${x.name} ${x.price}/month`).join(', ');
       return ru
-        ? `Yahan listed plan prices ye hain: ${list}.${suffix}`
-        : `The plan prices listed here are: ${list}.${suffix}`;
+        ? `Yahan listed plan prices ye hain: ${list}.${suffixFor('$1')}`
+        : `The plan prices listed here are: ${list}.${suffixFor('$1')}`;
     }
     const { name, price } = namedPlans[0];
     return ru
-      ? `${name} plan ki listed price ${price}/month hai.${suffix}`
-      : `The ${name} plan is listed at ${price}/month.${suffix}`;
+      ? `${name} plan ki listed price ${price}/month hai.${suffixFor(price)}`
+      : `The ${name} plan is listed at ${price}/month.${suffixFor(price)}`;
   }
 
   // Named product binding, negation-aware ("not the vest, the mat").
@@ -1532,21 +1625,19 @@ export function currencyConversionReply(
   const scored = scorePricedProducts(m, products, typoTokenFor, negatedAt);
   if (scored.length > 0) {
     const tied = tiedPricedProducts(scored);
-    if (sameCurrency && !typoIntent && tied.length <= 1
-      && !scored.some((x) => x.typo)) return null;
     if (tied.length > 1) {
       const list = tied.slice(0, 6).map((p) => `${p.title} — ${p.price}`).join('; ');
-      const prefix = sameCurrency
+      const prefix = tied.every((p) => currencyCodeOfPrice(p.price) === askedCode)
         ? (ru ? `Yahan prices ${label} mein listed hain. ` : `Prices are listed in ${label}. `)
         : '';
       return ru
-        ? `${prefix}Is naam par yahan ${tied.length} products listed hain: ${list}. Konsa wala keh rahe hain?${suffix}`
-        : `${prefix}${tied.length} products are listed under that name here: ${list}. Which one did you mean?${suffix}`;
+        ? `${prefix}Is naam par yahan ${tied.length} products listed hain: ${list}. Konsa wala keh rahe hain?${tied.every((p) => currencyCodeOfPrice(p.price) === askedCode) ? '' : suffix}`
+        : `${prefix}${tied.length} products are listed under that name here: ${list}. Which one did you mean?${tied.every((p) => currencyCodeOfPrice(p.price) === askedCode) ? '' : suffix}`;
     }
     const best = tied[0];
     return ru
-      ? `${best.title} ki listed price ${best.price} hai.${suffix}`
-      : `The ${best.title} is listed at ${best.price}.${suffix}`;
+      ? `${best.title} ki listed price ${best.price} hai.${suffixFor(best.price)}`
+      : `The ${best.title} is listed at ${best.price}.${suffixFor(best.price)}`;
   }
 
   // No named item ("Can I pay in US dollars?", "plan prices in
@@ -1874,16 +1965,36 @@ export function typoPricingReply(
     if (!plans.has(name)) plans.set(name, `$${pm[2]}`);
   }
   if (plans.size > 0) {
+    // Hunt 0253: bind the FIRST/asked plan by mention position,
+    // never KB order — "pro plann ki price…, aur starter se
+    // zyada kya milta hai?" answered Starter because Starter
+    // precedes Pro in the pricing line and its exact token
+    // matched first in Map iteration. A two-plan comparison ask
+    // yields to the comparison composer + compound completion,
+    // which state both plans and the listed difference.
+    const mentioned: Array<{ name: string; price: string; idx: number; typo: boolean }> = [];
     for (const [name, price] of plans) {
       const lower = name.toLowerCase();
-      const exact = tokens.includes(lower);
-      const typo = lower.length >= 4 && tokens.some((t) => fuzzyTokenMatch(t, lower));
-      if (!exact && !typo) continue;
+      const exactIdx = tokens.indexOf(lower);
+      const typoIdx = lower.length >= 4
+        ? tokens.findIndex((t) => fuzzyTokenMatch(t, lower)) : -1;
+      const idx = exactIdx >= 0 ? exactIdx : typoIdx;
+      if (idx < 0) continue;
+      if (negatedTokenAt(m, m.indexOf(tokens[idx]), tokens[idx].length)) continue;
+      mentioned.push({ name, price, idx, typo: exactIdx < 0 });
+    }
+    mentioned.sort((a, b) => a.idx - b.idx);
+    if (mentioned.length >= 2
+      && /\b(zyada|extra|more|farq|difference|compare|comparison|versus|vs\.?|milta|milti|milega|included|features?|better|behtar|konsa|what do i get)\b/.test(m)) {
+      return null;
+    }
+    const firstPlan = mentioned[0];
+    if (firstPlan) {
       // Fire only on a typo somewhere; exact asks already work.
-      if (!typo && !typoIntent) return null;
+      if (!firstPlan.typo && !typoIntent) return null;
       return ru
-        ? `${name} plan ki listed price ${price}/month hai.${shipSuffix}${amenitySuffix1032} Aur kuch janna hai to bata dein.`
-        : `The ${name} plan is ${price}/month, as listed here.${shipSuffix}${amenitySuffix1032} Anything else you'd like to know?`;
+        ? `${firstPlan.name} plan ki listed price ${firstPlan.price}/month hai.${shipSuffix}${amenitySuffix1032} Aur kuch janna hai to bata dein.`
+        : `The ${firstPlan.name} plan is ${firstPlan.price}/month, as listed here.${shipSuffix}${amenitySuffix1032} Anything else you'd like to know?`;
     }
   }
 
@@ -1913,9 +2024,21 @@ export function typoPricingReply(
       : `${tied.length} products are listed under that name here: ${list}.${shipSuffix}${amenitySuffix1032} Which one did you mean?`;
   }
   const best = tied[0];
+  // Currency0432: a purpose half ("yeh garmi mein dog ko thanda
+  // rakhne ke liye hai na?") beside the price ask was dropped —
+  // quote this product's listed description when the KB has
+  // one, else say plainly it is not listed. Purpose phrasing
+  // only; a plain price ask gains no suffix.
+  const purposeAsk = /\b(ke liye|kis liye|kis kaam|kaam aata|kaam hai|thanda rakh|garam rakh|used for|use hota|what is it for|whats it for|purpose)\b/.test(m);
+  const purposeSuffix = !purposeAsk ? ''
+    : best.desc
+      ? (ru ? ` Istemaal ke baray mein yahan ye listed hai: ${best.desc.replace(/[.\s]+$/, '')}.`
+        : ` On what it is for, this is listed here: ${best.desc.replace(/[.\s]+$/, '')}.`)
+      : (ru ? ' Is ke istemaal ki tafseel yahan listed nahi hai, is liye main andaza nahi lagaunga.'
+        : ' What it is for is not listed here, so I will not guess.');
   return ru
-    ? `${best.title} ki listed price ${best.price} hai.${shipSuffix}${amenitySuffix1032} Aur kuch janna hai to bata dein.`
-    : `The ${best.title} is listed at ${best.price}.${shipSuffix}${amenitySuffix1032} Anything else you'd like to know?`;
+    ? `${best.title} ki listed price ${best.price} hai.${purposeSuffix}${shipSuffix}${amenitySuffix1032} Aur kuch janna hai to bata dein.`
+    : `The ${best.title} is listed at ${best.price}.${purposeSuffix}${shipSuffix}${amenitySuffix1032} Anything else you'd like to know?`;
 }
 
 export function brain164Reply(

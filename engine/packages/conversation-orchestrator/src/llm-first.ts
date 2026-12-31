@@ -119,6 +119,18 @@ export function classifyRoute(rawMessage: string): RouteDecision {
     return { route: 'exact', reason: 'capture-flow' };
   }
 
+  // Multi-item buy basket ("Mujhe 2 vest aur 1 hammock
+  // khareedna hai, order kaise karun?" / "buy 2 vests and a
+  // hammock, how do I order?"): cheapest-combo total + listed
+  // order links are deterministic; a model freehanded an
+  // option-list decline with no total live (2026-12-31).
+  if (/\b(khareedna|kharidna|khareed|kharid|buy|buying|purchase|purchasing|order)\b/.test(m)
+    && /\b(aur|and|plus)\b|\+/.test(m)
+    && new RegExp(`\\b${NUM_WORD}\\b`).test(m)
+    && !/\b(track|tracking|order status)\b/.test(m)) {
+    return { route: 'exact', reason: 'capture-flow' };
+  }
+
   // Quantity / pack / total maths: typed pack records + cheapest-combo
   // DP own these; a model must never do the arithmetic freehand.
   if (new RegExp(`\\b${NUM_WORD}\\b[^.?!]{0,40}\\b(total|kitna|kitne|price|cost|hoga|hogi|pack)\\b`).test(m)

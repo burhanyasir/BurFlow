@@ -43,7 +43,7 @@ function post(
   return new Promise((resolve, reject) => {
     seq += 1;
     const data = JSON.stringify(body ?? {
-      consent: 'not_denied',
+      consent: 'granted',
       sessionKey: `sess_dnt_${seq}`,
       events: [
         { type: 'page_view', path: '/products/vest', pageType: 'product' },
@@ -155,7 +155,7 @@ describe('fe0832: POST /api/widget/behavior honours DNT: 1 server-side', () => {
   it('never touches the asyncDb record path under DNT: 1', async () => {
     const before = rowCount();
     const res = await post({ DNT: '1' }, {
-      consent: 'not_denied',
+      consent: 'granted',
       sessionKey: 'sess_dnt_async',
       events: [{ type: 'page_view', path: '/' }],
     }, '/api/widget/behavior-async');

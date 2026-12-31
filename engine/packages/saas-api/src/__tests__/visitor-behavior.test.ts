@@ -33,12 +33,14 @@ describe('visitor behavior validation + sanitization', () => {
     expect(classifyPageType('/about')).toBe('other');
   });
 
-  it('rejects denied or missing consent and bad session keys', () => {
+  it('rejects denied, missing or not-yet-granted consent and bad session keys', () => {
     const base = { sessionKey: 'sess_abc12345', events: [{ type: 'page_view', path: '/' }] };
     expect(validateVisitorBatch({ ...base, consent: 'denied' }, 't1').ok).toBe(false);
     expect(validateVisitorBatch(base, 't1').ok).toBe(false);
+    // Consent-granted-only: no signal yet is not consent.
+    expect(validateVisitorBatch({ ...base, consent: 'not_denied' }, 't1').ok).toBe(false);
     expect(validateVisitorBatch({ ...base, consent: 'granted', sessionKey: 'x' }, 't1').ok).toBe(false);
-    expect(validateVisitorBatch({ ...base, consent: 'not_denied' }, 't1').ok).toBe(true);
+    expect(validateVisitorBatch({ ...base, consent: 'granted' }, 't1').ok).toBe(true);
   });
 
   it('rejects unknown event types and oversized batches, drops unknown fields', () => {
@@ -76,7 +78,7 @@ describe('visitor behavior validation + sanitization', () => {
   it('keeps allowlisted source/seq/clientTs and drops raw referrer, utm and wild clocks', () => {
     const now = 1_700_000_000_000;
     const ok = validateVisitorBatch({
-      consent: 'not_denied', sessionKey: 'sess_abc12345',
+      consent: 'granted', sessionKey: 'sess_abc12345',
       events: [
         { type: 'page_view', path: '/', source: 'google', seq: 1, ts: now - 1000 },
         { type: 'page_exit', path: '/', dwellMs: 200_000, seq: 2, ts: now },
@@ -176,7 +178,7 @@ afterAll(() => { try { db.close(); } catch { /* already closed */ } });
 describe('visitor behavior API', () => {
   it('ingests a batch and serves an aggregate funnel to the owner only', async () => {
     const ingest = await request('POST', '/api/widget/behavior', {
-      consent: 'not_denied',
+      consent: 'granted',
       sessionKey: 'sess_visitor_1',
       tenantId: 'someone-elses-tenant',
       events: [
@@ -241,11 +243,11 @@ describe('visitor behavior API', () => {
     // Delivered out of order: seq, not arrival order, defines the journey.
     const shuffled = [journey[4], journey[0], journey[5], journey[2], journey[1], journey[3]];
     const a = await request('POST', '/api/widget/behavior', {
-      consent: 'not_denied', sessionKey: 'sess_journey_a', events: shuffled,
+      consent: 'granted', sessionKey: 'sess_journey_a', events: shuffled,
     }, tokenB);
     expect(a.status).toBe(202);
     const b = await request('POST', '/api/widget/behavior', {
-      consent: 'not_denied', sessionKey: 'sess_journey_b',
+      consent: 'granted', sessionKey: 'sess_journey_b',
       events: [
         { type: 'page_view', path: '/', pageType: 'home', source: 'instagram', seq: 1, ts: now - 2000 },
         { type: 'page_exit', path: '/', pageType: 'home', dwellMs: 5_000, seq: 2, ts: now - 1000 },
@@ -375,7 +377,7 @@ describe('visitor batch replay dedupe (dash2232)', () => {
       const owner = users.create({ email: 'replay@test.example', password: 'password123', name: 'Replay' });
       const tenantId = tenants.create({ name: 'Replay Co', ownerId: owner.id }).id;
       const payload = {
-        consent: 'not_denied', sessionKey: 'sess_replay_1',
+        consent: 'granted', sessionKey: 'sess_replay_1',
         events: [
           { type: 'page_view', path: '/', source: 'google', seq: 1 },
           { type: 'add_to_cart', path: '/products/vest', seq: 2 },
@@ -394,7 +396,7 @@ describe('visitor batch replay dedupe (dash2232)', () => {
       // A later genuine event from the same session still records, and
       // the same seq on a different type is a different event.
       const next = validateVisitorBatch({
-        consent: 'not_denied', sessionKey: 'sess_replay_1',
+        consent: 'granted', sessionKey: 'sess_replay_1',
         events: [
           { type: 'page_view', path: '/cart', seq: 4 },
           { type: 'cart_view', path: '/cart', seq: 4 },
@@ -409,7 +411,7 @@ describe('visitor batch replay dedupe (dash2232)', () => {
       // Legacy events without seq cannot be told apart from a genuine
       // repeat, so they still record every time.
       const legacy = validateVisitorBatch({
-        consent: 'not_denied', sessionKey: 'sess_replay_1',
+        consent: 'granted', sessionKey: 'sess_replay_1',
         events: [{ type: 'proactive_shown', path: '/cart', trigger: 'hesitation' }],
       }, tenantId);
       expect(legacy.ok).toBe(true);
@@ -449,7 +451,7 @@ describe('per-type funnel signals server gate (dash0032)', () => {
         // Same recorded commerce journey on every tenant: a stray
         // /shop page on a clinic must not turn it into a store.
         const batch = validateVisitorBatch({
-          consent: 'not_denied', sessionKey: 'sess_gate_1234',
+          consent: 'granted', sessionKey: 'sess_gate_1234',
           events: [
             { type: 'page_view', path: '/', seq: 1 },
             { type: 'product_view', path: '/products/vest', seq: 2 },
@@ -515,7 +517,7 @@ describe('per-type raw stages/comparison/topPaths server gate (dash0232)', () =>
         // commerce page views (topPaths/entry/exit/journeys) and a
         // pricing view (generic — must survive every gate).
         const batch = validateVisitorBatch({
-          consent: 'not_denied', sessionKey: 'sess_rawgate_1',
+          consent: 'granted', sessionKey: 'sess_rawgate_1',
           events: [
             { type: 'page_view', path: '/', seq: 1 },
             { type: 'page_view', path: '/products/vest', seq: 2 },
@@ -631,7 +633,7 @@ describe('per-type dwell/journey server gate (dash0832)', () => {
           },
         ];
         for (const b of batches) {
-          const batch = validateVisitorBatch({ consent: 'not_denied', ...b }, tenantId);
+          const batch = validateVisitorBatch({ consent: 'granted', ...b }, tenantId);
           expect(batch.ok).toBe(true);
           if (batch.ok) recordVisitorEvents(db as any, tenantId, batch.batch);
         }

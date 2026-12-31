@@ -53,7 +53,7 @@ function seedTenant(id: string, businessType: string) {
   // Identical journey for every type, incl. commerce events a stray
   // /shop page could record on a clinic tenant.
   const batch = validateVisitorBatch({
-    consent: 'not_denied',
+    consent: 'granted',
     sessionKey: `sess_grid_${id}_1`,
     events: [
       { type: 'page_view', path: '/', source: 'google', seq: 1 },

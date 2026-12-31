@@ -26,7 +26,7 @@ import { visitorDwellLabel } from '../../../../../frontend/src/lib/visitor-label
 
 const seed = (db: any, tenantId: string, sessionKey: string, at: string, events?: any[]) => {
   const batch = validateVisitorBatch({
-    consent: 'not_denied',
+    consent: 'granted',
     sessionKey,
     events: events || [{ type: 'page_view', path: '/', seq: 1 }],
   }, tenantId);

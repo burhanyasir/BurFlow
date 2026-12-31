@@ -36,7 +36,7 @@ describe('fe0232 ingest parameter-token leak', () => {
 
   it('never stores the token through validateVisitorBatch; slugs intact', () => {
     const result = validateVisitorBatch({
-      consent: 'not_denied',
+      consent: 'granted',
       sessionKey: 'session-key-123',
       events: [{ type: 'page_view', path: `/account;jsessionid=${HEX}/orders` }],
     }, 'tenant-1');

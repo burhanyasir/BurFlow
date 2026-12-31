@@ -30,7 +30,7 @@ describe('daily visitors chart window (dash1432)', () => {
     at: string,
   ) => {
     const batch = validateVisitorBatch({
-      consent: 'not_denied',
+      consent: 'granted',
       sessionKey,
       events: [{ type: 'page_view', path, seq: 1 }],
     }, tenantId);

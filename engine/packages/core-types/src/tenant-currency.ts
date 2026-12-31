@@ -117,7 +117,17 @@ export function currencySymbolForToken(token: string | null | undefined): string
 // proves none of them.
 const DETECT_RE = /\b(AUD|USD|EUR|GBP|NZD|CAD|HKD|INR|PKR|AED|SAR|JPY|ZAR|CHF|SGD)\b|A\$|US\$|NZ\$|CA\$|HK\$|S\$|€|£|₹|¥/g;
 
-const detectCache = new Map<string, TenantCurrencyCode | null>();
+// Lat0432: entry-array LRU, NOT a Map keyed by the knowledge
+// string. Callers hand in freshly-joined 46k-164k corpora, so a
+// Map hit paid four giant-key hash/equality passes
+// (has/get/delete/set refresh) per call — 17.1% of sampled CPU
+// on the profile corpus despite a 6033/6039 hit rate. Here a
+// length check rejects most entries without touching content
+// and at most one === compare runs per call (pointer-fast when
+// the caller reuses the same string object, as the brain now
+// does). A hit still requires byte-identical knowledge, so one
+// tenant's currency can never denominate another's prices.
+const detectCache: Array<{ kb: string; code: TenantCurrencyCode | null }> = [];
 const DETECT_CACHE_MAX = 16;
 const DETECT_CACHE_MIN_CHARS = 1000;
 
@@ -133,12 +143,18 @@ export function detectCurrencyFromKnowledge(knowledge: string): TenantCurrencyCo
   const kb = knowledge || '';
   if (!kb) return null;
   const cacheable = kb.length >= DETECT_CACHE_MIN_CHARS;
-  if (cacheable && detectCache.has(kb)) {
-    const hit = detectCache.get(kb) ?? null;
-    // Refresh eviction order.
-    detectCache.delete(kb);
-    detectCache.set(kb, hit);
-    return hit;
+  if (cacheable) {
+    for (let i = 0; i < detectCache.length; i++) {
+      const entry = detectCache[i];
+      if (entry.kb.length === kb.length && entry.kb === kb) {
+        // Refresh eviction order (array move, no key compare).
+        if (i > 0) {
+          detectCache.splice(i, 1);
+          detectCache.unshift(entry);
+        }
+        return entry.code;
+      }
+    }
   }
   const counts = new Map<TenantCurrencyCode, number>();
   for (const m of kb.matchAll(DETECT_RE)) {
@@ -151,11 +167,9 @@ export function detectCurrencyFromKnowledge(knowledge: string): TenantCurrencyCo
       ? ranked[0][0]
       : null;
   if (cacheable) {
-    detectCache.set(kb, detected);
-    while (detectCache.size > DETECT_CACHE_MAX) {
-      const oldest = detectCache.keys().next().value;
-      if (oldest === undefined) break;
-      detectCache.delete(oldest);
+    detectCache.unshift({ kb, code: detected });
+    if (detectCache.length > DETECT_CACHE_MAX) {
+      detectCache.length = DETECT_CACHE_MAX;
     }
   }
   return detected;

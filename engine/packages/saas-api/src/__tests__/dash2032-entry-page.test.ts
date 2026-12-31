@@ -31,7 +31,7 @@ describe('visitor entry page (dash2032)', () => {
       ).run(tenantId, now, now);
       const send = (sessionKey: string, events: any[]) => {
         const validated = validateVisitorBatch(
-          { consent: 'not_denied', sessionKey, events }, tenantId,
+          { consent: 'granted', sessionKey, events }, tenantId,
         );
         expect(validated.ok).toBe(true);
         if (!validated.ok) throw new Error(validated.error);
@@ -73,7 +73,7 @@ describe('visitor entry page (dash2032)', () => {
          VALUES (?, '[]', '[]', 0, 'in_progress', 'ecommerce', ?, ?)`,
       ).run(tenantId, now, now);
       const validated = validateVisitorBatch({
-        consent: 'not_denied',
+        consent: 'granted',
         sessionKey: 'sess_store_product_first',
         events: [
           { type: 'page_view', path: '/products/vest', seq: 1 },

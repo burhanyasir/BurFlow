@@ -32,7 +32,7 @@ import {
 describe('sup2232 server-derived pageType (per-type gate cannot be spoofed)', () => {
   it('validateVisitorBatch ignores a valid-but-wrong client pageType', () => {
     const batch = validateVisitorBatch({
-      consent: 'not_denied',
+      consent: 'granted',
       sessionKey: 'sess_spoof_unit',
       events: [
         { type: 'page_view', path: '/cart', pageType: 'home', seq: 1 },
@@ -86,7 +86,7 @@ describe('sup2232 server-derived pageType (per-type gate cannot be spoofed)', ()
       const hashes: string[] = [];
       for (const tenantId of [clinicId, storeId]) {
         const batch = validateVisitorBatch(
-          { consent: 'not_denied', sessionKey: 'sess_spoof_same', events }, tenantId,
+          { consent: 'granted', sessionKey: 'sess_spoof_same', events }, tenantId,
         );
         expect(batch.ok).toBe(true);
         if (!batch.ok) return;

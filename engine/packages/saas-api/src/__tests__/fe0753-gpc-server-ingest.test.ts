@@ -41,7 +41,7 @@ function post(
   return new Promise((resolve, reject) => {
     seq += 1;
     const data = JSON.stringify(body ?? {
-      consent: 'not_denied',
+      consent: 'granted',
       sessionKey: `sess_gpc_${seq}`,
       events: [
         { type: 'page_view', path: '/products/vest', pageType: 'product' },
@@ -145,7 +145,7 @@ describe('fe0753: POST /api/widget/behavior honours Sec-GPC: 1 server-side', () 
   it('never touches the asyncDb record path under Sec-GPC: 1', async () => {
     const before = rowCount();
     const data = JSON.stringify({
-      consent: 'not_denied',
+      consent: 'granted',
       sessionKey: 'sess_gpc_async',
       events: [{ type: 'page_view', path: '/' }],
     });

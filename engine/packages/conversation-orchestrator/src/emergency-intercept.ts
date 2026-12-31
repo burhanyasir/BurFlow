@@ -155,9 +155,55 @@ function guidanceStrength(low: string): number {
   return score;
 }
 
+// Lat0632 (2026-12-31 freeze hunt): this parse is a pure
+// function of the exact KB text, but it re-ran the full
+// corpus replace+split+filter+score on every call — and the
+// turn calls it at least twice (guidance reply + final-answer
+// guard, which re-parses again via kbEmergencyGuidance on a
+// violation). Profile on a 36k corpus (joined shape ~144k in
+// the brain): parseEmergencyPolicy + its sentence closure
+// ~3.2% of sampled CPU on a quantity ask; standalone
+// 1.1-2.3ms/call at 36k, 3.9-5.3ms/call at 144k, guidance or
+// not. Memoised on exact content in a bounded LRU, same
+// isolation argument as memoisedKbDerived: a hit requires
+// byte-identical knowledge, so no tenant's guidance can leak
+// into another's record. Copy-on-return so caller mutation
+// cannot poison the cache. Small KBs build directly.
+const emergencyPolicyCache: { kb: string; value: EmergencyPolicy }[] = [];
+const EMERGENCY_POLICY_CACHE_MAX = 32;
+const EMERGENCY_POLICY_CACHE_MIN_CHARS = 1000;
+
 export function parseEmergencyPolicy(kb: string): EmergencyPolicy {
   const empty: EmergencyPolicy = { guidance: [], hasSameDay: false, hasEmergencyServices: false };
   if (!kb) return empty;
+  if (kb.length >= EMERGENCY_POLICY_CACHE_MIN_CHARS) {
+    const idx = emergencyPolicyCache.findIndex((e) => e.kb === kb);
+    if (idx >= 0) {
+      const [hit] = emergencyPolicyCache.splice(idx, 1);
+      emergencyPolicyCache.push(hit);
+      return {
+        guidance: hit.value.guidance.map((g) => ({ ...g })),
+        hasSameDay: hit.value.hasSameDay,
+        hasEmergencyServices: hit.value.hasEmergencyServices,
+      };
+    }
+  }
+  const built = parseEmergencyPolicyUncached(kb);
+  if (kb.length >= EMERGENCY_POLICY_CACHE_MIN_CHARS) {
+    emergencyPolicyCache.push({ kb, value: built });
+    while (emergencyPolicyCache.length > EMERGENCY_POLICY_CACHE_MAX) {
+      emergencyPolicyCache.shift();
+    }
+    return {
+      guidance: built.guidance.map((g) => ({ ...g })),
+      hasSameDay: built.hasSameDay,
+      hasEmergencyServices: built.hasEmergencyServices,
+    };
+  }
+  return built;
+}
+
+function parseEmergencyPolicyUncached(kb: string): EmergencyPolicy {
   const sentences = kb
     .replace(/\[[^\]]{1,80}\]/g, ' ')
     .split(/\n+|(?<=[.!?])\s+/)

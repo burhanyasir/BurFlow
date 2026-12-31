@@ -36,7 +36,7 @@ function seedSessions(db: any, tenantId: string, paths: string[], prefix: string
   paths.forEach((path, i) => {
     const validated = validateVisitorBatch(
       {
-        consent: 'not_denied',
+        consent: 'granted',
         sessionKey: `${prefix}_sess_${i}`,
         events: [
           { type: 'page_view', path, seq: 1 },
