@@ -31,7 +31,7 @@ export type CompoundInfoKind = 'price' | 'options' | 'features'
   | 'facet' | 'plan-comparison' | 'currency' | 'suppression' | 'dedupe';
 
 export interface CompoundAsk {
-  info: Array<{ kind: CompoundInfoKind; clause: string; subjectWords: string[]; veg: boolean }>;
+  info: Array<{ kind: CompoundInfoKind; clause: string; subjectWords: string[]; veg: boolean; fallbackSubjectWords?: string[] }>;
   hasAction: boolean;
   parts: number;
 }
@@ -70,6 +70,45 @@ const STOP = new Set([
   // words — binding them garbled the fee half by name.
   'koi', 'kuch', 'logon', 'liye', 'log',
   'karte', 'hota', 'hoti', 'subah', 'shaam', 'raat', 'baje',
+  // Brain0953: pronouns and the booking tail in a price clause
+  // ("uski price kitni hai, appointment kaise book karun?")
+  // became the priced subject, so the listed root-canal price
+  // was declined by a garbled name. Pronouns point at the
+  // previous clause's subject (inherited below); appointment /
+  // kaise / karun are action grammar, never the priced thing.
+  'uski', 'uska', 'uske', 'iski', 'iska', 'iske', 'yeh', 'woh',
+  'appointment', 'kaise', 'kese', 'karun', 'karoon', 'hoga',
+  'hogi', 'dard', 'pain', 'hurt', 'will', 'does',
+  // Compound1153: contents/interval grammar is never the
+  // priced subject — "included monthly advisory ki price" and
+  // "filter arse baad badalne parte ki price" garbled echoes
+  // bound facet words as the thing being priced.
+  'included', 'include', 'includes', 'shamil', 'cover', 'covers',
+  'arse', 'baad', 'badalne', 'badalna', 'parte', 'parta', 'parti',
+  'change', 'karne', 'karna', 'dair', 'often', 'frequently',
+  'replacement', 'interval', 'lagein', 'lagega', 'lagegi',
+  // Brain1253: size/fit/weight grammar is never the priced
+  // subject — "mera dog 12 kg ka hai, vest ka konsa size
+  // theek rahega aur price kya hai?" inherited the whole
+  // size clause as the price subject, so the majority-
+  // overlap guard rejected the listed vest A$59.95 and the
+  // half was declined by a garbled name ("vest theek
+  // rahega ki price listed nahi"). Pronouns, size/fit words
+  // and weight measures carry no product signal.
+  'mera', 'meri', 'mere', 'konsa', 'konsi', 'kaunsa', 'kaunsi',
+  'size', 'sizes', 'fit', 'fits', 'fitting', 'theek', 'thik',
+  'rahega', 'rahegi', 'raheinge', 'weight', 'wazan', 'kg', 'lbs',
+  'chest', 'measure', 'measurement', 'lagta', 'lagti', 'time',
+  'sahi', 'wala', 'wali', 'wale',
+  // Compound1353: facet nouns / access grammar are never the
+  // priced subject — "monthly retainer ki price", "third
+  // floor par honge ki price" echoed facet/verb words as a
+  // product. Those facets own their halves (FACETS below).
+  'retainer', 'lock-in', 'trade-in', 'installment',
+  'installments', 'instalment', 'instalments', 'qist',
+  'qistoon', 'qistein', 'emi', 'honge', 'hoga', 'hogi',
+  'chalega', 'chalegi', 'upar', 'floor', 'lift', 'stairs',
+  'manzil', 'building', 'monthly', 'period',
 ]);
 
 function subjectWords(clause: string): string[] {
@@ -96,13 +135,23 @@ export function detectCompoundAsk(message: string): CompoundAsk | null {
   const info: CompoundAsk['info'] = [];
   let hasAction = false;
   let otherInfo = false;
+  // Brain0953: subject of the previous clause, for pronoun
+  // price clauses ("root canal mein dard hoga kya aur uski
+  // price kitni hai…") whose own subject is only "uski".
+  let prevSubjectWords: string[] = [];
   for (const clause of clauses) {
     const isAction = ACTION_RE.test(clause)
       && /\b(kaise|how|karun|karoon|karna|chahiye|book|reserve|schedule|order)\b/i.test(clause);
     if (isAction) hasAction = true;
     if (FEATURES_RE.test(clause)) {
       info.push({ kind: 'features', clause, subjectWords: subjectWords(clause), veg: false });
-    } else if (OPTIONS_RE.test(clause)) {
+    } else if (OPTIONS_RE.test(clause)
+      // Brain1353: a kids/children menu clause is its own
+      // typed facet (FACETS below), never the generic options
+      // list — reading it as options prepended "Options ki
+      // tafseel yahan listed nahi hai" beside the parking
+      // answer and dropped the kids-menu half entirely.
+      && !/\b(kids|children|child|bachon|bachay|bacha)\b[^?]{0,32}\bmenu\b|\bmenu\b[^?]{0,32}\b(kids|children|child|bachon)\b/i.test(clause)) {
       info.push({
         kind: 'options', clause, subjectWords: subjectWords(clause),
         veg: /\b(veg|vegetarian|vegan)\b/i.test(clause),
@@ -115,10 +164,15 @@ export function detectCompoundAsk(message: string): CompoundAsk | null {
       && !(/\b(booking|reservation)\b[^?]{0,24}\b(fee|charges?|cost)\b/i.test(clause)
         || /\b(fee|charges?)\b[^?]{0,24}\b(booking|reservation)\b/i.test(clause))
       && !suppressedFacets(clause).has('price')) {
-      info.push({ kind: 'price', clause, subjectWords: subjectWords(clause), veg: false });
+      info.push({
+        kind: 'price', clause, subjectWords: subjectWords(clause), veg: false,
+        fallbackSubjectWords: prevSubjectWords,
+      });
     } else if (!isAction) {
       otherInfo = true;
     }
+    const clauseSubject = subjectWords(clause);
+    if (clauseSubject.length) prevSubjectWords = clauseSubject;
   }
   if (!info.length) return null;
   // Compound only when the info part rides with an action part or
@@ -665,6 +719,11 @@ interface FacetRecord {
   ask: RegExp;
   addressed: RegExp;
   kbEvidence?: RegExp;
+  // Brain1353: a facet decline sentence in the reply that is
+  // FALSE beside listed substance (fabric/dry-clean listed
+  // but declined) — the evidence sentence replaces it, the
+  // wrong decline is stripped, never kept beside the quote.
+  stripDecline?: RegExp;
   declineRu: (message: string) => string;
   declineEn: (message: string) => string;
 }
@@ -791,7 +850,13 @@ const FACETS: FacetRecord[] = [
   },
   {
     kind: 'phone',
-    ask: /\b(phone|mobile|contact number|direct number|whatsapp number)\b/i,
+    // Compound0853: a bare "phone" naming the product
+    // ("phone ki warranty kitni hai aur screen toot jaye
+    // to cover hoga kya?") is not a phone-number ask —
+    // binding it prepended a phone-number decline beside
+    // the warranty answer. The facet needs number/contact
+    // context beside the phone word.
+    ask: /\b(phone|mobile|contact|whatsapp|direct)\s*(number|no\.?)\b|\bphone\s+par\s+(call|baat)\b|\b(call|contact)\s+kar(na|en|ein|oon)?\b[^?]{0,24}\b(number|phone)\b/i,
     addressed: /\b(phone|contact|call|whatsapp|instagram)\b|@/i,
     declineRu: () => 'Phone number yahan listed nahi hai, is liye main andaza nahi lagaunga.',
     declineEn: () => 'The phone number is not listed here, so I will not guess it.',
@@ -812,6 +877,43 @@ const FACETS: FacetRecord[] = [
     declineEn: () => 'The opening hours are not listed here, so I will not guess them.',
   },
   {
+    // Compound1253: battery-cover beside a warranty period
+    // ("laptop ki warranty kitne saal ki hai aur battery bhi
+    // cover hoti hai kya?") is warranty SCOPE for the base
+    // product/category — it bound the accessory sibling
+    // (Laptop Stand) as a power spec. Scope binds its own
+    // facet: quote a listed battery-cover line, else decline
+    // cover by name; the battery-life facet below is skipped
+    // when this one is asked (see unaddressedFacets).
+    kind: 'battery-cover',
+    ask: /\bbattery\b[^?]{0,36}\b(cover|covered|coverage|warranty|guarantee|garanti)\b|\b(cover|covered|warranty|guarantee)\b[^?]{0,36}\bbattery\b/i,
+    addressed: /\bbattery\b[^.]{0,70}\b(cover|covered|coverage|listed nahi|not listed|included)\b/i,
+    kbEvidence: /\bbattery\b[^.]{0,90}\b(cover|covered|coverage|warranty|guarantee)\b|\b(warranty|guarantee)\b[^.]{0,90}\bbattery\b/i,
+    declineRu: () => 'Battery warranty mein cover hai ya nahi, ye yahan listed nahi hai, is liye main is ka wada nahi kar sakta.',
+    declineEn: () => 'Whether the battery is covered under warranty is not listed here, so I cannot promise battery cover.',
+  },
+  {
+    // Compound1253: material-property facet ("sofa stain-proof
+    // hai kya, bachon ke sath chalega?") was answered as an
+    // effectiveness-proof garble + price dump. The property
+    // binds as that property: quote the named record's listed
+    // property line, else decline the property by name.
+    kind: 'material-property',
+    ask: /\b(stain|scratch|fade|wrinkle|daagh|dhabba)[- ]?(proof|resistant)\b|\bstain[- ]?resistant\b/i,
+    addressed: /\b(stain|scratch|fade|wrinkle|daagh|dhabba)[- ]?(proof|resistant)\b[^.]{0,70}\b(listed nahi|not listed|hai|is|listed)\b|\b(listed nahi|not listed)\b[^.]{0,70}\b(stain|scratch|fade|wrinkle)[- ]?(proof|resistant)\b/i,
+    kbEvidence: /\b(stain|scratch|fade|wrinkle)[- ]?(proof|resistant)\b/i,
+    declineRu: (msg) => {
+      const prop = msg.match(/\b(stain|scratch|fade|wrinkle|daagh|dhabba)[- ]?(proof|resistant)\b/i);
+      const label = prop ? `${prop[1].toLowerCase()}-${prop[2].toLowerCase()}` : 'stain-proof';
+      return `${label} hona yahan listed nahi hai, is liye main is property ka wada nahi kar sakta.`;
+    },
+    declineEn: (msg) => {
+      const prop = msg.match(/\b(stain|scratch|fade|wrinkle|daagh|dhabba)[- ]?(proof|resistant)\b/i);
+      const label = prop ? `${prop[1].toLowerCase()}-${prop[2].toLowerCase()}` : 'stain-proof';
+      return `Being ${label} is not listed here, so I cannot promise that property.`;
+    },
+  },
+  {
     kind: 'battery',
     ask: /\b(battery|backup)\b/i,
     addressed: /\bbattery\b/i,
@@ -826,6 +928,33 @@ const FACETS: FacetRecord[] = [
     kbEvidence: /\b(warranty|guarantee)\b[^.]{0,80}\b(year|month|saal|cover)/i,
     declineRu: () => 'Warranty/guarantee ki tafseel yahan listed nahi hai, is liye main is ka wada nahi kar sakta.',
     declineEn: () => 'Warranty/guarantee details are not listed here, so I cannot promise cover.',
+  },
+  {
+    // Compound0853: warranty scope beside the period
+    // ("warranty kitne saal ki hai aur accidental damage
+    // cover hai kya?") — the period answer ("2-year
+    // warranty covering manufacturing defects") does not
+    // address the scope half. Scope is its own facet:
+    // quote a listed scope line, else decline it by its
+    // clean name once, never silently dropped.
+    kind: 'warranty-scope',
+    ask: /\b(accidental|water damage|liquid damage)\b|\b(paani|pani)\b[^?]{0,32}\b(gir|damage|cover|kharab)\b|\b(screen|display)\b[^?]{0,32}\b(toot\w*|crack\w*|break\w*|cover)\b|\b(chori|theft|stolen)\b[^?]{0,32}\b(cover|warranty|guarantee)\b/i,
+    addressed: /\b(accidental|paani|pani|water|liquid|screen|display|chori|theft)\b[^.]{0,70}\b(cover|covered|listed|included|nahi)\b/i,
+    kbEvidence: /\b(accidental|water|liquid|screen|display|theft)\b[^.]{0,90}\b(cover|covered|warranty|protection)\b/i,
+    declineRu: (msg) => (/\baccidental\b/i.test(msg)
+      ? 'Accidental damage cover yahan listed nahi hai, is liye main is ka wada nahi kar sakta.'
+      : /\b(screen|display)\b/i.test(msg)
+        ? 'Screen tootne ka cover yahan listed nahi hai, is liye main is ka wada nahi kar sakta.'
+        : /\b(chori|theft|stolen)\b/i.test(msg)
+          ? 'Chori/theft cover yahan listed nahi hai, is liye main is ka wada nahi kar sakta.'
+          : 'Paani/water damage cover yahan listed nahi hai, is liye main is ka wada nahi kar sakta.'),
+    declineEn: (msg) => (/\baccidental\b/i.test(msg)
+      ? 'Accidental damage cover is not listed here, so I cannot promise it.'
+      : /\b(screen|display)\b/i.test(msg)
+        ? 'Screen-breakage cover is not listed here, so I cannot promise it.'
+        : /\b(chori|theft|stolen)\b/i.test(msg)
+          ? 'Theft cover is not listed here, so I cannot promise it.'
+          : 'Water/liquid damage cover is not listed here, so I cannot promise it.'),
   },
   {
     // Brain0553: returns-window half dropped beside the gift
@@ -861,8 +990,12 @@ const FACETS: FacetRecord[] = [
     // Delivery/battery/warranty/returns lengths keep their own
     // facets (guarded in unaddressedFacets).
     kind: 'duration',
-    ask: /\b(duration|kitni dair|kitni der|kitna time lagega|how long (is|does|will)|length of (the )?(session|call|appointment|consultation|class|lesson|meeting|treatment))\b|\b(session|consultation|appointment|class|call|meeting|treatment)\b[^?]{0,28}\b(kitna|kitni|how long|duration|ghante|minutes?)\b/i,
-    addressed: /\b(duration|one hour|two hours?|half hour|\d+\s*(hours?|minutes?|mins?|ghante|ghanta)|ghanta|ghante)\b|\bduration\b[^.]{0,40}\b(listed nahi|not listed)\b/i,
+    // Brain1253: the plain RU duration wording ("kitna time
+    // lagta hai", "kitni der lagti hai") and EN "how long
+    // does … take" are the same typed facet — missing them
+    // left the duration half to duplicate decline blocks.
+    ask: /\b(duration|kitni dair|kitni der|kitna time (lagega|lagta|lagay ga)|kitni (der|dair) (lagti|lagegi)|how long (is|does|will)|length of (the )?(session|call|appointment|consultation|class|lesson|meeting|treatment))\b|\b(session|consultation|appointment|class|call|meeting|treatment)\b[^?]{0,28}\b(kitna|kitni|how long|duration|ghante|minutes?)\b/i,
+    addressed: /\b(duration|one hour|two hours?|half hour|\d+\s*(hours?|minutes?|mins?|ghante|ghanta)|ghanta|ghante)\b|\b(duration|how long|kitna time|kitni der|kitni dair)\b[^.]{0,60}\b(listed nahi|not listed)\b/i,
     declineRu: () => 'Duration yahan listed nahi hai, is liye main andaza nahi lagaunga.',
     declineEn: () => 'The duration is not listed here, so I will not guess it.',
   },
@@ -878,6 +1011,158 @@ const FACETS: FacetRecord[] = [
     kbEvidence: /\b(booking|reservation) fee\b/i,
     declineRu: () => 'Booking fee yahan listed nahi hai, is liye main andaza nahi lagaunga — team confirm kar degi.',
     declineEn: () => 'A booking fee is not listed here, so I will not guess one — the team will confirm.',
+  },
+  {
+    // Brain0953: treatment-pain half dropped beside price +
+    // booking ("root canal mein dard hoga kya aur uski price
+    // kitni hai, appointment kaise book karun?" -> name prompt
+    // only). Pain is its own typed facet: quote a listed
+    // anaesthetic/numbing line, else honest — never promise
+    // painless, never silently drop the half.
+    kind: 'treatment-pain',
+    ask: /\b(dard|takleef)\b[^?]{0,32}\b(hoga|hogi|hota|hoti|ho ga|milega)\b|\b(hoga|hogi)\b[^?]{0,24}\b(dard|takleef)\b|\bwill\b[^?]{0,44}\b(hurt|pain|painful)\b|\bdoes\b[^?]{0,44}\bhurt\b|\b(painful|hurt)\b[^?]{0,24}\b(kya|hai|is|will)\b|\bpainless\b/i,
+    addressed: /\b(dard|takleef|pain|hurt|discomfort|painless|anaesthetic|anesthetic|numbing)\b/i,
+    kbEvidence: /\b(anaesthetic|anesthetic|anaesthesia|anesthesia|numbing|painless|pain[- ]free|sedation)\b/i,
+    declineRu: () => 'Dard hoga ya nahi, ye tafseel yahan listed nahi hai, is liye main painless honay ka wada nahi kar sakta — team treatment se pehle confirm kar degi.',
+    declineEn: () => 'Whether it will hurt is not listed here, so I cannot promise it will be painless — the team will confirm before treatment.',
+  },
+  {
+    // Compound1153: delivery-days half dropped beside the
+    // delivery/assembly charge halves ("bed ki delivery aur
+    // assembly dono included hain kya, aur kitne din lagein
+    // ge?" -> GBP29 + GBP49, no days). Delivery lead time is
+    // its own typed facet: quote the listed delivery window,
+    // else decline the days by name. Exchange/returns windows
+    // keep their own facet (guarded in unaddressedFacets).
+    kind: 'delivery-days',
+    ask: /\b(kitne|kitni|how many|how long)\b[^?]{0,28}\b(din|days?|lagein|lagega|lagegi|take|takes)\b|\b(delivery|shipping|dispatch)\b[^?]{0,32}\b(kitne|how long|how many|din|days?)\b|\bhow long\b[^?]{0,28}\b(delivery|shipping|dispatch|arriv\w*)\b/i,
+    // Compound1253: an estimate stated in any order ("7-17
+    // business days after dispatch", "dispatch ke baad delivery
+    // ka andaza 7-17 din") already addresses the facet — the
+    // narrow order re-appended the same estimate line, so the
+    // reply carried the delivery estimate twice.
+    addressed: /\b(delivery|shipping|dispatch)\b[^.]{0,70}\b\d+\s*(?:[-–]\s*\d+\s*)?(?:working\s+|business\s+)?(?:days?|din)\b|\b\d+\s*[-–]\s*\d+\s*(?:working|business)\s+days?\b[^.]{0,50}\b(delivery|shipping|dispatch|arriv\w*)\b|\b(delivery|shipping)\b[^.]{0,70}\b(listed nahi|not listed)\b/i,
+    kbEvidence: /\b(delivery|shipping|dispatch|arriv\w*)\b[^.]{0,80}\b\d+\s*(?:[-–]\s*\d+\s*)?(?:working\s+|business\s+)?(?:days?|din)\b/i,
+    declineRu: () => 'Delivery mein kitne din lagein ge, ye yahan listed nahi hai, is liye main andaza nahi lagaunga.',
+    declineEn: () => 'How many days delivery takes is not listed here, so I will not guess it.',
+  },
+  {
+    // Brain1353: kids-menu half dropped beside parking
+    // ("bachon ke liye kids menu hai kya aur parking
+    // available hai kya?" -> parking only, or a garbled
+    // generic-options decline). Kids menu is its own typed
+    // facet: quote a listed kids-menu line, else decline it
+    // by name — both halves answered, either order.
+    kind: 'kids-menu',
+    ask: /\b(kids|children|child|bachon|bachay|bacha)\b[^?]{0,32}\bmenu\b|\bmenu\b[^?]{0,32}\b(kids|children|child|bachon|bachay)\b/i,
+    addressed: /\b(kids|children|child|bachon|bachay)\b[^.]{0,70}\bmenu\b[^.]{0,70}\b(listed|available|hai|is|not listed|listed nahi)\b|\bkids menu\b[^.]{0,70}\b(listed nahi|not listed|available|listed)\b/i,
+    kbEvidence: /\b(kids|children|child)\b[^.]{0,60}\bmenu\b|\bmenu\b[^.]{0,60}\b(kids|children|child)\b/i,
+    declineRu: () => 'Bachon ke liye kids menu yahan listed nahi hai, is liye main is ka wada nahi kar sakta.',
+    declineEn: () => 'A kids menu is not listed here, so I cannot promise one.',
+  },
+  {
+    // Brain1353: parking half beside kids menu (and vice
+    // versa) — venue parking is its own facet, quoted from
+    // a listed parking line or declined by name.
+    kind: 'parking',
+    ask: /\bparking\b/i,
+    addressed: /\bparking\b[^.]{0,80}\b(listed|available|free|hai|is|not listed|listed nahi|behind|nearby|onsite|on-site)\b/i,
+    kbEvidence: /\bparking\b/i,
+    declineRu: () => 'Parking ki tafseel yahan listed nahi hai, is liye main andaza nahi lagaunga.',
+    declineEn: () => 'Parking details are not listed here, so I will not guess them.',
+  },
+  {
+    // Brain1353: fabric/material half dropped or falsely
+    // declined beside dry-clean ("silk dress ka fabric kya
+    // hai aur dry clean karna parega kya?" -> material
+    // decline over a listed silk line + dry-clean decline
+    // over a listed care line). Fabric binds the named
+    // record's own composition line (special-cased below so
+    // a sibling's fabric never binds), else declines by name.
+    kind: 'fabric-material',
+    ask: /\b(fabric|material|kapra|kapde|kapda|kapre)\b|\bkis\s+(cheez|kapre|material)\s+se\s+(bani|bana|banaya|banti)\b|\bmade of what\b/i,
+    addressed: /\b(fabric|material|kapra|kapde)\b[^.]{0,80}\b(listed|listed nahi|not listed)\b|\b(made from|made of|composition)\b[^.]{0,70}\b(silk|cotton|wool|linen|leather|velvet|denim|satin|fabric|material)\b|\b\d+\s*%\s*(silk|cotton|wool|linen|polyester|nylon)\b/i,
+    kbEvidence: /\b(fabric|material|composition|made from|made of)\b/i,
+    stripDecline: /\b(material|fabric|kapra|kapde)\b[^.]{0,80}\b(listed nahi|not listed)\b/i,
+    declineRu: () => 'Fabric/material ki tafseel yahan listed nahi hai, is liye main andaza nahi lagaunga.',
+    declineEn: () => 'The fabric/material is not listed here, so I will not guess it.',
+  },
+  {
+    // Brain1353: dry-clean half beside fabric — care method
+    // binds a listed dry-clean line (own record or generic
+    // care heading), else declines by name; a false decline
+    // beside listed care is stripped (stripDecline).
+    kind: 'dry-clean',
+    ask: /\bdry[- ]?clean\w*\b/i,
+    addressed: /\bdry[- ]?clean\w*\b[^.]{0,80}\b(listed|only|available|hai|is|listed nahi|not listed|recommended)\b/i,
+    kbEvidence: /\bdry[- ]?clean\w*\b/i,
+    stripDecline: /\bdry[- ]?clean\w*\b[^.]{0,80}\b(listed nahi|not listed)\b/i,
+    declineRu: () => 'Dry clean ki tafseel yahan listed nahi hai, is liye main andaza nahi lagaunga.',
+    declineEn: () => 'Dry cleaning is not listed here, so I will not guess it.',
+  },
+  {
+    // Compound1353: trade-in beside installments shipped two
+    // near-identical trade-in declines + a stray bare price.
+    // Trade-in is its own typed facet, answered/declined once
+    // (dedupe below drops any second copy, whatever composer
+    // produced it).
+    kind: 'trade-in',
+    ask: /\btrade[-\s]?in\b|\b(purana|purani|old)\b[^?]{0,36}\b(exchange|credit|value|de kar|dekar)\b/i,
+    addressed: /\btrade[-\s]?in\b[^.]{0,80}\b(listed nahi|not listed|listed hai|credit|exchange)\b|\b(purana item|old item)\b[^.]{0,60}\btrade[-\s]?in\b/i,
+    kbEvidence: /\btrade[-\s]?in\b/i,
+    declineRu: () => 'Purana item trade-in karke naye ke saath exchange karna yahan listed nahi hai, is liye main is ka wada nahi kar sakta.',
+    declineEn: () => 'Trade-in of an old item towards a new one is not listed here, so I cannot promise it.',
+  },
+  {
+    kind: 'installments',
+    ask: /\b(qist\w*|installments?|instalments?|emi|afterpay|klarna|layby|payment plan)\b/i,
+    addressed: /\b(qist\w*|installments?|instalments?|emi|afterpay|klarna|layby|payment plan)\b[^.]{0,80}\b(listed nahi|not listed|listed hai|available|checkout)\b/i,
+    kbEvidence: /\b(installments?|instalments?|emi|afterpay|klarna|layby|payment plans?)\b/i,
+    declineRu: () => 'Qistoon (EMI/installments) mein payment yahan listed nahi hai, is liye main is ka wada nahi kar sakta.',
+    declineEn: () => 'Paying in installments is not listed here, so I cannot promise it.',
+  },
+  {
+    // Compound1353: third-floor/no-lift delivery — the access
+    // half was dropped, shipping charge + days answered
+    // instead, beside a garbled facet-echo price line.
+    // Access/stairs is its own facet: quote a listed
+    // upstairs/room-of-choice line, else decline it by name.
+    kind: 'delivery-access',
+    ask: /\b(third|second|fourth|fifth|first|teesri|doosri|dusri|pehli)\s+(floor|manzil)\b|\b(floor|manzil)\s+par\b[^?]{0,40}\b(deliver|delivery|le jayenge|le jana|pohncha|pahunch)\b|\b(no lift|lift nahi|bina lift|without (a )?lift|no elevator|stairs|seedhiyan|seedhi se|upstairs|upar wali manzil|room of choice|kamre tak|andar tak deliver)\b/i,
+    addressed: /\b(third floor|second floor|fourth floor|upstairs|stairs|seedhiyan|lift|elevator|manzil|room of choice)\b[^.]{0,90}\b(listed nahi|not listed|listed hai|deliver|le jayenge|carry|included)\b|\b(upar|upstairs)\b[^.]{0,60}\b(listed nahi|not listed|deliver)\b/i,
+    kbEvidence: /\b(upstairs|stairs|lift|elevator|room of choice|floor delivery|deliver\w* to (the )?(third|second|fourth|first) floor|carry (it )?up)\b/i,
+    declineRu: (msg) => {
+      const floor = msg.match(/\b(third|second|fourth|fifth|first)\s+floor\b/i)?.[1]?.toLowerCase();
+      const where = floor
+        ? `${floor[0].toUpperCase()}${floor.slice(1)} floor`
+        : 'Upar wali manzil';
+      return `${where} tak delivery (lift ke baghair stairs se le jana) yahan listed nahi hai, is liye main is ka wada nahi kar sakta — team confirm kar degi.`;
+    },
+    declineEn: (msg) => {
+      const floor = msg.match(/\b(third|second|fourth|fifth|first)\s+floor\b/i)?.[1]?.toLowerCase();
+      const where = floor ? `the ${floor} floor` : 'an upstairs floor';
+      return `Delivery to ${where} (carrying it up stairs without a lift) is not listed here, so I cannot promise it — the team will confirm.`;
+    },
+  },
+  {
+    // Compound1353: consultant retainer + lock-in answered
+    // reversed with a facet-echo price decline. Retainer
+    // amount and lock-in term are separate typed facets with
+    // clean labels, completed in asked order.
+    kind: 'retainer',
+    ask: /\bretainer\b/i,
+    addressed: /\bretainer\b[^.]{0,90}\b(listed nahi|not listed|raqam|amount|\$|£|€|usd|gbp|eur)\b|\b(monthly advisory|advisory)\b[^.]{0,70}\b(billed monthly|per month|monthly)\b[^.]{0,50}\b(listed nahi|not listed)\b/i,
+    kbEvidence: /\bretainer\b[^.]{0,80}(?:A\$|US\$|\$|£|€|AUD|USD|GBP|EUR)\s?\d/i,
+    declineRu: () => 'Monthly retainer ki raqam (price) yahan listed nahi hai, is liye main andaza nahi lagaunga — team exact raqam confirm kar degi.',
+    declineEn: () => 'The monthly retainer amount is not listed here, so I will not guess it — the team will confirm the exact amount.',
+  },
+  {
+    kind: 'lock-in',
+    ask: /\block[-\s]?in\b|\b(contract|agreement)\b[^?]{0,32}\b(period|muddat|term|kitne mahine|how long|minimum)\b|\bminimum (term|contract|commitment)\b/i,
+    addressed: /\b(lock[-\s]?in|contract|minimum term)\b[^.]{0,90}\b(listed nahi|not listed|no lock|nahi hai|months?|mahine|cancel anytime)\b/i,
+    kbEvidence: /\b(no lock[-\s]?in|lock[-\s]?in (period|contract|term)|minimum (term|contract)|cancel anytime|cancel at any time)\b/i,
+    declineRu: () => 'Lock-in period / contract ki muddat yahan listed nahi hai, is liye main andaza nahi lagaunga — team confirm kar degi.',
+    declineEn: () => 'A lock-in period / contract term is not listed here, so I will not guess one — the team will confirm.',
   },
   {
     kind: 'head-office',
@@ -903,7 +1188,7 @@ function facetClauses(message: string): string[] {
 function unaddressedFacets(
   message: string, body: string, kb: string, ru: boolean,
   suppressed: Set<SuppressedFacet> = new Set(),
-): Array<{ kind: string; text: string; firstClause: boolean }> {
+): Array<{ kind: string; text: string; firstClause: boolean; strip?: RegExp }> {
   const clauses = facetClauses(message);
   const asked: Array<{ facet: FacetRecord; clauseIdx: number }> = [];
   for (const facet of FACETS) {
@@ -914,12 +1199,29 @@ function unaddressedFacets(
     if (facet.kind === 'registration'
       && asked.some((a) => a.facet.kind === 'professional-registration')
       && !/\bcompany\b/i.test(clauses[idx])) continue;
+    // Compound1253: battery-cover is warranty scope, not
+    // battery life — never complete both facets for one ask.
+    if (facet.kind === 'battery'
+      && asked.some((a) => a.facet.kind === 'battery-cover')) continue;
     asked.push({ facet, clauseIdx: idx });
   }
   if (!asked.length) return [];
-  const compound = clauses.length >= 2 || asked.length >= 2
+  // Compound1353: access/trade-in/installment/retainer/
+  // lock-in facets complete even as a lone ask when the
+  // reply never addressed them (a shipping-charge answer
+  // to a third-floor ask is a dropped facet, compound or
+  // not). Other facets keep the compound gate.
+  const standalone = asked.some((a) => [
+    'delivery-access', 'trade-in', 'installments',
+    'retainer', 'lock-in',
+  ].includes(a.facet.kind));
+  const compound = standalone || clauses.length >= 2 || asked.length >= 2
     || /\b(price|cost|qeemat|kitna|kitni|features?|options?|book|reserve|order|demo)\b/i.test(message);
   if (!compound) return [];
+  // Compound1353: facet answers render in ASKED order, not
+  // FACETS table order (retainer asked first must not trail
+  // the lock-in answer).
+  asked.sort((a, b) => a.clauseIdx - b.clauseIdx);
   // Brain0653 sequencing: "pehle price aur duration bata do
   // phir booking start karo" asks the info halves BEFORE the
   // action, so facet answers lead the booking prompt instead
@@ -928,19 +1230,69 @@ function unaddressedFacets(
   const infoBeforeAction =
     /\b(pehle|pahle|first)\b[^?]*\b(phir|then)\b[^?]*\b(book|booking|reserve|schedule|order|start|shuru)\b/i
       .test(message);
-  const out: Array<{ kind: string; text: string; firstClause: boolean }> = [];
+  const out: Array<{ kind: string; text: string; firstClause: boolean; strip?: RegExp }> = [];
+  // Brain1353 fabric/dry-clean evidence binds the named
+  // record's own block (or a generic care heading for
+  // dry-clean) — a sibling product's fabric/care line never
+  // answers for the named thing.
+  const fabricDryEvidence = (facet: FacetRecord, clause: string): string | null => {
+    const subject = subjectWords(clause).filter((w) => w.length >= 3
+      && !/^(fabric|material|kapra|kapde|kapda|kapre|dry|clean|cleaning|karna|parega|chalega|kis|cheez|bani|bana)$/.test(w));
+    const lineRe = facet.kind === 'fabric-material'
+      ? /\b(material|fabric|mesh|cotton|polyester|nylon|silk|wool|linen|leather|velvet|denim|satin|chiffon|rayon|viscose|composition|made from|made of)\b/i
+      : /\bdry[- ]?clean\w*\b/i;
+    for (const block of String(kb || '').split(/\n\s*\n/)) {
+      const heading = block.match(/^\s*\[([^\]]+)\]/)?.[1]?.trim() || '';
+      const product = block
+        .match(/^\s*(?:\[[^\]]*\]\s*)?(?:product|service|dish)\s*:\s*(.+)$/im)?.[1]?.trim() || '';
+      const genericCare = facet.kind === 'dry-clean'
+        && /\b(care|washing|laundry)\b/i.test(heading) && !product;
+      const ownBlock = subject.length > 0 && subject.some((w) =>
+        overlap(heading, [w]) > 0 || overlap(product, [w]) > 0);
+      for (const rawLine of block.split(/\n+/)) {
+        const line = rawLine.replace(/^\s*\[[^\]]*\]\s*/, '')
+          .replace(/\s+/g, ' ').trim();
+        if (line.length < 10 || line.length > 280 || /\?/.test(line)) continue;
+        if (/^(product|service|dish|price|variant|url)\s*:/i.test(line)) continue;
+        const clean = line.replace(/^details:\s*/i, '').trim();
+        if (!lineRe.test(clean)) continue;
+        const namesSubject = subject.some((w) => overlap(clean, [w]) > 0);
+        if (!ownBlock && !genericCare && !namesSubject) continue;
+        if (facet.kind === 'dry-clean' && !ownBlock && !genericCare
+          && !namesSubject) continue;
+        return /[.!?]$/.test(clean) ? clean : `${clean}.`;
+      }
+    }
+    return null;
+  };
   for (const { facet, clauseIdx } of asked) {
     // Compound0753: a suppressed facet is never completed
     // back in ("duration nahi chahiye" beside a price ask).
     if (facet.kind === 'duration' && suppressed.has('duration')) continue;
-    if (facet.addressed.test(body)) continue;
+    const evidence1353 = (facet.kind === 'fabric-material' || facet.kind === 'dry-clean')
+      ? fabricDryEvidence(facet, clauses[clauseIdx] || message) : null;
+    // A false decline beside listed substance is not
+    // "addressed" — the evidence replaces it (strip below).
+    const falseDecline1353 = !!evidence1353 && !!facet.stripDecline
+      && facet.stripDecline.test(body);
+    if (facet.addressed.test(body) && !falseDecline1353) continue;
     // Delivery/battery/warranty/returns lengths are their own
     // facets, never the session-duration facet.
     if (facet.kind === 'duration'
       && /\b(delivery|shipping|dispatch|battery|backup|warranty|guarantee|returns?|exchange|chalti|chalta)\b/i
         .test(clauses[clauseIdx] || '')) continue;
-    let text: string | null = null;
-    if (facet.kind === 'team-size') {
+    // Compound1153: a bare "kitne din" clause is delivery
+    // lead time only when the ask carries delivery context;
+    // exchange/returns/warranty day counts keep their own
+    // facets and never gain a delivery-days decline.
+    if (facet.kind === 'delivery-days'
+      && (!/\b(delivery|shipping|dispatch|parcel|order)\b/i.test(message)
+        || (/\b(exchange|returns?|refund|warranty|guarantee)\b/i.test(message)
+          && !/\b(delivery|shipping|dispatch)\b/i.test(message)))) continue;
+    let text: string | null = evidence1353;
+    if (text) {
+      // Fabric/dry-clean listed substance quoted verbatim.
+    } else if (facet.kind === 'team-size') {
       // The asked noun binds its own record: plan seat counts
       // ("Starter plan 5 team members") are NOT the company's
       // engineer/employee count and must never answer it.
@@ -989,7 +1341,8 @@ function unaddressedFacets(
     } else if (facet.kind === 'email') {
       const email = kb.match(/[\w.+-]+@[\w-]+\.[\w.]+/)?.[0];
       if (email) text = ru ? `Listed email ye hai: ${email}.` : `The listed email is ${email}.`;
-    } else if (facet.kbEvidence) {
+    } else if (facet.kbEvidence
+      && facet.kind !== 'fabric-material' && facet.kind !== 'dry-clean') {
       const unit = kbUnits(kb).find((u) => facet.kbEvidence!.test(u) && !/\?/.test(u));
       if (unit) {
         const clean = unit.replace(/^(product|service|details|price|menu|item)\s*:\s*/i, '').trim();
@@ -1000,6 +1353,7 @@ function unaddressedFacets(
     out.push({
       kind: facet.kind, text,
       firstClause: clauseIdx === 0 || infoBeforeAction,
+      strip: falseDecline1353 ? facet.stripDecline : undefined,
     });
   }
   return out;
@@ -1069,11 +1423,137 @@ function stripSuppressedFacets(
 function dedupeDuplicateSentences(text: string): string {
   const norm = (sentence: string) => sentence.toLowerCase()
     .replace(/\s+/g, ' ').trim().replace(/[.!?:;,]+$/, '');
+  // Compound1253: identical facet lines duplicated across
+  // lines / in different wordings (Perth delivery estimate
+  // stated twice in one reply). The per-line pass below
+  // cannot see a copy on another line, and a reworded
+  // estimate is not a substring. Cross-line: exact copies
+  // keep the first; a delivery-estimate sentence (delivery/
+  // shipping + day range) repeating an earlier estimate's
+  // range set is the same facet line — drop the later copy.
+  // Dispatch-only ranges are a different facet and stay.
+  {
+    const deliveryRanges = (s: string): string[] => {
+      if (!/\b(delivery|shipping)\b/i.test(s)) return [];
+      return [...new Set([...s.matchAll(/\b(\d+)\s*[-–]\s*(\d+)\b/g)]
+        .map((r) => `${r[1]}-${r[2]}`))];
+    };
+    const seenExact = new Set<string>();
+    const seenDelivery = new Set<string>();
+    // Compound1353: duplicate facet decline blocks in
+    // different wordings (two trade-in declines from two
+    // composers) — a typed facet declined once is never
+    // declined again, across lines too. Specific facets
+    // bind before generic ones (trade-in before exchange,
+    // battery-cover before warranty). A listed/positive
+    // sentence is not a decline and never dedupes.
+    const FACET_DECLINE: Array<[string, RegExp]> = [
+      ['trade-in', /\btrade[-\s]?in\b/i],
+      ['installments', /\b(qist\w*|installments?|instalments?|emi|afterpay|klarna|layby)\b/i],
+      ['retainer', /\bretainer\b/i],
+      ['lock-in', /\block[-\s]?in\b/i],
+      ['delivery-access', /\b(third floor|second floor|fourth floor|upstairs|stairs|seedhiyan|lift|elevator|manzil tak|room of choice)\b/i],
+      ['battery-cover', /\bbattery\b[^.]{0,60}\b(cover|covered|warranty)\b/i],
+      ['gift-wrap', /\bgift[-\s]?wrap/i],
+      ['booking-fee', /\b(booking|reservation) fee\b/i],
+      ['warranty', /\b(warranty|guarantee|garanti)\b/i],
+      ['returns', /\b(returns?|exchange|wapsi)\b/i],
+    ];
+    const facetDeclineKind = (s: string): string | null => {
+      if (!/\b(listed nahi|not listed|wada nahi|cannot promise|can not promise|andaza nahi lagaunga|will not guess)\b/i.test(s)) return null;
+      return FACET_DECLINE.find(([, re]) => re.test(s))?.[0] || null;
+    };
+    const seenFacetDecline = new Set<string>();
+    const seenDeliveryCharge = new Set<string>();
+    let crossChanged = false;
+    const lines = text.split('\n').map((line) => {
+      const sentences = line.split(/(?<=[.!?])\s+/).filter(Boolean);
+      const kept = sentences.filter((sentence) => {
+        const n = norm(sentence);
+        if (n.split(' ').length >= 4) {
+          if (seenExact.has(n)) { crossChanged = true; return false; }
+          seenExact.add(n);
+        }
+        const ranges = deliveryRanges(sentence);
+        if (ranges.length) {
+          // Same estimate again (possibly the delivery half of
+          // an earlier combined dispatch+delivery line).
+          if (ranges.every((r) => seenDelivery.has(r))) {
+            crossChanged = true; return false;
+          }
+          ranges.forEach((r) => seenDelivery.add(r));
+        }
+        const facetKind = facetDeclineKind(sentence);
+        if (facetKind) {
+          if (seenFacetDecline.has(facetKind)) {
+            crossChanged = true; return false;
+          }
+          seenFacetDecline.add(facetKind);
+        }
+        // Compound1353: same delivery/shipping charge stated
+        // twice ("Delivery charge is GBP 29. Delivery within
+        // UK mainland costs GBP 29 per order.") — one brief
+        // charge line stays. A product price with the same
+        // amount is a different facet (no delivery word).
+        if (/\b(delivery|shipping)\b/i.test(sentence)
+          && /\b(charge|costs?|fee|hai|is)\b/i.test(sentence)) {
+          const amounts = [...sentence.matchAll(
+            /(?:A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£|AUD|USD|EUR|GBP|NZD|CAD)\s?(\d[\d,]*(?:\.\d+)?)/gi)]
+            .map((a) => a[1].replace(/,/g, ''));
+          if (amounts.length
+            && amounts.every((a) => seenDeliveryCharge.has(a))) {
+            crossChanged = true; return false;
+          }
+          amounts.forEach((a) => seenDeliveryCharge.add(a));
+        }
+        return true;
+      });
+      return kept.join(' ');
+    }).filter((line) => line.trim().length > 0);
+    if (crossChanged) text = lines.join('\n').trim();
+  }
   let changed = false;
   const out = text.split('\n').map((line) => {
     const sentences = line.split(/(?<=[.!?])\s+/).filter(Boolean);
     if (sentences.length < 2) return line;
     const norms = sentences.map(norm);
+    // Compound1153 duplicate blocks in different wordings:
+    // (a) two sentences quoting the same listed substance
+    // after a label colon ("Box contents listed ye hai: Four
+    // consultation hours…" beside "Monthly Advisory mein ye
+    // cover hota hai: Four consultation hours…") — keep the
+    // sentence naming a record, drop the generic-labelled or
+    // later copy; (b) two price declines naming the same
+    // subject ("price for monthly advisory is not listed"
+    // beside "price of monthly advisory is not in the listed
+    // details") — the facet is declined once.
+    const substanceTail = (s: string) => {
+      const idx = s.indexOf(': ');
+      return idx > 0 ? norm(s.slice(idx + 2)) : '';
+    };
+    // Brain1253: duplicate decline blocks are a facet class,
+    // not price-only — braces price+duration shipped two
+    // duration declines in different wordings ("How long the
+    // Braces takes is not listed…" beside "The duration is
+    // not listed…"). A facet (price/duration) declined once
+    // for a subject is never declined again.
+    const priceDeclineSubject = (s: string) => {
+      const facet = /\bprice\b/i.test(s) ? 'price'
+        : /\b(duration|how long|kitna time|kitni der|kitni dair)\b/i.test(s)
+          ? 'duration' : null;
+      if (!facet
+        || !/\b(not listed|listed nahi|not in the listed)\b/i.test(s)) return null;
+      const stopDecline = new Set(['price', 'listed', 'details',
+        'guess', 'will', 'for', 'the', 'here', 'this', 'that',
+        'yahan', 'nahi', 'hai', 'is', 'not', 'andaza', 'lagaunga',
+        'duration', 'long', 'takes', 'take', 'kitna', 'time',
+        'lagta', 'lagti', 'both', 'either']);
+      return {
+        facet,
+        words: new Set(norm(s).split(' ')
+          .filter((w) => w.length > 3 && !stopDecline.has(w))),
+      };
+    };
     const kept = sentences.filter((sentence, i) => {
       const n = norms[i];
       if (n.split(' ').length < 4) return true;
@@ -1084,8 +1564,34 @@ function dedupeDuplicateSentences(text: string): string {
         // inside a labelled quote): substring of the fuller.
         return n.length >= 25 && other.includes(n);
       });
-      if (dup) changed = true;
-      return !dup;
+      if (dup) { changed = true; return false; }
+      const tail = substanceTail(sentence);
+      if (tail.length >= 35) {
+        const genericLabel = /^(box|contents|what is included in the box|listed ye hai|what is listed)/i
+          .test(sentence.trim());
+        const shared = sentences.some((other, j) => j !== i
+          && substanceTail(other) === tail
+          && (genericLabel
+            || (j < i && !/^(box|contents|what is included in the box|listed ye hai|what is listed)/i
+              .test(other.trim()))));
+        if (shared) { changed = true; return false; }
+      }
+      const subject = priceDeclineSubject(sentence);
+      if (subject) {
+        const repeated = sentences.slice(0, i).some((other) => {
+          const otherSubject = priceDeclineSubject(other);
+          if (!otherSubject || otherSubject.facet !== subject.facet) return false;
+          // A generic repeat ("The duration is not listed
+          // here") after a subject-named decline of the same
+          // facet is the same block again — drop it.
+          if (subject.words.size === 0) return true;
+          const sharedWords = [...subject.words]
+            .filter((w) => otherSubject.words.has(w)).length;
+          return sharedWords >= Math.min(2, subject.words.size);
+        });
+        if (repeated) { changed = true; return false; }
+      }
+      return true;
     });
     return kept.join(' ');
   }).join('\n');
@@ -1097,6 +1603,202 @@ function dedupeDuplicateSentences(text: string): string {
 export interface CompoundCompletion {
   text: string;
   repaired: CompoundInfoKind[];
+}
+
+// ─── Compound1353 final guards ──────────────────────────────
+//
+// (1) Facet-echo garble: "<echo words> ki price listed nahi"
+//     where the echo is a verb/function fragment ("honge ki
+//     price…") is dropped; where it is a typed facet phrase
+//     ("monthly retainer ki price…") it is rewritten with the
+//     facet's clean label. A real named thing's price decline
+//     ("wireless earbuds ki price yahan listed nahi hai")
+//     stays untouched.
+// (2) Stray price dump: a bare "Listed price X hai." (or a
+//     titled price for a thing never named) beside facet
+//     answers when no product/price was asked is dropped.
+// (3) Asked order: typed facet answer blocks render in the
+//     order the visitor asked them, not composer order.
+
+const ECHO_VERB_TOKENS = new Set([
+  'honge', 'hoga', 'hogi', 'hota', 'hoti', 'hote', 'chalega',
+  'chalegi', 'chalta', 'chalti', 'rahega', 'rahegi', 'karta',
+  'karti', 'karte', 'sakta', 'sakti', 'sakte', 'milta', 'milti',
+  'milte', 'milega', 'milegi', 'lagta', 'lagti', 'lagega',
+  'lagegi', 'parega', 'paregi', 'karne', 'karna', 'shamil',
+  'cover', 'included', 'theek', 'wala', 'wali', 'wale', 'bhi',
+  'waise', 'pehle', 'koi', 'kuch', 'upar', 'andar', 'tak',
+]);
+const ECHO_FACET_LABELS: Array<[RegExp, string, string]> = [
+  [/\bmonthly retainer\b|\bretainer\b/i,
+    'Monthly retainer ki raqam (price) yahan listed nahi hai, is liye main andaza nahi lagaunga — team exact raqam confirm kar degi.',
+    'The monthly retainer amount is not listed here, so I will not guess it — the team will confirm the exact amount.'],
+  [/\bbooking fee\b|\breservation fee\b/i,
+    'Booking fee yahan listed nahi hai, is liye main andaza nahi lagaunga — team confirm kar degi.',
+    'A booking fee is not listed here, so I will not guess one — the team will confirm.'],
+  [/\b(trade[-\s]?in|installments?|qist\w*|emi)\b/i,
+    'Trade-in / qistoon ki tafseel yahan listed nahi hai, is liye main is ka wada nahi kar sakta.',
+    'Trade-in / installment details are not listed here, so I cannot promise them.'],
+  [/\block[-\s]?in\b/i,
+    'Lock-in period / contract ki muddat yahan listed nahi hai, is liye main andaza nahi lagaunga — team confirm kar degi.',
+    'A lock-in period / contract term is not listed here, so I will not guess one — the team will confirm.'],
+];
+
+function stripFacetEchoGarble(text: string, ru: boolean): string {
+  const sentences = text.split('\n').flatMap((line) =>
+    line.split(/(?<=[.!?])\s+/).filter(Boolean));
+  if (sentences.length < 1) return text;
+  let changed = false;
+  const kept: string[] = [];
+  for (const sentence of sentences) {
+    const ruEcho = sentence.match(
+      /^(.{1,60}?)\s+ki price (?:yahan )?listed nahi(?: hai)?\b/i);
+    const enEcho = sentence.match(
+      /^the price (?:for|of) (.{1,60}?) is not (?:listed|in the listed)/i);
+    const echo = (ruEcho?.[1] || enEcho?.[1] || '').trim();
+    if (echo) {
+      const facetLabel = ECHO_FACET_LABELS.find(([re]) => re.test(echo));
+      if (facetLabel) {
+        kept.push(ru ? facetLabel[1] : facetLabel[2]);
+        changed = true;
+        continue;
+      }
+      const tokens = echo.toLowerCase().replace(/[^a-z\s-]/g, ' ')
+        .split(/\s+/).filter(Boolean);
+      if (tokens.some((t) => ECHO_VERB_TOKENS.has(t))) {
+        changed = true;
+        continue; // verb-fragment echo: drop, facet owns it
+      }
+    }
+    // Access-echo decline ("building delivery mere paas
+    // listed nahi hai — shipping sirf …") names no access
+    // answer; the delivery-access facet sentence replaces it.
+    if (/^\s*(building|third floor|second floor|upstairs|floor)\s+delivery\b[^.]*\blisted nahi\b/i
+      .test(sentence)) {
+      changed = true;
+      continue;
+    }
+    kept.push(sentence);
+  }
+  if (!changed || !kept.length) return text;
+  return kept.join(' ').trim();
+}
+
+function stripUnaskedPriceDump(
+  message: string, text: string, kb: string,
+): string {
+  const msg = String(message || '').toLowerCase();
+  const titles = [...String(kb || '').matchAll(
+    /(?:Product|Service):\s*([^\n]+)/gi)].map((m) => m[1].trim());
+  const namedTitle = titles.some((title) => {
+    const toks = title.toLowerCase().replace(/[^a-z0-9\s]/g, ' ')
+      .split(/\s+/).filter((w) => w.length >= 4);
+    return toks.some((t) => t.length >= 5 && msg.includes(t));
+  });
+  const priceAsked = /\b(price|cost|qeemat|keemat|how much|kitna|kitni|kitne)\b/i
+    .test(msg)
+    && !/\b(retainer|lock[-\s]?in|trade[-\s]?in|installments?|qist\w*|emi|booking fee)\b/i
+      .test(msg);
+  if (priceAsked && namedTitle) return text;
+  let changed = false;
+  const kept = text.split('\n').flatMap((line) =>
+    line.split(/(?<=[.!?])\s+/).filter(Boolean)).filter((sentence) => {
+    const s = sentence.trim();
+    // Bare price with no named thing: never an answer to a
+    // facet ask, and unbound even beside a price ask.
+    if (/^listed price (?:is )?(?:A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£|AUD|USD|EUR|GBP|NZD|CAD)\s?[\d,]+(?:\.\d+)?\s*(?:hai|is)?\.?$/i
+      .test(s)) {
+      if (!priceAsked || !namedTitle) { changed = true; return false; }
+      return true;
+    }
+    // Titled price dump for a thing never named, when no
+    // product price was asked at all.
+    if (!priceAsked) {
+      const titled = s.match(/^(.{2,60}?)\s+ki listed price\s+(?:A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£|AUD|USD|EUR|GBP|NZD|CAD)\s?[\d,]+(?:\.\d+)?\s+hai\.?$/i)
+        || s.match(/^the listed price for (?:the )?(.{2,60}?) is (?:A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£|AUD|USD|EUR|GBP|NZD|CAD)\s?[\d,]+(?:\.\d+)?\.?$/i);
+      if (titled) {
+        const toks = titled[1].toLowerCase()
+          .replace(/[^a-z0-9\s]/g, ' ').split(/\s+/)
+          .filter((w) => w.length >= 4);
+        if (toks.length && !toks.some((t) => msg.includes(t))) {
+          changed = true; return false;
+        }
+      }
+    }
+    return true;
+  });
+  if (!changed || !kept.length) return text;
+  return kept.join(' ').trim();
+}
+
+const ORDER_FACETS: Array<[string, RegExp]> = [
+  ['trade-in', /\btrade[-\s]?in\b/i],
+  ['installments', /\b(qist\w*|installments?|instalments?|emi)\b/i],
+  ['retainer', /\bretainer\b/i],
+  ['lock-in', /\block[-\s]?in\b/i],
+  ['delivery-access', /\b(third floor|second floor|fourth floor|upstairs|stairs|seedhiyan|lift|elevator|manzil tak)\b/i],
+  ['battery-cover', /\bbattery\b[^.]{0,60}\bcover\b/i],
+  ['warranty', /\b(warranty|guarantee|garanti)\b/i],
+];
+
+function reorderFacetBlocks(message: string, text: string): string {
+  if (text.includes('\n•') || text.includes('\n- ')) return text;
+  const msg = String(message || '').toLowerCase();
+  const askedOrder = ORDER_FACETS
+    .map(([kind, re]) => ({ kind, re, at: msg.search(re) }))
+    .filter((f) => f.at >= 0)
+    .sort((a, b) => a.at - b.at);
+  if (askedOrder.length < 2) return text;
+  const sentences = text.split(/(?<=[.!?])\s+/).filter(Boolean);
+  if (sentences.length < 2 || sentences.length > 10) return text;
+  // Assign each sentence to at most one asked facet; a
+  // sentence naming two facets makes order ambiguous.
+  const assign = sentences.map((s) => {
+    const hits = ORDER_FACETS.filter(([, re]) => re.test(s))
+      .map(([kind]) => kind);
+    if (hits.length !== 1) return null;
+    if (!askedOrder.some((f) => f.kind === hits[0])) return null;
+    if (!/\b(listed nahi|not listed|wada nahi|cannot promise|andaza nahi|will not guess|listed hai|listed ye hai|ye listed hai|is listed|no lock-in|cancel anytime)\b/i
+      .test(s)) return null;
+    return hits[0];
+  });
+  const slots = assign
+    .map((kind, i) => (kind ? i : -1)).filter((i) => i >= 0);
+  const kindsInBody = slots.map((i) => assign[i] as string);
+  const uniqueKinds = [...new Set(kindsInBody)];
+  if (uniqueKinds.length < 2) return text;
+  const wanted = askedOrder.map((f) => f.kind)
+    .filter((k) => uniqueKinds.includes(k));
+  const bodyOrder = uniqueKinds;
+  if (wanted.every((k, i) => bodyOrder[i] === k)) return text;
+  // Blocks: facet sentence + an attached team-confirm
+  // question immediately after it.
+  const blocks = new Map<string, string[]>();
+  const consumed = new Set<number>();
+  for (const i of slots) {
+    if (consumed.has(i)) continue;
+    const kind = assign[i] as string;
+    if (blocks.has(kind)) return text; // duplicate: dedupe owns it
+    const block = [sentences[i]];
+    consumed.add(i);
+    const next = sentences[i + 1];
+    if (next && !assign[i + 1]
+      && /\b(team se confirm|team confirm|connect kar|connect you|confirm karwa)\b/i.test(next)
+      && /\?\s*$/.test(next.trim())) {
+      block.push(next);
+      consumed.add(i + 1);
+    }
+    blocks.set(kind, block);
+  }
+  const firstSlot = Math.min(...slots);
+  const lastConsumed = Math.max(...consumed);
+  const before = sentences.slice(0, firstSlot);
+  const after = sentences.slice(lastConsumed + 1)
+    .filter((_, j) => !consumed.has(lastConsumed + 1 + j));
+  const middle = sentences.slice(firstSlot, lastConsumed + 1)
+    .filter((s, j) => !consumed.has(firstSlot + j) && !assign[firstSlot + j]);
+  const ordered = wanted.flatMap((k) => blocks.get(k) || []);
+  return [...before, ...ordered, ...middle, ...after].join(' ').trim();
 }
 
 export function completeCompoundAnswer(
@@ -1120,6 +1822,19 @@ export function completeCompoundAnswer(
   if (stripped) {
     body = stripped;
     repaired.push('currency');
+  }
+
+  // Compound1353: facet-echo garble and stray unasked price
+  // dumps never ship, whatever composer produced them.
+  const degarbled = stripFacetEchoGarble(body, ru);
+  if (degarbled !== body) {
+    body = degarbled;
+    repaired.push('facet');
+  }
+  const dePriced = stripUnaskedPriceDump(message, body, kb);
+  if (dePriced !== body) {
+    body = dePriced;
+    repaired.push('dedupe');
   }
 
   // Named plans: subject plan binds, all compared + difference.
@@ -1166,6 +1881,16 @@ export function completeCompoundAnswer(
       // replace it instead of sandwiching around the dump.
       body = facets.map((f) => f.text).join(' ');
     } else {
+      // Brain1353: drop a false facet decline sentence when
+      // listed substance replaces it — never keep both.
+      for (const f of facets) {
+        if (f.strip) {
+          body = body.split('\n').map((line) => line
+            .split(/(?<=[.!?])\s+/)
+            .filter((s) => !f.strip!.test(s))
+            .join(' ').trim()).filter(Boolean).join('\n').trim();
+        }
+      }
       for (const f of facets) {
         if (f.firstClause) prepends.push(f.text);
         else appends.push(f.text);
@@ -1183,16 +1908,28 @@ export function completeCompoundAnswer(
       // product whose price is unlisted (live 2026-12-31).
       if (/\b(comparison|compare|versus|vs|dono|competitor|chatbase|intercom|tidio|drift|zendesk|crisp|sitegpt)\b/i
         .test(part.subjectWords.join(' '))) continue;
+      // Compound1353: a typed facet's price clause (retainer,
+      // lock-in, trade-in, installments, booking/delivery/
+      // assembly fee) is that facet's half — never a named
+      // product price to complete by echoing facet words.
+      if (/\b(retainer|lock[-\s]?in|trade[-\s]?in|installments?|instalments?|qist\w*|emi|booking fee|reservation fee|delivery (charge|fee)|assembly (charge|fee))\b/i
+        .test(part.clause)) continue;
+      if (!part.subjectWords.length
+        && !(part.fallbackSubjectWords || []).length) continue;
       if (MONEY_RE.test(body)) continue;
       if (/\b(price|qeemat)\b[^.]{0,40}\b(listed nahi|not listed|nahi hai)\b/i.test(body)) continue;
-      const found = kbPriceFor(kb, part.subjectWords);
+      const found = kbPriceFor(kb, part.subjectWords)
+        || (part.fallbackSubjectWords?.length
+          ? kbPriceFor(kb, part.fallbackSubjectWords) : null);
       if (found) {
-        const title = found.title || part.subjectWords.join(' ');
+        const title = found.title || part.subjectWords.join(' ')
+          || (part.fallbackSubjectWords || []).join(' ');
         prepends.push(ru
           ? `${title} ki listed price ${found.amount} hai.`
           : `The listed price for ${title} is ${found.amount}.`);
       } else {
-        const subject = part.subjectWords.join(' ') || 'is';
+        const subject = part.subjectWords.join(' ')
+          || (part.fallbackSubjectWords || []).join(' ') || 'is';
         prepends.push(ru
           ? `${subject} ki price yahan listed nahi hai, is liye main andaza nahi lagaunga.`
           : `The price for ${subject} is not listed here, so I will not guess it.`);
@@ -1266,6 +2003,19 @@ export function completeCompoundAnswer(
   if (deduped0753 !== assembled) {
     assembled = deduped0753;
     repaired.push('dedupe');
+  }
+  // Compound1353: facet blocks in asked order, and no
+  // facet-echo garble / stray price reintroduced by assembly.
+  const degarbledFinal = stripUnaskedPriceDump(
+    message, stripFacetEchoGarble(assembled, ru), kb);
+  if (degarbledFinal !== assembled) {
+    assembled = degarbledFinal;
+    repaired.push('facet');
+  }
+  const reordered = reorderFacetBlocks(message, assembled);
+  if (reordered !== assembled) {
+    assembled = reordered;
+    repaired.push('facet');
   }
   if (!repaired.length) return { text, repaired: [] };
   return { text: assembled, repaired };

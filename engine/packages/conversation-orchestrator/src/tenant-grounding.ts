@@ -2863,7 +2863,12 @@ function verticalFromTypeText(raw: string): Vertical | null {
   if (/\b(real estate|property|properties|realtor|estate agent|letting|home rentals?|property rentals?)\b/.test(text)) return 'real-estate';
   if (/\b(education|school|university|college|academy|institute|tutoring|tutor|lessons?|e-learning|online courses?|language school)\b/.test(text)) return 'education';
   if (/\b(saas|software|b2b|cloud platform|web app|mobile app|platform)\b/.test(text)) return 'saas';
-  if (/\b(repair|agency|consulting|consultancy|legal|law firm|plumbing|plumber|cleaning|fitness|gym|yoga|pilates|dance studio|tattoo|piercing|mortgage|broker|coaching|rental|hire|contractor|handyman|electrician|accounting|hospitality|hotel|accommodation|travel|finance|insurance|automotive|mechanic|workshop|services?)\b/.test(text)) return 'services';
+  // Brain1253: "consultant" (the demo tenant's declared type)
+  // matched no vertical — only consulting/consultancy did —
+  // so a consultant tenant resolved generic and every
+  // services composer (free-or-fee facet included) was
+  // unreachable unless the KB happened to signal services.
+  if (/\b(repair|agency|consulting|consultancy|consultants?|legal|law firm|plumbing|plumber|cleaning|fitness|gym|yoga|pilates|dance studio|tattoo|piercing|mortgage|broker|coaching|rental|hire|contractor|handyman|electrician|accounting|hospitality|hotel|accommodation|travel|finance|insurance|automotive|mechanic|workshop|services?)\b/.test(text)) return 'services';
   if (/\b(ecommerce|e-commerce|retail|store|shop|boutique|marketplace|online store|pharmacy|supermarket|bookstore|florist|grocery|clothing|apparel|meal kit|product box)\b/.test(text)) return 'ecommerce';
   return null;
 }
@@ -3707,7 +3712,14 @@ export function deterministicDecline(
   // Contact / phone: quote only channels actually listed, verbatim.
   // Fictional/foreign demo numbers in a contaminated chunk are not
   // listed channels (see listedContactChannels).
-  if (/\b(contact|phone|call (you|us|someone|anyone)|reach you|email address|your email|whatsapp|your (phone )?number|contact number)\b/.test(m)
+  // Compound1053: a bare "phone" naming the product ("purana
+  // phone trade-in kar ke naya le sakta hun") is not a contact
+  // ask — binding it prepended a phone-number decline beside
+  // the trade-in answer. Phone needs contact context
+  // (number/call/par baat/aap ka phone), same class as the
+  // compound-ask phone facet.
+  if (/\b(contact|phone\s*(number|no\.?|par\b)|aap\s?ka phone|apka phone|your phone|call (you|us|someone|anyone)|reach you|email address|your email|whatsapp|your (phone )?number|contact number)\b/.test(m)
+    || /\b(can|could) i phone\b/.test(m)
     && !/\b(return|exchange|refund|faulty|damaged)\b/.test(m)) {
     const channels = listedContactChannels(kb);
     const parts: string[] = [];
