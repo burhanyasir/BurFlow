@@ -40,6 +40,7 @@ import { dispatchLeadWebhook, dispatchLeadWebhookAsync } from '../services/webho
 import { dispatchLeadNotifications, LeadNotificationConfig } from '../services/lead-notifier';
 import { advanceBooking, bookingSummary, bookingKindForBusinessType, bookingCtaLabel, bookingCardLabel, BookingDraft, detectEmergency, EMERGENCY_REPLY, detectDiagnosisRequest, DIAGNOSIS_REPLY, DIAGNOSIS_REPLY_NO_BOOKING, storeBookingBlockedReply, mismatchedBookingBlockedReply, STORE_BOOKING_BLOCKED_OPTIONS } from '../services/booking';
 import { consentRecord, isStopMessage, STOP_REPLY } from '../services/booking-lifecycle';
+import { bookingReplyWithInfoHalf } from '../services/booking-compound';
 import { seedBookingCrm, crmOf } from '../services/lead-crm';
 import { classifyBusinessKind } from '../services/order-feed';
 import {
@@ -1840,6 +1841,16 @@ export function createChatRoutes(
           } catch { /* in-memory draft already cleared */ }
         } else if (turn) {
           let reply = turn.reply;
+          // Compound info+booking (hunt 04:53): a fresh booking
+          // turn must not swallow the info half ("cleaning ki
+          // price … aur appointment kaise book hota hai?") — the
+          // booking intercept runs before the brain, so run the
+          // compound completion over this reply here.
+          if (!existingDraft && !turn.cancelled) {
+            let kbText = '';
+            try { kbText = ((kb as KnowledgeBaseProvider).getBusinessKnowledge?.(tenantId!) || '').slice(0, 60000); } catch { /* decline-by-name still applies */ }
+            reply = bookingReplyWithInfoHalf(normalizedText, reply, kbText);
+          }
           // Slot inventory (fast-track 2026-12-30): a completed
           // request for a full slot is never stored as requested —
           // the visitor is offered real same-day alternatives

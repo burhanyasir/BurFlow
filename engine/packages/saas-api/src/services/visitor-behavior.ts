@@ -12,12 +12,14 @@
  * agents, IP addresses, canvas or device fingerprints, keystrokes, mouse
  * trails or session replay.
  *
- * Consent: the widget only sends when the visitor has not opted out
- * (Do Not Track, a site-level denied flag, or data-behavior="off" all stop
- * collection before anything leaves the page). The server independently
- * rejects any payload that does not carry an explicit non-denied consent
- * marker, and strips every field outside the allowlist below, so a
- * tampered client cannot smuggle personal data into storage.
+ * Consent: consent-granted-only (privacy decision 2026-12-30). The
+ * widget only sends after the visitor explicitly grants consent;
+ * no signal ('not_denied'), Do Not Track, a site-level denied flag,
+ * or data-behavior="off" all mean nothing leaves the page. The
+ * server independently rejects any payload that does not carry an
+ * explicit 'granted' consent marker, and strips every field
+ * outside the allowlist below, so a stale/tampered client cannot
+ * record a visitor who never granted consent.
  *
  * Storage reuses the existing tenant-scoped `analytics_events` table
  * (event = `visitor_<type>`), so no migration is needed on either backend.
@@ -287,9 +289,10 @@ export type ValidationResult =
 
 /**
  * Validate + sanitize an ingest payload. Unknown fields are dropped, never
- * stored. `consent` must be 'granted' (explicit) or 'not_denied' (no
- * opt-out signal present); anything else — including a missing marker or
- * 'denied' — is rejected so opted-out visitors can never be recorded.
+ * stored. `consent` must be 'granted' (explicit visitor consent);
+ * anything else — 'not_denied' (no signal), a missing marker, or
+ * 'denied' — is rejected so a visitor who never granted consent
+ * can never be recorded.
  */
 export function validateVisitorBatch(
   body: unknown,
@@ -300,8 +303,8 @@ export function validateVisitorBatch(
     return { ok: false, error: 'Request body must be a JSON object' };
   }
   const input = body as Record<string, unknown>;
-  if (input.consent !== 'granted' && input.consent !== 'not_denied') {
-    return { ok: false, error: 'Consent marker missing or denied; event not recorded' };
+  if (input.consent !== 'granted') {
+    return { ok: false, error: 'Explicit consent not granted; event not recorded' };
   }
   if (typeof input.sessionKey !== 'string' || !SESSION_KEY_RE.test(input.sessionKey)) {
     return { ok: false, error: 'sessionKey must be an opaque 8-128 character key' };
