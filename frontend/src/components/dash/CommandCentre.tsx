@@ -167,7 +167,11 @@ export default function CommandCentre(props: CommandInput) {
 
         <Panel>
           <PanelHead title="Busy hours" sub={view.peakHour === null ? 'From your latest chats' : `Busiest around ${hourLabel(view.peakHour)}`} className="mb-0" />
-          {busyMax === 0 ? (
+          {view.busyHoursState === 'loading' ? (
+            <p className="mt-5 text-sm text-muted-foreground" role="status">Loading your chats…</p>
+          ) : view.busyHoursState === 'unavailable' ? (
+            <p className="mt-5 text-sm text-muted-foreground">Busy hours could not be worked out from the chats loaded right now — this is not zero chats. Refresh to try again.</p>
+          ) : busyMax === 0 ? (
             <p className="mt-5 text-sm text-muted-foreground">No chats yet — busy hours appear after the first conversations.</p>
           ) : (
             <div className="mt-5 flex h-24 items-end gap-1" role="img" aria-label={`Chats by hour, busiest around ${view.peakHour === null ? 'unknown' : hourLabel(view.peakHour)}`}>

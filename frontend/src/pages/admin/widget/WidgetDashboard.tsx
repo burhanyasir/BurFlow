@@ -11,6 +11,7 @@ import { buildWidgetSnippet } from '../../../lib/widget-snippet';
 import { safeHexColor } from '../../../lib/branding-safe';
 import { canManageWidgetConfig } from '../../../lib/owner-powers-core';
 import { WIDGET_LOCALE_OPTIONS, isRtlWidgetLocale, widgetLocaleChoice, widgetLocaleLabel } from '../../../lib/widget-locale-core';
+import { isTransientTenantLoadError } from '../../../lib/settings-tenant-core';
 
 // Every preset must pass WCAG AA 4.5:1 for white text on it (widget
 // launcher/header/bubble are white-on-primary). #5DCAA5 (2.01:1) and
@@ -92,12 +93,26 @@ const INSTALL_STEPS: Record<string, { title: string; steps: string[] }> = {
  * or while the widget is paused. That is exactly when the owner needs
  * this panel.
  */
-function AllowedDomainsPanel() {
+interface WidgetSecurityFields {
+  allowedDomains?: string[];
+  allowlistRequired?: boolean;
+  widgetPaused?: boolean;
+}
+
+function AllowedDomainsPanel({ initial }: { initial?: WidgetSecurityFields | null }) {
   const { addToast } = useToast();
-  const [domains, setDomains] = useState<string[] | null>(null);
-  const [savedDomains, setSavedDomains] = useState<string[]>([]);
-  const [allowlistRequired, setAllowlistRequired] = useState(false);
-  const [widgetPaused, setWidgetPaused] = useState(false);
+  // When the page load already fetched owner-config, seed from it
+  // instead of firing a second identical request (dash0153); the
+  // self-fetch remains for the load-failed branch, where this
+  // panel must stay usable on its own.
+  const [domains, setDomains] = useState<string[] | null>(
+    initial ? (Array.isArray(initial.allowedDomains) ? initial.allowedDomains : []) : null,
+  );
+  const [savedDomains, setSavedDomains] = useState<string[]>(
+    initial && Array.isArray(initial.allowedDomains) ? initial.allowedDomains : [],
+  );
+  const [allowlistRequired, setAllowlistRequired] = useState(initial?.allowlistRequired === true);
+  const [widgetPaused, setWidgetPaused] = useState(initial?.widgetPaused === true);
   const [domainInput, setDomainInput] = useState('');
   const [loadError, setLoadError] = useState(false);
   const [savingDomains, setSavingDomains] = useState(false);
@@ -117,7 +132,7 @@ function AllowedDomainsPanel() {
     }
   }, []);
 
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => { if (!initial) load(); }, [load, initial]);
 
   const normalizeDomain = (raw: string) => raw.trim().toLowerCase()
     .replace(/^[a-z][a-z0-9+.-]*:\/\//, '').split('/')[0].split(':')[0].replace(/\.$/, '');
@@ -289,6 +304,7 @@ export default function WidgetDashboard() {
   const [settingsLanguage, setSettingsLanguage] = useState<string | null>(null);
   const [detectedPrimaryColor, setDetectedPrimaryColor] = useState<string | null>(null);
   const [detectedHeaderBg, setDetectedHeaderBg] = useState<string | null>(null);
+  const [securityInitial, setSecurityInitial] = useState<WidgetSecurityFields | null>(null);
   const snippet = agentId ? buildWidgetSnippet(activeTab, { tenantId: agentId, primaryColor, position }) : DEFAULT_SNIPPET;
   const installSteps = INSTALL_STEPS[activeTab] || INSTALL_STEPS.vanilla;
   const installPlatformLabel = TABS.find(t => t.id === activeTab)?.label || 'HTML';
@@ -305,19 +321,54 @@ export default function WidgetDashboard() {
     setLoadFailed(false);
     setSavedSnapshot(null);
     try {
-      const tenantRes = await apiClient.get<{ tenants: Array<{ id: string; slug: string }> }>('/tenants');
-      const ts = tenantRes.tenants || [];
-      if (ts.length > 0) {
-        // Edit the workspace the user is signed into, not whichever tenant
-        // happens to list first.
-        const current = ts.find(t => t.id === tenant?.id) || ts.find(t => t.slug === tenant?.slug) || ts[0];
-        setTenantId(current.id);
-        setAgentId(current.slug);
-        // Owner surface only: the public visitor config origin-gates
-        // against allowedDomains (and refuses while paused), so loading
-        // the editor through it failed for every domain-restricted
-        // tenant — the dashboard origin is never a store domain.
-        const widgetRes = await apiClient.get<{ theme?: any; position?: string; primaryColor?: string; greeting?: string; launcherText?: string; starterOptions?: string[]; autoOpen?: boolean; autoOpenDelay?: number; businessProfile?: Record<string, unknown>; customPrimaryColor?: string; customHeaderBg?: string; detectedPrimaryColor?: string; detectedHeaderBg?: string; autoDetectTheme?: boolean; locale?: string | null; settingsLanguage?: string | null }>('/widget/owner-config');
+      // Owner-config is the load that matters; /tenants only ever
+      // supplied the slug. They used to run sequentially with
+      // /tenants first, so a transient failure (or empty list) on
+      // that unrelated read failed the whole page — "Couldn't
+      // load your chat settings" — even with a healthy config
+      // endpoint, and a cold-wake timeout on the first read was
+      // never retried (dash0153; Settings already retries its
+      // tenant load the same way). Now: parallel, owner-config
+      // retried once on transient failure, /tenants best-effort.
+      type OwnerConfig = { tenantId?: string; tenantSlug?: string | null; allowedDomains?: string[]; allowlistRequired?: boolean; widgetPaused?: boolean; theme?: any; position?: string; primaryColor?: string; greeting?: string; launcherText?: string; starterOptions?: string[]; autoOpen?: boolean; autoOpenDelay?: number; businessProfile?: Record<string, unknown>; customPrimaryColor?: string; customHeaderBg?: string; detectedPrimaryColor?: string; detectedHeaderBg?: string; autoDetectTheme?: boolean; locale?: string | null; settingsLanguage?: string | null };
+      const fetchOwnerConfig = async (): Promise<OwnerConfig> => {
+        for (let attempt = 0; ; attempt++) {
+          try {
+            // Owner surface only: the public visitor config origin-gates
+            // against allowedDomains (and refuses while paused), so loading
+            // the editor through it failed for every domain-restricted
+            // tenant — the dashboard origin is never a store domain.
+            return await apiClient.get<OwnerConfig>('/widget/owner-config');
+          } catch (err) {
+            if (attempt === 0 && isTransientTenantLoadError(err)) {
+              await new Promise(r => setTimeout(r, 1200));
+              continue;
+            }
+            throw err;
+          }
+        }
+      };
+      const [ownerRes, tenantsRes] = await Promise.allSettled([
+        fetchOwnerConfig(),
+        apiClient.get<{ tenants: Array<{ id: string; slug: string }> }>('/tenants'),
+      ]);
+      if (ownerRes.status === 'rejected') throw ownerRes.reason;
+      const widgetRes = ownerRes.value;
+      const ts = tenantsRes.status === 'fulfilled' ? (tenantsRes.value.tenants || []) : [];
+      // Edit the workspace the user is signed into, not whichever tenant
+      // happens to list first. Slug/id prefer the tenant the config
+      // actually belongs to (owner-config identity), then the
+      // signed-in workspace match, then the auth context.
+      const current = ts.find(t => t.id === (widgetRes.tenantId || tenant?.id))
+        || ts.find(t => t.slug === tenant?.slug) || ts[0];
+      setTenantId(widgetRes.tenantId || current?.id || tenant?.id || null);
+      setAgentId(widgetRes.tenantSlug || current?.slug || tenant?.slug || null);
+      setSecurityInitial({
+        allowedDomains: widgetRes.allowedDomains,
+        allowlistRequired: widgetRes.allowlistRequired,
+        widgetPaused: widgetRes.widgetPaused,
+      });
+      {
         const storedPrimary = safeHexColor(widgetRes.primaryColor);
         if (storedPrimary) setPrimaryColor(storedPrimary);
         if (widgetRes.position) {
@@ -540,7 +591,7 @@ export default function WidgetDashboard() {
             </div>
           </Panel>
 
-          <AllowedDomainsPanel />
+          <AllowedDomainsPanel initial={securityInitial} />
 
           <div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
             <Panel>

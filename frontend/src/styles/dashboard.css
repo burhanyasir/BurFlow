@@ -155,11 +155,14 @@ h1, h2, h3, h4 {
 
 .eyebrow {
   font-family: 'Space Grotesk', ui-sans-serif, system-ui, sans-serif;
-  font-size: 0.6875rem;
-  font-weight: 600;
+  /* design-defects-0232: match landing eyebrow — 12px/700 in
+     accent-foreground (~10.4:1 light on white, ~13:1 dark) so the
+     small caps label clears WCAG AA with margin in both themes. */
+  font-size: 0.75rem;
+  font-weight: 700;
   letter-spacing: 0.22em;
   text-transform: uppercase;
-  color: var(--ember);
+  color: var(--accent-foreground);
 }
 
 .shadow-soft { box-shadow: var(--shadow-soft); }

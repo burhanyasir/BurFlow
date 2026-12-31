@@ -749,8 +749,8 @@ export default function LandingPageV3() {
                   {p.id === 'free' || !checkoutConfigured ? p.cta : `Choose ${p.name}`}
                 </Link>
                 {p.popular && (
-                  <p className="mt-3 text-center text-xs text-muted-foreground">
-                    For growing sites
+                  <p className="mt-3 text-center text-xs font-semibold text-primary">
+                    Most popular plan
                   </p>
                 )}
               </div>
@@ -812,7 +812,7 @@ export default function LandingPageV3() {
               }}
             />
             <div className="relative">
-              <p className="eyebrow text-primary-foreground/60">Ready to launch</p>
+              <p className="eyebrow eyebrow-on-dark">Ready to launch</p>
               <h2 className="mx-auto mt-5 max-w-3xl text-4xl font-bold leading-tight text-primary-foreground md:text-5xl">
                 Make your website do the selling for you.
               </h2>

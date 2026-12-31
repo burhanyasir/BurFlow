@@ -445,6 +445,7 @@ export default function DashboardPage() {
             visitor={visitor.data}
             analytics={analyticsData}
             sessions={sessions}
+            sessionsState={sessionsLoading && sessions.length === 0 ? 'loading' : sessionsError && sessions.length === 0 ? 'error' : 'ready'}
             groundedRate={groundedRate}
             unanswered={inbox ? inbox.counts.unanswered : null}
             handoffWaiting={inbox ? inbox.counts.handoff : null}

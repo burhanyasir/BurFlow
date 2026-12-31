@@ -486,6 +486,17 @@ export interface VisitorFunnel {
   privacyNote: string;
 }
 
+// In-flight dedupe (dash0153): Home mounts this hook twice for the
+// same window (DashboardPage's empty-state gate + the
+// VisitorInsights panel) and Results does the same, so every
+// dashboard load fired two identical heavy visitor-funnel queries
+// that competed on a cold/slow backend — the panel sat on its
+// loading skeleton while both crawled. Concurrent identical reads
+// now join one attempt (same SingleFlight class as
+// useSessions/useAnalytics, but shared across hook instances).
+// Settled results are never cached: a later mount/reload refetches.
+const visitorFunnelFlight = new SingleFlight();
+
 export function useVisitorFunnel(days = 30, compare = false, enabled = true) {
   const [data, setData] = useState<VisitorFunnel | null>(null);
   const [loading, setLoading] = useState(enabled);
@@ -501,7 +512,10 @@ export function useVisitorFunnel(days = 30, compare = false, enabled = true) {
       // Owner's timezone so "Visitors each day" buckets by local
       // calendar day, not UTC (dash2153).
       const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
-      const res = await fetchJson<VisitorFunnel>(`/analytics/visitor-funnel?days=${days}${compare ? '&compare=1' : ''}${tz ? `&tz=${encodeURIComponent(tz)}` : ''}`);
+      const res = await visitorFunnelFlight.run(
+        `visitor-funnel:${days}:${compare ? 1 : 0}:${tz || ''}`,
+        () => fetchJson<VisitorFunnel>(`/analytics/visitor-funnel?days=${days}${compare ? '&compare=1' : ''}${tz ? `&tz=${encodeURIComponent(tz)}` : ''}`),
+      );
       setData(res);
     } catch (err: any) {
       setError(err.message);

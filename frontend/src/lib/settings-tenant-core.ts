@@ -11,7 +11,24 @@
 //  - other: everything else, still inline + Retry.
 import { WIDGET_LOCALE_OPTIONS } from './widget-locale-core.ts';
 
-export type TenantLoadErrorKind = 'access' | 'transient' | 'other';
+export type TenantLoadErrorKind = 'access' | 'transient' | 'other' | 'no-workspace';
+
+/**
+ * Whether a tenant-backed Settings section may load yet. Auth can
+ * finish with no tenant linked (refresh found no workspace): the
+ * sections used to clear their skeleton and render empty editable
+ * forms whose Save silently no-oped — indistinguishable from lost
+ * settings. Wait for auth, then surface no-workspace honestly.
+ */
+export type TenantSectionGate = 'wait-auth' | 'no-workspace' | 'load';
+
+export function tenantSectionLoadGate(
+  authLoading: boolean,
+  tenantId: unknown,
+): TenantSectionGate {
+  if (authLoading) return 'wait-auth';
+  return typeof tenantId === 'string' && tenantId ? 'load' : 'no-workspace';
+}
 
 const TRANSIENT_STATUSES = new Set([408, 425, 429, 502, 503, 504]);
 
