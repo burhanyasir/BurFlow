@@ -120,6 +120,11 @@ describe('vest-dash dec30: owner config load, locale, demo quota', () => {
     expect(res.body.primaryColor).toBe('#0f6e56');
     expect(res.body.position).toBe('bottom-right');
     expect(res.body.starterOptions).toEqual(['Where is my order?']);
+    // dash0153: identity rides along so the editor never depends
+    // on a separate /tenants read to learn whose config this is.
+    expect(res.body.tenantId).toBe(tenantId);
+    expect(typeof res.body.tenantSlug).toBe('string');
+    expect(res.body.tenantSlug.length).toBeGreaterThan(0);
     // Owner surface must not become a secrets dump.
     expect(res.body).not.toHaveProperty('notificationEmail');
     expect(res.body).not.toHaveProperty('slackWebhookUrl');

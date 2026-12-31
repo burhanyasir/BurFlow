@@ -83,6 +83,8 @@ describe('dark theme muted/brand text stays readable (fe0753)', () => {
     mount('light');
     expect(preOpenSpanColor('Acme')).toBe('rgb(17, 24, 39)'); // #111827
     expect(colorOf('.cw-msg-time')).toBe('rgb(107, 114, 128)'); // #6B7280
-    expect(colorOf('.cw-footer span')).toBe('rgb(107, 114, 128)');
+    // design-defects-0232: footer span darkened #6B7280 -> #4B5563
+    // (11px powered-by readability); guard updated at integration 0253.
+    expect(colorOf('.cw-footer span')).toBe('rgb(75, 85, 99)'); // #4B5563
   });
 });

@@ -136,7 +136,7 @@ export function ChatWidgetDemo() {
                     <Send className="h-3.5 w-3.5" />
                   </button>
                 </div>
-                <div className="mt-2 text-center text-[10px] text-muted-foreground/70">Powered by BurFlow · Guided by your website content</div>
+                <div className="mt-2 text-center text-[11px] text-muted-foreground">Powered by BurFlow · Guided by your website content</div>
               </div>
             </>
           )}

@@ -24,6 +24,13 @@ export interface PgDatabaseOptions {
   initTimeoutMs?: number;
   /** pg.Client connectionTimeoutMillis (real pg backend). */
   connectionTimeoutMillis?: number;
+  /**
+   * Max main-thread wait for a reconnect handshake inside one sync
+   * call (freeze 0232). Beyond this the replacement worker keeps
+   * warming in the background and the call fails fast instead of
+   * freezing every visitor for a cold managed-Postgres wake.
+   */
+  respawnWaitMs?: number;
 }
 
 interface PgStatementCached {
@@ -65,6 +72,15 @@ export class PgDatabase implements SqlDatabase {
   private deadMessage: string | null = null;
   private opTimeoutMs: number;
   private initTimeoutMs: number;
+  private respawnWaitMs: number;
+  /**
+   * Replacement worker spawned but its connect handshake not yet
+   * consumed (freeze 0232): the main thread no longer waits out a
+   * cold reconnect inside a visitor's call. The next sync call
+   * adopts the worker once FLAG_DONE shows the init reply, waiting
+   * at most respawnWaitMs; until then calls fail fast.
+   */
+  private warmingSince: number | null = null;
   // Circuit breaker: repeated stalls open it for a cooldown during
   // which ops fail FAST instead of each freezing the event loop for
   // the op watchdog. Cached tenant/knowledge keeps chat answering.
@@ -86,9 +102,17 @@ export class PgDatabase implements SqlDatabase {
     // milliseconds; 5s is already generous for a cold managed Postgres.
     this.opTimeoutMs = opts.opTimeoutMs ?? 3_500;
     this.initTimeoutMs = opts.initTimeoutMs ?? 6_000;
+    this.respawnWaitMs = opts.respawnWaitMs ?? 2_000;
     this.backend = backend;
     this.connectionTimeoutMillis = opts.connectionTimeoutMillis ?? 4_000;
-    this.spawnWorker();
+    // Boot keeps the blocking handshake: construction must prove the
+    // database is reachable, unlike a mid-traffic respawn.
+    if (this.spawnWorker(this.initTimeoutMs) !== 'ready') {
+      this.destroyWorker();
+      this.warmingSince = null;
+      this.markDead('database initialization timed out');
+      throw new Error('database initialization timed out');
+    }
   }
 
   /**
@@ -100,7 +124,7 @@ export class PgDatabase implements SqlDatabase {
    * lookup then 503'd and every visitor got the unavailable fallback
    * until the process restarted, while /api/health stayed green.
    */
-  private spawnWorker(): void {
+  private spawnWorker(waitMs: number): 'ready' | 'warming' {
     const sab = new SharedArrayBuffer(CHANNEL_BYTES);
     this.flag = new Int32Array(sab, 0, 3);
     this.deadMsg = new Uint8Array(sab, HEADER_BYTES, DEAD_MSG_BYTES);
@@ -109,6 +133,7 @@ export class PgDatabase implements SqlDatabase {
     this.seq = 1;
     this.dead = false;
     this.deadMessage = null;
+    this.warmingSince = null;
 
     const workerData: Record<string, unknown> = {
       flag: this.flag,
@@ -134,29 +159,96 @@ export class PgDatabase implements SqlDatabase {
       if (!this.closed && this.worker === worker) this.markDead('worker exited unexpectedly');
     });
 
+    if (waitMs <= 0) {
+      // Background respawn: connect proceeds off the event loop; a
+      // later sync call adopts the worker via ensureReady.
+      this.warmingSince = Date.now();
+      return 'warming';
+    }
     try {
-      this.waitForDone(1, this.initTimeoutMs, 'database initialization timed out');
-      const init = this.readReply();
-      if (!init.ok) {
-        throw deserializeError(init.error!);
-      }
+      this.waitForDone(1, waitMs, 'database initialization timed out');
     } catch (err) {
+      // Handshake still in flight (cold compute wake): keep the
+      // worker warming instead of destroying it and re-paying the
+      // connect on the next call — but never keep the main thread
+      // parked past the caller's wait budget.
+      if (err instanceof Error && /timed out/.test(err.message)
+        && Atomics.load(this.flag, FLAG_DEAD) !== 1) {
+        this.warmingSince = Date.now();
+        return 'warming';
+      }
       this.destroyWorker();
       this.markDead(err instanceof Error ? err.message : String(err));
       throw err;
     }
+    const init = this.readReply();
+    if (!init.ok) {
+      const err = deserializeError(init.error!);
+      this.destroyWorker();
+      this.markDead(err.message);
+      throw err;
+    }
+    return 'ready';
   }
 
   /** Replace a dead bridge with a fresh worker/connection. */
-  private respawn(reason: string): void {
+  private respawn(reason: string, waitMs: number): 'ready' | 'warming' {
     console.error(`[db] PostgreSQL bridge respawning (${reason})`);
     this.destroyWorker();
+    this.warmingSince = null;
     try {
-      this.spawnWorker();
+      return this.spawnWorker(waitMs);
     } catch (err) {
       this.noteStall();
       throw err;
     }
+  }
+
+  /**
+   * Adopt a background-warming worker. Returns true once its init
+   * reply is consumed, false while it is still connecting past the
+   * caller's wait budget (caller fails fast; warming continues).
+   */
+  private ensureReady(waitMs: number): boolean {
+    if (this.warmingSince === null) return true;
+    const consumeInit = (): boolean => {
+      const init = this.readReply();
+      this.warmingSince = null;
+      if (!init.ok) {
+        const err = deserializeError(init.error!);
+        this.destroyWorker();
+        this.markDead(err.message);
+        throw err;
+      }
+      this.dead = false;
+      this.deadMessage = null;
+      return true;
+    };
+    if (Atomics.load(this.flag, FLAG_DONE) === 1) return consumeInit();
+    if (this.dead || Atomics.load(this.flag, FLAG_DEAD) === 1) {
+      this.warmingSince = null;
+      throw new Error(this.deadMessage || this.readDeadMessage() || 'PostgreSQL connection lost');
+    }
+    if (Date.now() - this.warmingSince > this.initTimeoutMs) {
+      // Connect wedged past the init bound: drop it so the caller
+      // respawns fresh instead of adopting a corpse.
+      this.destroyWorker();
+      this.warmingSince = null;
+      this.markDead('database initialization timed out');
+      return false;
+    }
+    if (waitMs <= 0) return false;
+    try {
+      this.waitForDone(1, waitMs, 'database initialization timed out');
+    } catch (err) {
+      if (err instanceof Error && /timed out/.test(err.message)
+        && Atomics.load(this.flag, FLAG_DEAD) !== 1) {
+        return false;
+      }
+      this.warmingSince = null;
+      throw err;
+    }
+    return consumeInit();
   }
 
   prepare(sql: string): SqlStatement {
@@ -206,18 +298,23 @@ export class PgDatabase implements SqlDatabase {
   close(): void {
     if (this.closed) return;
     const wasDead = this.dead;
+    const wasWarming = this.warmingSince !== null;
     this.closed = true;
     try {
-      if (!wasDead) this.executeOp({ type: 'close' });
+      // A warming worker has no live connection to close politely
+      // and is not pumping requests yet — terminate it directly.
+      if (!wasDead && !wasWarming) this.executeOp({ type: 'close' });
     } catch {
       // Even if the worker is unresponsive, tear it down below.
     }
+    this.warmingSince = null;
     this.destroyWorker();
   }
 
   /** Non-blocking bridge state for health checks (never runs a query). */
   get bridgeDead(): boolean {
     return this.dead || Atomics.load(this.flag, FLAG_DEAD) === 1
+      || this.warmingSince !== null
       || Date.now() < this.circuitOpenUntil;
   }
 
@@ -262,34 +359,85 @@ export class PgDatabase implements SqlDatabase {
     // the circuit; a fresh stall re-opens it (see noteStall).
     const probing = this.consecutiveStalls >= 2;
     if (probing) this.halfOpenProbe = true;
-    // Bridge died between ops (idle connection dropped by the pooler):
-    // reconnect first, then run the op on the fresh connection.
-    if (this.dead || Atomics.load(this.flag, FLAG_DEAD) === 1) {
-      this.respawn(this.deadMessage || this.readDeadMessage() || 'connection lost');
+    // Freeze 0232: ONE sync call may block the event loop for at
+    // most opTimeout + respawnWait in total. The old shape stacked
+    // op watchdog (3.5s) + blocking reconnect handshake (up to 6s)
+    // + a full retry watchdog (3.5s) into a single ~7.9s freeze
+    // (live lag max 7923ms, 2026-12-31 01:53 probe) whenever a
+    // read stalled on a dropped/cold Neon connection.
+    const deadline = Date.now() + this.opTimeoutMs + this.respawnWaitMs;
+    const remainingMs = (): number => Math.max(0, deadline - Date.now());
+    const opBudgetMs = (): number => Math.min(this.opTimeoutMs, remainingMs());
+    const warmingError = (): Error => new Error(
+      'database unavailable (bridge reconnecting after a stall)',
+    );
+    // Bridge died between ops (idle connection dropped by the
+    // pooler), or a replacement is already warming in the
+    // background: adopt/reconnect within the wait budget, else
+    // fail fast while the connect finishes off-loop.
+    if (this.warmingSince !== null) {
+      if (!this.ensureReady(Math.min(this.respawnWaitMs, remainingMs()))) {
+        if (this.dead || Atomics.load(this.flag, FLAG_DEAD) === 1) {
+          // Warming worker wedged past the init bound and was
+          // dropped: one fresh respawn inside this call's budget.
+          if (this.respawn('reconnect timed out', Math.min(this.respawnWaitMs, remainingMs())) !== 'ready') {
+            throw warmingError();
+          }
+        } else {
+          throw warmingError();
+        }
+      }
+    } else if (this.dead || Atomics.load(this.flag, FLAG_DEAD) === 1) {
+      const state = this.respawn(
+        this.deadMessage || this.readDeadMessage() || 'connection lost',
+        Math.min(this.respawnWaitMs, remainingMs()),
+      );
+      if (state !== 'ready') throw warmingError();
     }
     try {
-      const result = this.executeOp(op);
+      const result = this.executeOp(op, opBudgetMs());
       this.consecutiveStalls = 0;
       this.halfOpenProbe = false;
       return result;
     } catch (err) {
+      const timedOut = err instanceof Error && /timed out/.test(err.message);
       const bridgeLost = this.dead
         || Atomics.load(this.flag, FLAG_DEAD) === 1
-        || (err instanceof Error && /timed out/.test(err.message));
+        || timedOut;
       if (!bridgeLost) throw err;
       this.noteStall();
       // One retry on a fresh connection for plain reads only — a write
       // whose reply was lost may already have committed, so it must
-      // surface its error instead of silently duplicating.
+      // surface its error instead of silently duplicating. A read
+      // that already burned the full op watchdog is NOT retried
+      // synchronously (that retry was the freeze amplifier); the
+      // replacement warms in the background instead. Fast failures
+      // (dead flag, refused connect) still self-heal in-call while
+      // budget remains.
       const sql = (op as { sql?: string }).sql || '';
       const isRead = op.type === 'query' && /^\s*select\b/i.test(sql);
-      if (!isRead) throw err; // stays dead; the next op respawns first
-      if (Date.now() < this.circuitOpenUntil) throw err;
-      this.respawn(err instanceof Error ? err.message : String(err));
-      const retried = this.executeOp(op);
-      this.consecutiveStalls = 0;
-      this.halfOpenProbe = false;
-      return retried;
+      if (!timedOut && isRead && Date.now() >= this.circuitOpenUntil && remainingMs() > 300) {
+        const state = this.respawn(
+          err instanceof Error ? err.message : String(err),
+          Math.min(this.respawnWaitMs, Math.max(0, remainingMs() - 250)),
+        );
+        if (state === 'ready') {
+          const retried = this.executeOp(op, opBudgetMs());
+          this.consecutiveStalls = 0;
+          this.halfOpenProbe = false;
+          return retried;
+        }
+        throw err; // still warming; next call adopts it
+      }
+      // Start the replacement now, off-loop, so the next op does
+      // not pay the reconnect handshake on the event loop.
+      if (this.warmingSince === null
+        && (this.dead || Atomics.load(this.flag, FLAG_DEAD) === 1)) {
+        try {
+          this.respawn(err instanceof Error ? err.message : String(err), 0);
+        } catch { /* next call respawns */ }
+      }
+      throw err;
     }
   }
 
@@ -309,11 +457,11 @@ export class PgDatabase implements SqlDatabase {
     }
   }
 
-  private executeOp(op: Omit<WorkerOp, 'id'>): unknown {
+  private executeOp(op: Omit<WorkerOp, 'id'>, timeoutMs: number = this.opTimeoutMs): unknown {
     const id = ++this.seq;
     this.sendRequest({ id, ...op } as WorkerOp);
     try {
-      this.waitForDone(id, this.opTimeoutMs, `database operation timed out after ${this.opTimeoutMs}ms`);
+      this.waitForDone(id, timeoutMs, `database operation timed out after ${timeoutMs}ms`);
       const reply = this.readReply();
       if (!reply.ok) throw deserializeError(reply.error!);
       return reply.result;

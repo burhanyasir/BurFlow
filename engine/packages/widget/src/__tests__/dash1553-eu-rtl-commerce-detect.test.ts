@@ -24,7 +24,8 @@ function sentEvents(fetchMock: any): any[] {
 beforeEach(() => {
   document.body.innerHTML = '';
   window.sessionStorage.clear();
-  delete (window as any).BurFlowConsent;
+  // Consent-granted-only: these suites exercise collection, so grant.
+  (window as any).BurFlowConsent = 'granted';
   window.history.replaceState({}, '', '/produkt/kuehlweste');
 });
 afterEach(() => { vi.unstubAllGlobals(); });

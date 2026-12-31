@@ -22,6 +22,7 @@ import { dispatchLeadWebhook, dispatchLeadWebhookAsync } from '../services/webho
 import { dispatchLeadNotifications, LeadNotificationConfig } from '../services/lead-notifier';
 import { detectEmergency, EMERGENCY_REPLY, detectDiagnosisRequest, DIAGNOSIS_REPLY, advanceBooking, bookingSummary, storeBookingBlockedReply, mismatchedBookingBlockedReply, type BookingDraft } from '../services/booking';
 import { consentRecord, isStopMessage, STOP_REPLY } from '../services/booking-lifecycle';
+import { bookingReplyWithInfoHalf } from '../services/booking-compound';
 import { sanitizeOrderContext, CHAT_FALLBACK_RESPONSE, type LeadCaptureOptions } from './chat';
 
 const logger = createLogger('saas-api:whatsapp');
@@ -563,9 +564,17 @@ export function createWhatsAppRoutes(options: WhatsAppRouteOptions): Router {
             logger.error({ err }, 'WhatsApp booking persistence failed');
           }
         }
+        // Compound info+booking (hunt 04:53): same info-half
+        // completion as widget chat on a fresh booking turn.
+        let kbText = '';
+        if (!existingDraft && !turn.cancelled) {
+          try { kbText = ((kb as KnowledgeBaseProvider).getBusinessKnowledge?.(tenantId) || '').slice(0, 60000); } catch { /* decline-by-name still applies */ }
+        }
         const reply = turn.complete && !saved
           ? "I have all the details, but I could not save the request just now, so nothing has been sent yet. Please send 'retry' in a moment."
-          : turn.reply;
+          : !existingDraft && !turn.cancelled
+            ? bookingReplyWithInfoHalf(normalizedText, turn.reply, kbText)
+            : turn.reply;
         await recordAssistantReply(conversation, tenantId, reply);
         const r = await client.sendWhatsAppMessage(message.from, reply);
         return r.ok ? { status: 200 } : { status: 502, error: 'Failed to deliver WhatsApp message' };

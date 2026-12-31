@@ -53,6 +53,11 @@ export interface CommandInput {
   visitor?: CommandVisitorInput | null;
   analytics?: CommandAnalyticsInput | null;
   sessions?: CommandSessionInput[];
+  /** State of the sessions list busy hours are derived from.
+   *  Without it an empty list (still loading, or the read failed)
+   *  rendered as "No chats yet" even when chats were recorded —
+   *  a blank chart claiming zero (dash0153). */
+  sessionsState?: 'loading' | 'error' | 'ready';
   groundedRate?: number | null;
   unanswered?: number | null;
   handoffWaiting?: number | null;
@@ -91,6 +96,9 @@ export interface CommandCentreView {
   topObjections: { name: string; count: number }[];
   cohorts: { source: string; sessions: number; sharePct: number | null }[];
   busyHours: { hour: number; chats: number }[];
+  /** ready = bars from real timestamps; no-chats = measured zero;
+   *  loading/unavailable = cannot tell yet — never pose as zero. */
+  busyHoursState: 'ready' | 'no-chats' | 'loading' | 'unavailable';
   peakHour: number | null;
   productPerformance: { name: string; views: number }[];
   topCtas: { name: string; count: number }[];
@@ -132,11 +140,24 @@ export function commandCentreView(input: CommandInput): CommandCentreView {
   }
 
   const busy = Array.from({ length: 24 }, (_, hour) => ({ hour, chats: 0 }));
+  let busySample = 0;
   for (const s of sessions) {
     const t = new Date(s.createdAt);
-    if (!Number.isNaN(t.getTime())) busy[t.getHours()].chats += 1;
+    if (!Number.isNaN(t.getTime())) { busy[t.getHours()].chats += 1; busySample += 1; }
   }
   const peak = busy.reduce((best, b) => (b.chats > best.chats ? b : best), busy[0]);
+  // Empty bars are only a measured zero when the sessions read
+  // actually succeeded AND no other signal says chats exist.
+  // Sessions present but every timestamp unparseable, analytics
+  // counting chats the list does not hold, or a failed/pending
+  // read all mean "cannot tell", not "no chats yet".
+  const busyHoursState: CommandCentreView['busyHoursState'] = busySample > 0
+    ? 'ready'
+    : input.sessionsState === 'loading'
+      ? 'loading'
+      : input.sessionsState === 'error' || sessions.length > 0 || (chats ?? 0) > 0
+        ? 'unavailable'
+        : 'no-chats';
 
   const escalation = num(a?.escalationRate);
   const handoff = num(a?.handoffRate);
@@ -189,6 +210,7 @@ export function commandCentreView(input: CommandInput): CommandCentreView {
     topObjections: (a?.topObjections ?? []).slice(0, 5).map((o) => ({ name: o.name, count: o.count })),
     cohorts: (v?.sources ?? []).slice(0, 6).map((s) => ({ source: s.source, sessions: s.sessions, sharePct: num(s.sharePct) })),
     busyHours: busy,
+    busyHoursState,
     peakHour: peak.chats > 0 ? peak.hour : null,
     productPerformance: (v?.topPaths ?? [])
       .filter((p) => /product|service|menu|listing/i.test(p.pageType) || /product|service|menu/i.test(p.path))

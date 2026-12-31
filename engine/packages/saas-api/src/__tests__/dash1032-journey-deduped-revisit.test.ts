@@ -37,7 +37,7 @@ describe('visitor journey deduped revisit (dash1032)', () => {
     ).run(tenantId, businessType, now, now);
     const send = (sessionKey: string, events: any[]) => {
       const validated = validateVisitorBatch(
-        { consent: 'not_denied', sessionKey, events }, tenantId,
+        { consent: 'granted', sessionKey, events }, tenantId,
       );
       expect(validated.ok).toBe(true);
       if (!validated.ok) throw new Error(validated.error);

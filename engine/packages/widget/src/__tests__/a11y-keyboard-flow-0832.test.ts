@@ -19,7 +19,8 @@ import { ChatWidget } from '../chat-ui';
 // (2) aria-disabled + the existing handoffSubmitting guard instead of
 // the disabled attribute, so focus never leaves the submit button.
 // Tab-order lock: header -> messages log -> chips -> active card ->
-// card actions -> handoff -> composer -> send, no positive tabindex,
+// card actions -> handoff -> composer -> send -> consent panel ->
+// privacy link, no positive tabindex,
 // Escape/close returns focus to the launcher.
 // jsdom evidence only — no real SR/device claim.
 
@@ -84,7 +85,12 @@ describe('keyboard tab order (0832)', () => {
       'cw-handoff-phone', 'cw-handoff-date', 'cw-handoff-time',
       'cw-handoff-message', 'cw-handoff-submit', 'cw-handoff-dismiss',
     ]);
-    expect(seq.slice(-2)).toEqual(['cw-input', 'cw-send']);
+    // Consent panel (display:none until the privacy link opens it,
+    // so its buttons are not tabbable while hidden in a browser)
+    // and the footer privacy link close the order after send.
+    expect(seq.slice(-5)).toEqual([
+      'cw-input', 'cw-send', 'cw-consent-decline', 'cw-consent-accept', 'cw-consent-link',
+    ]);
     // no positive tabindex anywhere in the widget (would break host order)
     for (const el of container.querySelectorAll('[tabindex]')) {
       expect(Number(el.getAttribute('tabindex'))).toBeLessThanOrEqual(0);

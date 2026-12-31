@@ -109,7 +109,7 @@ async function ingestJourney(kind: string) {
   ];
   for (const s of sessions) {
     const res = await request('POST', '/api/widget/behavior',
-      { consent: 'not_denied', ...s }, bearer(kind));
+      { consent: 'granted', ...s }, bearer(kind));
     expect(res.status).toBe(202);
     expect(res.body.recorded).toBe(s.events.length);
   }
@@ -292,7 +292,7 @@ describe('synthetic signed-in owner dashboard proof (dash1232)', () => {
       undefined, bearer('store'));
     expect(before.body.totalSessions).toBe(3);
     const ingest = await request('POST', '/api/widget/behavior', {
-      consent: 'not_denied', sessionKey: 'sess_synth_late_4',
+      consent: 'granted', sessionKey: 'sess_synth_late_4',
       events: [{ type: 'page_view', path: '/', source: 'google', seq: 1 }],
     }, bearer('store'));
     expect(ingest.status).toBe(202);
@@ -306,7 +306,7 @@ describe('synthetic signed-in owner dashboard proof (dash1232)', () => {
     // Previous-window comparison: seed one 40-day-old store session
     // directly (recordVisitorEvents with an old clock), then compare.
     const old = validateVisitorBatch({
-      consent: 'not_denied', sessionKey: 'sess_synth_old_5',
+      consent: 'granted', sessionKey: 'sess_synth_old_5',
       events: [{ type: 'page_view', path: '/', seq: 1 }],
     }, tenants.store.id);
     expect(old.ok).toBe(true);

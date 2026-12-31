@@ -18,6 +18,9 @@ let widget: ChatWidget | undefined;
 beforeEach(() => {
   document.body.innerHTML = '';
   window.localStorage.clear();
+  // Consent already decided (site flag): these suites test the teaser,
+  // which now yields the launcher corner to the undecided consent prompt.
+  (window as any).BurFlowConsent = 'denied';
   window.sessionStorage.clear();
   vi.stubGlobal('fetch', vi.fn(async () => ({ ok: false, status: 404, json: async () => ({}) })));
 });

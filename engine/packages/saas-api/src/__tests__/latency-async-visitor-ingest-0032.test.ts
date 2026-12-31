@@ -93,7 +93,7 @@ function makeApp(db: any, asyncDb?: any, tenantId: string | null = TENANT) {
 }
 
 const batchBody = (events: any[]) => ({
-  consent: 'not_denied',
+  consent: 'granted',
   sessionKey: 'sess_0032abcd',
   events,
 });

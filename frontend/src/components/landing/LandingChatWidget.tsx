@@ -313,7 +313,7 @@ export function LandingChatWidget() {
                 <Send className="h-3.5 w-3.5" />
               </button>
             </form>
-            <div className="mt-1.5 text-center text-[9px] text-muted-foreground/50">Powered by BurFlow</div>
+            <div className="mt-1.5 text-center text-[11px] text-muted-foreground">Powered by BurFlow</div>
           </div>
         </div>
       </div>

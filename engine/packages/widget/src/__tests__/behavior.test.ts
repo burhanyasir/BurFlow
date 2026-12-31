@@ -15,7 +15,8 @@ function sentEvents(fetchMock: any): any[] {
 beforeEach(() => {
   document.body.innerHTML = '';
   window.sessionStorage.clear();
-  delete (window as any).BurFlowConsent;
+  // Consent-granted-only: these suites exercise collection, so grant.
+  (window as any).BurFlowConsent = 'granted';
   window.history.replaceState({}, '', '/products/cooling-vest');
 });
 
@@ -57,7 +58,7 @@ describe('BehaviorTracker', () => {
     expect(events[0].path).toBe('/products/cooling-vest');
     expect(JSON.stringify(fetchMock.mock.calls)).not.toContain('jane');
     const body = JSON.parse(fetchMock.mock.calls[0][1].body);
-    expect(body.consent).toBe('not_denied');
+    expect(body.consent).toBe('granted');
     expect(body.sessionKey).toBeTruthy();
     tracker.stop();
   });

@@ -27,7 +27,7 @@ describe('fe0032 ingest-side behavior path redaction', () => {
   it('redacts long mixed tokens (incl. percent-encoded) in a validated batch', () => {
     const token = 'Ab3dEf6hIj9kLm2nOp5qRs8tUv';
     const result = validateVisitorBatch({
-      consent: 'not_denied',
+      consent: 'granted',
       sessionKey: 'sess_abc12345',
       events: [
         { type: 'page_view', path: `/invite/${token}` },

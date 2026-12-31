@@ -44,3 +44,36 @@ describe('card images heal already-scanned KB (fasttrack rescan prep)', () => {
       .toBe('https://cdn.shopify.com/s/files/vest.webp?v=1');
   });
 });
+
+describe('sole CDN image is not host-bound away (fix0153)', () => {
+  it('dominant store host + one cdn.shopify.com image keeps the photo', () => {
+    // Live shape: many store-host URLs make wagbreeze.store the
+    // dominant host; the product's only photo sits on the Shopify
+    // CDN (count 1), which the old host binding stripped as
+    // off-tenant, leaving the letter placeholder.
+    const kb = [
+      'Home https://wagbreeze.store/ Shop https://wagbreeze.store/collections/all',
+      'Shipping https://wagbreeze.store/pages/shipping Returns https://wagbreeze.store/pages/returns',
+      'FAQ https://wagbreeze.store/pages/faq Contact https://wagbreeze.store/pages/contact',
+      'Product: Dog Cooling Vest',
+      'URL: https://wagbreeze.store/products/dog-cooling-vest',
+      'Price: AUD 59.95',
+      `Image: ${VEST_IMG}`,
+    ].join('\n');
+    const cards = extractProductCards(kb, 4);
+    expect(cards.find((c) => c.title.includes('Vest'))?.imageUrl).toBe(VEST_IMG);
+  });
+
+  it('off-tenant clickable URL is still bound out (guard)', () => {
+    const kb = [
+      'Home https://wagbreeze.store/ Shop https://wagbreeze.store/collections/all',
+      'Shipping https://wagbreeze.store/pages/shipping Returns https://wagbreeze.store/pages/returns',
+      'FAQ https://wagbreeze.store/pages/faq Contact https://wagbreeze.store/pages/contact',
+      'Product: Dog Cooling Vest',
+      'URL: https://marketplace.example/listing/vest',
+      'Price: AUD 59.95',
+    ].join('\n');
+    const cards = extractProductCards(kb, 4);
+    expect(cards.find((c) => c.title.includes('Vest'))?.url).toBeUndefined();
+  });
+});

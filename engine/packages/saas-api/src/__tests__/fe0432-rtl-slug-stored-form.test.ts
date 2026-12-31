@@ -52,7 +52,7 @@ describe('fe0432 ingest RTL slug stored form', () => {
 
   it('classify fallback sees the Arabic slug, not dashes', () => {
     const batch = (path: string) => validateVisitorBatch({
-      consent: 'not_denied',
+      consent: 'granted',
       sessionKey: 'fe0432-session-key',
       events: [{ type: 'page_view', path }],
     }, 'tenant-fe0432');

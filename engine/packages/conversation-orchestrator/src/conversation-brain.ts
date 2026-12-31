@@ -2940,11 +2940,31 @@ async function processConversationBrainInner(input: BrainInput): Promise<BrainOu
     catch { return ''; }
   });
   if (brain164) {
+    // Hunt 0253: an intercept reply is still a final answer — a
+    // compound ask must not lose its second half to the early
+    // return (speaker price+battery, plan price+comparison,
+    // same-currency disclaimer). Same completion guard as the
+    // main final-answer choke point, gated to compound shapes.
+    let brain164Text = brain164;
+    if (/\b(aur|and|also)\b|,|\?/.test(message)
+      || /\b(euros?|pounds?|sterling|dollars?|aud|usd|eur|gbp)\b/i.test(message)) {
+      try {
+        const kb164 = kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || '';
+        const compound164 = completeCompoundAnswer(
+          message, brain164Text, kb164,
+          chipLanguageFor(message,
+            (legacyMemory.turns || []).map((t) => t.message || '')));
+        if (compound164.repaired.length) {
+          console.warn(`[brain] Compound completion (intercept) repaired=${compound164.repaired.join(',')} tenant=${tenantId || 'unknown'}`);
+          brain164Text = compound164.text;
+        }
+      } catch {}
+    }
     const memory164 = fromLegacyMemory(legacyMemory);
     const ci164 = buildMinimalCIResult(memory164, message);
     memory164.turnCount++;
     return {
-      responseText: brain164,
+      responseText: brain164Text,
       cta: { primaryCTA: 'none' as CTAType, label: '', link: '' },
       quickReplies: [],
       uiState: { buttons: [], suggestedActions: [] },
@@ -2954,7 +2974,7 @@ async function processConversationBrainInner(input: BrainInput): Promise<BrainOu
       memory: memory164,
       legacyMemory: {
         ...legacyMemory,
-        turns: [...legacyMemory.turns, { message, response: brain164, polarity: 0, frustration: 0.1, urgency: 0.1, timestamp: Date.now() }],
+        turns: [...legacyMemory.turns, { message, response: brain164Text, polarity: 0, frustration: 0.1, urgency: 0.1, timestamp: Date.now() }],
         topics: memory164.topicsExplained.map(t => t.topic),
         qualificationState: { ...memory164.qualificationCollected },
         objections: memory164.objectionsHandled,
@@ -4342,6 +4362,45 @@ buyingIntentDetected: memory.buyingIntentDetected,
     ? `${groundingKnowledge}\n${capabilityDump}`
       + `\n${burflowProductKnowledge(`${groundingKnowledge}\n${capabilityDump}`, `${(businessProfile as any)?.companyName || ''} ${(businessProfile as any)?.domain || ''} ${(businessProfile as any)?.websiteUrl || ''}`)}`
     : '';
+  // Lat0432 (2026-12-31 freeze hunt): ~128 completion sites each
+  // rebuilt `${grounding}\n${capability}\n${dump}` (or the
+  // grounding+dump pair) as a FRESH 46k-164k string per call.
+  // CPU profile on a realistic corpus put detectCurrencyFromKnowledge
+  // at 17.1% of sampled CPU — not scanning (6033/6039 cache hits)
+  // but re-hashing/re-comparing those giant fresh keys on every
+  // Map has/get/delete/set, ~55 calls per turn — plus the join
+  // allocation/flattening itself. The joined value is a pure
+  // function of its three component strings, so memoise the join
+  // on component identity (===): unchanged components return the
+  // SAME string object, making every downstream memo (currency,
+  // pack-price, kb-derived) an identity hit. A reassigned
+  // groundingKnowledge or a refreshed provider dump is a different
+  // component and rebuilds — byte-identical output either way.
+  let joinedCompletionCache: { g: string; c: string; d: string; joined: string } | null = null;
+  const joinedCompletionKnowledge = (): string => {
+    const dump = kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || '';
+    if (joinedCompletionCache
+      && joinedCompletionCache.g === groundingKnowledge
+      && joinedCompletionCache.c === capabilityKnowledge
+      && joinedCompletionCache.d === dump) {
+      return joinedCompletionCache.joined;
+    }
+    const joined = `${groundingKnowledge}\n${capabilityKnowledge}\n${dump}`;
+    joinedCompletionCache = { g: groundingKnowledge, c: capabilityKnowledge, d: dump, joined };
+    return joined;
+  };
+  let joinedGroundingCache: { g: string; d: string; joined: string } | null = null;
+  const joinedGroundingKnowledge = (): string => {
+    const dump = kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || '';
+    if (joinedGroundingCache
+      && joinedGroundingCache.g === groundingKnowledge
+      && joinedGroundingCache.d === dump) {
+      return joinedGroundingCache.joined;
+    }
+    const joined = `${groundingKnowledge}\n${dump}`;
+    joinedGroundingCache = { g: groundingKnowledge, d: dump, joined };
+    return joined;
+  };
   const capabilityReply = capabilityKnowledge
     ? saasCapabilityReply(effectiveQuery, capability, capabilityKnowledge, visitorLanguage)
     : null;
@@ -4447,7 +4506,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
   if (fillerReply && tenantOwnKnowledge) {
     try {
       const slotReply = verticalTypedReply(routingMessage, capability,
-        capabilityKnowledge || `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        capabilityKnowledge || joinedGroundingKnowledge(),
         visitorLanguage, historyTexts, { suppressBookingCta: suppressDemoOffer });
       if (slotReply) { declineReply = slotReply; scopeProtectedReply = slotReply; }
     } catch {}
@@ -4455,7 +4514,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
   if (!fillerReply && !clinicSafetyReply(message, visitorLanguage)) {
     ambiguousReply = tenantOwnKnowledge
       ? ambiguousBindingReply(routingMessage,
-        capabilityKnowledge || `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        capabilityKnowledge || joinedGroundingKnowledge(),
         visitorLanguage)
       : null;
     // Sup2232 assembly-need vs charge claims before the
@@ -4465,17 +4524,17 @@ buyingIntentDetected: memory.buyingIntentDetected,
     // record's own line; charge quotes the listed service
     // charge — neither drops to order push or product price.
     const assemblyReply2232 = assemblyNeedReply(routingMessage, capability,
-        `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedGroundingKnowledge(),
         visitorLanguage)
       || assemblyChargeReply(routingMessage, capability,
-        `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedGroundingKnowledge(),
         visitorLanguage);
     // Sup0032 included-contents claims beside assembly,
     // before ambiguous/vertical shapes: they shipped the
     // product price only for come-with asks and a false
     // included-not-listed beside listed box contents.
     const contentsReply0032 = includedContentsReply(routingMessage, capability,
-        `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedGroundingKnowledge(),
         visitorLanguage);
     // Sup0232 policy-facet hijack claims first: a policy ask
     // naming an unlisted item (laptop warranty at a furniture
@@ -4484,7 +4543,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
     // shipping/exchange composers below. Listed-item and bare
     // policy asks return null inside and keep those flows.
     const policyReply0232 = unlistedPolicyItemReply(routingMessage, capability,
-        `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedGroundingKnowledge(),
         visitorLanguage);
     const scopeOrDeals = policyReply0232
       || assemblyReply2232
@@ -4494,30 +4553,30 @@ buyingIntentDetected: memory.buyingIntentDetected,
       // naming another facet return null inside and keep
       // their own composers/completion.
       || supportHoursReply(routingMessage,
-        capabilityKnowledge || `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        capabilityKnowledge || joinedGroundingKnowledge(),
         visitorLanguage)
       // Hunt1353: bare support response-time facet likewise —
       // canned/false-honest beside the tenant's listed
       // replies-within line; compounds return null inside.
       || supportResponseReply(routingMessage,
-        capabilityKnowledge || `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        capabilityKnowledge || joinedGroundingKnowledge(),
         visitorLanguage)
       // Hunt0753: bare venue-Wi-Fi / bring-my-pet facets claim
       // before the vertical shapes that false-honest/canned
       // them beside listed lines; compounds return null inside
       // and keep the compound completion.
       || venueWifiReply(routingMessage,
-        capabilityKnowledge || `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        capabilityKnowledge || joinedGroundingKnowledge(),
         visitorLanguage)
       || petBringReply(routingMessage,
-        capabilityKnowledge || `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        capabilityKnowledge || joinedGroundingKnowledge(),
         visitorLanguage)
       // Sup1032: bare venue-parking facet likewise — RU
       // "parking hai kya yahan?" false-honest quantity label
       // beside a listed free-parking line; compounds return
       // null inside and keep the compound completion.
       || venueParkingReply(routingMessage,
-        capabilityKnowledge || `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        capabilityKnowledge || joinedGroundingKnowledge(),
         visitorLanguage)
       || ambiguousReply
       // Brain0553 typed facets (wrong-premise correction, group
@@ -4525,60 +4584,60 @@ buyingIntentDetected: memory.buyingIntentDetected,
       // vertical/everyday facet shapes that misrouted them live
       // (senior discount -> old-pet suitability).
       || brain0553TypedReply(routingMessage, capability,
-        capabilityKnowledge || `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        capabilityKnowledge || joinedGroundingKnowledge(),
         visitorLanguage)
       || verticalTypedReply(routingMessage, capability,
-        capabilityKnowledge || `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        capabilityKnowledge || joinedGroundingKnowledge(),
         visitorLanguage, historyTexts, { suppressBookingCta: suppressDemoOffer })
       || everydayParaphraseReply(routingMessage, capability,
-        capabilityKnowledge || `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        capabilityKnowledge || joinedGroundingKnowledge(),
         visitorLanguage, (businessProfile as any)?.companyName || '', anchorHistoryTexts,
         { suppressDemoCta: suppressDemoOffer })
       || saasRefundReply(routingMessage, capability,
-        capabilityKnowledge || `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        capabilityKnowledge || joinedGroundingKnowledge(),
         visitorLanguage)
       || planChangeReply(routingMessage, capability,
-        capabilityKnowledge || `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        capabilityKnowledge || joinedGroundingKnowledge(),
         visitorLanguage)
       || leadCaptureReply(routingMessage, capability,
-        capabilityKnowledge || `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        capabilityKnowledge || joinedGroundingKnowledge(),
         visitorLanguage)
       || clientCountReply(routingMessage, capability,
-        capabilityKnowledge || `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        capabilityKnowledge || joinedGroundingKnowledge(),
         visitorLanguage)
       || singlePlanPriceReply(routingMessage, capability,
-        capabilityKnowledge || `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        capabilityKnowledge || joinedGroundingKnowledge(),
         visitorLanguage)
       || warrantyReply(routingMessage,
-        `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedGroundingKnowledge(),
         visitorLanguage, capability)
       // Post-order address change / mechanism-vs-constraint /
       // size-chart asks (brain16): each was swallowed by the
       // shipping chunk, a price push, or the canned decline.
       || postOrderAddressChangeReply(routingMessage, capability,
-        `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedGroundingKnowledge(),
         visitorLanguage)
       || mechanismSuitabilityReply(routingMessage, capability,
-        `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedGroundingKnowledge(),
         visitorLanguage)
       // Brain2253: work-on/for/with suitability ("for a
       // French bulldog / on a cat / with a harness") is
       // compatibility — listed evidence quoted, otherwise
       // facet-named honest, never efficacy proof or canned.
       || compatibilitySuitabilityReply(routingMessage, capability,
-        `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedGroundingKnowledge(),
         visitorLanguage)
       || sizeChartReply(routingMessage, capability,
-        `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedGroundingKnowledge(),
         visitorLanguage)
       // Late-order tracking / washing care / gift direct-ship
       // (brain17): English scraped-chunk dump, generic decline,
       // and canned decline respectively, all in-scope asks.
       || orderTrackingReply(routingMessage, capability,
-        `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedGroundingKnowledge(),
         visitorLanguage)
       || productCareReply(routingMessage, capability,
-        `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedGroundingKnowledge(),
         visitorLanguage)
       // Sup2032: child age-suitability asks canned even when
       // listed in the asked record — typed facet, sibling
@@ -4587,32 +4646,32 @@ buyingIntentDetected: memory.buyingIntentDetected,
       // disjoint (child/age+suitability vs substance+contains/
       // allergy), so neither shadows the other.
       || ageSuitabilityReply(routingMessage, capability,
-        `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedGroundingKnowledge(),
         visitorLanguage)
       // Allergen-contains asks (brain2053): listed peanut sauce
       // canned-declined, vegan bound a gluten line — typed facet
       // binds the asked facet in the asked record only.
       || allergenReply(routingMessage, capability,
-        `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedGroundingKnowledge(),
         visitorLanguage)
       || giftShippingReply(routingMessage, capability,
-        `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedGroundingKnowledge(),
         visitorLanguage)
       || productPriceSizeReply(routingMessage, capability,
-        `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedGroundingKnowledge(),
         visitorLanguage)
       || deliveryEstimateReply(routingMessage, capability,
-        `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedGroundingKnowledge(),
         visitorLanguage)
       || paymentMethodReply(routingMessage,
-        `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedGroundingKnowledge(),
         visitorLanguage)
       || storeScopeReply(routingMessage, capability)
       || saasStoreScopeReply(routingMessage, capability,
-        `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedGroundingKnowledge(),
         visitorLanguage)
       || dealsReply(routingMessage, capability,
-        `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedGroundingKnowledge(),
         visitorLanguage);
     if (scopeOrDeals) {
       declineReply = scopeOrDeals;
@@ -4753,7 +4812,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
     && /\b(start free|free trial|sign\s?up|create (an? )?account|get started|how do i start|i want to start|start now|register)\b/i.test(message)
     && !/\b(demo|book|schedule|call)\b/i.test(message);
   if (!declineReply && signupIntent) {
-    const kbAll = `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`;
+    const kbAll = joinedGroundingKnowledge();
     const freePlanListed = /\bfree\b[^.]{0,40}\$\s?0|\$\s?0[^.]{0,40}\bfree\b|free plan/i.test(kbAll);
     const signupLink = businessProfile?.cta?.link && /sign\s?up|register|start/i.test(`${businessProfile.cta.label || ''} ${businessProfile.cta.link}`)
       ? businessProfile.cta.link : '/signup';
@@ -4807,7 +4866,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
   // tenant's own listed prices or a short clarifier.
   let barePriceReplyText: string | null = null;
   {
-    const kbAll = `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`;
+    const kbAll = joinedGroundingKnowledge();
     const barePrice = barePriceAskReply(routingMessage, capability, kbAll, visitorLanguage, historyTexts);
     // Live WagBreeze "price value": a decline was already set
     // before this block, so the bare-price answer never ran. The
@@ -4945,7 +5004,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
   let vagueBestDecline = false;
   if (!declineReply) {
     declineReply = vagueBestProductReply(routingMessage, capability,
-      `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+      joinedGroundingKnowledge(),
       visitorLanguage);
     vagueBestDecline = !!declineReply;
   }
@@ -4984,7 +5043,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
     // verifier grounds it against the corpus it came from
     // (dump included — the typed cost ask's ranked subset can
     // miss the policy sentence the chip's subset carries).
-    const assemblyKb181 = `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`;
+    const assemblyKb181 = joinedGroundingKnowledge();
     const assemblyReply181 = assemblyServiceReply(routingMessage,
       assemblyKb181, visitorLanguage);
     if (assemblyReply181) groundingKnowledge = assemblyKb181;
@@ -4992,10 +5051,10 @@ buyingIntentDetected: memory.buyingIntentDetected,
       // Unlisted letter size (brain11): "XXL?" names the listed
       // sizes instead of a generic absent-offering decline.
       || unlistedSizeReply(routingMessage, capability,
-      `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+      joinedGroundingKnowledge(),
       visitorLanguage)
       || absentOfferingExistenceReply(routingMessage, capability,
-      `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+      joinedGroundingKnowledge(),
       visitorLanguage);
   }
 
@@ -5523,13 +5582,13 @@ buyingIntentDetected: memory.buyingIntentDetected,
   const brain21Reply = tenantOwnKnowledge && !fillerReply && !capabilityReply
     && !clinicSafetyReply(message, visitorLanguage)
     ? medicalClaimReply(routingMessage, capability,
-        `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedGroundingKnowledge(),
         visitorLanguage)
       || haggleReply(routingMessage, capability,
-        `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedGroundingKnowledge(),
         allCards, visitorLanguage, anchorHistoryTexts)
       || originReply(routingMessage, capability,
-        `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedGroundingKnowledge(),
         visitorLanguage)
       || bundlePriceReply(routingMessage, allCards, visitorLanguage)
     : null;
@@ -5550,7 +5609,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
     // colours or honest not-listed, never an invented colour.
     : /\b(colour|color|rang|colors|colours|couler|coler|colur)\b/i.test(routingMessage)
       ? namedSinglePriceReply(routingMessage, allCards, visitorLanguage,
-          `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`)
+          joinedGroundingKnowledge())
     // Quantity/pack ask ("What if I buy two vests?"): deterministic
     // total-first answer from typed pack data, never a model
     // per-unit pitch with no total.
@@ -5592,7 +5651,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
     && !clinicSafetyReply(message, visitorLanguage)) {
     totalsReply2153 = buildTotalsAnswer(
       routingMessage, allCards, visitorLanguage,
-      `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`);
+      joinedGroundingKnowledge());
     // Brain1153: a delivery-samet totals answer must not
     // override a quantity answer that already totals the
     // basket with its equation ("1 cooling vest aur 1 dog
@@ -5743,7 +5802,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
       // hai?"): the sized hero product's price, named plainly
       // (brain18 — price half was dropped live).
       || sizedProductPriceReply(
-        `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedGroundingKnowledge(),
         visitorLanguage);
     if (priceSentence) {
       advancedAnswer = `${advancedAnswer} ${priceSentence}`;
@@ -5757,7 +5816,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
     && /\b(ship|shipping|deliver|delivery|postage)\b/i.test(routingMessage)
     && !/\b(shipping|delivery|dispatch)\b/i.test(advancedAnswer)) {
     const shipHalf = shippingHalfReply(routingMessage,
-      `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+      joinedGroundingKnowledge(),
       visitorLanguage);
     if (shipHalf) advancedAnswer = `${advancedAnswer} ${shipHalf}`;
   }
@@ -5795,8 +5854,24 @@ buyingIntentDetected: memory.buyingIntentDetected,
   const packSubstitution1753 = !!advancedAnswer && /\bpack\b/i.test(message)
     && /(?:\d+[- ]?pack|pack form)[^.]{0,30}(?:listed nahi|not listed)|units ka listed total|listed total for \d+ units|listed unit total|exact total confirm|confirm the exact total/i
       .test(advancedAnswer);
+  // Mixed-basket singles total (2026-12-31 live: "2 vest aur
+  // 1 hammock ka total" A$164.85 = 2 singles + hammock beside
+  // the listed 2-pack A$99.95 outside the retrieved subset):
+  // a basket equation repeating one addend (or a qty x price
+  // line) with no pack form in the answer may be a
+  // pool-subset artefact from any basket composer, so it
+  // reopens the same rescue gate. Retrieval finding no pack
+  // leaves the honest singles total standing (prior answer
+  // is the fallback below); a genuinely pack-less tenant
+  // pays one bounded retrieval, as single-product asks do.
+  const basketSinglesTotal = !!advancedAnswer && multiItemAsk
+    && !!quantityAsk && quantityAsk >= 2
+    && !/\bpack\b/i.test(advancedAnswer)
+    && (/\btotal\b/i.test(advancedAnswer))
+    && (/(\S*\d+\.\d{2})\s*\+\s*\1\b/.test(advancedAnswer)
+      || /\b[2-9]\s*×\s*\S*\d+\.\d{2}/.test(advancedAnswer));
   if (tenantOwnKnowledge && (quantityAsk || multiItemAsk)
-    && (!advancedAnswer || packSubstitution1753)
+    && (!advancedAnswer || packSubstitution1753 || basketSinglesTotal)
     && kbProvider?.getRelevantKnowledge) {
     try {
       // Brain1953 (live 19:48 PKT): Roman-Urdu function words in
@@ -7412,7 +7487,7 @@ funnelStage: ciResult.funnelStage,
     // product's shipping charge appended beside the decline.
     && !/(free shipping (is|listed|hai)|shipping (is )?(free|listed)|shipping free hai|delivery (is )?listed|dispatch|shipping lagegi|(shipping|delivery) charge is|free on orders over|policy is not listed here either|policy bhi yahan listed nahi hai)/i.test(enrichedResponse)) {
     const shipHalf = shippingHalfReply(routingMessage,
-      `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+      joinedGroundingKnowledge(),
       visitorLanguage);
     if (shipHalf) enrichedResponse = `${enrichedResponse} ${shipHalf}`;
   }
@@ -7426,7 +7501,7 @@ funnelStage: ciResult.funnelStage,
     try {
       const completion = compoundTwoQuestionCompletion(
         routingMessage,
-        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedCompletionKnowledge(),
         visitorLanguage,
         enrichedResponse);
       if (completion?.replace) {
@@ -7452,7 +7527,7 @@ funnelStage: ciResult.funnelStage,
     try {
       const completion = categoryMissCompletion(
         routingMessage,
-        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedCompletionKnowledge(),
         visitorLanguage,
         enrichedResponse);
       if (completion?.replace) {
@@ -7472,7 +7547,7 @@ funnelStage: ciResult.funnelStage,
     try {
       const completion = conditionalConsequenceCompletion(
         routingMessage,
-        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedCompletionKnowledge(),
         visitorLanguage,
         enrichedResponse);
       if (completion?.replace) {
@@ -7494,7 +7569,7 @@ funnelStage: ciResult.funnelStage,
     try {
       const completion = comparisonCompletion(
         routingMessage,
-        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedCompletionKnowledge(),
         visitorLanguage,
         enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
@@ -7517,7 +7592,7 @@ funnelStage: ciResult.funnelStage,
     try {
       const completion = objectionTrustCompletion(
         routingMessage,
-        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedCompletionKnowledge(),
         visitorLanguage,
         enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
@@ -7540,7 +7615,7 @@ funnelStage: ciResult.funnelStage,
     try {
       const completion = verticalDetailCompletion(
         routingMessage,
-        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedCompletionKnowledge(),
         visitorLanguage,
         enrichedResponse);
       if (completion?.replace) {
@@ -7563,7 +7638,7 @@ funnelStage: ciResult.funnelStage,
     try {
       const completion = postPurchaseAccountCompletion(
         routingMessage,
-        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedCompletionKnowledge(),
         visitorLanguage,
         enrichedResponse);
       if (completion?.replace) {
@@ -7589,7 +7664,7 @@ funnelStage: ciResult.funnelStage,
     try {
       const completion = giftBulkCorporateCompletion(
         routingMessage,
-        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedCompletionKnowledge(),
         visitorLanguage,
         enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
@@ -7613,7 +7688,7 @@ funnelStage: ciResult.funnelStage,
     try {
       const completion = suitabilitySafetyCareCompletion(
         routingMessage,
-        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedCompletionKnowledge(),
         visitorLanguage,
         enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
@@ -7638,7 +7713,7 @@ funnelStage: ciResult.funnelStage,
     try {
       const completion = paymentTermsCompletion(
         routingMessage,
-        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedCompletionKnowledge(),
         visitorLanguage,
         enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
@@ -7664,7 +7739,7 @@ funnelStage: ciResult.funnelStage,
         (legacyMemory.turns || []).slice(-8).map((t: any) => ({
           message: String(t.message || ''), response: String(t.response || ''),
         })),
-        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedCompletionKnowledge(),
         visitorLanguage,
         enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
@@ -7691,7 +7766,7 @@ funnelStage: ciResult.funnelStage,
     try {
       const completion = verticalOutcomeTermsCompletion(
         routingMessage,
-        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedCompletionKnowledge(),
         visitorLanguage,
         enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
@@ -7715,7 +7790,7 @@ funnelStage: ciResult.funnelStage,
     try {
       const completion = postPurchaseResidualCompletion(
         routingMessage,
-        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedCompletionKnowledge(),
         visitorLanguage,
         enrichedResponse);
       if (completion?.replace) {
@@ -7738,7 +7813,7 @@ funnelStage: ciResult.funnelStage,
     try {
       const completion = privacySecurityCompletion(
         routingMessage,
-        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedCompletionKnowledge(),
         visitorLanguage,
         enrichedResponse);
       if (completion?.replace) {
@@ -7764,7 +7839,7 @@ funnelStage: ciResult.funnelStage,
     try {
       const completion = serviceTermsCompletion(
         routingMessage,
-        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedCompletionKnowledge(),
         visitorLanguage,
         enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
@@ -7790,7 +7865,7 @@ funnelStage: ciResult.funnelStage,
     try {
       const completion = accessibilityInclusionCompletion(
         routingMessage,
-        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedCompletionKnowledge(),
         visitorLanguage,
         enrichedResponse);
       if (completion?.replace) {
@@ -7814,7 +7889,7 @@ funnelStage: ciResult.funnelStage,
     try {
       const completion = environmentSustainabilityCompletion(
         routingMessage,
-        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedCompletionKnowledge(),
         visitorLanguage,
         enrichedResponse);
       if (completion?.replace) {
@@ -7843,7 +7918,7 @@ funnelStage: ciResult.funnelStage,
     try {
       const completion = childcarePetTradesCompletion(
         routingMessage,
-        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedCompletionKnowledge(),
         visitorLanguage,
         enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
@@ -7873,7 +7948,7 @@ funnelStage: ciResult.funnelStage,
     try {
       const completion = realEstateAutoTravelCompletion(
         routingMessage,
-        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedCompletionKnowledge(),
         visitorLanguage,
         enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
@@ -7941,7 +8016,7 @@ funnelStage: ciResult.funnelStage,
     try {
       const completion = educationFitnessSalonCompletion(
         routingMessage,
-        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedCompletionKnowledge(),
         visitorLanguage,
         enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
@@ -7969,7 +8044,7 @@ funnelStage: ciResult.funnelStage,
     try {
       const completion = cleaningRemovalistEventsCompletion(
         routingMessage,
-        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedCompletionKnowledge(),
         visitorLanguage,
         enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
@@ -7998,7 +8073,7 @@ funnelStage: ciResult.funnelStage,
     try {
       const completion = legalAccountingFinanceCompletion(
         routingMessage,
-        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedCompletionKnowledge(),
         visitorLanguage,
         enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
@@ -8024,7 +8099,7 @@ funnelStage: ciResult.funnelStage,
     try {
       const completion = alliedHealthCompletion(
         routingMessage,
-        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedCompletionKnowledge(),
         visitorLanguage,
         enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
@@ -8049,7 +8124,7 @@ funnelStage: ciResult.funnelStage,
     try {
       const completion = tradesSpecificCompletion(
         routingMessage,
-        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedCompletionKnowledge(),
         visitorLanguage,
         enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
@@ -8077,7 +8152,7 @@ funnelStage: ciResult.funnelStage,
     try {
       const completion = homeImprovementCompletion(
         routingMessage,
-        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedCompletionKnowledge(),
         visitorLanguage,
         enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
@@ -8102,7 +8177,7 @@ funnelStage: ciResult.funnelStage,
     try {
       const completion = hireSkipStorageCompletion(
         routingMessage,
-        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedCompletionKnowledge(),
         visitorLanguage,
         enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
@@ -8126,7 +8201,7 @@ funnelStage: ciResult.funnelStage,
     try {
       const completion = funeralPhotoFloristCompletion(
         routingMessage,
-        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedCompletionKnowledge(),
         visitorLanguage,
         enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
@@ -8151,7 +8226,7 @@ funnelStage: ciResult.funnelStage,
     try {
       const completion = homeCareSupportMealsCompletion(
         routingMessage,
-        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedCompletionKnowledge(),
         visitorLanguage,
         enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
@@ -8176,7 +8251,7 @@ funnelStage: ciResult.funnelStage,
     try {
       const completion = smashWindscreenTowDetailingCompletion(
         routingMessage,
-        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedCompletionKnowledge(),
         visitorLanguage,
         enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
@@ -8202,7 +8277,7 @@ funnelStage: ciResult.funnelStage,
     try {
       const completion = insuranceBrokerAdviserCompletion(
         routingMessage,
-        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedCompletionKnowledge(),
         visitorLanguage,
         enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
@@ -8227,7 +8302,7 @@ funnelStage: ciResult.funnelStage,
     try {
       const completion = pharmacyChemistCompletion(
         routingMessage,
-        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedCompletionKnowledge(),
         visitorLanguage,
         enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
@@ -8356,7 +8431,7 @@ funnelStage: ciResult.funnelStage,
     try {
       const completion = drivingSchoolCompletion(
         routingMessage,
-        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedCompletionKnowledge(),
         visitorLanguage,
         enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
@@ -8389,7 +8464,7 @@ funnelStage: ciResult.funnelStage,
     try {
       const completion = swimSchoolCompletion(
         routingMessage,
-        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedCompletionKnowledge(),
         visitorLanguage,
         enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
@@ -8423,7 +8498,7 @@ funnelStage: ciResult.funnelStage,
     try {
       const completion = martialArtsCompletion(
         routingMessage,
-        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedCompletionKnowledge(),
         visitorLanguage,
         enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
@@ -8455,7 +8530,7 @@ funnelStage: ciResult.funnelStage,
     try {
       const completion = musicLessonsCompletion(
         routingMessage,
-        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedCompletionKnowledge(),
         visitorLanguage,
         enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
@@ -8487,7 +8562,7 @@ funnelStage: ciResult.funnelStage,
     try {
       const completion = danceStudioCompletion(
         routingMessage,
-        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedCompletionKnowledge(),
         visitorLanguage,
         enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
@@ -8521,7 +8596,7 @@ funnelStage: ciResult.funnelStage,
     try {
       const completion = gymnasticsCompletion(
         routingMessage,
-        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedCompletionKnowledge(),
         visitorLanguage,
         enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
@@ -8558,7 +8633,7 @@ funnelStage: ciResult.funnelStage,
     try {
       const completion = tennisCompletion(
         routingMessage,
-        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedCompletionKnowledge(),
         visitorLanguage,
         enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
@@ -8596,7 +8671,7 @@ funnelStage: ciResult.funnelStage,
     try {
       const completion = horseRidingCompletion(
         routingMessage,
-        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedCompletionKnowledge(),
         visitorLanguage,
         enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
@@ -8643,7 +8718,7 @@ funnelStage: ciResult.funnelStage,
     try {
       const completion = codingCompletion(
         routingMessage,
-        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedCompletionKnowledge(),
         visitorLanguage,
         enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
@@ -8688,7 +8763,7 @@ funnelStage: ciResult.funnelStage,
     try {
       const completion = childcareResidualCompletion(
         routingMessage,
-        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedCompletionKnowledge(),
         visitorLanguage,
         enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
@@ -8731,7 +8806,7 @@ funnelStage: ciResult.funnelStage,
     try {
       const completion = artClassesCompletion(
         routingMessage,
-        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedCompletionKnowledge(),
         visitorLanguage,
         enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
@@ -8777,7 +8852,7 @@ funnelStage: ciResult.funnelStage,
     try {
       const completion = migrationAgentCompletion(
         routingMessage,
-        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedCompletionKnowledge(),
         visitorLanguage,
         enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
@@ -8827,7 +8902,7 @@ funnelStage: ciResult.funnelStage,
     try {
       const completion = carRentalCompletion(
         routingMessage,
-        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedCompletionKnowledge(),
         visitorLanguage,
         enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
@@ -8879,7 +8954,7 @@ funnelStage: ciResult.funnelStage,
     try {
       const completion = cookingClassesCompletion(
         routingMessage,
-        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedCompletionKnowledge(),
         visitorLanguage,
         enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
@@ -8929,7 +9004,7 @@ funnelStage: ciResult.funnelStage,
     try {
       const completion = chessClassesCompletion(
         routingMessage,
-        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedCompletionKnowledge(),
         visitorLanguage,
         enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
@@ -8981,7 +9056,7 @@ funnelStage: ciResult.funnelStage,
     try {
       const completion = tattooStudioCompletion(
         routingMessage,
-        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedCompletionKnowledge(),
         visitorLanguage,
         enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
@@ -9033,7 +9108,7 @@ funnelStage: ciResult.funnelStage,
     try {
       const completion = escapeRoomCompletion(
         routingMessage,
-        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedCompletionKnowledge(),
         visitorLanguage,
         enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
@@ -9084,7 +9159,7 @@ funnelStage: ciResult.funnelStage,
     try {
       const completion = dryCleaningCompletion(
         routingMessage,
-        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedCompletionKnowledge(),
         visitorLanguage,
         enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
@@ -9136,7 +9211,7 @@ funnelStage: ciResult.funnelStage,
     try {
       const completion = locksmithCompletion(
         routingMessage,
-        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedCompletionKnowledge(),
         visitorLanguage,
         enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
@@ -9189,7 +9264,7 @@ funnelStage: ciResult.funnelStage,
     try {
       const completion = acupunctureCompletion(
         routingMessage,
-        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedCompletionKnowledge(),
         visitorLanguage,
         enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
@@ -9246,7 +9321,7 @@ funnelStage: ciResult.funnelStage,
     try {
       const completion = coworkingCompletion(
         routingMessage,
-        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedCompletionKnowledge(),
         visitorLanguage,
         enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
@@ -9302,7 +9377,7 @@ funnelStage: ciResult.funnelStage,
     try {
       const completion = surfLessonsCompletion(
         routingMessage,
-        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedCompletionKnowledge(),
         visitorLanguage,
         enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
@@ -9356,7 +9431,7 @@ funnelStage: ciResult.funnelStage,
     try {
       const completion = bowlingEntertainmentCompletion(
         routingMessage,
-        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedCompletionKnowledge(),
         visitorLanguage,
         enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
@@ -9412,7 +9487,7 @@ funnelStage: ciResult.funnelStage,
     try {
       const completion = goKartPaintballCompletion(
         routingMessage,
-        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedCompletionKnowledge(),
         visitorLanguage,
         enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
@@ -9467,7 +9542,7 @@ funnelStage: ciResult.funnelStage,
     try {
       const completion = rockClimbingCompletion(
         routingMessage,
-        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedCompletionKnowledge(),
         visitorLanguage,
         enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
@@ -9520,7 +9595,7 @@ funnelStage: ciResult.funnelStage,
     try {
       const completion = axeThrowingCompletion(
         routingMessage,
-        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedCompletionKnowledge(),
         visitorLanguage,
         enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
@@ -9573,7 +9648,7 @@ funnelStage: ciResult.funnelStage,
     try {
       const completion = iceSkatingCompletion(
         routingMessage,
-        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedCompletionKnowledge(),
         visitorLanguage,
         enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
@@ -9627,7 +9702,7 @@ funnelStage: ciResult.funnelStage,
     try {
       const completion = indoorSkydivingCompletion(
         routingMessage,
-        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedCompletionKnowledge(),
         visitorLanguage,
         enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
@@ -9680,7 +9755,7 @@ funnelStage: ciResult.funnelStage,
     try {
       const completion = archeryCompletion(
         routingMessage,
-        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedCompletionKnowledge(),
         visitorLanguage,
         enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
@@ -9736,7 +9811,7 @@ funnelStage: ciResult.funnelStage,
     try {
       const completion = padelCompletion(
         routingMessage,
-        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedCompletionKnowledge(),
         visitorLanguage,
         enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
@@ -9792,7 +9867,7 @@ funnelStage: ciResult.funnelStage,
     try {
       const completion = karaokeCompletion(
         routingMessage,
-        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedCompletionKnowledge(),
         visitorLanguage,
         enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
@@ -9849,7 +9924,7 @@ funnelStage: ciResult.funnelStage,
     try {
       const completion = battingCageCompletion(
         routingMessage,
-        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedCompletionKnowledge(),
         visitorLanguage,
         enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
@@ -9909,7 +9984,7 @@ funnelStage: ciResult.funnelStage,
     try {
       const completion = rollerSkatingCompletion(
         routingMessage,
-        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedCompletionKnowledge(),
         visitorLanguage,
         enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
@@ -9968,7 +10043,7 @@ funnelStage: ciResult.funnelStage,
     try {
       const completion = pickleballCompletion(
         routingMessage,
-        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedCompletionKnowledge(),
         visitorLanguage,
         enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
@@ -10027,7 +10102,7 @@ funnelStage: ciResult.funnelStage,
     try {
       const completion = squashCompletion(
         routingMessage,
-        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedCompletionKnowledge(),
         visitorLanguage,
         enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
@@ -10091,7 +10166,7 @@ funnelStage: ciResult.funnelStage,
     try {
       const completion = trampolineParkCompletion(
         routingMessage,
-        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedCompletionKnowledge(),
         visitorLanguage,
         enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
@@ -10154,7 +10229,7 @@ funnelStage: ciResult.funnelStage,
     try {
       const completion = vrArcadeCompletion(
         routingMessage,
-        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedCompletionKnowledge(),
         visitorLanguage,
         enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
@@ -10201,7 +10276,7 @@ funnelStage: ciResult.funnelStage,
     try {
       const completion = compoundTwoQuestionCompletion(
         routingMessage,
-        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedCompletionKnowledge(),
         visitorLanguage,
         enrichedResponse,
         { finalGuard: true });
@@ -10230,7 +10305,7 @@ funnelStage: ciResult.funnelStage,
     try {
       const completion = brain151ResidualCompletion(
         routingMessage,
-        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedCompletionKnowledge(),
         visitorLanguage,
         enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
@@ -10251,7 +10326,7 @@ funnelStage: ciResult.funnelStage,
     try {
       const completion = brain152ResidualCompletion(
         routingMessage,
-        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedCompletionKnowledge(),
         visitorLanguage,
         enrichedResponse);
       if (completion?.replace) {
@@ -10272,7 +10347,7 @@ funnelStage: ciResult.funnelStage,
     try {
       const completion = brain156ResidualCompletion(
         routingMessage,
-        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedCompletionKnowledge(),
         visitorLanguage,
         enrichedResponse, input.tenantCurrency);
       if (completion?.replace) {
@@ -10299,7 +10374,7 @@ funnelStage: ciResult.funnelStage,
     try {
       const completion = brain159ResidualCompletion(
         routingMessage,
-        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedCompletionKnowledge(),
         visitorLanguage,
         enrichedResponse);
       if (completion?.replace) {
@@ -10325,7 +10400,7 @@ funnelStage: ciResult.funnelStage,
     try {
       const completion = grandTotalWithDeliveryCompletion(
         routingMessage,
-        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedCompletionKnowledge(),
         visitorLanguage,
         enrichedResponse);
       if (completion?.replace) {
@@ -10348,7 +10423,7 @@ funnelStage: ciResult.funnelStage,
     try {
       const completion = minimumOrderQuantityCompletion(
         routingMessage,
-        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedCompletionKnowledge(),
         visitorLanguage,
         enrichedResponse);
       if (completion?.append
@@ -10366,7 +10441,7 @@ funnelStage: ciResult.funnelStage,
     try {
       const completion = taxExclusiveTotalCompletion(
         routingMessage,
-        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedCompletionKnowledge(),
         visitorLanguage,
         enrichedResponse);
       if (completion?.append
@@ -10383,7 +10458,7 @@ funnelStage: ciResult.funnelStage,
     try {
       const completion = spendThresholdGiftCompletion(
         routingMessage,
-        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedCompletionKnowledge(),
         visitorLanguage,
         enrichedResponse);
       if (completion?.append
@@ -10400,7 +10475,7 @@ funnelStage: ciResult.funnelStage,
     try {
       const completion = eligibilityLimitCompletion(
         routingMessage,
-        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedCompletionKnowledge(),
         visitorLanguage,
         enrichedResponse);
       if (completion?.replace) {
@@ -10441,7 +10516,7 @@ funnelStage: ciResult.funnelStage,
     try {
       const completion = variantStockCompletion(
         routingMessage,
-        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedCompletionKnowledge(),
         visitorLanguage,
         enrichedResponse);
       if (completion?.replace) {
@@ -10501,7 +10576,7 @@ funnelStage: ciResult.funnelStage,
     try {
       const compound = completeCompoundAnswer(
         message, enrichedResponse,
-        `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        joinedGroundingKnowledge(),
         chipLang,
       );
       if (compound.repaired.length) {

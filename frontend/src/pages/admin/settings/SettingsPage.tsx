@@ -18,10 +18,11 @@ import { progressAttrs } from '../../../hooks/progressCore';
 import { safeHexColor, safeImageUrl } from '../../../lib/branding-safe';
 import {
   SETTINGS_LANGUAGE_OPTIONS, settingsLanguageChoice,
-  tenantLoadErrorKind, isTransientTenantLoadError,
+  tenantLoadErrorKind, isTransientTenantLoadError, tenantSectionLoadGate,
   type TenantLoadErrorKind,
 } from '../../../lib/settings-tenant-core';
 import { toCsv } from '../../../lib/csv';
+import { AUDIT_SEARCH_DEBOUNCE_MS, isLatestAuditRequest } from '../../../lib/audit-log-search-core';
 import {
   SETTINGS_TABS_IN_DISPLAY_ORDER, SETTINGS_TAB_GROUPS, SETTINGS_TAB_LABELS,
   DEFAULT_SETTINGS_TAB, isKnownSettingsTabParam,
@@ -197,8 +198,13 @@ function TenantLoadError({ title, kind, onRetry }: {
       title={title}
       description={kind === 'access'
         ? 'Your account does not have access to these settings for this workspace, so they cannot be shown or changed here. Nothing was changed — ask the workspace owner if you need access.'
-        : 'This is a loading error, not empty settings — your saved details were not changed. Editing stays paused until they load, so defaults can never overwrite them.'}
-      primaryAction={kind === 'access' ? undefined : { label: 'Retry', onClick: onRetry }}
+        : kind === 'no-workspace'
+          ? 'No workspace is linked to this session, so there are no settings to show or change here. Nothing was changed — reload the page, and sign in again if it keeps happening.'
+          : 'This is a loading error, not empty settings — your saved details were not changed. Editing stays paused until they load, so defaults can never overwrite them.'}
+      primaryAction={kind === 'access' ? undefined
+        : kind === 'no-workspace'
+          ? { label: 'Reload page', onClick: () => window.location.reload() }
+          : { label: 'Retry', onClick: onRetry }}
     />
   );
 }
@@ -329,7 +335,7 @@ export default function SettingsPage() {
 
 function WorkspaceSection() {
   const { addToast } = useToast();
-  const { tenant } = useAuth();
+  const { tenant, loading: authLoading } = useAuth();
   const [workspaceName, setWorkspaceName] = useState('');
   const [workspaceSlug, setWorkspaceSlug] = useState('');
   const [language, setLanguage] = useState('en');
@@ -339,7 +345,11 @@ function WorkspaceSection() {
   const [saving, setSaving] = useState(false);
 
   const load = useCallback(async () => {
-    if (!tenant?.id) { setLoading(false); return; }
+    const gate = tenantSectionLoadGate(authLoading, tenant?.id);
+    if (gate === 'wait-auth') { setLoading(true); return; }
+    if (gate === 'no-workspace' || !tenant?.id) {
+      setLoadError('no-workspace'); setLoading(false); return;
+    }
     setLoading(true);
     setLoadError(null);
     try {
@@ -354,7 +364,7 @@ function WorkspaceSection() {
     } finally {
       setLoading(false);
     }
-  }, [tenant?.id]);
+  }, [tenant?.id, authLoading]);
 
   useEffect(() => { load(); }, [load]);
 
@@ -404,7 +414,7 @@ function WorkspaceSection() {
 
 function BrandingSection() {
   const { addToast } = useToast();
-  const { tenant } = useAuth();
+  const { tenant, loading: authLoading } = useAuth();
   const [companyName, setCompanyName] = useState('');
   const [logoUrl, setLogoUrl] = useState('');
   const [primaryColor, setPrimaryColor] = useState('#A8244B');
@@ -415,7 +425,11 @@ function BrandingSection() {
   const [saving, setSaving] = useState(false);
 
   const load = useCallback(async () => {
-    if (!tenant?.id) { setLoading(false); return; }
+    const gate = tenantSectionLoadGate(authLoading, tenant?.id);
+    if (gate === 'wait-auth') { setLoading(true); return; }
+    if (gate === 'no-workspace' || !tenant?.id) {
+      setLoadError('no-workspace'); setLoading(false); return;
+    }
     setLoading(true);
     setLoadError(null);
     try {
@@ -434,7 +448,7 @@ function BrandingSection() {
     } finally {
       setLoading(false);
     }
-  }, [tenant?.id]);
+  }, [tenant?.id, authLoading]);
 
   useEffect(() => { load(); }, [load]);
 
@@ -1309,7 +1323,7 @@ function SecuritySection() {
 
 function NotificationsSection() {
   const { addToast } = useToast();
-  const { tenant } = useAuth();
+  const { tenant, loading: authLoading } = useAuth();
   // Only wired controls remain: the email toggle gates lead-alert email
   // dispatch and the Slack URL is used for lead alerts (see the API's
   // lead notifier). Weekly/monthly/error/billing/in-app toggles were
@@ -1322,7 +1336,11 @@ function NotificationsSection() {
   const [saving, setSaving] = useState(false);
 
   const load = useCallback(async () => {
-    if (!tenant?.id) { setLoading(false); return; }
+    const gate = tenantSectionLoadGate(authLoading, tenant?.id);
+    if (gate === 'wait-auth') { setLoading(true); return; }
+    if (gate === 'no-workspace' || !tenant?.id) {
+      setLoadError('no-workspace'); setLoading(false); return;
+    }
     setLoading(true);
     setLoadError(null);
     try {
@@ -1335,7 +1353,7 @@ function NotificationsSection() {
     } finally {
       setLoading(false);
     }
-  }, [tenant?.id]);
+  }, [tenant?.id, authLoading]);
 
   useEffect(() => { load(); }, [load]);
 
@@ -1454,19 +1472,29 @@ function AuditLogsSection() {
   const [loading, setLoading] = useState(true);
   const [loadFailed, setLoadFailed] = useState(false);
   const [search, setSearch] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [eventType, setEventType] = useState('all');
   const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
+  const requestSeq = useRef(0);
+
+  // One fetch per typing pause, not per keystroke.
+  useEffect(() => {
+    const timer = setTimeout(() => { setDebouncedSearch(search); }, AUDIT_SEARCH_DEBOUNCE_MS);
+    return () => clearTimeout(timer);
+  }, [search]);
 
   const loadLogs = useCallback(async () => {
+    const seq = ++requestSeq.current;
     setLoading(true);
     try {
       const params = new URLSearchParams({ limit: '50', page: String(page) });
-      if (search) params.set('search', search);
+      if (debouncedSearch) params.set('search', debouncedSearch);
       if (eventType !== 'all') params.set('resourceType', eventType);
       // Backend returns { entries } with createdAt/userName/eventType/resourceType
       // — map onto the UI's timestamp/user/action/resource shape.
       const res = await apiClient.get<{ entries: Array<{ id: string; createdAt: string; userName: string | null; eventType: string; resourceType: string; details: string }>; total: number }>(`/audit?${params}`);
+      if (!isLatestAuditRequest(seq, requestSeq.current)) return;
       setLogs((res.entries || []).map(e => ({
         id: e.id,
         timestamp: e.createdAt,
@@ -1478,12 +1506,13 @@ function AuditLogsSection() {
       setTotalPages(res.total ? Math.ceil(res.total / 50) : 1);
       setLoadFailed(false);
     } catch {
+      if (!isLatestAuditRequest(seq, requestSeq.current)) return;
       setLoadFailed(true);
       addToast('Failed to load audit logs', 'error');
     } finally {
-      setLoading(false);
+      if (isLatestAuditRequest(seq, requestSeq.current)) setLoading(false);
     }
-  }, [addToast, search, eventType, page]);
+  }, [addToast, debouncedSearch, eventType, page]);
 
   useEffect(() => { loadLogs(); }, [loadLogs]);
 

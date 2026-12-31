@@ -1715,7 +1715,19 @@ export function createWidgetRoutes(
         && WIDGET_LOCALES.has(settingsLanguageRaw.trim().toLowerCase())
         && settingsLanguageRaw.trim().toLowerCase() !== 'en'
         ? settingsLanguageRaw.trim().toLowerCase() : null;
+      // Identity of the tenant this config belongs to (dash0153):
+      // the editor previously had to load GET /tenants first just
+      // to learn the slug for the install code, so a transient
+      // failure (or empty list) on that unrelated read failed the
+      // whole "Chat on your website" page even though this
+      // endpoint had the config. Slug is public (it is in the
+      // embed snippet); owner/admin only here regardless.
+      const tenantRow: any = tenantRepo
+        ? (tenantRepo.findById(req.tenantId) || tenantRepo.findBySlug(req.tenantId))
+        : null;
       res.json({
+        tenantId: req.tenantId,
+        tenantSlug: typeof tenantRow?.slug === 'string' ? tenantRow.slug : null,
         allowedDomains: Array.isArray(config?.allowedDomains) ? config.allowedDomains : [],
         allowlistRequired: config?.allowlistRequired === true,
         widgetPaused: config?.widgetPaused === true,

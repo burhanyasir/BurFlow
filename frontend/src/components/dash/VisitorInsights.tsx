@@ -183,7 +183,16 @@ export default function VisitorInsights({ kind, compact = false, days, onDaysCha
   }
 
   if (visitor.loading && !v) {
-    return <div className="h-64 animate-pulse rounded-3xl border border-hairline bg-surface" role="status" aria-busy="true" aria-label="Loading visitor activity" />;
+    // Keep the section titled while loading (dash0153): a bare
+    // pulsing box read as a stuck/blank panel, especially on a
+    // cold backend. The read is time-bounded and lands in the
+    // error panel below with Retry if it cannot complete.
+    return (
+      <Panel>
+        <PanelHead title="Your visitors" sub="Loading visitor activity — who came, from where, which pages, how long they stayed." className="mb-0" />
+        <div className="mt-5 h-48 animate-pulse rounded-3xl border border-hairline bg-surface" role="status" aria-busy="true" aria-label="Loading visitor activity" />
+      </Panel>
+    );
   }
   if (!v) {
     return (
@@ -254,8 +263,8 @@ export default function VisitorInsights({ kind, compact = false, days, onDaysCha
       <PanelHead
         title={total > 0 ? `${total.toLocaleString()} visits in the last ${shownDays} days` : 'Your visitors'}
         sub={prev != null && total > 0
-          ? `${prev.toLocaleString()} in the ${shownDays} days before · totals only, no individual visitor records`
-          : 'Who came, from where, which pages, how long they stayed — totals only, no individual records'}
+          ? `${prev.toLocaleString()} in the ${shownDays} days before · totals only, no individual visitor records · consenting visitors only`
+          : 'Who came, from where, which pages, how long they stayed — totals only, no individual records, and only after a visitor gives consent'}
         actions={windowControls}
         className="mb-0"
       />

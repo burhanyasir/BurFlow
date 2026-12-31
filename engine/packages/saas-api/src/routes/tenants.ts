@@ -26,18 +26,32 @@ import { collectTenantDeletionIds } from '../utils/tenant-deletion';
  * widget — validate the known branding keys when present so an unsafe
  * logo URL or CSS-injection color cannot be persisted through here
  * either. Other settings keys keep their existing behaviour.
+ *
+ * dash0353: only a NEW/changed value is judged (the security47 rule
+ * settingsUrlError below already follows). Every Settings save
+ * round-trips the whole stored settings object, so judging legacy
+ * stored branding (svg data-URI logo, named colour, >100-char name
+ * from an older/other writer) 400'd every settings save forever —
+ * chat-language/RTL change included. Public reads already drop
+ * unsafe stored branding (publicImageUrl/publicHexColor), so letting
+ * the unchanged value round-trip exposes nothing new; changing it to
+ * another unsafe value is still rejected, and clearing stays open.
  */
-function brandingSettingsError(settings: unknown): string | null {
+function brandingSettingsError(settings: unknown, current?: unknown): string | null {
   if (!settings || typeof settings !== 'object' || Array.isArray(settings)) return null;
   const branding = (settings as Record<string, unknown>).branding;
   if (branding === undefined) return null;
+  const cur = (current && typeof current === 'object' && !Array.isArray(current)
+    ? current : {}) as Record<string, unknown>;
+  const curBranding = (cur.branding && typeof cur.branding === 'object' && !Array.isArray(cur.branding)
+    ? cur.branding : {}) as Record<string, unknown>;
   if (!branding || typeof branding !== 'object' || Array.isArray(branding)) {
-    return 'settings.branding must be an object';
+    return branding === cur.branding ? null : 'settings.branding must be an object';
   }
   const b = branding as Record<string, unknown>;
   for (const field of ['logoUrl', 'faviconUrl', 'avatarUrl'] as const) {
     const value = b[field];
-    if (value !== undefined && value !== null && value !== '') {
+    if (value !== undefined && value !== null && value !== '' && value !== curBranding[field]) {
       if (typeof value !== 'string' || value.length > 2048 || !isSafeImageUrl(value)) {
         return `settings.branding.${field} must be an http(s) image URL or inline raster image`;
       }
@@ -45,11 +59,13 @@ function brandingSettingsError(settings: unknown): string | null {
   }
   for (const field of ['primaryColor', 'secondaryColor', 'accentColor'] as const) {
     const value = b[field];
-    if (value !== undefined && value !== null && value !== '' && !isHexColor(value)) {
+    if (value !== undefined && value !== null && value !== '' && value !== curBranding[field]
+      && !isHexColor(value)) {
       return `settings.branding.${field} must be a hex color like #3B82F6 or #38f`;
     }
   }
   if (b.companyName !== undefined && b.companyName !== null
+    && b.companyName !== curBranding.companyName
     && (typeof b.companyName !== 'string' || b.companyName.length > 100)) {
     return 'settings.branding.companyName must be a string of at most 100 characters';
   }
@@ -375,7 +391,7 @@ export function createTenantRoutes(tenantRepo: TenantRepository, userRepo: UserR
       if (currency !== undefined && currency !== null && !normalizedCurrency) {
         errors.push({ field: 'currency', message: 'currency must be a supported ISO 4217 code (e.g. AUD, EUR, GBP, USD)' } as any);
       }
-      const brandingError = brandingSettingsError(settings);
+      const brandingError = brandingSettingsError(settings, tenant.settings);
       if (brandingError) {
         errors.push({ field: 'settings.branding', message: brandingError } as any);
       }

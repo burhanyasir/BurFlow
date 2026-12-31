@@ -17,7 +17,9 @@ import { PgDatabase } from '../db/pg/pg-database';
 const dbs: PgDatabase[] = [];
 
 function fresh(opts: ConstructorParameters<typeof PgDatabase>[1] = {}) {
-  const db = new PgDatabase({ pglite: true }, opts);
+  // WASM init under parallel load can exceed the prod 6s handshake
+  // bound; tests get a generous one (prod default unchanged).
+  const db = new PgDatabase({ pglite: true }, { initTimeoutMs: 20_000, ...opts });
   dbs.push(db);
   return db;
 }
@@ -30,7 +32,7 @@ afterEach(() => {
 
 let shared: PgDatabase;
 beforeAll(() => {
-  shared = new PgDatabase({ pglite: true });
+  shared = new PgDatabase({ pglite: true }, { initTimeoutMs: 20_000 });
 });
 afterAll(() => {
   // Own cleanup — NOT via afterEach, which runs between every test.
@@ -229,7 +231,10 @@ describe('PgDatabase bridge — error handling', () => {
   });
 
   it('unexpected connection loss wakes waiters and the bridge self-heals', () => {
-    const db = fresh();
+    // respawnWaitMs: PGlite WASM re-init (~4s) is far slower than a
+    // pg reconnect; prod default caps the in-call handshake wait at
+    // 2s and warms in the background (freeze 0232 tests below).
+    const db = fresh({ respawnWaitMs: 8_000 });
     db.prepare('CREATE TABLE kill_t (v INT)').run();
     // The kill op itself throws once the worker marks the bridge dead.
     expect(() => db.killConnection()).toThrow(/connection lost/i);
@@ -243,7 +248,7 @@ describe('PgDatabase bridge — error handling', () => {
   });
 
   it('watchdog timeout never hangs and the bridge self-heals', () => {
-    const db = fresh({ opTimeoutMs: 250 });
+    const db = fresh({ opTimeoutMs: 250, respawnWaitMs: 8_000 });
     db.prepare('CREATE TABLE sleep_t (v INT)').run();
     // Worker sleeps 5s; main thread must give up after ~250ms.
     const started = Date.now();
@@ -252,6 +257,37 @@ describe('PgDatabase bridge — error handling', () => {
     // Subsequent ops respawn instead of failing forever.
     expect(db.prepare('SELECT 1 AS x').get()).toEqual({ x: 1 });
     db.close();
+  });
+});
+
+describe('PgDatabase bridge — freeze 0232 stall amplification', () => {
+  it('a timed-out read is not retried synchronously (no watchdog+respawn+retry freeze)', () => {
+    // Live 2026-12-31: lag max 7923ms. Old shape for one stalled
+    // read: 3.5s watchdog + blocking reconnect handshake + 3.5s
+    // retry watchdog in a single sync call. Now the call throws at
+    // the watchdog and the replacement warms in the background.
+    const db = fresh({ opTimeoutMs: 300, respawnWaitMs: 8_000 });
+    const started = Date.now();
+    expect(() => db.prepare('SELECT pg_sleep(5) AS slept').get()).toThrow(/timed out/);
+    // Old code blocked ~4.6s here (300ms + ~4s PGlite respawn init
+    // + retry). Bounded now to roughly the op watchdog.
+    expect(Date.now() - started).toBeLessThan(2_000);
+    // Next op adopts the background-warming worker and succeeds.
+    expect(db.prepare('SELECT 1 AS x').get()).toEqual({ x: 1 });
+    db.close();
+  });
+
+  it('dead-bridge reconnect wait is capped; call fails fast while warming', () => {
+    const db = fresh({ respawnWaitMs: 50 });
+    db.prepare('CREATE TABLE warm_t (v INT)').run();
+    expect(() => db.killConnection()).toThrow(/connection lost/i);
+    const started = Date.now();
+    // PGlite re-init takes ~4s; the call must not park the event
+    // loop for it — it fails fast and the worker keeps warming.
+    expect(() => db.prepare('SELECT 1 AS x').get()).toThrow(/reconnecting/);
+    expect(Date.now() - started).toBeLessThan(1_500);
+    expect(db.bridgeDead).toBe(true);
+    db.close(); // safe while warming
   });
 });
 

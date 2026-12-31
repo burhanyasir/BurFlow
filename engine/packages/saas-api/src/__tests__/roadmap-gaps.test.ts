@@ -98,7 +98,7 @@ describe('lead scoring reasons / decay / value', () => {
 describe('engagement funnel (widget open / message / lead / booking / purchase)', () => {
   it('accepts widget_open and message_sent ingest events', () => {
     const ok = validateVisitorBatch({
-      consent: 'not_denied', sessionKey: 'sess_abc12345',
+      consent: 'granted', sessionKey: 'sess_abc12345',
       events: [
         { type: 'widget_open', path: '/', seq: 2 },
         { type: 'message_sent', path: '/', seq: 3 },

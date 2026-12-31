@@ -53,7 +53,7 @@ describe('topPaths kind gate before LIMIT (dash1832)', () => {
           // Ingest batches cap at 20 events; chunk like the widget.
           for (let i = 0; i < commerceEvents.length; i += 15) {
             const batch = validateVisitorBatch(
-              { consent: 'not_denied', sessionKey, events: commerceEvents.slice(i, i + 15) },
+              { consent: 'granted', sessionKey, events: commerceEvents.slice(i, i + 15) },
               tenantId,
             );
             if (!batch.ok) throw new Error(batch.error);
@@ -62,7 +62,7 @@ describe('topPaths kind gate before LIMIT (dash1832)', () => {
         }
         const ownBatch = validateVisitorBatch(
           {
-            consent: 'not_denied',
+            consent: 'granted',
             sessionKey: 'sess_paths_own',
             events: ownPages.map((path, i) => ({ type: 'page_view', path, seq: i + 1 })),
           },

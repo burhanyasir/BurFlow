@@ -851,14 +851,48 @@ function normalizeImageUrl(raw: string): string {
   return /^https?:\/\//i.test(url) ? url : '';
 }
 
-/** og:image of the page, for a JSON-LD product block with no image
- *  of its own (rescan prep: generic product pages otherwise scan
- *  with no Image line and cards fall back to placeholders). */
-function ogImageUrl(html: string): string {
+/** Page base for resolving relative image URLs: the canonical link
+ *  or og:url, both absolute on real store pages. Without it a
+ *  relative og:image ("/img/vest.jpg" — common on generic shops)
+ *  was dropped and the card rendered the letter placeholder. */
+function pageBaseUrl(html: string): string {
+  for (const tag of scanOpeningTags(html, 'link')) {
+    if (!/rel\s*=\s*["'][^"']*canonical/i.test(tag.attrs)) continue;
+    const m = tag.attrs.match(/href\s*=\s*["']([^"']+)["']/i);
+    if (m && /^https?:\/\//i.test(m[1].trim())) return m[1].trim();
+  }
   for (const tag of scanOpeningTags(html, 'meta')) {
-    if (!/property\s*=\s*["']og:image["']/i.test(tag.attrs)) continue;
+    if (!/property\s*=\s*["']og:url["']/i.test(tag.attrs)) continue;
     const m = tag.attrs.match(/content\s*=\s*["']([^"']+)["']/i);
-    if (m) return normalizeImageUrl(m[1]);
+    if (m && /^https?:\/\//i.test(m[1].trim())) return m[1].trim();
+  }
+  return '';
+}
+
+function resolveImageUrl(raw: string, base: string): string {
+  const absolute = normalizeImageUrl(raw);
+  if (absolute) return absolute;
+  const trimmed = raw.trim();
+  if (!trimmed || !base || /^(?:data|javascript|vbscript):/i.test(trimmed)) return '';
+  try {
+    const resolved = new URL(trimmed, base);
+    return /^https?:$/.test(resolved.protocol) ? resolved.href : '';
+  } catch { return ''; }
+}
+
+/** og:image / twitter:image of the page, for a JSON-LD product
+ *  block with no image of its own (rescan prep: generic product
+ *  pages otherwise scan with no Image line and cards fall back to
+ *  placeholders). Relative values resolve against the page base. */
+function ogImageUrl(html: string): string {
+  const base = pageBaseUrl(html);
+  for (const tag of scanOpeningTags(html, 'meta')) {
+    if (!/(?:property|name)\s*=\s*["'](?:og:image|twitter:image)["']/i.test(tag.attrs)) continue;
+    const m = tag.attrs.match(/content\s*=\s*["']([^"']+)["']/i);
+    if (m) {
+      const resolved = resolveImageUrl(m[1], base);
+      if (resolved) return resolved;
+    }
   }
   return '';
 }
@@ -899,7 +933,8 @@ export function extractJsonLdText(html: string): string {
       const url = textOf(obj.url);
       if (url && !lines.some((l) => l.startsWith('URL:'))) lines.push(`URL: ${url}`);
       const rawImage = Array.isArray(obj.image) ? obj.image[0] : obj.image;
-      const imageUrl = normalizeImageUrl(textOf(asRecord(rawImage)?.url ?? rawImage ?? ''))
+      const imageUrl = resolveImageUrl(
+        textOf(asRecord(rawImage)?.url ?? rawImage ?? ''), pageBaseUrl(html))
         || ogImageUrl(html);
       if (imageUrl) lines.push(`Image: ${imageUrl}`);
       pushBlock(lines);
@@ -1022,8 +1057,11 @@ export function formatShopifyProducts(payload: unknown, origin: string, currency
       .map(asRecord).filter((i): i is Record<string, unknown> => !!i);
     const imageField = asRecord(product.image);
     const featured = asRecord(product.featured_image);
-    const imageSrc = textOf(images[0]?.src ?? imageField?.src ?? featured?.src
-      ?? (typeof product.image === 'string' ? product.image : ''));
+    // featured_image / image also arrive as bare strings in some
+    // Shopify payloads; a ?? chain ending in '' would shadow them.
+    const imageSrc = [images[0]?.src, imageField?.src, featured?.src,
+      product.featured_image, product.image]
+      .map((v) => textOf(v)).find((v) => v) || '';
     const normalizedImage = normalizeImageUrl(imageSrc)
       || (imageSrc.startsWith('/') ? (() => { try { return new URL(imageSrc, origin).href; } catch { return ''; } })() : '');
     if (normalizedImage) lines.push(`Image: ${normalizedImage}`);

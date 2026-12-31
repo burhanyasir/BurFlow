@@ -33,7 +33,7 @@ let tenantB = '';
 function post(tenantId: string): Promise<number> {
   return new Promise((resolve, reject) => {
     const data = JSON.stringify({
-      consent: 'not_denied',
+      consent: 'granted',
       sessionKey: `sess_flood_${ipCounter}`,
       events: [{ type: 'page_view', path: '/' }],
     });

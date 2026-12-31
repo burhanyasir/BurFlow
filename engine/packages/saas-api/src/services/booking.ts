@@ -150,7 +150,7 @@ export function bookingKindForBusinessType(
   if (/education|school|university|college|academy|institute|course|training|tutor|lessons?|admission/.test(type)) return 'counselling';
   if (/restaurant|cafe|café|dining|bistro|eatery|food/.test(type)) return 'table';
   if (/clinic|dental|health|medical|hospital|salon|spa|vet|physio|therapy|doctor/.test(type)) return 'appointment';
-  if (/\b(services?|legal|law firm|agency|consulting|consultancy|repair|plumbing|plumber|cleaning|fitness|gym|yoga|pilates|dance studio|tattoo|piercing|hotel|hospitality|accommodation|mortgage|insurance|broker|rental|hire|coaching|contractor|handyman|electrician|accounting)\b/.test(type)) return 'appointment';
+  if (/\b(services?|legal|law firm|agency|consulting|consultancy|consultants?|advisors?|advisory|repair|plumbing|plumber|cleaning|fitness|gym|yoga|pilates|dance studio|tattoo|piercing|hotel|hospitality|accommodation|mortgage|insurance|broker|rental|hire|coaching|contractor|handyman|electrician|accounting)\b/.test(type)) return 'appointment';
   if (/saas|software|platform|app\b|tech/.test(type)) return 'demo';
   return undefined;
 }
@@ -262,7 +262,7 @@ export function detectBookingIntent(
   // kind noun and never open a flow; FAQ shapes ("demo kya hai?",
   // "demo conversion rate kya hai?", "demo ki price kya hai?")
   // carry no want/book verb and stay with the answer path.
-  const RU_KIND = '(?:demo class|trial class|demo|appointment|table|reservation|viewing|counselling|counseling|consultation|call|meeting)';
+  const RU_KIND = '(?:demo class|trial class|demo|appointment|table|reservation|viewing|counselling|counseling|consultation|call|meeting|session)';
   const romanUrduKindAction =
     new RegExp(`\\b${RU_KIND}\\s+(?:book|schedule|reserve)\\s+(?:karna|karni|karwana|karwani)\\s+hai\\b`).test(text)
     || new RegExp(`\\b${RU_KIND}\\s+(?:book|schedule|reserve)\\s+(?:kar\\s+dein|kar\\s+den|kar\\s+dijiye|kardo|kar\\s+do)\\b`).test(text)
@@ -286,7 +286,7 @@ export function detectBookingIntent(
     return null;
   }
   const explicitKindAction = romanUrduKindAction
-    || /\b(book|schedule|reserve|arrange|request|make)\b[^.?!]*\b(demo class|trial class|demo|appointment|table|reservation|viewing|counselling|counseling|consultation)\b/.test(text);
+    || /\b(book|schedule|reserve|arrange|request|make)\b[^.?!]*\b(demo class|trial class|demo|appointment|table|reservation|viewing|counselling|counseling|consultation|session)\b/.test(text);
   if (/\b(start free|free trial|sign ?up|get started|create (an?|my) account)\b/.test(text) && !explicitKindAction) return null;
   if (/\b(buy|purchase|order)\b[^.?!]*\b(a |the )?book\b/.test(text)) return null;
   // Buying a book, Roman Urdu word order ("book kharidna hai" read
@@ -377,6 +377,10 @@ export function detectBookingIntent(
     if (businessKind === 'viewing') return { kind: 'viewing' };
     return { kind: 'appointment' };
   }
+  // A named session ("strategy session book kar do", live consultant
+  // demo 2026-12-31) is an appointment with that service named —
+  // never the generic five-kind menu, which leaked other verticals.
+  if (/\bsession\b/.test(text)) return { kind: 'appointment' };
   if (/\bdemo\b/.test(text)) {
     if (isEducationType(businessType)) return { kind: 'counselling' };
     return { kind: businessKind && businessKind !== 'demo' ? businessKind : 'demo' };
@@ -811,6 +815,19 @@ function extractService(text: string, draft: BookingDraft): 'rejected' | undefin
   const ofMatch = text.match(/\b(?:demo|viewing)\s+of\s+([^.,;]+?)(?=\s+(?:on|at|tomorrow|today)\b|$)/i);
   if (ofMatch) { draft.service = cleanService(ofMatch[1]) || draft.service; return; }
 
+  // Named session is the service ("strategy session", "discovery
+  // session"): keep up to two qualifier words, drop time/filler
+  // words before them ("kal subah 10 baje strategy session").
+  const sessionMatch = text.toLowerCase().match(/([a-z][a-z'\- ]*?)\bsession\b/);
+  if (sessionMatch && draft.kind === 'appointment') {
+    const stop = new Set(['kal','aaj','parson','subah','shaam','sham','raat','baje','book','please','the','a','an','my','for','tomorrow','today','morning','evening','at','on','me','us','i','want','need','counselling','counseling','to','would','like','could','can','will','pehle','phir','first','then','start','karo','karna','karni']);
+    const words = sessionMatch[1].trim().split(/\s+/).filter((w) => w && !stop.has(w) && !/^\d+$/.test(w));
+    const service = cleanService([...words.slice(-2), 'session'].join(' '));
+    if (service && service !== 'session') { draft.service = service; return; }
+    if (!draft.service) draft.service = 'session';
+    return;
+  }
+
   const forMatch = text.match(
     /\b(?:demo|appointment|consultation|visit|table|viewing|counselling|counseling|reservation)\s+for\s+([^.,;]+?)(?=\s+(?:on|at)\s|\s+(?:tomorrow|today|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b|$)/i,
   );
@@ -984,8 +1001,8 @@ function promptFor(field: BookingField, draft: BookingDraft, invalid = false): s
           : `Happy to take a ${kindLabel(mapped)} request for the team.`;
       }
       return ru
-        ? 'Zaroor, booking request team ke liye note kar leta hoon. Aap kya book karna chahte hain — demo, appointment, table, property viewing, ya counselling?'
-        : 'Happy to take a booking request for the team. What would you like to request — a demo, an appointment, a table, a property viewing, or counselling?';
+        ? 'Zaroor, booking request team ke liye note kar leta hoon. Ye abhi confirm nahi hai — team ke jawab ke baad hi confirm hogi. Aap kya book karna chahte hain — demo, appointment, table, property viewing, ya counselling?'
+        : 'Happy to take a booking request for the team. Please note it is not confirmed until they reply to you. What would you like to request — a demo, an appointment, a table, a property viewing, or counselling?';
     }
     case 'name':
       if (ru) return invalid
@@ -1246,7 +1263,7 @@ export function advanceBooking(
     else if (/\bviewing|property tour\b/i.test(text)) draft.kind = 'viewing';
     else if (/\bdemo\b/i.test(text)) draft.kind = isEducationType(draft.businessType) ? 'counselling' : 'demo';
     else if (/\btable|reservation\b/i.test(text)) draft.kind = 'table';
-    else if (/\bappointment|consultation|visit\b/i.test(text)) draft.kind = 'appointment';
+    else if (/\bappointment|consultation|visit|session\b/i.test(text)) draft.kind = 'appointment';
   }
 
   const awaitingBefore = draft.awaiting;
@@ -1391,7 +1408,9 @@ export function advanceBooking(
     : '';
   return {
     draft,
-    reply: intro + promptFor(next, draft, invalid === next),
+    // The kind prompt carries its own lead-in + honesty line; adding
+    // intro too duplicated 'note kar leta hoon' live (2026-12-31).
+    reply: (next === 'kind' ? '' : intro) + promptFor(next, draft, invalid === next),
     suggestedOptions: optionsFor(next, draft),
     complete: false,
     cancelled: false,

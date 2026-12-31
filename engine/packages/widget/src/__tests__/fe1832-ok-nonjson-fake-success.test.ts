@@ -64,6 +64,7 @@ function realFetch(match: string, special: () => Response) {
 beforeEach(() => {
   document.body.innerHTML = ''; document.head.innerHTML = '';
   localStorage.clear(); sessionStorage.clear();
+  delete (window as any).BurFlowConsent;
   window.history.replaceState({}, '', '/products/cooling-vest');
   vi.spyOn(console, 'warn').mockImplementation(() => {});
   vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -171,6 +172,8 @@ describe('fe1832 request-human ok+non-JSON is not fake success', () => {
 
 describe('fe1832 behavior flush ok+non-JSON does not drop events', () => {
   function startTracker(fetchMock: any): BehaviorTracker {
+    // Consent-granted-only: flush cases exercise collection.
+    (window as any).BurFlowConsent = 'granted';
     vi.stubGlobal('fetch', fetchMock);
     tracker = new BehaviorTracker({
       apiUrl: 'https://api.example', tenantId: 't1', getToken: () => 'tok',

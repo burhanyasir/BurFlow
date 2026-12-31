@@ -68,11 +68,33 @@
 
 .landing .eyebrow {
   font-family: 'Space Grotesk', ui-sans-serif, system-ui, sans-serif;
-  font-size: 0.6875rem;
-  font-weight: 600;
+  /* design-defects-0232: 11px/600 ember read as low-contrast in the
+     VM visual (LIVE SCAN PREVIEW). 12px/700 in accent-foreground
+     (oklch 0.36 light = ~10.4:1 on the white scan card; 0.984 dark
+     on the dark surface) clears WCAG AA with margin, same scheme. */
+  font-size: 0.75rem;
+  font-weight: 700;
   letter-spacing: 0.22em;
   text-transform: uppercase;
-  color: var(--lp-ember);
+  color: var(--eyebrow-color, var(--lp-accent-foreground));
+}
+
+/* Eyebrow on the dark ink CTA panel: a Tailwind text-* utility can
+   never win over the unlayered .landing .eyebrow rule above, so the
+   on-dark colour goes through the variable instead. Primary-
+   foreground flips with the panel (near-white on ink in light,
+   dark on the light ink panel in dark theme); 80% keeps AA. */
+.landing .eyebrow-on-dark {
+  --eyebrow-color: color-mix(in oklab, var(--lp-primary-foreground) 80%, transparent);
+}
+
+/* Sticky SiteHeader is h-16 (64px) + border: every in-page anchor
+   target (#scan, #scan-preview, #pricing, section ids) must land
+   below it, not under it. Class-level so a new section id cannot
+   reintroduce the overlap; 5rem = header + 16px breathing room,
+   same on mobile (header height does not change). */
+.landing [id] {
+  scroll-margin-top: 5rem;
 }
 
 /* ── Decorative layers ──────────────────────────────────────────── */

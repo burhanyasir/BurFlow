@@ -51,7 +51,7 @@ export const BURFLOW_PLANS: BurFlowPlan[] = [
     name: 'Pro',
     monthlyPrice: 49,
     yearlyPrice: 470,
-    note: 'For growing sites',
+    note: 'For high-traffic teams',
     features: [
       '10,000 conversations / mo',
       '200 documents',

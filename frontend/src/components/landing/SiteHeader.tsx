@@ -34,7 +34,7 @@ export function SiteHeader() {
     <header
       className={`sticky top-0 z-50 border-b backdrop-blur-md transition-all duration-300 ${
         scrolled
-          ? 'border-hairline bg-background/95 shadow-soft'
+          ? 'border-hairline bg-background shadow-soft'
           : 'border-transparent bg-background/70'
       }`}
     >
@@ -98,7 +98,7 @@ export function SiteHeader() {
         </div>
       </div>
       {menuOpen && (
-        <div className="border-t border-hairline bg-background/95 md:hidden">
+        <div className="border-t border-hairline bg-background md:hidden">
           <div className="mx-auto w-full max-w-6xl space-y-1 px-6 py-4">
             {navLinks.map((n) => (
               <Link

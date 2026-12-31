@@ -59,3 +59,40 @@ describe('card image lines survive rescan shapes (fasttrack)', () => {
     expect(extractJsonLdText(html)).not.toContain('Image:');
   });
 });
+
+describe('relative / twitter card images resolve (fix0153)', () => {
+  const productBlock = `<script type="application/ld+json">${JSON.stringify({
+    '@type': 'Product', name: 'Dog Cooling Vest',
+    offers: { '@type': 'Offer', price: '59.95', priceCurrency: 'AUD' },
+  })}</script>`;
+
+  it('relative og:image resolves against the canonical URL', () => {
+    const html = `<link rel="canonical" href="https://shop.example/products/vest">`
+      + `<meta property="og:image" content="/img/vest.jpg">` + productBlock;
+    expect(extractJsonLdText(html)).toContain('Image: https://shop.example/img/vest.jpg');
+  });
+
+  it('twitter:image fills in when og:image is absent', () => {
+    const html = `<meta name="twitter:image" content="https://cdn.example.com/vest-tw.jpg">`
+      + productBlock;
+    expect(extractJsonLdText(html)).toContain('Image: https://cdn.example.com/vest-tw.jpg');
+  });
+
+  it('relative JSON-LD image resolves against og:url', () => {
+    const html = `<meta property="og:url" content="https://shop.example/products/vest">`
+      + `<script type="application/ld+json">${JSON.stringify({
+        '@type': 'Product', name: 'Dog Cooling Vest', image: 'img/vest.jpg',
+        offers: { '@type': 'Offer', price: '59.95', priceCurrency: 'AUD' },
+      })}</script>`;
+    expect(extractJsonLdText(html)).toContain('Image: https://shop.example/products/img/vest.jpg');
+  });
+
+  it('Shopify featured_image as a bare string is kept', () => {
+    const records = formatShopifyProducts({ products: [
+      { title: 'Dog Cooling Vest', handle: 'dog-cooling-vest',
+        variants: [{ title: 'M', price: '59.95', available: true }],
+        featured_image: '//cdn.shopify.com/s/files/vest.webp?v=1' },
+    ] }, 'https://wagbreeze.store', 'AUD');
+    expect(records[0].content).toContain('Image: https://cdn.shopify.com/s/files/vest.webp?v=1');
+  });
+});
