@@ -178,12 +178,19 @@ describe('brain0753 multi-buy quantity-aware pack binding', () => {
     expect(completion?.replace || '').not.toContain('169.90');
   });
 
-  it('completer direct: qty>=2 pack family stays with typed builder (no singles total)', () => {
+  it('completer direct: qty>=2 pack family prices the pack, never singles (brain0953)', () => {
+    // Brain0953 supersedes the 0753 null: returning null let
+    // the canned-quote branch dump the bundle description
+    // instead of a total when the typed builder had not
+    // answered. The completer now composes the cheapest
+    // pack combination itself; a stated typed total is
+    // still never replaced (guard above).
     const completion = verticalDetailCompletion(
       '2 cooling vest aur 1 cat window hammock ka total hoga?',
       WAG, 'roman-urdu',
       'Ye tafseel mere paas yahan listed nahi hai.');
-    expect(completion).toBeNull();
+    expect(completion?.replace).toContain('169.90');
+    expect(completion?.replace).not.toContain('189.85');
   });
 });
 
