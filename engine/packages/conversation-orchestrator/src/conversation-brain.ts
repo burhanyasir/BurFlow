@@ -7457,8 +7457,22 @@ funnelStage: ciResult.funnelStage,
 
   if (!isOrderFlowReply && !isFillerReply && !isQuantityReply && !isQuantityTotalClarifyReply(enrichedResponse) && !isTotalsReply2153 && !isBarePriceReply && !isBrain21Reply && !isScopeReply && !isSwitchReply) enrichedResponse = replaceUngroundedPlatformSpeech(enrichedResponse, groundingKnowledge);
   // Natural qualification on buying intent: one question, once.
+  // Brain1153: the pet-weight size check only makes sense for a
+  // product that actually lists size variants — appended after
+  // a 3x car-hammock total (Default variant only) it read as
+  // the form/size interrogation that replaced total+link live.
+  // A bound product with no size variant suppresses it; a sized
+  // product (vest XS-XL) keeps it.
+  const boundForQualify1153 = tenantOwnBusiness
+    ? bindNamedCards(extractProductCards(groundingKnowledge, 96)
+      .filter((c) => c.price), message)
+    : [];
+  const boundHasSizes1153 = boundForQualify1153.some((c) =>
+    [...(c.variants || []), ...(c.variantPrices || []).map((v) => v.variant)]
+      .some((v) => /\b(xs|s|m|l|xl|xxl|small|medium|large)\b/i.test(v)));
   const qualify = tenantOwnBusiness && !declineReply && !orderFlow
     && !isQuantityTotalClarifyReply(enrichedResponse)
+    && !(boundForQualify1153.length && !boundHasSizes1153)
     ? qualificationPrompt(message, historyTexts, visitorLanguage, capability) : null;
   if (qualify && enrichedResponse !== OUT_OF_KNOWLEDGE_REPLY
       && !enrichedResponse.includes(qualify.slice(0, 24))) {

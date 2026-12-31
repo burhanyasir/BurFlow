@@ -547,12 +547,21 @@ function extractName(text: string): string | undefined {
     // Roman Urdu: "mera naam Ahmed hai" — previously invisible, so a
     // name correction in Roman Urdu never replaced the old name.
     text.match(/\bmera naam\s+([A-Za-z][A-Za-z'’-]+(?:\s+[A-Za-z][A-Za-z'’-]+){0,2}?)\s+hai\b/i) ||
+    // Brain0953: bare "naam Ahmed hai" at the end of a booking
+    // turn ("table book kar do, naam Ahmed hai") was not
+    // captured and the flow re-asked the name. Question shapes
+    // ("naam kya hai") are guarded by the stopwords below.
+    text.match(/\bnaam\s+([A-Za-z][A-Za-z'’-]+(?:\s+[A-Za-z][A-Za-z'’-]+){0,2}?)\s+hai\b/i) ||
+    text.match(/\bnaam\s*[:\-]\s*([A-Za-z][A-Za-z'’-]+(?:\s+[A-Za-z][A-Za-z'’-]+){0,2})/i) ||
     text.match(/\bname\s*[:\-]\s*([A-Za-z][A-Za-z'’-]+(?:\s+[A-Za-z][A-Za-z'’-]+){0,2})/i) ||
     text.match(/\b(?:[Ii]'?m|[Ii] am|[Tt]his is)\s+([A-Z][A-Za-z'’-]+(?:\s+[A-Z][A-Za-z'’-]+){0,2})(?=\s*(?:,|\.|!|$|\s+(?:and|from|at)\b))/);
   const name = match?.[1]?.trim().replace(/\s+(and|from|at)$/i, '');
   // "my name is not Ali" names who they are NOT — never store it.
   if (!name || /^(not|nahi|nhi|nahin)\b/i.test(name)) return undefined;
   if (/^(here|looking|interested|booking|a|the)$/i.test(name)) return undefined;
+  // "naam kya hai" / "konsa naam likhe" ask for a name, they do
+  // not state one (brain0953 guard for the bare-naam shape).
+  if (/^(kya|konsa|kaunsa|kon|likhe|likha|batao|bata|chahiye|hoga|hogi)\b/i.test(name)) return undefined;
   return name;
 }
 
@@ -763,7 +772,10 @@ function extractService(text: string, draft: BookingDraft): 'rejected' | undefin
     ? text.match(/\btable\s+for\s+(\d{1,3}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty)\b/i)
       || text.match(/\bfor\s+(\d{1,3}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty)\s+(?:people|persons|guests)\b/i)
       // Roman Urdu party size (facets 1753): "4 log hain".
-      || text.match(/\b(\d{1,3}|ek|do|teen|char|chaar|paanch|panch|chhe|saat|aath|nau|das)\s+(?:log|bande|banday|mehmaan|afraad)\b/i)
+      // Brain0953: "6 logon ke liye" — the oblique plural
+      // logon/logo/bandon/mehmaanon never matched \blog\b, so
+      // the stated party size was dropped beside the name.
+      || text.match(/\b(\d{1,3}|ek|do|teen|char|chaar|paanch|panch|chhe|saat|aath|nau|das)\s+(?:logon|logoun|logo|log|bandon|bande|banday|mehmaanon|mehmaan|afraad)\b/i)
     : null;
   if (party) {
     const size = parsePartySize(party[1]);
@@ -1406,11 +1418,30 @@ export function advanceBooking(
       ? `Zaroor, aap ki ${kindLabel(draft.kind)} request team ke liye note kar leta hoon. Ye abhi confirm nahi hai — team ke jawab ke baad hi confirm hogi. ${safetyNote}`
       : `Happy to take that ${kindLabel(draft.kind)} request for the team. Please note it is not confirmed until they reply to you. ${safetyNote}`)
     : '';
+  // Brain0953: echo the slots captured so far (stated name,
+  // party size, date/time, service) so the visitor can see
+  // they were noted instead of being re-asked — "naam Ahmed
+  // hai, 6 logon ke liye, raat 8 baje" previously got only
+  // "konsa naam likhe?" back.
+  const capturedParts = [
+    draft.name ? (ru ? `naam ${draft.name}` : `name ${draft.name}`) : '',
+    draft.partySize ? (ru ? `${draft.partySize} log` : `${draft.partySize} people`) : '',
+    draft.service && !/^table for \d+$/i.test(draft.service)
+      ? draft.service : '',
+    draft.dateText || draft.date || '',
+    draft.timeText || draft.time || '',
+  ].filter(Boolean);
+  const newlyNamed = !!draft.name && !(existing && existing.name);
+  const capturedEcho = capturedParts.length && (isNew || newlyNamed)
+    ? (ru
+      ? `Note kar liya: ${capturedParts.join(', ')}. `
+      : `Noted: ${capturedParts.join(', ')}. `)
+    : '';
   return {
     draft,
     // The kind prompt carries its own lead-in + honesty line; adding
     // intro too duplicated 'note kar leta hoon' live (2026-12-31).
-    reply: (next === 'kind' ? '' : intro) + promptFor(next, draft, invalid === next),
+    reply: (next === 'kind' ? '' : intro + capturedEcho) + promptFor(next, draft, invalid === next),
     suggestedOptions: optionsFor(next, draft),
     complete: false,
     cancelled: false,
