@@ -1,7 +1,8 @@
 import { WidgetConfig, ChatMessage, ConversationUIState, SmartButton } from './types';
 import { streamChat, CHAT_BUSY_MESSAGE, CONVERSATION_QUOTA_MESSAGE, MONTHLY_SPEND_LIMIT_MESSAGE, WIDGET_GATE_MESSAGE, RATE_LIMITED_MESSAGE, CHAT_FALLBACK_RESPONSE, UNAVAILABLE_WARMING_UP_MESSAGE, UNAVAILABLE_TIMEOUT_MESSAGE, UNAVAILABLE_GENERIC_MESSAGE } from './stream-client';
 import { t, detectLocale, dirForLocale, dirForText, langForText, formLocaleForVisitorMessage, LOCALES } from './i18n';
-import { BehaviorTracker, ProactivePrompt } from './behavior';
+import { BehaviorTracker, ProactivePrompt, browserOptedOut } from './behavior';
+import { ConsentChoice, ConsentPromptInputs, consentFeatureActive, shouldShowConsentPrompt, readStoredConsentChoice, storeConsentChoice } from './consent';
 import { nextHistoryPollDelayMs, nextConfigPollDelayMs, nextSseReconnectDelayMs } from './poll-schedule';
 import { isSafeCustomCss } from './custom-css';
 import { localFallbackAnswer } from './local-fallback';
@@ -104,10 +105,22 @@ export function isCompositionEnter(e: KeyboardEvent): boolean {
 export function formatMessageTime(timestamp: number, locale?: string): string {
   const raw = (locale || (typeof navigator !== 'undefined' ? navigator.language : '') || 'en')
     .trim().replace(/_/g, '-');
+  // A restored transcript from an earlier day showed bare times
+  // ("12:00 AM") with no date, so a returning visitor's old
+  // conversation read as pre-seeded that morning (VM visual
+  // 2026-12-31). Same-day keeps the bare time; any other day
+  // carries its date. Invalid stamps render as now, never epoch.
+  const when = Number.isFinite(timestamp) && timestamp > 0 ? new Date(timestamp) : new Date();
+  const now = new Date();
+  const sameDay = when.getFullYear() === now.getFullYear()
+    && when.getMonth() === now.getMonth() && when.getDate() === now.getDate();
+  const format = (tag: string): string => sameDay
+    ? when.toLocaleTimeString(tag, { hour: '2-digit', minute: '2-digit' })
+    : `${when.toLocaleDateString(tag, { day: 'numeric', month: 'short' })}, ${when.toLocaleTimeString(tag, { hour: '2-digit', minute: '2-digit' })}`;
   try {
-    return new Date(timestamp).toLocaleTimeString(raw, { hour: '2-digit', minute: '2-digit' });
+    return format(raw);
   } catch {
-    return new Date(timestamp).toLocaleTimeString(detectLocale(locale), { hour: '2-digit', minute: '2-digit' });
+    return format(detectLocale(locale));
   }
 }
 
@@ -834,6 +847,7 @@ const DEFAULT_CONFIG: Required<Omit<WidgetConfig, 'tenantId' | 'apiKey' | 'widge
   behaviorEnabled: true,
   proactiveEnabled: true,
   behaviorConsent: undefined as any,
+  consentPromptEnabled: true,
   hideBranding: false,
 };
 
@@ -975,6 +989,15 @@ export class ChatWidget {
   private preOpenAutoDismissAction: (() => void) | null = null;
   private behaviorTracker: BehaviorTracker | null = null;
   private proactivePrompt: ProactivePrompt | null = null;
+  /** Consent banner (2026-12-31): the visitor's stored choice, the
+   *  fixed prompt card shown once while undecided, the in-chat panel
+   *  reopened from the footer privacy link, and the watch that hides
+   *  the card if the site's own banner decides first. */
+  private consentChoice: ConsentChoice | null = null;
+  private consentCardEl: HTMLDivElement | null = null;
+  private consentPanelEl: HTMLDivElement | null = null;
+  private consentRowEl: HTMLDivElement | null = null;
+  private consentWatchTimer: ReturnType<typeof setInterval> | null = null;
   private widgetOpenedOnce = false;
   private handoffEl: HTMLDivElement | null = null;
   private handoffShown = false;
@@ -982,6 +1005,24 @@ export class ChatWidget {
   private takeoverEl: HTMLDivElement | null = null;
   private takeoverShown = false;
   private placeholderInterval: ReturnType<typeof setInterval> | null = null;
+  /** Language the visitor is actually chatting in, detected from
+   *  their own typed messages (Roman Urdu included). The reply and
+   *  chips already switch with the visitor; the rotating composer
+   *  placeholder read only the tenant-configured locale, so it kept
+   *  rotating English after a Roman Urdu switch (VM visual
+   *  2026-12-31). Null = follow the configured locale. */
+  private visitorLocale: string | null = null;
+  /** Explicit visitor pick from the header language selector. Wins
+   *  over the tenant locale (incl. every remote-config poll) and is
+   *  remembered per tenant; null = tenant locale rules. */
+  private localeOverride: string | null = null;
+  private languageSelectEl: HTMLSelectElement | null = null;
+  /** Pointer is over / pressed inside the pre-open panel: its
+   *  auto-dismiss must defer, never collapse under the visitor's
+   *  cursor mid-click (VM visual 2026-12-31: popup collapsed and
+   *  ate the first chip click). */
+  private preOpenPointerInside = false;
+  private preOpenPointerDown = false;
   private autoOpenTimer: ReturnType<typeof setTimeout> | null = null;
   private autoOpenFired = false;
   private headerLogoEl: HTMLImageElement | null = null;
@@ -997,6 +1038,10 @@ export class ChatWidget {
    *  dropping back down re-arms the higher bands. */
   private charLimitBand = 0;
   private footerEl: HTMLDivElement | null = null;
+  /** Composer wrapper: floating notices (connection error, busy)
+   *  dock in-flow directly above it while the chat is open so they
+   *  can never cover the input (design-defects-0232). */
+  private inputAreaEl: HTMLDivElement | null = null;
   /** The primaryColor from the embed data-attribute — preserved over remote config. */
   private embedPrimaryColor: string | null = null;
   /** Long-lived SSE stream of takeover events (TAKEOVER_STARTED / OPERATOR_MESSAGE / TAKEOVER_ENDED). */
@@ -1130,9 +1175,69 @@ export class ChatWidget {
    *  Storage-managed sessions (the autoinit shape) adopt a reset
    *  from another tab instead of keeping the deleted conversation. */
   private hostProvidedSessionId = false;
+  private localeOverrideKey(): string {
+    return `cw_locale_${this.config.tenantId || 'site'}`;
+  }
+
+  /** Visitor picked a language in the header selector: chrome,
+   *  direction (RTL for ar/ur), placeholders and starter chips all
+   *  follow at once, and the pick is remembered per tenant. The
+   *  tenant's configured locale is untouched server-side; clearing
+   *  back to it happens by picking it in the same selector. */
+  private setLocaleOverride(locale: string): void {
+    if (locale !== 'ur-latn' && !(LOCALES as readonly string[]).includes(locale)) return;
+    this.localeOverride = locale;
+    this.visitorLocale = null;
+    this.config.locale = locale;
+    try { window.localStorage.setItem(this.localeOverrideKey(), locale); } catch { /* private mode */ }
+    if (this.languageSelectEl) this.languageSelectEl.value = locale;
+    this.applyLocaleChrome();
+    this.updateHeaderText();
+    this.refreshComposerPlaceholder();
+  }
+
+  /** Locale for visitor-facing composer copy: an explicit selector
+   *  pick first, then the language the visitor is chatting in, then
+   *  the tenant-configured locale. */
+  private composerLocale(): string {
+    return this.localeOverride || this.visitorLocale || this.config.locale || 'en';
+  }
+
+  /** Track the visitor's chat language from their own typed message
+   *  so composer copy follows the switch the reply already made.
+   *  A clear English message hands control back to the configured
+   *  locale; an ambiguous one (bare price, email, "ok") changes
+   *  nothing. Tenant chip copy never reaches here — chips are the
+   *  business's words, not the visitor's language signal. */
+  private noteVisitorMessageLanguage(text: string): void {
+    const detected = formLocaleForVisitorMessage(text);
+    let next = this.visitorLocale;
+    if (detected) {
+      next = detected;
+    } else if (this.visitorLocale && this.visitorLocale !== 'en') {
+      const englishHits = (text.toLowerCase()
+        .match(/\b(the|what|how|can|you|please|price|much|does|do|is|are|i|want|need|book|buy|show|tell|me|my|your|this|that|for|and|with)\b/g) || []).length;
+      if (englishHits >= 3) next = null;
+    }
+    if (next === this.visitorLocale) return;
+    this.visitorLocale = next;
+    this.refreshComposerPlaceholder();
+  }
+
+  /** Repaint the composer placeholder in the current composer locale
+   *  right away (the 3s rotation only ticks while unfocused, and a
+   *  just-sent visitor is focused with an empty composer). Never
+   *  touch a draft. */
+  private refreshComposerPlaceholder(): void {
+    if (this.inputEl && !this.inputEl.value && this.placeholders.length) {
+      this.inputEl.placeholder = this.placeholders[0];
+      this.inputEl.setAttribute('aria-label', t('input.label', this.composerLocale()));
+    }
+  }
+
   private get placeholders(): string[] {
     const type = canonicalWidgetTypeText(this.businessProfile);
-    const locale = this.config.locale;
+    const locale = this.composerLocale();
     // Store signals beyond businessType: many tenants only have industry
     // or store-flavoured greeting/starters (WagBreeze showed SaaS
     // placeholders despite store chips). myshopify host counts too.
@@ -1215,6 +1320,18 @@ export class ChatWidget {
         }
       }
     }
+    // A returning visitor's explicit language pick outranks the
+    // tenant locale from the first paint (no English flash, then a
+    // flip when remote config lands). Validated against the known
+    // catalogs — stored values are visitor-controlled.
+    try {
+      const storedLocale = window.localStorage.getItem(this.localeOverrideKey());
+      if (storedLocale && (storedLocale === 'ur-latn'
+        || (LOCALES as readonly string[]).includes(storedLocale))) {
+        this.localeOverride = storedLocale;
+        this.config.locale = storedLocale;
+      }
+    } catch { /* localStorage unavailable */ }
     this.config.primaryColor = ensureWhiteTextContrast(this.config.primaryColor);
     this.config.accentColor = ensureWhiteTextContrast(this.config.accentColor);
     this.embedPrimaryColor = config.primaryColor ? this.config.primaryColor : null;
@@ -1249,7 +1366,7 @@ export class ChatWidget {
          link, welcome cards) overflow their panel and overflow:hidden
          clips the last flex item — the teaser chevron on both live
          sites (VM visual 2026-12-25 05:53, Team4 0632). */
-      .cw-bubble, .cw-bubble *, .cw-container, .cw-container *, .cw-preopen-panel, .cw-preopen-panel * { box-sizing:border-box !important; }
+      .cw-bubble, .cw-bubble *, .cw-container, .cw-container *, .cw-preopen-panel, .cw-preopen-panel *, .cw-consent-card, .cw-consent-card * { box-sizing:border-box !important; }
       /* Card row is a horizontal scroller with a deliberate right-edge
          peek; without a visible scrollbar the cut card reads as broken. */
       .cw-product-cards { scrollbar-width:thin; scrollbar-color:#D1D5DB transparent; }
@@ -1269,6 +1386,9 @@ export class ChatWidget {
       .cw-action-button:active { transform:scale(0.96) !important; box-shadow:none !important; }
       html.cw-widget-open .cw-bubble { display:none !important; visibility:hidden !important; opacity:0 !important; pointer-events:none !important; }
       html.cw-widget-open .cw-preopen-panel { display:none !important; visibility:hidden !important; opacity:0 !important; pointer-events:none !important; }
+      /* Consent card yields to the open chat (never blocks it) and
+         returns on close while still undecided. */
+      html.cw-widget-open .cw-consent-card { display:none !important; visibility:hidden !important; opacity:0 !important; pointer-events:none !important; }
       .cw-bubble-hidden { display:none !important; visibility:hidden !important; opacity:0 !important; pointer-events:none !important; }
       .cw-container { display:none !important; flex-direction:column !important; overflow:hidden !important; width:min(380px,calc(100vw - 24px)) !important; max-width:min(380px,calc(100vw - 24px)) !important; }
       .cw-messages { flex:1 1 0 !important; min-height:0 !important; overflow-y:auto !important; }
@@ -1362,6 +1482,11 @@ export class ChatWidget {
       html[data-cw-theme='dark'] .cw-char-counter, html[data-cw-theme='dark'] .cw-citations,
       html[data-cw-theme='dark'] .cw-msg-time { color:#9CA3AF !important; }
       html[data-cw-theme='dark'] .cw-preopen-escape, html[data-cw-theme='dark'] .cw-citations a { color:#93C5FD !important; }
+      html[data-cw-theme='dark'] .cw-consent-card, html[data-cw-theme='dark'] .cw-consent-panel { background:#1F2937 !important; border-color:#374151 !important; }
+      html[data-cw-theme='dark'] .cw-consent-title { color:#E5E7EB !important; }
+      html[data-cw-theme='dark'] .cw-consent-body { color:#D1D5DB !important; }
+      html[data-cw-theme='dark'] .cw-consent-state, html[data-cw-theme='dark'] .cw-consent-link { color:#9CA3AF !important; }
+      html[data-cw-theme='dark'] .cw-consent-decline { background:#111827 !important; color:#E5E7EB !important; border-color:#4B5563 !important; }
       /* fe0953: ::placeholder was never styled, so the rotating
          example questions and the handoff field hints rendered in
          the UA default grey (Chrome #757575, Firefox opacity 0.54
@@ -1395,7 +1520,8 @@ export class ChatWidget {
          styles set outline:none / border:none on several of them. */
       .cw-bubble:focus-visible, .cw-container button:focus-visible, .cw-container a:focus-visible,
       .cw-container input:focus-visible, .cw-container textarea:focus-visible,
-      .cw-preopen-panel button:focus-visible, .cw-product-cards:focus-visible,
+      .cw-preopen-panel button:focus-visible, .cw-consent-card button:focus-visible,
+      .cw-product-cards:focus-visible,
       .cw-messages:focus-visible, .cw-active-card:focus-visible {
         outline:3px solid var(--cw-primary-color,#006248) !important; outline-offset:2px !important; }
       /* fe0853: a primary ring is invisible where the surface behind
@@ -1411,12 +1537,27 @@ export class ChatWidget {
       html[data-cw-theme='dark'] .cw-container input:focus-visible,
       html[data-cw-theme='dark'] .cw-container textarea:focus-visible,
       html[data-cw-theme='dark'] .cw-preopen-panel button:focus-visible,
+      html[data-cw-theme='dark'] .cw-consent-card button:focus-visible,
       html[data-cw-theme='dark'] .cw-product-cards:focus-visible,
       html[data-cw-theme='dark'] .cw-messages:focus-visible,
       html[data-cw-theme='dark'] .cw-active-card:focus-visible {
         outline-color:#93C5FD !important; }
       html .cw-container .cw-header button:focus-visible {
         outline-color:#fff !important; }
+      /* dash0632: language select + three 44px icon buttons in one
+         row left the title/subtitle ~63px in the 380px panel (less
+         on a 320px phone), squeezing the AI-disclosure subtitle
+         into a narrow column and making the selector read as
+         clipped. Wrap instead: identity keeps a readable basis,
+         actions drop to their own end-aligned row when they cannot
+         share the row. The select also gets the header's white
+         keyboard-focus ring — it was the one header control with
+         no :focus-visible rule. */
+      .cw-header { flex-wrap:wrap !important; row-gap:2px; }
+      .cw-header-info { flex:1 1 170px; }
+      .cw-header-actions { margin-inline-start:auto; }
+      html .cw-container .cw-header select:focus-visible {
+        outline:3px solid #fff !important; outline-offset:2px !important; }
       .cw-handoff-input:focus { border-color:var(--cw-primary-color,#006248) !important; box-shadow:0 0 0 3px color-mix(in srgb, var(--cw-primary-color,#006248) 12%, transparent) !important; background:#fff !important; }
       /* Every widget control meets the same 44px target pattern the
          pre-open rows/escape, card ask and CTA already used (Team4
@@ -1429,11 +1570,12 @@ export class ChatWidget {
         /* <16px inputs make iOS Safari zoom the host page on focus. */
         .cw-handoff-input { font-size:16px !important; min-height:44px !important; }
         .cw-preopen-panel { max-width:calc(100vw - 32px) !important; }
+        .cw-consent-card { bottom:72px !important; }
         .cw-preopen-panel.cw-preopen-left { left:16px !important; right:auto !important; }
         .cw-preopen-panel.cw-preopen-right { right:16px !important; left:auto !important; }
       }
       @media (prefers-reduced-motion: reduce) {
-        .cw-bubble, .cw-container, .cw-container *, .cw-preopen-panel, .cw-preopen-panel * {
+        .cw-bubble, .cw-container, .cw-container *, .cw-preopen-panel, .cw-preopen-panel *, .cw-consent-card, .cw-consent-card * {
           animation:none !important; transition:none !important; }
         .cw-bubble:hover, .cw-send:hover, .cw-welcome-card:hover, .cw-action-button:active { transform:none !important; }
       }
@@ -1458,6 +1600,10 @@ export class ChatWidget {
     // chat window to the DOM, abort to prevent duplicate launchers/windows on
     // the same page.
     if (document.querySelector('.cw-bubble') || document.querySelector('.cw-container')) return false;
+    // Stored consent choice applies before the tracker reads the
+    // flag, so a returning visitor's grant/decline is honoured from
+    // the first event decision of this page load.
+    this.applyStoredConsentChoice();
     this.injectStyles();
     this.applyBrandingVars();
     this.createBubble();
@@ -1484,6 +1630,7 @@ export class ChatWidget {
       this.subscribeTakeoverEvents();
     }
     this.startBehaviorTracking();
+    this.maybeShowConsentPrompt();
     return true;
   }
 
@@ -1510,6 +1657,10 @@ export class ChatWidget {
 
   private showProactivePrompt(prompt: ProactivePrompt): void {
     if (this.isOpen || !this.preOpenPanelEl || this.preOpenCapped()) return;
+    // A proactive prompt only fires after a grant, so a still-visible
+    // consent card is obsolete (site banner granted first): never
+    // stack the two cards in the same corner.
+    this.hideConsentCard();
     this.markPreOpenShown();
     this.proactivePrompt = prompt;
     if (this.preOpenQuestionEl) this.preOpenQuestionEl.textContent = prompt.message;
@@ -1523,6 +1674,211 @@ export class ChatWidget {
         this.dismissPreOpenPanel();
       }
     });
+  }
+
+  /**
+   * Consent banner (2026-12-31): the gate collects only after an
+   * explicit grant, so the widget itself must offer the grant path —
+   * a site without its own consent wiring otherwise gets zero visitor
+   * signals forever. One honest prompt per visitor: plain wording of
+   * what is counted, Accept/Decline at equal size, no close button
+   * with an ambiguous meaning, decline stored and never re-asked,
+   * DNT/GPC never prompted, and the choice stays changeable from the
+   * footer privacy link. The chat works regardless; the card is
+   * non-modal, never steals focus, and hides while the chat is open
+   * (html.cw-widget-open rule) instead of blocking it.
+   */
+  private consentInputs(): ConsentPromptInputs {
+    return {
+      behaviorEnabled: this.config.behaviorEnabled,
+      consentPromptEnabled: this.config.consentPromptEnabled,
+      configConsent: this.config.behaviorConsent,
+      siteFlag: typeof window !== 'undefined' ? (window as any).BurFlowConsent : undefined,
+      storedChoice: this.consentChoice,
+      browserOptedOut: browserOptedOut(),
+    };
+  }
+
+  /** A returning visitor's stored choice wins over a site flag: they
+   *  decided explicitly, and a site default must not resurrect
+   *  tracking after a decline (or silence a grant). Skipped when the
+   *  owner runs their own banner — their flag is then authoritative. */
+  private applyStoredConsentChoice(): void {
+    this.consentChoice = readStoredConsentChoice(this.config.tenantId);
+    if (this.consentChoice && this.config.consentPromptEnabled !== false
+      && typeof window !== 'undefined') {
+      (window as any).BurFlowConsent = this.consentChoice;
+    }
+  }
+
+  private maybeShowConsentPrompt(): void {
+    if (typeof document === 'undefined' || !document.body) return;
+    if (!shouldShowConsentPrompt(this.consentInputs())) return;
+    if (!this.consentCardEl) {
+      this.consentCardEl = this.buildConsentSurface('cw-consent-card');
+      const side = this.config.position === 'bottom-left' ? 'left:20px;' : 'right:20px;';
+      this.consentCardEl.style.cssText =
+        `position:fixed;bottom:76px;${side}z-index:999991;width:calc(100vw - 32px);max-width:320px;box-sizing:border-box;background:#fff;border:1px solid #E5E7EB;border-radius:14px;box-shadow:0 20px 60px rgba(15,23,42,0.12),0 8px 32px rgba(0,0,0,0.06);padding:14px;animation:cw-slide-in 0.3s cubic-bezier(0.16,1,0.3,1);font-family:inherit;text-align:start;`;
+      document.body.appendChild(this.consentCardEl);
+    }
+    this.renderConsentSurface(this.consentCardEl);
+    this.consentCardEl.style.display = 'block';
+    // The site's own banner may decide after we mount (it loads
+    // slower, or the visitor answers it first): hide our card the
+    // moment an external decision lands instead of double-prompting.
+    // Bounded to the card's visible life, like the tracker poll.
+    if (!this.consentWatchTimer) {
+      this.consentWatchTimer = setInterval(() => {
+        const flag = (window as any).BurFlowConsent;
+        if (flag === 'granted' || flag === 'denied') this.hideConsentCard();
+      }, 1000);
+    }
+  }
+
+  private hideConsentCard(): void {
+    if (this.consentWatchTimer) clearInterval(this.consentWatchTimer);
+    this.consentWatchTimer = null;
+    if (this.consentCardEl) this.consentCardEl.style.display = 'none';
+  }
+
+  /** True while the undecided prompt owns the launcher corner: the
+   *  marketing teaser must not stack over a consent decision. */
+  private consentPromptVisible(): boolean {
+    return Boolean(this.consentCardEl && this.consentCardEl.style.display !== 'none');
+  }
+
+  /**
+   * One consent surface builder for both homes: the fixed prompt card
+   * (chat closed) and the in-chat panel reopened from the footer
+   * privacy link (chat open — the fixed card is CSS-hidden then, so
+   * the withdraw/grant path needs an inside surface). Same wording,
+   * same equal-size buttons either way.
+   */
+  private buildConsentSurface(className: string): HTMLDivElement {
+    const el = document.createElement('div');
+    el.className = className;
+    el.setAttribute('role', 'region');
+    el.setAttribute('aria-label', t('consent.title', this.config.locale));
+    el.setAttribute('lang', detectLocale(this.config.locale));
+    el.setAttribute('dir', dirForLocale(this.config.locale));
+
+    const title = document.createElement('div');
+    title.className = 'cw-consent-title';
+    title.style.cssText = 'font-size:13.5px;font-weight:700;color:#111827;line-height:1.4;';
+    el.appendChild(title);
+
+    const body = document.createElement('p');
+    body.className = 'cw-consent-body';
+    body.style.cssText = 'margin:6px 0 0;font-size:12.5px;color:#374151;line-height:1.55;';
+    el.appendChild(body);
+
+    const state = document.createElement('p');
+    state.className = 'cw-consent-state';
+    state.style.cssText = 'margin:8px 0 0;font-size:11.5px;color:#6B7280;line-height:1.45;display:none;';
+    el.appendChild(state);
+
+    const row = document.createElement('div');
+    row.style.cssText = 'display:flex;gap:8px;margin-top:12px;';
+    // Equal prominence: identical size, weight and placement; only
+    // the fill differs. No dismiss/close affordance — declining is
+    // a first-class answer, not a hunt for a small x.
+    const buttonCss = 'flex:1;min-height:44px;padding:10px 12px;border-radius:10px;font-size:13px;font-weight:600;font-family:inherit;cursor:pointer;line-height:1.3;';
+    const declineBtn = document.createElement('button');
+    declineBtn.type = 'button';
+    declineBtn.className = 'cw-consent-decline';
+    declineBtn.style.cssText = `${buttonCss}background:#fff;color:#111827;border:1px solid #D1D5DB;`;
+    declineBtn.addEventListener('click', () => this.decideConsent('denied'));
+    const acceptBtn = document.createElement('button');
+    acceptBtn.type = 'button';
+    acceptBtn.className = 'cw-consent-accept';
+    acceptBtn.style.cssText = `${buttonCss}background:var(--cw-primary-color,#006248);color:#fff;border:1px solid var(--cw-primary-color,#006248);`;
+    acceptBtn.addEventListener('click', () => this.decideConsent('granted'));
+    row.appendChild(declineBtn);
+    row.appendChild(acceptBtn);
+    el.appendChild(row);
+    return el;
+  }
+
+  /** Localized copy + current-state line for one consent surface. */
+  private renderConsentSurface(el: HTMLDivElement | null): void {
+    if (!el) return;
+    const locale = this.config.locale;
+    el.setAttribute('aria-label', t('consent.title', locale));
+    el.setAttribute('lang', detectLocale(locale));
+    el.setAttribute('dir', dirForLocale(locale));
+    const title = el.querySelector('.cw-consent-title');
+    if (title) title.textContent = t('consent.title', locale);
+    const body = el.querySelector('.cw-consent-body');
+    if (body) body.textContent = t('consent.body', locale);
+    const accept = el.querySelector('.cw-consent-accept');
+    if (accept) accept.textContent = t('consent.accept', locale);
+    const decline = el.querySelector('.cw-consent-decline');
+    if (decline) decline.textContent = t('consent.decline', locale);
+    const state = el.querySelector('.cw-consent-state') as HTMLElement | null;
+    if (state) {
+      // State line only once a choice exists (footer reopen); the
+      // first prompt has no state to report.
+      state.style.display = this.consentChoice ? 'block' : 'none';
+      if (this.consentChoice) {
+        state.textContent = t(
+          this.consentChoice === 'granted' ? 'consent.state_on' : 'consent.state_off',
+          locale,
+        );
+      }
+    }
+  }
+
+  /**
+   * Record the visitor's decision. Accept flips the grant flag the
+   * tracker already polls (collection starts from that moment,
+   * nothing before it was measured); decline/withdraw flips it to
+   * denied — emit/flush gates stop sends immediately and queued
+   * unsent events are dropped so a later re-grant cannot flush
+   * revoked signals. Either way the choice persists per tenant and
+   * the prompt never auto-shows again.
+   */
+  private decideConsent(choice: ConsentChoice): void {
+    this.consentChoice = choice;
+    storeConsentChoice(this.config.tenantId, choice);
+    if (typeof window !== 'undefined') {
+      (window as any).BurFlowConsent = choice;
+    }
+    if (choice === 'denied') this.behaviorTracker?.dropQueuedEvents();
+    const focusWasInCard = Boolean(
+      this.consentCardEl && this.consentCardEl.contains(document.activeElement),
+    );
+    this.hideConsentCard();
+    if (this.consentPanelEl) this.consentPanelEl.style.display = 'none';
+    this.renderConsentLink();
+    this.announceStatus(t(
+      choice === 'granted' ? 'consent.state_on' : 'consent.state_off',
+      this.config.locale,
+    ));
+    // Never strand keyboard focus on a hidden button.
+    if (focusWasInCard) this.bubbleEl?.focus();
+  }
+
+  /** Footer privacy link: the always-available path to change the
+   *  choice later. Its own row under the attribution footer, so
+   *  white-label hideBranding can never hide the withdraw path. */
+  private renderConsentLink(): void {
+    if (!this.consentRowEl) return;
+    const active = consentFeatureActive(this.consentInputs());
+    this.consentRowEl.style.display = active ? 'block' : 'none';
+    const link = this.consentRowEl.querySelector('.cw-consent-link');
+    if (link) link.textContent = t('consent.link', this.config.locale);
+    if (!active && this.consentPanelEl) this.consentPanelEl.style.display = 'none';
+  }
+
+  private toggleConsentPanel(): void {
+    if (!this.consentPanelEl) return;
+    const open = this.consentPanelEl.style.display !== 'none';
+    if (open) {
+      this.consentPanelEl.style.display = 'none';
+      return;
+    }
+    this.renderConsentSurface(this.consentPanelEl);
+    this.consentPanelEl.style.display = 'block';
   }
 
   private hasChatAuth(): boolean {
@@ -1745,6 +2101,11 @@ export class ChatWidget {
     this.container?.remove();
     this.bubbleEl?.remove();
     this.preOpenPanelEl?.remove();
+    this.hideConsentCard();
+    this.consentCardEl?.remove();
+    this.consentCardEl = null;
+    this.consentPanelEl = null;
+    this.consentRowEl = null;
     this.connectionErrorEl?.remove();
     this.connectionErrorEl = null;
     if (this.busyNoticeTimer) { clearTimeout(this.busyNoticeTimer); this.busyNoticeTimer = null; }
@@ -1753,11 +2114,14 @@ export class ChatWidget {
     this.container = null;
     this.bubbleEl = null;
     this.preOpenPanelEl = null;
+    this.preOpenPointerInside = false;
+    this.preOpenPointerDown = false;
     this.preOpenStatusEl = null;
     this.preOpenEscapeEl = null;
     this.preOpenQuestionEl = null;
     this.messagesEl = null;
     this.inputEl = null;
+    this.inputAreaEl = null;
     // Clear the global widget reference so a new instance can mount.
     if (typeof window !== 'undefined' && (window as any).__CURRENT_WIDGET === this) {
       (window as any).__CURRENT_WIDGET = null;
@@ -1862,6 +2226,42 @@ export class ChatWidget {
     }, 50);
   }
 
+  /** design-defects-0232: place a non-interactive notice so it can
+   *  never cover the composer. Open chat: in-flow directly above
+   *  the input area (messages shrink, input/send stay reachable on
+   *  desktop and mobile). Closed chat: fixed above the bubble, as
+   *  before. pointer-events:none either way — these banners carry
+   *  no controls, so they must never swallow a tap/click meant for
+   *  the input or the host page. */
+  private placeNotice(el: HTMLDivElement, background: string): void {
+    const base = `padding:10px 14px;border-radius:12px;background:${background};color:#fff;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;font-size:13px;line-height:1.4;pointer-events:none;`;
+    if (this.isOpen && this.container && this.inputAreaEl && this.inputAreaEl.parentNode === this.container) {
+      el.style.cssText = `${base}margin:8px 16px 0;flex-shrink:0;box-shadow:0 4px 16px rgba(0,0,0,0.18);`;
+      // Connection error above busy notice when both are up.
+      const before = el === this.connectionErrorEl && this.busyNoticeEl?.parentNode === this.container
+        ? this.busyNoticeEl
+        : this.inputAreaEl;
+      if (el.parentNode !== this.container || el.nextSibling !== before) {
+        this.container.insertBefore(el, before);
+      }
+      return;
+    }
+    const side = this.config.position === 'bottom-left' ? 'left:20px;' : 'right:20px;';
+    // Stack the busy notice above the connection-error banner when
+    // both are up in the closed state.
+    const bottom = el === this.busyNoticeEl && this.connectionErrorEl ? 'bottom:150px;' : 'bottom:80px;';
+    el.style.cssText = `position:fixed;${bottom}${side}max-width:min(280px,calc(100vw - 40px));${base}box-shadow:0 8px 32px rgba(0,0,0,0.25);z-index:999999;`;
+    if (document.body && el.parentNode !== document.body) document.body.appendChild(el);
+  }
+
+  /** Re-dock any live notices after an open/close transition: a
+   *  notice left inside the detached container would vanish on
+   *  close, and a fixed one would cover the composer on open. */
+  private repositionNotices(): void {
+    if (this.connectionErrorEl) this.placeNotice(this.connectionErrorEl, '#7f1d1d');
+    if (this.busyNoticeEl) this.placeNotice(this.busyNoticeEl, '#111827');
+  }
+
   /** fe1553: a blocked send must be visible, not only announced.
    *  Transient neutral banner (role=status) beside the launcher/chat,
    *  auto-removed so it never becomes stale chrome; a repeat blocked
@@ -1874,13 +2274,12 @@ export class ChatWidget {
       const el = document.createElement('div');
       el.className = 'cw-busy-notice';
       el.setAttribute('role', 'status');
-      const side = this.config.position === 'bottom-left' ? 'left:20px;' : 'right:20px;';
-      // Stack above the connection-error banner when both are up.
-      const bottom = this.connectionErrorEl ? 'bottom:150px;' : 'bottom:80px;';
-      el.style.cssText = `position:fixed;${bottom}${side}max-width:min(280px,calc(100vw - 40px));padding:10px 14px;border-radius:12px;background:#111827;color:#fff;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;font-size:13px;line-height:1.4;box-shadow:0 8px 32px rgba(0,0,0,0.25);z-index:999998;`;
       this.busyNoticeEl = el;
-      document.body.appendChild(el);
     }
+    // design-defects-0232: dock above the composer in-flow while
+    // open (was fixed bottom:80/150px over the input); re-place on
+    // every show so a repeat notice after open/close lands right.
+    this.placeNotice(this.busyNoticeEl, '#111827');
     this.busyNoticeEl.setAttribute('lang', detectLocale(this.config.locale));
     this.busyNoticeEl.setAttribute('dir', dirForLocale(this.config.locale));
     this.busyNoticeEl.textContent = text;
@@ -2512,6 +2911,19 @@ export class ChatWidget {
     });
     panel.appendChild(escapeLink);
 
+    // Pointer interaction defers auto-dismiss (see armPreOpenAutoDismiss):
+    // a visitor reading the options with cursor over the panel, or
+    // mid-press on the first chip, must not have it collapse under
+    // them and eat the click (VM visual 2026-12-31).
+    panel.addEventListener('pointerenter', () => { this.preOpenPointerInside = true; });
+    panel.addEventListener('pointerleave', () => {
+      this.preOpenPointerInside = false;
+      this.preOpenPointerDown = false;
+    });
+    panel.addEventListener('pointerdown', () => { this.preOpenPointerDown = true; });
+    panel.addEventListener('pointerup', () => { this.preOpenPointerDown = false; });
+    panel.addEventListener('pointercancel', () => { this.preOpenPointerDown = false; });
+
     document.body.appendChild(panel);
     this.preOpenPanelEl = panel;
     this.renderPreOpenOptions();
@@ -2521,12 +2933,17 @@ export class ChatWidget {
       // visitor opened AND closed inside this 2s window — relying on
       // the force-dismiss !important to outrank this plain assignment
       // left the outcome to CSSOM priority handling.
-      if (!this.preOpenCapped() && !this.isOpen && !this.widgetOpenedOnce && panel.parentNode) {
+      if (!this.preOpenCapped() && !this.isOpen && !this.widgetOpenedOnce && panel.parentNode
+        && !this.consentPromptVisible()) {
         this.markPreOpenShown();
         panel.style.display = 'flex';
+        // Arm the auto-dismiss window when the panel actually shows
+        // (10s visible, same total lifetime as the old mount-armed
+        // 12s) — a timer armed at mount also fired while hidden and
+        // had to be fenced off from poisoning later shows (fe1953).
+        this.armPreOpenAutoDismiss(10000);
       }
     }, 2000);
-    this.armPreOpenAutoDismiss(12000);
     document.addEventListener('click', this.boundDismissPreOpen);
   }
 
@@ -2606,6 +3023,7 @@ export class ChatWidget {
 
   private showPreOpenPanel(): void {
     if (this.preOpenCapped() || this.isOpen || !this.preOpenPanelEl) return;
+    if (this.consentPromptVisible()) return;
     this.markPreOpenShown();
     this.revealPreOpenPanel();
     this.armPreOpenAutoDismiss(12000);
@@ -2639,8 +3057,12 @@ export class ChatWidget {
       // through the panel defers instead of cancelling — re-check
       // shortly, so the panel dismisses once focus leaves rather
       // than staying pinned over the host page for the session.
+      // Same deferral for a pointer visitor hovering/pressing the
+      // panel: collapsing under the cursor ate the first chip
+      // click (VM visual 2026-12-31).
       if (this.preOpenPanelEl?.style.getPropertyValue('display') === 'flex'
-        && this.preOpenPanelEl.contains(document.activeElement)) {
+        && (this.preOpenPanelEl.contains(document.activeElement)
+          || this.preOpenPointerInside || this.preOpenPointerDown)) {
         this.armPreOpenAutoDismiss(1000, action);
         return;
       }
@@ -2658,7 +3080,8 @@ export class ChatWidget {
     // panel focused at expiry stayed up forever after blur. Keep
     // any pending timer; if none is armed (outside click while
     // focused), arm the deferred check with the pending action.
-    if (!force && showing && this.preOpenPanelEl?.contains(document.activeElement)) {
+    if (!force && showing && (this.preOpenPanelEl?.contains(document.activeElement)
+      || this.preOpenPointerDown)) {
       if (!this.preOpenAutoDismissTimer) {
         this.armPreOpenAutoDismiss(1000, this.preOpenAutoDismissAction ?? undefined);
       }
@@ -2765,6 +3188,7 @@ export class ChatWidget {
     header.style.cssText = `background:linear-gradient(135deg,${cDark} 0%,${c} 100%);color:#fff;padding:12px 16px;display:flex;align-items:center;justify-content:space-between;border-radius:18px 18px 0 0;`;
 
     const info = document.createElement('div');
+    info.className = 'cw-header-info';
     info.style.cssText = 'display:flex;align-items:center;gap:9px;min-width:0;';
     // Avatar slot always present, same 30px rounded-square every tenant
     // (matches homepage Logo rx=32/160; circle crop distorted it — Burhan 2026-12-30):
@@ -2810,7 +3234,45 @@ export class ChatWidget {
     header.appendChild(info);
 
     const btnGroup = document.createElement('div');
+    btnGroup.className = 'cw-header-actions';
     btnGroup.style.cssText = 'display:flex;align-items:center;gap:2px;flex-shrink:0;';
+
+    // Visible language selector (VM visual 2026-12-31: no RTL/
+    // language selector anywhere in the widget, so an Arabic/Urdu
+    // visitor on an English tenant had no way to flip the chrome).
+    // Native names, every shipped catalog + Roman Urdu; picking one
+    // re-localizes the whole chrome incl. dir=rtl for ar/ur.
+    const languageSelect = document.createElement('select');
+    languageSelect.className = 'cw-language';
+    languageSelect.setAttribute('aria-label', 'Language');
+    languageSelect.title = 'Language';
+    languageSelect.style.cssText = 'max-width:92px;height:44px;border:1px solid rgba(255,255,255,0.35);border-radius:8px;background:transparent;color:#fff;font-size:11.5px;font-family:inherit;padding:0 4px;cursor:pointer;';
+    const LANGUAGE_NAMES: Record<string, string> = {
+      en: 'English', ar: 'العربية', ur: 'اردو', 'ur-latn': 'Roman Urdu',
+      es: 'Español', fr: 'Français', de: 'Deutsch', it: 'Italiano',
+      pt: 'Português', nl: 'Nederlands', pl: 'Polski', cs: 'Čeština',
+      sk: 'Slovenčina', sl: 'Slovenščina', hr: 'Hrvatski', bg: 'Български',
+      el: 'Ελληνικά', hu: 'Magyar', ro: 'Română', sv: 'Svenska',
+      da: 'Dansk', fi: 'Suomi', et: 'Eesti', lv: 'Latviešu',
+      lt: 'Lietuvių', ga: 'Gaeilge', mt: 'Malti',
+    };
+    for (const code of ['en', 'ar', 'ur', 'ur-latn',
+      ...LOCALES.filter((l) => !['en', 'ar', 'ur'].includes(l))]) {
+      const option = document.createElement('option');
+      option.value = code;
+      option.textContent = LANGUAGE_NAMES[code] || code;
+      option.lang = code;
+      // Dropdown list itself is OS-rendered on white; keep option
+      // text dark or it inherits the header's white-on-white.
+      option.style.color = '#111827';
+      languageSelect.appendChild(option);
+    }
+    languageSelect.value = detectLocale(this.config.locale);
+    languageSelect.addEventListener('change', () => {
+      this.setLocaleOverride(languageSelect.value);
+    });
+    this.languageSelectEl = languageSelect;
+    btnGroup.appendChild(languageSelect);
 
     const humanBtn = document.createElement('button');
     humanBtn.type = 'button';
@@ -2877,6 +3339,7 @@ export class ChatWidget {
   private createInputArea(): HTMLDivElement {
     const wrapper = document.createElement('div');
     wrapper.className = 'cw-input-area';
+    this.inputAreaEl = wrapper;
     wrapper.style.cssText = 'padding:0 16px 0;border-top:1px solid #E8ECF1;background:#fff;border-radius:0 0 18px 18px;flex-shrink:0;';
 
     const inputRow = document.createElement('div');
@@ -2970,6 +3433,29 @@ export class ChatWidget {
     this.renderFooterText();
     this.applyBrandingFooter();
     wrapper.appendChild(footer);
+
+    // Consent panel + privacy link (2026-12-31): the link row sits
+    // outside .cw-footer so white-label hideBranding never hides the
+    // withdraw/grant path; the panel it toggles lives inside the chat
+    // because the fixed prompt card is hidden while the chat is open.
+    const consentPanel = this.buildConsentSurface('cw-consent-panel');
+    consentPanel.style.cssText = 'display:none;margin:10px 0 4px;padding:12px;border:1px solid #E5E7EB;border-radius:12px;background:#F8F9FB;text-align:start;';
+    this.consentPanelEl = consentPanel;
+    this.renderConsentSurface(consentPanel);
+    wrapper.insertBefore(consentPanel, footer);
+
+    const consentRow = document.createElement('div');
+    consentRow.className = 'cw-consent-row';
+    consentRow.style.cssText = 'padding:0 0 8px;text-align:center;display:none;';
+    const consentLink = document.createElement('button');
+    consentLink.type = 'button';
+    consentLink.className = 'cw-consent-link';
+    consentLink.style.cssText = 'background:none;border:none;padding:4px 8px;min-height:32px;font-size:10.5px;color:#6B7280;text-decoration:underline;text-underline-offset:2px;cursor:pointer;font-family:inherit;border-radius:6px;';
+    consentLink.addEventListener('click', () => this.toggleConsentPanel());
+    consentRow.appendChild(consentLink);
+    this.consentRowEl = consentRow;
+    wrapper.appendChild(consentRow);
+    this.renderConsentLink();
 
     // fe1053: a reload / accidental navigation / mobile tab discard
     // must not eat a half-written question — restore the draft saved
@@ -3437,6 +3923,15 @@ export class ChatWidget {
         if (focusInside) this.bubbleEl?.focus();
       }
     }
+
+    // design-defects-0232: notices follow the state — in-flow
+    // above the composer when open, fixed above the bubble when
+    // closed (a notice stranded in the detached container would
+    // disappear; a fixed one would cover the input).
+    // Integration 0253: freeze slice's positionConnectionError()
+    // fixed-anchor superseded by this in-flow docking (same banner);
+    // freeze token-retry ladder kept in index.ts.
+    this.repositionNotices();
   }
 
   close(): void {
@@ -3492,6 +3987,11 @@ export class ChatWidget {
       return;
     }
     if (!text) return;
+    // Composer copy follows the visitor's language from this message
+    // on (placeholder refresh lands once the composer clears below;
+    // noteVisitorMessageLanguage also repaints immediately when the
+    // composer is already empty on a blocked send).
+    this.noteVisitorMessageLanguage(text);
     if (this.isStreaming) {
       // Enter during a streaming turn: text stays, visitor is told
       // visibly (fe1553) instead of a silent no-op.
@@ -3512,6 +4012,7 @@ export class ChatWidget {
     }
 
     this.inputEl!.value = '';
+    this.refreshComposerPlaceholder();
     this.inputEl!.style.height = 'auto';
     this.clearComposerDraft();
     this.updateCharCounter();
@@ -4126,6 +4627,9 @@ export class ChatWidget {
     this.abort();
     this.clearPendingSends();
     this.welcomeMessageId = null;
+    // A fresh conversation re-detects the visitor's language from
+    // their next message; an explicit selector pick still stands.
+    this.visitorLocale = null;
     this.messages = [];
     this.uiState = null;
     this.cta = null;
@@ -5769,7 +6273,14 @@ export class ChatWidget {
           id: typeof m.id === 'string' && m.id ? m.id : nextId(),
           role: m.role,
           content: m.content,
-          timestamp: typeof m.timestamp === 'number' ? m.timestamp : Date.now(),
+          // Stored JSON is visitor-controlled: a 0/NaN/future stamp
+          // rendered as "12:00 AM" epoch or a time that has not
+          // happened (VM visual 2026-12-31 pre-seeded look). Heal
+          // to now; a small clock-skew allowance keeps honest
+          // cross-device stamps.
+          timestamp: typeof m.timestamp === 'number' && Number.isFinite(m.timestamp)
+            && m.timestamp > 0 && m.timestamp <= Date.now() + 5 * 60 * 1000
+            ? m.timestamp : Date.now(),
           sender: m.sender === 'agent' ? 'agent' : undefined,
           sequenceNumber: typeof m.sequenceNumber === 'number' ? m.sequenceNumber : undefined,
           serverId: typeof m.serverId === 'string' ? m.serverId : undefined,
@@ -5867,6 +6378,14 @@ export class ChatWidget {
       }
       const restored = this.parseStoredMessages(window.localStorage.getItem(key))
         .filter((msg) => !this.removedMessageIds.has(msg.id));
+      // A lone restored assistant bubble is the welcome greeting,
+      // not history: re-stamp it to this visit instead of showing
+      // the hour it was first seeded ("12:00 AM" on a morning open,
+      // VM visual 2026-12-31). Real multi-turn transcripts keep
+      // their true stamps (and now show the date when not today).
+      if (restored.length === 1 && restored[0].role === 'assistant' && !restored[0].sender) {
+        restored[0].timestamp = Date.now();
+      }
       for (const msg of restored) {
         this.messages.push(msg);
         this.renderMessage(msg);
@@ -6363,11 +6882,19 @@ export class ChatWidget {
   private applyLocaleChrome(): void {
     const locale = this.config.locale;
     const lang = detectLocale(locale);
+    if (this.languageSelectEl && this.languageSelectEl.value !== lang) {
+      this.languageSelectEl.value = lang;
+    }
     const dir = dirForLocale(locale);
     for (const el of [this.container, this.bubbleEl, this.preOpenPanelEl]) {
       el?.setAttribute('lang', lang);
       el?.setAttribute('dir', dir);
     }
+    // Consent surfaces follow the chrome locale too — a prompt left
+    // in English on an Arabic tenant is not an informed choice.
+    this.renderConsentSurface(this.consentCardEl);
+    this.renderConsentSurface(this.consentPanelEl);
+    this.renderConsentLink();
     this.srAnnouncerEl?.setAttribute('lang', lang);
     // fe0553: a live localized connection-error banner follows the new
     // locale too (it sits outside the container, so the loop above
@@ -6598,11 +7125,11 @@ export class ChatWidget {
       const el = document.createElement('div');
       el.className = 'cw-connection-error';
       el.setAttribute('role', 'alert');
-      const side = this.config.position === 'bottom-left' ? 'left:20px;' : 'right:20px;';
-      el.style.cssText = `position:fixed;bottom:80px;${side}max-width:min(280px,calc(100vw - 40px));padding:10px 14px;border-radius:12px;background:#7f1d1d;color:#fff;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;font-size:13px;line-height:1.4;box-shadow:0 8px 32px rgba(0,0,0,0.25);z-index:999999;`;
       this.connectionErrorEl = el;
-      document.body.appendChild(el);
     }
+    // design-defects-0232: in-flow above the composer while open,
+    // fixed above the bubble while closed — never over the input.
+    this.placeNotice(this.connectionErrorEl, '#7f1d1d');
     // fe0553: no message = localized default in the widget's own
     // lang/dir (the busy notice already did this; this banner was
     // hardcoded English with neither, so RTL tenants got an English
@@ -6636,7 +7163,11 @@ export class ChatWidget {
    *  remote-config locale change, not frozen at mount locale). */
   private renderFooterText(): void {
     if (!this.footerEl) return;
-    this.footerEl.innerHTML = `<span style="font-size:10px;color:#6B7280;letter-spacing:0.02em;">${t('input.footer', this.config.locale).replace(/<b>/g, `<b style="color:${this.sanitizeColor(this.config.primaryColor)};margin-inline-start:0.3em;">`)}</span>`;
+    // design-defects-0232: VM visual still read "Powered byBurFlow"
+    // at 10px — separation now 11px text + 0.35em !important margin
+    // (host resets like `* { margin: 0 !important }` cannot collapse
+    // it; literal space kept for text/AT, logical side for RTL).
+    this.footerEl.innerHTML = `<span style="font-size:11px;color:#4B5563;letter-spacing:0.02em;word-spacing:0.08em;">${t('input.footer', this.config.locale).replace(/<b>/g, `<b style="color:${this.sanitizeColor(this.config.primaryColor)};margin-inline-start:0.35em !important;">`)}</span>`;
   }
 
   private fetchRemoteConfig(): Promise<void> {
@@ -6716,6 +7247,10 @@ export class ChatWidget {
     ]);
     const prevWelcomeSignature = welcomeSignature();
     this.config = { ...this.config, ...merged };
+    // The visitor's explicit language pick survives every config
+    // poll — without this the tenant locale flipped the chrome (and
+    // RTL direction) back ~30s after the visitor chose Arabic/Urdu.
+    if (this.localeOverride) this.config.locale = this.localeOverride;
     // Colour precedence: the owner's dashboard colour (remote
     // ownerPrimaryColor / customPrimaryColor / primaryColor, all
     // server-sanitized and absent when the owner never set one) wins over
@@ -6785,6 +7320,16 @@ export class ChatWidget {
       this.preOpenPanelEl.style.left = left ? '80px' : '';
       this.preOpenPanelEl.style.right = left ? '' : '80px';
     }
+    // Consent card follows the launcher corner too, and an owner
+    // turning the built-in prompt off via remote config hides both
+    // surfaces at once (their own banner then owns the choice).
+    if (merged.position && merged.position !== prevPosition && this.consentCardEl) {
+      const left = this.config.position === 'bottom-left';
+      this.consentCardEl.style.left = left ? '20px' : '';
+      this.consentCardEl.style.right = left ? '' : '20px';
+    }
+    if (merged.consentPromptEnabled === false) this.hideConsentCard();
+    this.renderConsentLink();
     // Re-render header/launcher if primaryColor or accentColor changed
     if ((merged.primaryColor && merged.primaryColor !== prevPrimaryColor) ||
         (merged.accentColor && merged.accentColor !== prevAccentColor)) {

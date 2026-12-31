@@ -14,12 +14,14 @@
  *   titles, device fingerprints, keystrokes, mouse trails or replay.
  * - The session key is a random per-tab value in sessionStorage; it is not
  *   derived from the device and the server stores only a one-way hash.
- * - Opt-out is honored before anything is recorded or sent: Do Not Track,
- *   Global Privacy Control (`navigator.globalPrivacyControl`), a
- *   site-set denied flag (`window.BurFlowConsent = 'denied'` or
- *   data-consent="denied"), or data-behavior="off" disables collection and
- *   behavior-based proactive prompts entirely. A site flag flipped to
- *   'granted' later in the page load (banner acceptance) starts
+ * - Consent-granted-only (privacy decision 2026-12-30): nothing is
+ *   recorded or sent until the visitor has explicitly granted consent
+ *   — embed config data-consent="granted" or the site flipping
+ *   `window.BurFlowConsent = 'granted'` (banner acceptance). No signal
+ *   at all ('not_denied'), Do Not Track, Global Privacy Control
+ *   (`navigator.globalPrivacyControl`), a site-set denied flag, or
+ *   data-behavior="off" all mean no collection and no behavior-based
+ *   proactive prompts. A grant later in the page load starts
  *   collection from that moment — nothing before it is measured.
  * - Hard caps: at most 30 events per tab session, page views de-duplicated
  *   per path, proactive help at most once per tab session.
@@ -452,7 +454,7 @@ const DEFAULT_HESITATION_MS = 25_000;
  * the page load and win over a site/config 'granted' flag, exactly
  * like DNT already did.
  */
-function browserOptedOut(): boolean {
+export function browserOptedOut(): boolean {
   if (typeof navigator === 'undefined') return false;
   const nav = navigator as any;
   return nav.doNotTrack === '1' || nav.globalPrivacyControl === true;
@@ -590,30 +592,34 @@ export class BehaviorTracker {
   }
 
   private allowed(): boolean {
-    return typeof window !== 'undefined' && this.consentState() !== 'denied';
+    // Consent-granted-only: 'not_denied' (no signal yet) collects
+    // nothing, exactly like 'denied'. Only an explicit grant —
+    // embed config or the site's BurFlowConsent flag — allows
+    // recording/sending.
+    return typeof window !== 'undefined' && this.consentState() === 'granted';
   }
 
   /**
-   * Denied only by the site's consent flag — the deny-by-default
-   * banner pattern, where the site sets BurFlowConsent='denied'
-   * before load and flips it to 'granted' when the visitor
-   * accepts. Static denials (behavior off, config consent denied,
-   * Do Not Track / Global Privacy Control) never flip, so they
-   * never wait — a banner acceptance must not start tracking a
-   * visitor whose browser says opt out.
+   * A grant may still arrive via the site's consent flag: the
+   * banner pattern where BurFlowConsent starts unset or 'denied'
+   * and flips to 'granted' when the visitor accepts. Static
+   * denials (behavior off, config consent denied, Do Not Track /
+   * Global Privacy Control) never flip, so they never wait — a
+   * banner acceptance must not start tracking a visitor whose
+   * browser says opt out.
    */
   private consentMayGrant(): boolean {
     if (this.opts.behaviorEnabled === false) return false;
     if (this.opts.consent === 'denied') return false;
     if (browserOptedOut()) return false;
-    return (window as any).BurFlowConsent === 'denied';
+    return true;
   }
 
   start(): void {
     if (this.started || this.consentTimer) return;
     if (!this.allowed()) {
-      // Nothing is measured while denied — no listeners, no dwell
-      // clock, no page marked seen. But a banner acceptance later
+      // Nothing is measured before an explicit grant — no listeners,
+      // no dwell clock, no page marked seen. But a banner acceptance later
       // in this page load must start tracking from the page the
       // visitor is then on: returning early here left the whole
       // load with no page_view/product/cart/dwell/journey even
@@ -903,6 +909,17 @@ export class BehaviorTracker {
       trigger,
       variant: this.lastProactiveVariant || this.proactiveVariant,
     });
+  }
+
+  /**
+   * Consent withdrawn: drop events recorded under the earlier grant
+   * but not yet sent, so a later re-grant cannot flush signals the
+   * visitor has since revoked. A chunk already in flight cannot be
+   * unsent; emit()/flush() gates stop everything after it.
+   */
+  dropQueuedEvents(): void {
+    this.queue = [];
+    this.flushAgain = false;
   }
 
   /** True when the event was queued; false when consent/cap dropped it. */

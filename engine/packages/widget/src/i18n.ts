@@ -40,6 +40,13 @@ export type TranslationKey =
   | 'handoff.contact_error'
   | 'handoff.email_error'
   | 'input.footer'
+  | 'consent.title'
+  | 'consent.body'
+  | 'consent.accept'
+  | 'consent.decline'
+  | 'consent.link'
+  | 'consent.state_on'
+  | 'consent.state_off'
   | 'preopen.status'
   | 'preopen.prompt'
   | 'preopen.escape'
@@ -235,6 +242,13 @@ const en: Record<string, string> = {
   'handoff.contact_error': 'Please leave a valid email address or a phone number so the team can reply.',
   'handoff.email_error': 'Please enter a valid email address.',
   'input.footer': 'Your digital sales employee · Powered by <b>BurFlow</b>',
+  'consent.title': 'Your privacy choice',
+  'consent.body': 'With your permission, this chat counts anonymous visitor signals for this business — pages viewed, time on page, and cart and purchase signals — in aggregate only. No name, email or other personal details are collected, and nothing is collected unless you accept. The chat works either way.',
+  'consent.accept': 'Accept',
+  'consent.decline': 'Decline',
+  'consent.link': 'Privacy choices',
+  'consent.state_on': 'Visitor signals are currently on.',
+  'consent.state_off': 'Visitor signals are currently off.',
   'preopen.status': 'Online now',
   'preopen.prompt': 'Not sure where to start? Pick a quick path below.',
   'preopen.escape': 'Ask something else',
@@ -4702,6 +4716,13 @@ const ar: Record<string, string> = {
   'handoff.message_label': 'الرسالة (اختياري)',
   'handoff.email_error': 'يرجى إدخال عنوان بريد إلكتروني صحيح.',
   'input.footer': 'موظف المبيعات الرقمي الخاص بك · مدعوم من <b>BurFlow</b>',
+  'consent.title': 'اختيار الخصوصية الخاص بك',
+  'consent.body': 'بإذنك، يحسب هذا الشات إشارات زوار مجهولة لهذا النشاط التجاري — الصفحات التي تمت عرضها، والوقت على الصفحة، وإشارات السلة والشراء — بشكل إجمالي فقط. لا يتم جمع الاسم أو البريد الإلكتروني أو أي بيانات شخصية أخرى، ولا يتم جمع أي شيء إلا إذا قبلت. يعمل الشات في كلتا الحالتين.',
+  'consent.accept': 'قبول',
+  'consent.decline': 'رفض',
+  'consent.link': 'خيارات الخصوصية',
+  'consent.state_on': 'إشارات الزوار مفعّلة حالياً.',
+  'consent.state_off': 'إشارات الزوار متوقفة حالياً.',
   'preopen.status': 'متصل الآن',
   'preopen.prompt': 'لست متأكدًا من أين تبدأ؟ اختر مسارًا سريعًا أدناه.',
   'preopen.escape': 'اسأل عن شيء آخر',
@@ -4889,6 +4910,13 @@ const ur: Record<string, string> = {
   'handoff.message_label': 'پیغام (اختیاری)',
   'handoff.email_error': 'براہ کرم درست ای میل پتہ درج کریں۔',
   'input.footer': 'آپ کا ڈیجیٹل سیلز ملازم · <b>BurFlow</b> کے ذریعے',
+  'consent.title': 'آپ کی پرائیویسی کا انتخاب',
+  'consent.body': 'آپ کی اجازت سے، یہ چیٹ اس کاروبار کے لیے گمنام وزٹر سگنلز گنتی ہے — دیکھے گئے صفحات، صفحے پر گزارا وقت، اور کارٹ اور خریداری کے سگنلز — صرف مجموعی طور پر۔ نام، ای میل یا کوئی ذاتی تفصیل جمع نہیں کی جاتی، اور آپ کے قبول کیے بغیر کچھ جمع نہیں ہوتا۔ چیٹ دونوں صورتوں میں کام کرتی ہے۔',
+  'consent.accept': 'قبول کریں',
+  'consent.decline': 'انکار کریں',
+  'consent.link': 'پرائیویسی کے انتخاب',
+  'consent.state_on': 'وزٹر سگنلز اس وقت آن ہیں۔',
+  'consent.state_off': 'وزٹر سگنلز اس وقت آف ہیں۔',
   'preopen.status': 'ابھی آن لائن',
   'preopen.prompt': 'سمجھ نہیں آ رہا کہاں سے شروع کریں؟ نیچے کوئی فوری راستہ چنیں۔',
   'preopen.escape': 'کچھ اور پوچھیں',
@@ -5054,8 +5082,10 @@ const ur: Record<string, string> = {
  * Roman Urdu (Urdu in Latin script) chrome for the lead/booking form.
  * A visitor who typed "demo book karna hai" got an English form —
  * reply and chips matched their language, the form did not. Partial
- * catalog: handoff keys only, everything else falls back to English
- * via t(). LTR, unlike Urdu script.
+ * catalog: handoff + composer placeholder/chrome keys (the rotating
+ * placeholder stayed English after a Roman Urdu switch — VM visual
+ * 2026-12-31), everything else falls back to English via t().
+ * LTR, unlike Urdu script.
  */
 const urLatn: Record<string, string> = {
   'handoff.instruction': 'Team aap se follow up kare? Apna naam, email ya phone chhor dein — aur agar booking chahiye to pasandeeda date/time bhi. Details seedha team ko jayengi, booking team confirm karegi.',
@@ -5077,6 +5107,68 @@ const urLatn: Record<string, string> = {
   'handoff.dismiss': 'Nahi shukriya, chat jaari rakhein',
   'handoff.contact_error': 'Baraye meherbani sahi email ya phone number dein taake team jawab de sake.',
   'handoff.email_error': 'Baraye meherbani sahi email address dein.',
+  'header.subtitle': 'AI sales agent · Online',
+  'header.ai_disclosure': 'AI assistant',
+  'header.close': 'Chat band karein',
+  'header.restart': 'Chat dobara shuru karein',
+  'input.send': 'Message bhejein',
+  'input.stop': 'Jawab rokain',
+  'input.label': 'Apna message likhein',
+  'chat.messages': 'Chat messages',
+  'chat.suggested': 'Tajweez karda sawal',
+  'preopen.status': 'Online',
+  'preopen.prompt': 'Koi sawal hai? Main madad kar sakta hoon.',
+  'preopen.escape': 'Chat shuru karein',
+  'preopen.dismiss': 'Band karein',
+  'human.button': 'Insaan se baat karein',
+  'placeholder.ecommerce_0': 'Product, price ya shipping ke baare mein poochein...',
+  'placeholder.ecommerce_1': 'Delivery kitni dair mein hoti hai?',
+  'placeholder.ecommerce_2': 'Return policy kya hai?',
+  'placeholder.ecommerce_3': 'Kya yeh stock mein hai?',
+  'placeholder.saas_0': 'Pricing ya plans ke baare mein poochein...',
+  'placeholder.saas_1': 'Yeh kaise kaam karta hai?',
+  'placeholder.saas_2': 'Kya main demo book kar sakta hoon?',
+  'placeholder.saas_3': 'Kaun si integrations support hoti hain?',
+  'placeholder.clinic_0': 'Aap kaun si services dete hain?',
+  'placeholder.clinic_1': 'Appointment kaise book karoon?',
+  'placeholder.clinic_2': 'Aap ke timings kya hain?',
+  'placeholder.clinic_3': 'Kya aap insurance lete hain?',
+  'placeholder.default_0': 'Pricing ke baare mein poochein...',
+  'placeholder.default_1': 'Yeh kaise kaam karta hai?',
+  'placeholder.default_2': 'Aap kya offer karte hain?',
+  'placeholder.default_3': 'Aap ke timings kya hain?',
+  'placeholder.restaurant_0': 'Kya main menu dekh sakta hoon?',
+  'placeholder.restaurant_1': 'Reservation kaise karoon?',
+  'placeholder.restaurant_2': 'Aap ke khulne ke timings kya hain?',
+  'placeholder.restaurant_3': 'Kya vegetarian options hain?',
+  'placeholder.education_0': 'Aap kaun se courses dete hain?',
+  'placeholder.education_1': 'Fees kitni hain?',
+  'placeholder.education_2': 'Admission kaise hota hai?',
+  'placeholder.education_3': 'Kya main counselling session book kar sakta hoon?',
+  'placeholder.realestate_0': 'Kaun si properties available hain?',
+  'placeholder.realestate_1': 'Viewing kaise schedule karoon?',
+  'placeholder.realestate_2': 'Rent kitna hai?',
+  'placeholder.realestate_3': 'Aap kin areas mein kaam karte hain?',
+  'placeholder.services_0': 'Aap kaun si services dete hain?',
+  'placeholder.services_1': 'Consultation kaise book karoon?',
+  'placeholder.services_2': 'Pricing ke baare mein poochein...',
+  'placeholder.services_3': 'Kya mujhe quote mil sakta hai?',
+  'starter.default_0': 'Aap meri kaise madad kar sakte hain?',
+  'starter.default_1': 'Aap kya offer karte hain?',
+  'starter.default_2': 'Pricing dekhein',
+  'starter.ecommerce_0': 'Sahi product dhoondein',
+  'starter.ecommerce_1': 'Delivery kitni dair mein hoti hai?',
+  'starter.ecommerce_2': 'Return policy kya hai?',
+  'starter.clinic_0': 'Appointment book karein',
+  'starter.clinic_1': 'Aap kaun si services dete hain?',
+  'starter.clinic_2': 'Aap ke timings kya hain?',
+  'consent.title': 'Aap ki privacy ka intekhab',
+  'consent.body': 'Aap ki ijazat se, yeh chat is business ke liye anonymous visitor signals ginti hai — dekhe gaye pages, page par guzra waqt, aur cart aur kharidari ke signals — sirf majmoi (aggregate) tor par. Naam, email ya koi zaati tafseel jama nahi ki jati, aur aap ke qabool kiye baghair kuch jama nahi hota. Chat dono surton mein kaam karti hai.',
+  'consent.accept': 'Qabool karein',
+  'consent.decline': 'Inkar karein',
+  'consent.link': 'Privacy choices',
+  'consent.state_on': 'Visitor signals is waqt on hain.',
+  'consent.state_off': 'Visitor signals is waqt off hain.',
 };
 
 const translations: Record<string, Record<string, string>> = {

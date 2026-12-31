@@ -35,7 +35,8 @@ async function trackPath(path: string) {
 beforeEach(() => {
   document.body.innerHTML = '';
   window.sessionStorage.clear();
-  delete (window as any).BurFlowConsent;
+  // Consent-granted-only: these suites exercise collection, so grant.
+  (window as any).BurFlowConsent = 'granted';
 });
 afterEach(() => { vi.unstubAllGlobals(); });
 

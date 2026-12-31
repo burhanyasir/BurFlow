@@ -95,10 +95,14 @@ describe('fe0632 Global Privacy Control opt-out', () => {
     for (const gpc of [false, undefined]) {
       setGpc(gpc);
       window.sessionStorage.clear();
+      delete (window as any).BurFlowConsent;
       const fetchMock = mockFetchOk();
       vi.stubGlobal('fetch', fetchMock);
       const tracker = makeTracker();
       expect(tracker.consentState()).toBe('not_denied');
+      // Consent-granted-only: recording needs the explicit grant;
+      // GPC off/absent must not block a granted visitor.
+      (window as any).BurFlowConsent = 'granted';
       tracker.start();
       await tracker.flush();
       tracker.stop();

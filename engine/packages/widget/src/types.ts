@@ -31,6 +31,11 @@ export interface WidgetConfig {
   proactiveEnabled?: boolean;
   /** Site-provided consent state for behavior signals. */
   behaviorConsent?: 'granted' | 'denied';
+  /** Built-in visitor consent prompt + footer privacy link for
+   *  behavior signals. Default on; set false (embed
+   *  data-consent-prompt="off") when the site runs its own consent
+   *  banner and flips window.BurFlowConsent itself. */
+  consentPromptEnabled?: boolean;
   /** White-label (Advanced): hide the "Powered by BurFlow" footer.
    *  Server-computed from plan + stored branding flag; the widget
    *  only honours the boolean it is given. Default false. */

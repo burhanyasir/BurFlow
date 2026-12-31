@@ -22,11 +22,17 @@ let _autoInitRunning = false;
  *  60s, but a cold-wake socket that never answers left the fetch
  *  unsettled forever: no token, no error state, no retry — a
  *  silent dead bubble for the whole session (and on the
- *  pre-expiry refresh, an expired token with no retry). 30s is
- *  generous for a cold wake to start answering while still
- *  bounding a truly hung socket; abort takes the existing
- *  error + retry path. */
-const TOKEN_EXCHANGE_TIMEOUT_MS = 30_000;
+ *  pre-expiry refresh, an expired token with no retry).
+ *  Freeze/chip 0232: 15s (was 30s) plus a 5s/15s/60s retry
+ *  ladder (was flat 60s) — a chip clicked pre-token queues
+ *  behind a 25s watchdog, so a flat 60s token retry guaranteed
+ *  the first chip settled "did not go through" even when the
+ *  server recovered seconds later (homepage pricing chip, VM
+ *  visual 2026-12-31 01:55 PKT, connection-error toast up).
+ *  Fast retry lets the queued chip flush automatically once,
+ *  no duplicate, inside its watchdog. */
+const TOKEN_EXCHANGE_TIMEOUT_MS = 15_000;
+const TOKEN_RETRY_LADDER_MS = [5_000, 15_000, 60_000];
 
 /**
  * Best-effort resolution of the widget's script element. Prefers the script
@@ -135,10 +141,13 @@ if (typeof window !== 'undefined') {
       const proactiveEnabled = script.getAttribute('data-proactive') !== 'off';
       const consentAttr = script.getAttribute('data-consent');
       const behaviorConsent = consentAttr === 'granted' || consentAttr === 'denied' ? consentAttr : undefined;
+      // Owner with their own consent banner opts out of the built-in
+      // prompt + privacy link; their BurFlowConsent flag then rules.
+      const consentPromptEnabled = script.getAttribute('data-consent-prompt') !== 'off';
 
       const token = script.getAttribute('data-token');
       if (token) {
-        initChatWidget({ widgetToken: token, apiUrl, primaryColor, position, title, logoUrl, locale: lang, behaviorEnabled, proactiveEnabled, behaviorConsent });
+        initChatWidget({ widgetToken: token, apiUrl, primaryColor, position, title, logoUrl, locale: lang, behaviorEnabled, proactiveEnabled, behaviorConsent, consentPromptEnabled });
         return;
       }
 
@@ -149,7 +158,7 @@ if (typeof window !== 'undefined') {
         // round-trip. tenantId is passed up front so the widget generates and
         // persists a sessionId keyed by tenant (session continuity across
         // page loads) instead of starting a fresh, unpersisted session.
-        const widget = initChatWidget({ apiUrl, tenantId, primaryColor, position, title, logoUrl, locale: lang, behaviorEnabled, proactiveEnabled, behaviorConsent });
+        const widget = initChatWidget({ apiUrl, tenantId, primaryColor, position, title, logoUrl, locale: lang, behaviorEnabled, proactiveEnabled, behaviorConsent, consentPromptEnabled });
 
         // Background token exchange — runs after the bubble is already
         // visible. Widget tokens live 30 minutes (expiresIn from the API),
@@ -157,6 +166,7 @@ if (typeof window !== 'undefined') {
         // a failed exchange surfaces a visible error state on the widget
         // (never a silent dead bubble) and retries.
         let refreshTimer: ReturnType<typeof setTimeout> | null = null;
+        let tokenRetryStep = 0;
         const schedule = (delayMs: number) => {
           if (refreshTimer) clearTimeout(refreshTimer);
           refreshTimer = setTimeout(exchangeToken, delayMs);
@@ -191,6 +201,7 @@ if (typeof window !== 'undefined') {
             })
             .then((data) => {
               if (!data || !data.token) throw new Error('public-token response missing token');
+              tokenRetryStep = 0;
               (widget as any).fetchTokenInBackground(data.token, data.tenantId || tenantId);
               const ttlSeconds = typeof data.expiresIn === 'number' && data.expiresIn > 0
                 ? data.expiresIn
@@ -205,7 +216,13 @@ if (typeof window !== 'undefined') {
               // default (fe0553) — hardcoded English here showed an
               // LTR English alert on Arabic/Urdu/German tenants.
               (widget as any).setConnectionError?.();
-              schedule(60_000);
+              // Chip 0232: fast first retries so a queued first
+              // chip/typed send flushes inside its 25s watchdog
+              // once the server wakes; ladder caps at 60s.
+              const delay = TOKEN_RETRY_LADDER_MS[
+                Math.min(tokenRetryStep, TOKEN_RETRY_LADDER_MS.length - 1)];
+              tokenRetryStep += 1;
+              schedule(delay);
             })
             .finally(() => {
               // Cleared only once the whole chain settles, so the

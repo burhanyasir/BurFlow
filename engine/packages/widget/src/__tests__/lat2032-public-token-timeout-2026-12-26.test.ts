@@ -82,14 +82,16 @@ describe('lat2032 public-token exchange timeout (cold-wake hung socket)', () => 
     expect(document.querySelector('.cw-bubble')).toBeTruthy();
     expect(tokenCalls(fetchMock)).toHaveLength(1);
 
-    // Well past any sane bound, the hung exchange must have settled
-    // into the visible error state instead of hanging silently.
-    await vi.advanceTimersByTimeAsync(60_000);
+    // Past the 15s exchange bound, the hung exchange must have
+    // settled into the visible error state instead of hanging
+    // silently (chip 0232 bound; was 30s + flat 60s retry).
+    await vi.advanceTimersByTimeAsync(16_000);
     expect(document.querySelector('.cw-connection-error')).toBeTruthy();
 
-    // The existing 60s retry must have been scheduled and must
-    // deliver a token, clearing the error state.
-    await vi.advanceTimersByTimeAsync(60_000);
+    // The fast first retry (5s ladder, chip 0232) must deliver a
+    // token, clearing the error state — inside a queued first
+    // chip's 25s watchdog.
+    await vi.advanceTimersByTimeAsync(6_000);
     expect(tokenCalls(fetchMock).length).toBeGreaterThanOrEqual(2);
     const widget = (window as any).__CURRENT_WIDGET;
     expect(widget.config.widgetToken).toBe('retry-token');
@@ -118,10 +120,10 @@ describe('lat2032 public-token exchange timeout (cold-wake hung socket)', () => 
     vi.stubGlobal('fetch', fetchMock);
 
     await import('../index');
-    await vi.advanceTimersByTimeAsync(60_000);
+    await vi.advanceTimersByTimeAsync(16_000);
     expect(document.querySelector('.cw-connection-error')).toBeTruthy();
 
-    await vi.advanceTimersByTimeAsync(60_000);
+    await vi.advanceTimersByTimeAsync(6_000);
     expect(tokenCalls(fetchMock).length).toBeGreaterThanOrEqual(2);
     const widget = (window as any).__CURRENT_WIDGET;
     expect(widget.config.widgetToken).toBe('retry-token');
