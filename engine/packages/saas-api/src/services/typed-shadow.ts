@@ -1,0 +1,639 @@
+// Typed-plan shadow wiring (Phase 2 shadow, spec §3 + §5.6).
+//
+// The typed path (candidate supply -> planner -> validate ->
+// execute -> render -> canonical verify via runGuardedTypedTurn)
+// runs BESIDE the legacy chat path and is only measured:
+//
+// - Mode comes from the ONE reader (resolveTypedPlanMode):
+//   BURFLOW_TYPED_PLAN_MODE=off|shadow|live, default off, an
+//   unrecognised value is off. off = this module is not invoked
+//   at all by the caller (zero behaviour/latency change).
+// - shadow = the legacy answer is returned unchanged by the
+//   caller; this module never returns an answer, only a diff
+//   log record. It never throws and is bounded by a timeout, so
+//   a typed-path failure can never fail or stall the turn.
+// - live is NOT cut over in this slice: mode=live is treated as
+//   shadow with an explicit liveCutoverDeferred log flag
+//   (fail-safe). Live cutover is the Phase 4 canary, gated on
+//   shadow measurement + per-tenant override (see below).
+// - Per-tenant override is NOT wired: tenant_feature_flag_
+//   overrides stores only a boolean `enabled` (no mode value
+//   column) and no honoured reader exists for flag_key
+//   'typed_plan_mode'. A boolean cannot express off|shadow|live,
+//   so inventing semantics here would be a half-reader. Phase 4
+//   must add a mode value (or a second key) + the honoured
+//   reader with precedence tenant > env > default, then test it.
+// - Planner: no LLM planner exists yet. Shadow uses the §3.6
+//   deterministic code-only planner below (candidate binding by
+//   title tokens, visitor-stated quantity only). It emits IDs,
+//   never prices. An LLM planner can be injected later through
+//   the same seam; its failure falls back to this planner.
+// - Supply: real tenant records only (caller loads them, e.g.
+//   getTypedRecords regrouping tenant_catalogue incl. legacy
+//   product/service rows + typed plan/policy/booking rows),
+//   capability-gated by buildCandidateSupply. No KB chunk text
+//   is a fact source.
+// - Logs carry amounts/classification/result kinds only — never
+//   the visitor message, never the legacy text, never a visitor
+//   span verbatim. Non-answer segments quoting a span that
+//   contains money or a link have the quote stripped before
+//   render (phase-3 known gap): the canonical verifier would
+//   otherwise handoff the whole reply over the visitor's own
+//   words. Phase 4 should move that rule into the renderer.
+
+import {
+  buildCandidateSupply,
+  contentTokensOf,
+  executePlan,
+  renderExecution,
+  resolveTypedPlanMode,
+  runGuardedTypedTurn,
+  uncoveredContentTokens,
+  validateTypedPlan,
+  type CapabilityResponseFacet,
+  type ExecutorOutput,
+  type PlanSpan,
+  type PlanSubrequest,
+  type PlanValidation,
+  type RenderedReply,
+  type TypedPlan,
+  type TypedPlanMode,
+  type TypedRecord,
+  type VerifierIncident,
+} from '@conversation-engine/saas-core';
+import type { CapabilityConfig } from '@conversation-engine/core-types';
+
+export const TYPED_SHADOW_TIMEOUT_MS = 1500;
+
+export type TypedShadowClassification =
+  | 'match' | 'legacy-wrong' | 'new-wrong' | 'both-wrong'
+  | 'unclassified';
+
+export interface MoneyAmount {
+  cents: number;
+  /** ISO 4217 when the symbol/code proves it, else null. */
+  currency: string | null;
+}
+
+export interface TypedShadowResult {
+  /** Mode the reader resolved (before live->shadow fail-safe). */
+  requestedMode: TypedPlanMode;
+  /** Mode actually executed. */
+  effectiveMode: 'off' | 'shadow';
+  liveCutoverDeferred: boolean;
+  ran: boolean;
+  classification: TypedShadowClassification | null;
+  logRecord: Record<string, unknown> | null;
+}
+
+export interface TypedShadowInput {
+  message: string;
+  legacyAnswer: string;
+  tenantId: string;
+  capability: CapabilityConfig;
+  /** Real tenant records, or a loader for them. */
+  records: TypedRecord[] | (() => Promise<TypedRecord[]> | TypedRecord[]);
+  env?: Record<string, string | undefined>;
+  /** Test/override hook; defaults to the one env reader. */
+  mode?: TypedPlanMode;
+  timeoutMs?: number;
+  log?: (record: Record<string, unknown>) => void;
+  /** Future LLM planner injection; failure falls back to the
+   *  deterministic planner (§3.6). */
+  planner?: () => Promise<unknown> | unknown;
+  now?: string;
+}
+
+// ─── Deterministic code-only planner (§3.6 fallback) ─────────────
+
+const TITLE_STOP = new Set([
+  'the', 'a', 'an', 'for', 'with', 'and', 'of', 'pack', 'single',
+  'default', 'variant', 'size',
+]);
+
+// Closed intent vocabulary for the deterministic planner. These
+// words only choose an intent/topic to bind against records; no
+// fact is ever stated from them (executor + ledger decide).
+const POLICY_TOPIC_WORDS: Array<[string, PlanSubrequest['policyTopic']]> = [
+  ['shipping', 'shipping'], ['delivery', 'shipping'],
+  ['deliver', 'shipping'], ['dispatch', 'shipping'],
+  ['returns', 'returns'], ['return', 'returns'],
+  ['refund', 'refund'], ['exchange', 'exchange'],
+  ['warranty', 'warranty'], ['contact', 'contact'],
+  ['email', 'contact'], ['phone', 'contact'],
+  ['hours', 'hours'], ['opening', 'hours'],
+  ['payment', 'payment'], ['privacy', 'privacy'],
+];
+const PLAN_PRICING_WORDS = new Set([
+  'pricing', 'plans', 'plan', 'subscription', 'trial',
+]);
+const ROMAN_URDU_WORDS = new Set([
+  'kitna', 'kitne', 'kitni', 'chahiye', 'aur', 'hoga', 'hogi',
+  'hai', 'hain', 'ka', 'ki', 'ke', 'mujhe', 'batao',
+]);
+
+const NUMBER_WORDS: Record<string, number> = {
+  one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7,
+  eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12,
+  ek: 1, do: 2, teen: 3, char: 4, chaar: 4, paanch: 5, panch: 5,
+  chhe: 6, saat: 7, aath: 8, nau: 9, das: 10,
+};
+
+interface MsgToken { start: number; end: number; lower: string }
+
+function messageTokens(message: string): MsgToken[] {
+  const tokens: MsgToken[] = [];
+  for (const m of message.matchAll(/[\p{L}\p{N}]+(?:['’-][\p{L}\p{N}]+)*/gu)) {
+    tokens.push({
+      start: m.index, end: m.index + m[0].length,
+      lower: m[0].toLowerCase(),
+    });
+  }
+  return tokens;
+}
+
+function stem(token: string): string {
+  return token.length > 3 && token.endsWith('s')
+    ? token.slice(0, -1) : token;
+}
+
+function titleTokens(title: string): string[] {
+  return [...new Set(
+    title.toLowerCase().replace(/[^a-z0-9\s-]/g, ' ')
+      .split(/[\s-]+/)
+      .filter((t) => t.length >= 2 && !TITLE_STOP.has(t))
+      .map(stem),
+  )];
+}
+
+function quantityOf(token: MsgToken | undefined): number | null {
+  if (!token) return null;
+  if (/^\d+$/.test(token.lower)) {
+    const n = Number(token.lower);
+    return n >= 1 && n <= 1000 ? n : null;
+  }
+  return NUMBER_WORDS[token.lower] ?? null;
+}
+
+interface PlannedMatch {
+  record: TypedRecord;
+  spanStart: number;
+  spanEnd: number;
+  quantity: number | null;
+  hits: number;
+}
+
+/**
+ * Bind candidate records named in the message. Binding rule is
+ * the proven catalogue-live one (spec §3.4): head noun named, or
+ * at least two distinctive title tokens — a lone modifier never
+ * binds. Span covers the matched title tokens plus an adjacent
+ * preceding visitor-stated quantity token.
+ */
+function matchRecords(
+  message: string, tokens: MsgToken[], records: TypedRecord[],
+): PlannedMatch[] {
+  const byStem = new Map<string, MsgToken[]>();
+  for (const t of tokens) {
+    const key = stem(t.lower);
+    byStem.set(key, [...(byStem.get(key) || []), t]);
+  }
+  const matches: PlannedMatch[] = [];
+  for (const record of records) {
+    const wanted = titleTokens(record.title);
+    if (!wanted.length) continue;
+    const head = wanted[wanted.length - 1];
+    const hitTokens: MsgToken[] = [];
+    let hits = 0;
+    for (const w of wanted) {
+      const found = byStem.get(w);
+      if (found?.length) { hits += 1; hitTokens.push(found[0]); }
+    }
+    if (!byStem.has(head) && hits < 2) continue;
+    if (hits === 0) continue;
+    hitTokens.sort((a, b) => a.start - b.start);
+    let spanStart = hitTokens[0].start;
+    const spanEnd = hitTokens[hitTokens.length - 1].end;
+    // Adjacent preceding quantity token ("2 vest", "do mat").
+    const idx = tokens.findIndex((t) => t.start === spanStart);
+    const quantity = quantityOf(tokens[idx - 1]);
+    if (quantity !== null) spanStart = tokens[idx - 1].start;
+    matches.push({ record, spanStart, spanEnd, quantity, hits });
+  }
+  // Strongest first, drop overlaps, then visitor order.
+  const kept: PlannedMatch[] = [];
+  for (const m of matches.sort((a, b) =>
+    b.hits - a.hits
+    || (b.spanEnd - b.spanStart) - (a.spanEnd - a.spanStart))) {
+    if (kept.some((k) => m.spanStart < k.spanEnd && k.spanStart < m.spanEnd)) {
+      continue;
+    }
+    kept.push(m);
+  }
+  return kept.sort((a, b) => a.spanStart - b.spanStart).slice(0, 6);
+}
+
+function spanOf(message: string, start: number, end: number): PlanSpan {
+  return { start, end, text: message.slice(start, end) };
+}
+
+/** Merge adjacent uncovered tokens into unresolved spans. */
+function unresolvedSpansFor(
+  message: string, covered: PlanSpan[],
+): PlanSpan[] {
+  const spans: PlanSpan[] = [];
+  for (const token of uncoveredContentTokens(message, covered)) {
+    const last = spans[spans.length - 1];
+    if (last && /^[\s\p{P}]*$/u.test(message.slice(last.end, token.start))) {
+      last.end = token.end;
+      last.text = message.slice(last.start, last.end);
+    } else {
+      spans.push(spanOf(message, token.start, token.end));
+    }
+  }
+  return spans;
+}
+
+/**
+ * Build a validator-shaped plan from candidate records only.
+ * Exported for tests; the shadow runner is the production caller.
+ */
+export function buildDeterministicTypedPlan(input: {
+  message: string;
+  records: TypedRecord[];
+}): TypedPlan {
+  const { message, records } = input;
+  const tokens = messageTokens(message);
+  const language = tokens.some((t) => ROMAN_URDU_WORDS.has(t.lower))
+    ? 'roman-urdu' : 'en';
+  const matches = matchRecords(message, tokens, records);
+  const subrequests: PlanSubrequest[] = [];
+  const covered: PlanSpan[] = [];
+
+  const push = (
+    span: PlanSpan,
+    intent: PlanSubrequest['intent'],
+    extra: Partial<PlanSubrequest>,
+  ) => {
+    if (subrequests.length >= 6) return;
+    if (covered.some((c) => span.start < c.end && c.start < span.end)) return;
+    subrequests.push({
+      id: `s${subrequests.length + 1}`, span, intent,
+      candidateIds: [], quantity: null, variant: null,
+      policyTopic: null, bookingKind: null, negated: false,
+      confidence: 0.8, ...extra,
+    });
+    covered.push(span);
+  };
+
+  for (const m of matches) {
+    const span = spanOf(message, m.spanStart, m.spanEnd);
+    if (m.record.kind === 'policy') {
+      push(span, 'policy', {
+        candidateIds: [m.record.id], policyTopic: m.record.topic,
+      });
+    } else if (m.record.kind === 'plan') {
+      push(span, 'plan-pricing', { candidateIds: [m.record.id] });
+    } else if (m.record.kind === 'booking-option') {
+      push(span, 'booking', {
+        candidateIds: [m.record.id], bookingKind: m.record.bookingKind,
+      });
+    } else if (m.quantity !== null) {
+      push(span, 'quantity-total', {
+        candidateIds: [m.record.id], quantity: m.quantity,
+      });
+    } else {
+      push(span, 'price', { candidateIds: [m.record.id] });
+    }
+  }
+
+  // Intent words with no title match: bind to records of that
+  // kind/topic when the tenant actually lists them. The span is
+  // the intent word itself; the executor decides from records.
+  const tokenAt = (word: string) => tokens.find((t) => t.lower === word);
+  if (!subrequests.some((s) => s.intent === 'plan-pricing')) {
+    const planRecords = records.filter((r) => r.kind === 'plan');
+    const word = [...PLAN_PRICING_WORDS].map(tokenAt).find(Boolean);
+    if (planRecords.length && word) {
+      push(spanOf(message, word.start, word.end), 'plan-pricing', {
+        candidateIds: planRecords.slice(0, 5).map((r) => r.id),
+      });
+    }
+  }
+  for (const [word, topic] of POLICY_TOPIC_WORDS) {
+    if (subrequests.some((s) => s.policyTopic === topic)) continue;
+    const policyRecords = records.filter(
+      (r) => r.kind === 'policy' && r.topic === topic);
+    const token = tokenAt(word);
+    if (policyRecords.length && token) {
+      push(spanOf(message, token.start, token.end), 'policy', {
+        candidateIds: policyRecords.slice(0, 5).map((r) => r.id),
+        policyTopic: topic,
+      });
+    }
+  }
+
+  subrequests.sort((a, b) => a.span.start - b.span.start);
+  subrequests.forEach((s, i) => { s.id = `s${i + 1}`; });
+
+  if (!subrequests.length) {
+    // Nothing bindable: one honest general-info subrequest over
+    // the whole message (executor hands off; never a decline
+    // invented here). Span trimmed to content tokens.
+    const content = contentTokensOf(message);
+    const span = content.length
+      ? spanOf(message, content[0].start, content[content.length - 1].end)
+      : spanOf(message, 0, Math.max(1, message.length));
+    return {
+      version: 1, language,
+      subrequests: [{
+        id: 's1', span, intent: 'general-info', candidateIds: [],
+        quantity: null, variant: null, policyTopic: null,
+        bookingKind: null, negated: false, confidence: 0.5,
+      }],
+      unresolvedSpans: [],
+    };
+  }
+
+  return {
+    version: 1, language, subrequests,
+    unresolvedSpans: unresolvedSpansFor(
+      message, subrequests.map((s) => s.span)),
+  };
+}
+
+// ─── Diff classification ─────────────────────────────────────────
+
+const SYMBOL_CURRENCY: Record<string, string> = {
+  'A$': 'AUD', 'US$': 'USD', 'NZ$': 'NZD', 'CA$': 'CAD',
+  'HK$': 'HKD', 'S$': 'SGD', '€': 'EUR', '£': 'GBP', '₹': 'INR',
+};
+
+/** Money amounts stated in a text (legacy answer). Cents-exact. */
+export function extractMoneyAmounts(text: string): MoneyAmount[] {
+  const amounts: MoneyAmount[] = [];
+  const re = /(A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|₹)\s?(\d[\d,]*(?:\.\d{1,2})?)|\b(AUD|USD|NZD|CAD|EUR|GBP|INR|PKR|AED)\s?(\d[\d,]*(?:\.\d{1,2})?)\b/g;
+  for (const m of text.matchAll(re)) {
+    const raw = (m[2] ?? m[4]).replace(/,/g, '');
+    const cents = Math.round(Number(raw) * 100);
+    if (!Number.isFinite(cents)) continue;
+    const currency = m[3] ?? SYMBOL_CURRENCY[m[1]] ?? null;
+    amounts.push({ cents, currency });
+  }
+  return amounts;
+}
+
+function classify(input: {
+  typedStatus: 'verified' | 'handoff';
+  typedTotal: MoneyAmount | null;
+  legacyAmounts: MoneyAmount[];
+  typedHasMoney: boolean;
+}): { classification: TypedShadowClassification; basis: string } {
+  const { typedStatus, typedTotal, legacyAmounts, typedHasMoney } = input;
+  if (typedStatus === 'verified' && typedTotal) {
+    const legacyHasTotal = legacyAmounts.some((a) =>
+      a.cents === typedTotal.cents
+      && (a.currency === null || a.currency === typedTotal.currency));
+    if (legacyHasTotal) {
+      return { classification: 'match', basis: 'legacy-states-typed-total' };
+    }
+    return {
+      classification: 'legacy-wrong',
+      basis: legacyAmounts.length
+        ? 'legacy-total-differs-from-record-total'
+        : 'legacy-states-no-total-typed-quotes',
+    };
+  }
+  if (typedStatus === 'verified' && !typedHasMoney
+    && legacyAmounts.length === 0) {
+    return { classification: 'match', basis: 'both-money-free' };
+  }
+  if (typedStatus === 'handoff' && legacyAmounts.length === 0) {
+    return {
+      classification: 'new-wrong',
+      basis: 'typed-handoff-legacy-answered-money-free',
+    };
+  }
+  // Typed could not ground a total but legacy stated money (or
+  // vice versa): which side is wrong is not determinable from
+  // amounts alone — log the amounts, do not guess a label.
+  return { classification: 'unclassified', basis: 'amounts-diff-only' };
+}
+
+// ─── Shadow runner ───────────────────────────────────────────────
+
+const SPAN_MONEY_OR_LINK_RE =
+  /[$€£¥₹]|\b(?:AUD|USD|EUR|GBP)\s?\d|https?:\/\/|www\./i;
+
+/** Strip visitor-span quotes carrying money/a link (see header). */
+function sanitizeExecutionSpans(output: ExecutorOutput): ExecutorOutput {
+  return {
+    ...output,
+    results: output.results.map((r) =>
+      'spanText' in r && r.spanText && SPAN_MONEY_OR_LINK_RE.test(r.spanText)
+        ? { ...r, spanText: null }
+        : r),
+  };
+}
+
+function sanitizeIncident(
+  incident: VerifierIncident | null,
+): Record<string, unknown> | null {
+  if (!incident) return null;
+  return {
+    stage: incident.stage,
+    reasons: incident.reasons,
+    // Offending claim text can quote the visitor span; kinds and
+    // cents only, never the text.
+    offending: incident.offending.map((o) => ({
+      kind: o.kind, reason: o.reason,
+      ...(o.cents !== undefined ? { cents: o.cents } : {}),
+      ...(o.currency ? { currency: o.currency } : {}),
+    })),
+    ...(incident.errorName ? { errorName: incident.errorName } : {}),
+  };
+}
+
+async function withBound<T>(
+  fn: () => Promise<T> | T, timeoutMs: number,
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      Promise.resolve().then(fn),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          const err = new Error('typed-shadow-timeout');
+          err.name = 'TypedShadowTimeoutError';
+          reject(err);
+        }, timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+/**
+ * Run the typed path in shadow. NEVER throws, NEVER returns an
+ * answer: the caller sends the legacy reply byte-identical
+ * whatever this returns. off = not run (caller should also skip
+ * invoking this entirely so off costs one env read).
+ */
+export async function runTypedShadowTurn(
+  input: TypedShadowInput,
+): Promise<TypedShadowResult> {
+  const requestedMode = input.mode
+    ?? resolveTypedPlanMode({ env: input.env });
+  const liveCutoverDeferred = requestedMode === 'live';
+  const effectiveMode = requestedMode === 'off' ? 'off' : 'shadow';
+  const base: TypedShadowResult = {
+    requestedMode, effectiveMode, liveCutoverDeferred,
+    ran: false, classification: null, logRecord: null,
+  };
+  if (effectiveMode === 'off') return base;
+
+  const started = Date.now();
+  const timeoutMs = input.timeoutMs ?? TYPED_SHADOW_TIMEOUT_MS;
+  const emit = (record: Record<string, unknown>): TypedShadowResult => {
+    const logRecord = {
+      event: 'typed-shadow',
+      requestedMode, effectiveMode, liveCutoverDeferred,
+      tenantId: input.tenantId,
+      latencyMs: Date.now() - started,
+      ...record,
+    };
+    try { input.log?.(logRecord); } catch { /* log never fails a turn */ }
+    return {
+      ...base, ran: true,
+      classification: (record.classification as
+        TypedShadowClassification | undefined) ?? null,
+      logRecord,
+    };
+  };
+
+  try {
+    const records = await withBound(
+      () => (typeof input.records === 'function'
+        ? input.records() : input.records),
+      timeoutMs,
+    );
+    // Tenant isolation at the wiring boundary too.
+    const tenantRecords = (records || []).filter(
+      (r) => r.tenantId === input.tenantId);
+    const supply = buildCandidateSupply({
+      tenantId: input.tenantId,
+      records: tenantRecords,
+      capability: input.capability,
+      now: input.now,
+    });
+    const suppliedIds = new Set(supply.candidateIds);
+    const suppliedRecords = tenantRecords.filter(
+      (r) => suppliedIds.has(r.id));
+
+    // Holder object: closure assignment must not narrow to never.
+    const captured: {
+      validation: PlanValidation | null;
+      execution: ExecutorOutput | null;
+      rendered: RenderedReply | null;
+    } = { validation: null, execution: null, rendered: null };
+    const deterministic = () => buildDeterministicTypedPlan({
+      message: input.message, records: suppliedRecords,
+    });
+
+    const guarded = await withBound(() => runGuardedTypedTurn({
+      planner: input.planner ?? deterministic,
+      // Injected-planner failure falls back to deterministic;
+      // deterministic failure hands off (never re-run itself).
+      fallbackPlan: input.planner ? deterministic : undefined,
+      plannerTimeoutMs: timeoutMs,
+      locale: undefined,
+      now: input.now,
+      validate: (raw) => {
+        captured.validation = validateTypedPlan(raw, {
+          message: input.message,
+          candidates: supply.candidates,
+          capability: input.capability,
+        });
+        return captured.validation;
+      },
+      execute: (plan) => {
+        captured.execution = executePlan(plan, tenantRecords, {
+          tenantId: input.tenantId,
+          now: input.now,
+          capabilities: {
+            // 'price' covers service/menu fees too (validator
+            // §3.3.4); quantity-total stays productQuote-gated
+            // by intent capability upstream.
+            productQuote: input.capability.tools.productQuote
+              || input.capability.tools.menu
+              || input.capability.recordKinds.includes('service'),
+            planPricing: input.capability.tools.planPricing,
+            policy: input.capability.recordKinds.includes('policy'),
+          },
+        });
+        return captured.execution;
+      },
+      render: (exec, plan) => {
+        captured.rendered = renderExecution(sanitizeExecutionSpans(exec), {
+          language: plan.language,
+          capabilityResponses:
+            (captured.validation?.status !== 'invalid'
+              ? captured.validation?.capabilityResponses : []) as
+              CapabilityResponseFacet[] | undefined,
+        });
+        return captured.rendered.segments;
+      },
+    }), timeoutMs + 250);
+
+    const legacyAmounts = extractMoneyAmounts(input.legacyAnswer);
+    const ledger = captured.execution?.ledger ?? [];
+    const typedAmounts: MoneyAmount[] = ledger
+      .filter((c) => c.priceCents !== undefined && c.currency)
+      .map((c) => ({ cents: c.priceCents as number, currency: c.currency as string }));
+    const basket = captured.execution?.basket;
+    const quoteTotals = (captured.execution?.results ?? [])
+      .filter((r) => r.kind === 'quote')
+      .map((r) => ({
+        cents: (r as { totalCents: number }).totalCents,
+        currency: (r as { currency: string }).currency,
+      }));
+    const typedTotal: MoneyAmount | null = basket?.kind === 'basket-total'
+      ? { cents: basket.totalCents, currency: basket.currency }
+      : quoteTotals.length === 1 ? quoteTotals[0] : null;
+    const { classification, basis } = classify({
+      typedStatus: guarded.status,
+      typedTotal,
+      legacyAmounts,
+      typedHasMoney: typedAmounts.length > 0,
+    });
+
+    return emit({
+      classification,
+      basis,
+      typedStatus: guarded.status,
+      usedFallbackPlan: guarded.usedFallbackPlan,
+      validationStatus: guarded.validationStatus,
+      supply: supply.counts,
+      resultKinds: (captured.execution?.results ?? []).map((r) => r.kind),
+      declineReasons: (captured.execution?.declineEvents ?? [])
+        .map((d) => `${d.intent}:${d.reason}`),
+      basketKind: basket?.kind ?? null,
+      typedTotal,
+      typedAmounts,
+      legacyAmounts,
+      renderedVerificationOk: captured.rendered?.verification.ok ?? null,
+      incident: sanitizeIncident(guarded.incident),
+    });
+  } catch (err) {
+    // Failure is measurement, not a turn failure: log the
+    // incident class only (no message/span/PII), legacy stands.
+    return emit({
+      classification: 'unclassified',
+      basis: 'typed-shadow-error',
+      typedStatus: 'error',
+      errorName: err instanceof Error ? err.name : typeof err,
+      legacyAmounts: extractMoneyAmounts(input.legacyAnswer),
+    });
+  }
+}

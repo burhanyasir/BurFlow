@@ -201,12 +201,18 @@ describe('M-16: Name/string length bounds', () => {
 
 // ─── M-17: UUID Path Parameter Validation ─────────────────────
 describe('M-17: UUID path parameter validation', () => {
-  it('rejects non-UUID tenant id', async () => {
+  it('non-UUID tenant id 404s like a non-existent UUID (settings-async jan1)', async () => {
+    // Contract change, not a weakening: GET /api/tenants/:id no
+    // longer shape-rejects slug-shaped ids, because seeded/demo
+    // workspaces carry slug-shaped ids (e.g. burflow-1e3aad) that
+    // must load in Settings. Authorization is tenantGuard
+    // membership + the handler DB-role gate; an id that does not
+    // exist 404s exactly like the non-existent UUID below, and a
+    // non-owner still 403s (dashboard1153 suite). Garbage ids
+    // (whitespace/over-length) still 400 via the bounded check.
     const res = await request('GET', '/api/tenants/not-a-uuid', undefined, userToken);
-    expect(res.status).toBe(400);
-    expect(res.body.details).toEqual(
-      expect.arrayContaining([expect.objectContaining({ field: 'id' })]),
-    );
+    expect(res.status).toBe(404);
+    expect(res.body.tenant).toBeUndefined();
   });
 
   it('rejects non-UUID api key id', async () => {

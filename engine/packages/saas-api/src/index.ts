@@ -30,7 +30,7 @@ import {
   AnalyticsService,
   SessionHandoffService,
   WebsiteScanRepository, ScannedPageRepository, KbChunkRepository,
-  WebsiteScannerService, BrandExtractor, getCatalogueRows, syncCatalogueFromTexts, syncTypedRecordsFromTexts,
+  WebsiteScannerService, BrandExtractor, getCatalogueRows, getTypedRecords, syncCatalogueFromTexts, syncTypedRecordsFromTexts,
   MailerService,
   SignupEventRepository, effectivePlanId, getPlanConfig, isUnlimited,
 } from '@conversation-engine/saas-core';
@@ -959,6 +959,11 @@ app.use('/api/chat', createChatMountBudget(), createChatMountIpLimiter(), create
   dataSourceStore,
   catalogueRows: (tenantId: string) =>
     getCatalogueRows(db, tenantId, { limit: 1000 }),
+  // Typed-plan shadow supply: regrouped tenant records (legacy
+  // catalogue product/service rows + typed plan/policy/booking).
+  // Only read when BURFLOW_TYPED_PLAN_MODE != off (default off).
+  typedRecords: (tenantId: string) =>
+    getTypedRecords(db, tenantId, { limit: 2000 }),
   featureDb: db,
 }, sessionHandoff, unansweredRepo, widgetConfigRepo, subRepo, asyncDb));
 // Whop is the sole billing provider.
