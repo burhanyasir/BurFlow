@@ -13,8 +13,7 @@ cd eval
 node --test "tests/*.test.mjs"                 # harness self-tests
 node runner.mjs --mock             # dry-run proof (stub replies, expect FAILs)
 node runner.mjs --local ./adapter.mjs            # local orchestrator adapter
-EVAL_BASE_URL=https://<api> EVAL_HEADERS_JSON='{"authorization":"..."}' \
-  node runner.mjs --live --limit 3               # live: small only, Burhan's go-ahead for bulk
+EVAL_BASE_URL=https://<api> node runner.mjs --live --limit 3   # live: small only, Burhan's go-ahead for bulk
 node runner.mjs --mock --category basket --json out.json
 ```
 
@@ -22,8 +21,19 @@ node runner.mjs --mock --category basket --json out.json
 Adapter over `processConversationBrain`
 (`engine/packages/conversation-orchestrator`, needs built dist + KB fixture per
 tenant) is the Phase-0 wiring task; the harness itself is dependency-free.
-Live mode POSTs `{message, sessionId}` to `$EVAL_BASE_URL/api/chat` with
-`x-tenant-slug` per case (override via `EVAL_HEADERS_JSON`).
+Live mode uses the widget-token flow (same as the live probes): it fetches
+`GET $EVAL_BASE_URL/api/widget/public-token?tenantId=<slug>` with the tenant's
+`Origin` header, caches the token per tenant, and POSTs `{message, sessionId}`
+to `/api/chat` with `x-widget-token`; a 401 refreshes the token once and
+retries once. Tokens are never printed or written to `--json` output.
+Origins: homepage/demo tenants use `https://bur-flow.vercel.app`, WagBreeze
+uses `https://wagbreeze.store`; override per tenant with
+`EVAL_ORIGINS_JSON='{"<slug>":"https://…"}'` or all tenants with `EVAL_ORIGIN`.
+Extra headers via `EVAL_HEADERS_JSON`. Fixture/unverified slugs have no live
+tenant and are skipped (count printed). Live default `--limit` is 3 (quota
+budget) — pass `--limit <n>` explicitly for more. Summary prints per-category,
+per-tenant and per-vertical pass/fail, unavailable/leak counts, and latency
+median/max.
 
 ## Add a case — every live fail becomes a case FIRST
 

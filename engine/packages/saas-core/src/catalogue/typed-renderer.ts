@@ -1,0 +1,826 @@
+// Typed-plan renderer — Phase 3 slice A (2027-01-01).
+//
+// Deterministic renderer of the strangler migration (spec:
+// goals/burflow-customer-ready-upgrade/hidden_files/
+// phase0-freeze-typed-spec-2027-01-01.md §3.5 + Phase 3).
+// Templates per SubResult kind, `en` + `roman-urdu` first; any
+// other locale falls back to the `en` template (never an LLM
+// translation of facts).
+//
+// Grounding by construction:
+// - Money and dates are formatted ONLY from claim-ledger entries
+//   (executor output). A money value with no matching ledger
+//   claim in the segment throws, and the whole reply is replaced
+//   by the deterministic handoff template (§3.5) — a reply is
+//   grounded or it does not ship. Sentence-stripping repair is
+//   banned here exactly as the spec bans it.
+// - ONE canonical verifier (Phase 3 integrate): post-render
+//   verification is typed-verifier.ts verifyRenderedReply —
+//   binding-aware (subrequest/record/declared claimIds), links
+//   included. This module carries no second verifier; the
+//   weaker slice-A verifyRenderedClaims was deleted so the two
+//   can never disagree about what may ship.
+// - Cards/CTAs come only from bound records carried in the
+//   SubResults (title / imageUrl / buyUrl / option price), so
+//   text and card cannot disagree.
+// - Every SubResult renders exactly one segment, in order, plus
+//   one basket segment when the executor produced a basket
+//   aggregate: zero dropped subrequests. Capability, decline,
+//   clarify and unresolved results render honestly — never
+//   "temporarily unavailable", never a canned decline for an
+//   in-scope ask.
+// - Fields the executor does not put in the ledger (plan
+//   features / seatsIncluded / perSeat) are deliberately NOT
+//   rendered yet; printing them would break ledger-only claims.
+//
+// Freeze rules honoured: pure module, chat/answer path untouched,
+// nothing imports this yet, BURFLOW_TYPED_PLAN_MODE defaults off,
+// checkout/Whop/WagBreeze untouched.
+
+import { formatCatalogueCents } from './catalogue';
+import type {
+  BasketResult, Claim, ExecutorOutput, NonAnswerResult,
+  PlanPricingResult, PolicyResult, PriceResult, QuoteResult,
+  SubResult,
+} from './typed-executor';
+import type { CapabilityResponseFacet } from './typed-plan';
+import {
+  handoffText, verifyRenderedReply, type VerifierIncident,
+} from './typed-verifier';
+
+// ─── Public types ────────────────────────────────────────────────
+
+export type RendererLocale = 'en' | 'roman-urdu';
+
+export interface RenderCard {
+  recordId: string;
+  title: string;
+  imageUrl: string | null;
+  buyUrl: string | null;
+  /** Formatted from a ledger money claim; null when unpriced. */
+  priceText: string | null;
+}
+
+export interface RenderCta {
+  kind: 'buy' | 'contact';
+  label: string;
+  url: string;
+  recordId: string | null;
+}
+
+export interface RenderSegment {
+  subrequestId: string;
+  /** SubResult kind, 'basket-total' | 'basket-partial', or
+   *  'capability-decline' when a capability facet overrode it. */
+  kind: string;
+  text: string;
+  /** Record this segment is about (null for basket / plan
+   *  ladder / non-answers); verifier binding input. */
+  recordId: string | null;
+  claimIds: string[];
+  /** CTA urls rendered with the segment; each must resolve to
+   *  a ledger link claim (executor ledgers buyUrl/contact). */
+  links: string[];
+  cards: RenderCard[];
+  ctas: RenderCta[];
+}
+// RenderSegment is structurally the canonical verifier's
+// RenderedSegment (subrequestId/text/recordId/claimIds/links),
+// so renderer output feeds verifyRenderedReply directly.
+
+export interface RenderedReply {
+  text: string;
+  segments: RenderSegment[];
+  /** Union of segment claimIds, in render order. */
+  claimIds: string[];
+  cards: RenderCard[];
+  ctas: RenderCta[];
+  locale: RendererLocale;
+  /** True when the requested language has no template yet and
+   *  the `en` template was used (spec §3.5 fallback). */
+  localeFallback: boolean;
+  /** Claim-ledger verifier outcome (§3.5). */
+  verification: ClaimVerification;
+}
+
+export interface ClaimVerification {
+  ok: boolean;
+  /** Offending claims from the canonical verifier, kind:text. */
+  violations: string[];
+  /** Canonical verifier incident when ok is false (log it). */
+  incident: VerifierIncident | null;
+}
+
+export interface RenderOptions {
+  /** Plan language tag: 'en' | 'roman-urdu' | anything else. */
+  language?: string | null;
+  /**
+   * Capability-disallowed subrequests from plan validation
+   * (§3.3.4). A listed subrequest renders the deterministic
+   * capability response instead of its executor result (still
+   * exactly one segment, no cards/CTAs, no claims) — this is
+   * how a dentist asked for shipping, or a store asked for an
+   * appointment, gets an honest capability answer and never a
+   * leaked cross-vertical flow.
+   */
+  capabilityResponses?: readonly CapabilityResponseFacet[];
+}
+
+// ─── Locale ──────────────────────────────────────────────────────
+
+function resolveLocale(language: string | null | undefined): {
+  locale: RendererLocale; fallback: boolean;
+} {
+  const tag = (language ?? 'en').trim().toLowerCase().replace(/_/g, '-');
+  if (tag === 'roman-urdu' || tag === 'ur-roman' || tag === 'romanurdu') {
+    return { locale: 'roman-urdu', fallback: false };
+  }
+  if (tag === 'en' || tag.startsWith('en-')) {
+    return { locale: 'en', fallback: false };
+  }
+  return { locale: 'en', fallback: true };
+}
+
+// ─── Ledger-bound formatting ─────────────────────────────────────
+// The ONLY ways a number/date reaches text. Each looks the value
+// up in the segment's ledger claims; absent ⇒ throw ⇒ whole
+// reply becomes the handoff template. The renderer invents no
+// price, total, date or link.
+
+class UngroundedClaimError extends Error {}
+
+interface LedgerView {
+  byId: Map<string, Claim>;
+}
+
+function segmentClaims(view: LedgerView, claimIds: string[]): Claim[] {
+  return claimIds
+    .map((id) => view.byId.get(id))
+    .filter((c): c is Claim => c !== undefined);
+}
+
+/** Format money that must exist as a ledger claim in this segment. */
+function money(
+  view: LedgerView, claimIds: string[], currency: string, cents: number,
+): string {
+  const found = segmentClaims(view, claimIds).some(
+    (c) => c.priceCents === cents && c.currency === currency,
+  );
+  if (!found) {
+    throw new UngroundedClaimError(
+      `money ${currency} ${cents} not in segment ledger`,
+    );
+  }
+  return formatCatalogueCents(currency, cents);
+}
+
+/**
+ * Format a derived part subtotal (count × unit price). Allowed
+ * only when the segment ledger carries a total claim whose
+ * operands include exactly this count × price in this currency.
+ */
+function derivedMoney(
+  view: LedgerView, claimIds: string[],
+  currency: string, count: number, priceCentsEach: number,
+): string {
+  const subtotal = count * priceCentsEach;
+  const found = segmentClaims(view, claimIds).some(
+    (c) => (c.operands ?? []).some(
+      (o) => o.count === count
+        && o.priceCentsEach === priceCentsEach
+        && o.currency === currency,
+    ),
+  );
+  if (!found) {
+    throw new UngroundedClaimError(
+      `derived money ${count}x${currency} ${priceCentsEach} not in ledger operands`,
+    );
+  }
+  return formatCatalogueCents(currency, subtotal);
+}
+
+/** Format an ISO instant that must exist as a ledger date claim. */
+function ledgerDate(
+  view: LedgerView, claimIds: string[], iso: string,
+  timezone: string | null, locale: RendererLocale,
+): string {
+  const found = segmentClaims(view, claimIds).some(
+    (c) => c.value === iso,
+  );
+  if (!found) {
+    throw new UngroundedClaimError(`date ${iso} not in segment ledger`);
+  }
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) {
+    throw new UngroundedClaimError(`date ${iso} unparseable`);
+  }
+  try {
+    return new Intl.DateTimeFormat(
+      locale === 'roman-urdu' ? 'en-GB' : 'en-GB',
+      {
+        day: 'numeric', month: 'short', year: 'numeric',
+        ...(timezone ? { timeZone: timezone } : {}),
+      },
+    ).format(date);
+  } catch {
+    // Bad timezone string in a record: render the UTC date rather
+    // than failing the whole reply over a formatting detail.
+    return new Intl.DateTimeFormat('en-GB', {
+      day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC',
+    }).format(date);
+  }
+}
+
+// ─── Templates ───────────────────────────────────────────────────
+
+type T = Record<string, string>;
+
+const STRINGS: Record<RendererLocale, T> = {
+  en: {
+    orderHere: 'Order here',
+    total: 'total',
+    coversExtra: 'That covers {units} units — {extra} extra than the {qty} you asked for.',
+    was: 'was',
+    outOfStock: 'out of stock',
+    from: 'from',
+    perHour: '/hour',
+    perSession: '/session',
+    monthly: '/month',
+    annual: '/year',
+    oneTime: 'one-time',
+    annualSaving: 'Annual billing saves {amount} a year.',
+    trialDays: '{days}-day trial listed.',
+    basketTotal: 'Basket total: {amount} (products only, shipping not included).',
+    basketPartial: 'I could not price every item, so there is no basket total yet. Still unpriced: {titles}.',
+    basketMixed: 'The items are priced in different currencies, so I cannot give one basket total.',
+    freeShipping: 'Shipping is free{scope}.',
+    shippingCost: 'Shipping is {amount}{scope}.',
+    shippingNotListed: 'The shipping cost is not listed.',
+    dispatch: 'Dispatch takes {range} business days.',
+    delivery: 'Delivery takes {range} days.',
+    returnsWindow: 'Returns are accepted within {days} days.',
+    exchangeWindow: 'Exchanges are accepted within {days} days.',
+    saleOn: '{name} is on.',
+    saleEnds: 'It ends on {date}.',
+    saleStarts: 'It starts on {date}.',
+    saleNoEnd: 'No end date is listed for this sale.',
+    hours: 'Opening hours: {hours}.',
+    contact: 'Contact: {contact}.',
+    policyNotStated: 'That detail is not listed.',
+    clarifyWhich: 'Which one do you mean — {titles}?',
+    clarifyQuantity: 'How many would you like?',
+    clarifyGeneric: 'Could you tell me a bit more so I give you the right answer?',
+    clarifyConflict: 'I found conflicting listed prices for {title}, so I will not quote a number until the team confirms the correct one.',
+    clarifyConflictGeneric: 'I found conflicting listed information, so I will not quote a number until the team confirms the correct one.',
+    handoff: 'I cannot confirm that from the listed information. Leave your contact details and the team will follow up.',
+    handoffSpan: 'I cannot confirm “{span}” from the listed information. Leave your contact details and the team will follow up.',
+    declineOos: 'That is outside what I can help with here. Ask me about what is listed and I will help.',
+    notListed: 'That is not listed here.',
+    notListedTitle: '{title} is listed, but that detail is not.',
+    capability: 'That is not something offered here. I can help with what is listed instead.',
+    capabilityShipping: 'Shipping is not something offered here. I can help with what is listed instead.',
+    capabilityBooking: 'Bookings or appointments are not offered here. I can help with what is listed instead.',
+    capabilityPlans: 'Subscription plans are not offered here. I can help with what is listed instead.',
+    capabilitySizing: 'Sizing help is not offered here. I can help with what is listed instead.',
+  },
+  'roman-urdu': {
+    orderHere: 'Yahan se order karein',
+    total: 'total',
+    coversExtra: 'Is se {units} units mil jayenge — aap ke {qty} se {extra} zyada.',
+    was: 'pehle',
+    outOfStock: 'stock mein nahi hai',
+    from: 'se shuru',
+    perHour: '/ghanta',
+    perSession: '/session',
+    monthly: '/mahina',
+    annual: '/saal',
+    oneTime: 'ek dafa',
+    annualSaving: 'Saalana billing par saal ke {amount} bach jate hain.',
+    trialDays: '{days}-day trial listed hai.',
+    basketTotal: 'Basket total: {amount} (sirf products, shipping shamil nahi).',
+    basketPartial: 'Har cheez ki qeemat nahi mil saki, is liye basket total abhi nahi de sakta. Qeemat baqi hai: {titles}.',
+    basketMixed: 'Cheezon ki qeematein mukhtalif currencies mein hain, is liye ek basket total nahi de sakta.',
+    freeShipping: 'Shipping muft hai{scope}.',
+    shippingCost: 'Shipping {amount} hai{scope}.',
+    shippingNotListed: 'Shipping ki qeemat listed nahi hai.',
+    dispatch: 'Dispatch mein {range} business days lagte hain.',
+    delivery: 'Delivery mein {range} days lagte hain.',
+    returnsWindow: 'Returns {days} days ke andar qabool hain.',
+    exchangeWindow: 'Exchange {days} days ke andar qabool hai.',
+    saleOn: '{name} chal rahi hai.',
+    saleEnds: 'Yeh {date} ko khatam hogi.',
+    saleStarts: 'Yeh {date} se shuru hogi.',
+    saleNoEnd: 'Is sale ki koi end date listed nahi hai.',
+    hours: 'Opening hours: {hours}.',
+    contact: 'Rabta: {contact}.',
+    policyNotStated: 'Yeh tafseel listed nahi hai.',
+    clarifyWhich: 'Aap kis ki baat kar rahe hain — {titles}?',
+    clarifyQuantity: 'Kitni tadaad chahiye?',
+    clarifyGeneric: 'Thori aur tafseel bata dein taake sahi jawab de sakoon?',
+    clarifyConflict: '{title} ki listed qeematein aapas mein mukhtalif hain, is liye team ke confirm karne tak number nahi bata sakta.',
+    clarifyConflictGeneric: 'Listed maloomat mein ikhtilaf hai, is liye team ke confirm karne tak number nahi bata sakta.',
+    handoff: 'Listed maloomat se yeh confirm nahi kar sakta. Apna rabta number chhor dein, team follow up kar legi.',
+    handoffSpan: '“{span}” listed maloomat se confirm nahi kar sakta. Apna rabta number chhor dein, team follow up kar legi.',
+    declineOos: 'Yeh yahan meri madad ke dairay se bahar hai. Jo listed hai us ke baare mein poochein, madad kar dunga.',
+    notListed: 'Yeh yahan listed nahi hai.',
+    notListedTitle: '{title} listed hai, lekin yeh tafseel listed nahi hai.',
+    capability: 'Yeh yahan offer nahi hota. Jo listed hai us mein madad kar sakta hoon.',
+    capabilityShipping: 'Shipping yahan offer nahi hoti. Jo listed hai us mein madad kar sakta hoon.',
+    capabilityBooking: 'Booking ya appointment yahan offer nahi hoti. Jo listed hai us mein madad kar sakta hoon.',
+    capabilityPlans: 'Subscription plans yahan offer nahi hote. Jo listed hai us mein madad kar sakta hoon.',
+    capabilitySizing: 'Sizing ki madad yahan offer nahi hoti. Jo listed hai us mein madad kar sakta hoon.',
+  },
+};
+
+function fill(template: string, vars: Record<string, string | number>): string {
+  return template.replace(/\{(\w+)\}/g, (_, key) => String(vars[key] ?? ''));
+}
+
+function formLabel(form: string, locale: RendererLocale): string {
+  if (form === 'single') return locale === 'roman-urdu' ? 'single' : 'single';
+  const pack = /^pack(\d+)$/.exec(form);
+  if (pack) return `${pack[1]}-pack`;
+  return form;
+}
+
+function rangeText(range: [number, number]): string {
+  return range[0] === range[1] ? `${range[0]}` : `${range[0]}–${range[1]}`;
+}
+
+// ─── Segment renderers ───────────────────────────────────────────
+
+interface Ctx {
+  view: LedgerView;
+  locale: RendererLocale;
+  t: T;
+}
+
+function buyCta(ctx: Ctx, result: QuoteResult | PriceResult): RenderCta[] {
+  if (!result.buyUrl) return [];
+  return [{
+    kind: 'buy', label: ctx.t.orderHere,
+    url: result.buyUrl, recordId: result.recordId,
+  }];
+}
+
+function renderQuote(ctx: Ctx, result: QuoteResult): RenderSegment {
+  const lines: string[] = [];
+  const partTexts = result.parts.map((part) => {
+    const each = money(
+      ctx.view, result.claimIds, result.currency, part.priceCentsEach,
+    );
+    const label = formLabel(part.form, ctx.locale)
+      + (part.variant ? ` (${part.variant})` : '');
+    if (part.count === 1) return `${label} ${each}`;
+    const subtotal = derivedMoney(
+      ctx.view, result.claimIds, result.currency,
+      part.count, part.priceCentsEach,
+    );
+    return `${part.count} × ${label} ${each} = ${subtotal}`;
+  });
+  const total = money(
+    ctx.view, result.claimIds, result.currency, result.totalCents,
+  );
+  const variant = result.variant ? ` (${result.variant})` : '';
+  lines.push(
+    `${result.title}${variant}: ${partTexts.join(' + ')}`
+    + ` — ${ctx.t.total} ${total}.`,
+  );
+  if (!result.exact && result.surplusUnits > 0) {
+    lines.push(fill(ctx.t.coversExtra, {
+      units: result.unitsDelivered,
+      extra: result.surplusUnits,
+      qty: result.requestedQuantity,
+    }));
+  }
+  if (result.buyUrl) lines.push(`${ctx.t.orderHere}: ${result.buyUrl}`);
+  const ctas = buyCta(ctx, result);
+  return {
+    subrequestId: result.subrequestId, kind: result.kind,
+    text: lines.join('\n'), recordId: result.recordId,
+    claimIds: [...result.claimIds],
+    links: ctas.map((c) => c.url),
+    cards: [{
+      recordId: result.recordId, title: result.title,
+      imageUrl: result.imageUrl, buyUrl: result.buyUrl,
+      priceText: total,
+    }],
+    ctas,
+  };
+}
+
+function renderPrice(ctx: Ctx, result: PriceResult): RenderSegment {
+  const lines = result.options.map((option) => {
+    const price = money(
+      ctx.view, result.claimIds, option.currency, option.priceCents,
+    );
+    const basis = option.priceBasis === 'from'
+      ? `${ctx.t.from} ${price}`
+      : option.priceBasis === 'per-hour'
+        ? `${price}${ctx.t.perHour}`
+        : option.priceBasis === 'per-session'
+          ? `${price}${ctx.t.perSession}`
+          : price;
+    const label = formLabel(option.label, ctx.locale)
+      + (option.variant ? ` (${option.variant})` : '');
+    let line = `${result.title} — ${label}: ${basis}`;
+    if (option.compareAtCents !== null) {
+      const was = money(
+        ctx.view, result.claimIds, option.currency, option.compareAtCents,
+      );
+      line += ` (${ctx.t.was} ${was})`;
+    }
+    if (option.availability === 'out-of-stock') {
+      line += ` — ${ctx.t.outOfStock}`;
+    }
+    return `${line}.`;
+  });
+  if (result.buyUrl) lines.push(`${ctx.t.orderHere}: ${result.buyUrl}`);
+  const first = result.options[0];
+  const ctas = buyCta(ctx, result);
+  return {
+    subrequestId: result.subrequestId, kind: result.kind,
+    text: lines.join('\n'), recordId: result.recordId,
+    claimIds: [...result.claimIds],
+    links: ctas.map((c) => c.url),
+    cards: [{
+      recordId: result.recordId, title: result.title,
+      imageUrl: result.imageUrl, buyUrl: result.buyUrl,
+      priceText: first
+        ? money(ctx.view, result.claimIds, first.currency, first.priceCents)
+        : null,
+    }],
+    ctas,
+  };
+}
+
+function renderPolicy(ctx: Ctx, result: PolicyResult): RenderSegment {
+  const slots = result.slots;
+  const lines: string[] = [];
+  const ctas: RenderCta[] = [];
+  const scope = typeof slots.shippingScope === 'string'
+    ? ` (${slots.shippingScope})` : '';
+
+  if (slots.freeShipping === true) {
+    lines.push(fill(ctx.t.freeShipping, { scope }));
+  } else if (typeof slots.shippingCents === 'number'
+    && typeof slots.currency === 'string') {
+    lines.push(fill(ctx.t.shippingCost, {
+      amount: money(ctx.view, result.claimIds, slots.currency, slots.shippingCents),
+      scope,
+    }));
+  } else if (result.topic === 'shipping') {
+    lines.push(ctx.t.shippingNotListed);
+  }
+  if (Array.isArray(slots.dispatchDays)) {
+    lines.push(fill(ctx.t.dispatch, {
+      range: rangeText(slots.dispatchDays as [number, number]),
+    }));
+  }
+  if (Array.isArray(slots.deliveryDays)) {
+    lines.push(fill(ctx.t.delivery, {
+      range: rangeText(slots.deliveryDays as [number, number]),
+    }));
+  }
+  if (typeof slots.returnWindowDays === 'number') {
+    lines.push(fill(ctx.t.returnsWindow, { days: slots.returnWindowDays }));
+  } else if (result.topic === 'returns') {
+    lines.push(ctx.t.policyNotStated);
+  }
+  if (typeof slots.exchangeWindowDays === 'number') {
+    lines.push(fill(ctx.t.exchangeWindow, { days: slots.exchangeWindowDays }));
+  } else if (result.topic === 'exchange') {
+    lines.push(ctx.t.policyNotStated);
+  }
+
+  const sale = slots.sale as {
+    name?: string | null; startsAt?: string | null;
+    endsAt?: string | null; timezone?: string | null;
+  } | undefined;
+  if (sale) {
+    if (sale.name) lines.push(fill(ctx.t.saleOn, { name: sale.name }));
+    if (sale.startsAt) {
+      lines.push(fill(ctx.t.saleStarts, {
+        date: ledgerDate(
+          ctx.view, result.claimIds, sale.startsAt,
+          sale.timezone ?? null, ctx.locale,
+        ),
+      }));
+    }
+    if (sale.endsAt) {
+      lines.push(fill(ctx.t.saleEnds, {
+        date: ledgerDate(
+          ctx.view, result.claimIds, sale.endsAt,
+          sale.timezone ?? null, ctx.locale,
+        ),
+      }));
+    } else if (result.topic === 'sale' || sale.name) {
+      // No published end ⇒ say so; never render a deadline (§2.5).
+      lines.push(ctx.t.saleNoEnd);
+    }
+  }
+
+  if (Array.isArray(slots.hours)) {
+    const hours = (slots.hours as Array<{
+      days: string; open: string; close: string;
+    }>).map((h) => `${h.days} ${h.open}–${h.close}`).join(', ');
+    if (hours) lines.push(fill(ctx.t.hours, { hours }));
+  }
+
+  const contact = slots.contact as {
+    email?: string | null; phone?: string | null;
+    handle?: string | null; contactPageUrl?: string | null;
+  } | undefined;
+  if (contact) {
+    const parts = [contact.email, contact.phone, contact.handle]
+      .filter((v): v is string => Boolean(v));
+    if (parts.length) {
+      lines.push(fill(ctx.t.contact, { contact: parts.join(', ') }));
+    }
+    if (contact.contactPageUrl) {
+      ctas.push({
+        kind: 'contact', label: ctx.t.contact.split(':')[0],
+        url: contact.contactPageUrl, recordId: result.recordId,
+      });
+      lines.push(contact.contactPageUrl);
+    }
+  }
+
+  if (Array.isArray(slots.conditions)) {
+    for (const condition of slots.conditions as string[]) {
+      if (condition.trim()) lines.push(condition.trim());
+    }
+  }
+
+  // Whole-or-decline: slots rendered above are the whole listed
+  // policy. The verbatim statement is rendered only when no slot
+  // produced a line (statement-only record); its numbers still
+  // face the claim-ledger verifier like everything else.
+  if (!lines.length && result.statement.trim()) {
+    lines.push(result.statement.trim());
+  }
+  if (!lines.length) lines.push(ctx.t.policyNotStated);
+
+  return {
+    subrequestId: result.subrequestId, kind: result.kind,
+    text: lines.join('\n'), recordId: result.recordId,
+    claimIds: [...result.claimIds],
+    links: ctas.map((c) => c.url),
+    cards: [], ctas,
+  };
+}
+
+function renderPlanPricing(
+  ctx: Ctx, result: PlanPricingResult,
+): RenderSegment {
+  const lines: string[] = [];
+  const periodOrder: Record<string, number> = {
+    monthly: 0, annual: 1, 'one-time': 2,
+  };
+  for (const plan of result.plans) {
+    const options = [...plan.options].sort(
+      (a, b) => (periodOrder[a.period] ?? 3) - (periodOrder[b.period] ?? 3)
+        || a.priceCents - b.priceCents,
+    );
+    const optionTexts = options.map((option) => {
+      const price = money(
+        ctx.view, result.claimIds, option.currency, option.priceCents,
+      );
+      const period = option.period === 'monthly'
+        ? ctx.t.monthly
+        : option.period === 'annual'
+          ? ctx.t.annual
+          : ` (${ctx.t.oneTime})`;
+      const caveat = option.caveat ? ` (${option.caveat})` : '';
+      return `${price}${period}${caveat}`;
+    });
+    let line = `${plan.title}: ${optionTexts.join(', ')}.`;
+    if (plan.annualSavingCents !== null && plan.annualSavingCurrency) {
+      line += ` ${fill(ctx.t.annualSaving, {
+        amount: money(
+          ctx.view, result.claimIds,
+          plan.annualSavingCurrency, plan.annualSavingCents,
+        ),
+      })}`;
+    }
+    if (plan.trialDays !== null) {
+      line += ` ${fill(ctx.t.trialDays, { days: plan.trialDays })}`;
+    }
+    lines.push(line);
+  }
+  return {
+    subrequestId: result.subrequestId, kind: result.kind,
+    text: lines.join('\n'), recordId: null,
+    claimIds: [...result.claimIds], links: [],
+    // No buy URL exists on a plan result — no card/CTA invented.
+    cards: [], ctas: [],
+  };
+}
+
+function capabilityText(
+  ctx: Ctx, facet: CapabilityResponseFacet | null,
+  result: NonAnswerResult,
+): string {
+  const intent = facet?.intent ?? result.intent;
+  const topic = facet?.policyTopic ?? null;
+  if (topic === 'shipping') {
+    return ctx.t.capabilityShipping;
+  }
+  if (intent === 'booking' || facet?.bookingKind) {
+    return ctx.t.capabilityBooking;
+  }
+  if (intent === 'plan-pricing' || result.reason === 'capability-plan-pricing') {
+    return ctx.t.capabilityPlans;
+  }
+  if (intent === 'sizing') return ctx.t.capabilitySizing;
+  return ctx.t.capability;
+}
+
+function renderNonAnswer(
+  ctx: Ctx, result: NonAnswerResult,
+  facet: CapabilityResponseFacet | null,
+): RenderSegment {
+  let text: string;
+  const title = result.titles[0];
+  switch (result.kind) {
+    case 'capability-decline':
+      text = capabilityText(ctx, facet, result);
+      break;
+    case 'clarify-ambiguous':
+      if (result.titles.length > 1) {
+        text = fill(ctx.t.clarifyWhich, { titles: result.titles.join(', ') });
+      } else if (result.reason === 'quantity-not-stated'
+        || result.reason === 'quantity-invalid') {
+        text = ctx.t.clarifyQuantity;
+      } else {
+        text = ctx.t.clarifyGeneric;
+      }
+      break;
+    case 'clarify-conflict':
+      text = title
+        ? fill(ctx.t.clarifyConflict, { title })
+        : ctx.t.clarifyConflictGeneric;
+      break;
+    case 'decline-out-of-scope':
+      text = ctx.t.declineOos;
+      break;
+    case 'not-listed':
+      text = title
+        ? fill(ctx.t.notListedTitle, { title })
+        : ctx.t.notListed;
+      break;
+    case 'handoff-team':
+    default:
+      text = result.spanText
+        ? fill(ctx.t.handoffSpan, { span: result.spanText })
+        : ctx.t.handoff;
+      break;
+  }
+  return {
+    subrequestId: result.subrequestId, kind: result.kind,
+    text, recordId: null, claimIds: [], links: [],
+    cards: [], ctas: [],
+  };
+}
+
+function renderBasket(
+  ctx: Ctx, basket: BasketResult, results: SubResult[],
+): RenderSegment {
+  if (basket.kind === 'basket-total') {
+    const amount = money(
+      ctx.view, basket.claimIds, basket.currency, basket.totalCents,
+    );
+    return {
+      subrequestId: 'basket', kind: basket.kind,
+      text: fill(ctx.t.basketTotal, { amount }),
+      recordId: null, claimIds: [...basket.claimIds], links: [],
+      cards: [], ctas: [],
+    };
+  }
+  if (basket.reason === 'mixed-currencies') {
+    return {
+      subrequestId: 'basket', kind: basket.kind,
+      text: ctx.t.basketMixed, recordId: null,
+      claimIds: [], links: [], cards: [], ctas: [],
+    };
+  }
+  const titles = basket.unpricedLineSubrequestIds.map((id) => {
+    const result = results.find((r) => r.subrequestId === id);
+    if (result && 'title' in result) return result.title;
+    if (result && 'titles' in result && result.titles.length) {
+      return result.titles[0];
+    }
+    return id;
+  });
+  return {
+    subrequestId: 'basket', kind: basket.kind,
+    text: fill(ctx.t.basketPartial, { titles: titles.join(', ') }),
+    recordId: null, claimIds: [], links: [], cards: [], ctas: [],
+  };
+}
+
+// ─── Entry point ─────────────────────────────────────────────────
+
+/**
+ * Render an executor output into a reply. Pure and deterministic:
+ * the same SubResults + ledger always render byte-identical text,
+ * so chip and typed forms of the same ask (same plan) carry
+ * identical claims.
+ */
+export function renderExecution(
+  output: ExecutorOutput, options: RenderOptions = {},
+): RenderedReply {
+  const { locale, fallback } = resolveLocale(options.language);
+  const ctx: Ctx = {
+    view: { byId: new Map(output.ledger.map((c) => [c.claimId, c])) },
+    locale, t: STRINGS[locale],
+  };
+  const facets = new Map(
+    (options.capabilityResponses ?? []).map((f) => [f.subrequestId, f]),
+  );
+
+  try {
+    const segments: RenderSegment[] = output.results.map((result) => {
+      const facet = facets.get(result.subrequestId) ?? null;
+      if (facet) {
+        // Capability gate at the renderer (§4): one honest
+        // capability segment, no leaked flow, no claims/cards.
+        return {
+          subrequestId: result.subrequestId,
+          kind: 'capability-decline', recordId: null, links: [],
+          text: capabilityText(ctx, facet, {
+            kind: 'capability-decline', subrequestId: result.subrequestId,
+            intent: facet.intent, reason: 'capability',
+            recordIds: [], titles: [], spanText: null, claimIds: [],
+          }),
+          claimIds: [], cards: [], ctas: [],
+        };
+      }
+      switch (result.kind) {
+        case 'quote': return renderQuote(ctx, result);
+        case 'price': return renderPrice(ctx, result);
+        case 'policy': return renderPolicy(ctx, result);
+        case 'plan-pricing': return renderPlanPricing(ctx, result);
+        default: return renderNonAnswer(ctx, result, null);
+      }
+    });
+    if (output.basket) {
+      segments.push(renderBasket(ctx, output.basket, output.results));
+    }
+
+    const text = segments.map((s) => s.text).join('\n\n');
+    const claimIds = segments.flatMap((s) => s.claimIds);
+    // ONE canonical verifier over the exact segments printed:
+    // declared claimIds bind each segment, CTA links must be
+    // ledgered, no expected subrequest may be dropped.
+    const verified = verifyRenderedReply({
+      segments,
+      ledger: output.ledger,
+      expectedSubrequestIds: output.results.map((r) => r.subrequestId),
+      locale,
+    });
+    const verification: ClaimVerification = verified.status === 'verified'
+      ? { ok: true, violations: [], incident: null }
+      : {
+          ok: false,
+          violations: verified.incident.offending.map(
+            (o) => `${o.kind}:${o.text || o.reason}`),
+          incident: verified.incident,
+        };
+    if (!verification.ok) {
+      return handoffReplacement(ctx, fallback, verification);
+    }
+    return {
+      text, segments, claimIds,
+      cards: segments.flatMap((s) => s.cards),
+      ctas: segments.flatMap((s) => s.ctas),
+      locale, localeFallback: fallback, verification,
+    };
+  } catch (error) {
+    if (error instanceof UngroundedClaimError) {
+      return handoffReplacement(ctx, fallback, {
+        ok: false, violations: [error.message], incident: null,
+      });
+    }
+    throw error;
+  }
+}
+
+/**
+ * §3.5 whole-reply replacement: an ungrounded reply never ships
+ * in part. The handoff template carries no factual claim.
+ */
+function handoffReplacement(
+  ctx: Ctx, fallback: boolean, verification: ClaimVerification,
+): RenderedReply {
+  const segment: RenderSegment = {
+    subrequestId: 'handoff', kind: 'handoff-team',
+    text: handoffText({ locale: ctx.locale, leadCaptureAllowed: true }),
+    recordId: null, claimIds: [], links: [], cards: [], ctas: [],
+  };
+  return {
+    text: segment.text, segments: [segment], claimIds: [],
+    cards: [], ctas: [], locale: ctx.locale,
+    localeFallback: fallback, verification,
+  };
+}
