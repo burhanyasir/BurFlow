@@ -167,6 +167,31 @@ export {
 export type {
   TypedExtractWriteResult, TypedSyncResult,
 } from './catalogue/typed-extract-store';
+// Typed Plan schema + validator + candidate supply (Phase 2 slice A
+// jan1) + deterministic executor (slice B jan1): pure shadow-safe
+// modules, answer path untouched. Plan types have ONE canonical
+// home (typed-plan.ts); the executor consumes them, no duplicates.
+export {
+  PLAN_INTENTS, MAX_CANDIDATES, MAX_SUBREQUESTS,
+  MAX_CANDIDATE_IDS_PER_SUBREQUEST, MAX_QUANTITY, FILLER_TOKENS,
+  buildCandidateSupply, recordAllowedByCapability,
+  intentAllowedByCapability, contentTokensOf,
+  uncoveredContentTokens, quantityStatedInSpan, validateTypedPlan,
+} from './catalogue/typed-plan';
+export type {
+  PlanIntent, PlanSpan, PlanSubrequest, TypedPlan, PlanCandidate,
+  CandidateSupply, CandidateSupplyOptions, ContentToken,
+  PlanRejectionReason, RejectedSubrequest, CapabilityResponseFacet,
+  PlanValidation, PlanValidationContext,
+} from './catalogue/typed-plan';
+export { executePlan } from './catalogue/typed-executor';
+export type {
+  ExecutorCapabilities, ExecutorContext, ClaimOperand, Claim,
+  QuotePart, QuoteResult, PricedOption, PriceResult, PolicyResult,
+  PlanPricingEntry, PlanPricingResult, NonAnswerKind,
+  NonAnswerResult, SubResult, BasketResult, DeclineEvent,
+  ExecutorOutput,
+} from './catalogue/typed-executor';
 export { assertPublicUrl, resolvePublicUrl, createPublicUrlResolver, isPrivateHostname, isPrivateIpAddress, isAllowedUrlPort, isAllowedRedirectTarget, SsrfBlockedError } from './services/ssrf-guard';
 export type { AssertPublicUrlOptions, DnsLookupAll, ResolvedPublicUrl, PublicUrlResolver } from './services/ssrf-guard';
 export { fetchPublicUrl } from './services/safe-fetch';
