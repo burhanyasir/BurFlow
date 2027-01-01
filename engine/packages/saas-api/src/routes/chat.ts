@@ -479,6 +479,11 @@ export interface LeadCaptureOptions {
    */
   typedRecords?: (tenantId: string) =>
     Promise<TypedRecord[]> | TypedRecord[];
+  /** Per-tenant typed-plan mode override value (migration 031,
+   *  flag_key='typed_plan_mode'); wins over the env mode. Absent
+   *  or failing = env > default(off), exactly as before. */
+  typedPlanModeOverride?: (tenantId: string) =>
+    Promise<string | null> | string | null;
   /** Sync DB handle for competitor-parity features (order lookup,
    *  catalogue recommendations, round-robin assignment). Optional:
    *  absent, order asks become owner-visible requests and
@@ -2500,29 +2505,40 @@ export function createChatRoutes(
 
       // Typed-plan shadow (spec §3/§5.6): measure the typed path
       // beside legacy, log the diff, send legacy unchanged.
-      // Mode off (default) costs one env read — records are not
-      // loaded and the typed path is not invoked. Shadow/live
-      // run fire-and-forget after the final legacy text is set,
-      // bounded inside runTypedShadowTurn, so visitor latency
-      // and the reply bytes are untouched. Live fail-safes to
-      // shadow until the Phase 4 canary (see typed-shadow.ts).
-      if (leadOptions?.typedRecords
-        && resolveTypedPlanMode() !== 'off') {
-        try {
+      // Mode resolves tenant override (migration 031) > env >
+      // default(off), fire-and-forget after the final legacy text
+      // is set, so visitor latency and reply bytes are untouched.
+      // Off = records not loaded, typed path not invoked (the
+      // only cost is the async override lookup when wired).
+      // Live fail-safes to shadow until the Phase 4 canary,
+      // from env or tenant alike (see typed-shadow.ts).
+      if (leadOptions?.typedRecords) {
+        const shadowTenantId = tenantId!;
+        const shadowMessage = normalizedText;
+        const shadowLegacy = String((pipelineResult as any).response || '');
+        void (async () => {
+          let tenantOverride: string | null = null;
+          try {
+            tenantOverride = leadOptions.typedPlanModeOverride
+              ? await leadOptions.typedPlanModeOverride(shadowTenantId)
+              : null;
+          } catch { tenantOverride = null; }
+          if (resolveTypedPlanMode({ tenantOverride }) === 'off') return;
           const kbText = ((kb as KnowledgeBaseProvider)
-            .getBusinessKnowledge?.(tenantId!) || '').slice(0, 60_000);
+            .getBusinessKnowledge?.(shadowTenantId) || '').slice(0, 60_000);
           const capability = capabilityConfigFromProfile(
             resolveCapabilityProfile(businessProfile, kbText));
-          void runTypedShadowTurn({
-            message: normalizedText,
-            legacyAnswer: String((pipelineResult as any).response || ''),
-            tenantId: tenantId!,
+          await runTypedShadowTurn({
+            message: shadowMessage,
+            legacyAnswer: shadowLegacy,
+            tenantId: shadowTenantId,
             capability,
-            records: () => leadOptions.typedRecords!(tenantId!),
+            tenantOverride,
+            records: () => leadOptions.typedRecords!(shadowTenantId),
             log: (record) => createContextLogger(logger).info(
               { ...record, traceId }, 'Typed plan shadow'),
-          }).catch(() => { /* shadow never fails the turn */ });
-        } catch { /* shadow wiring is best-effort, never fails the turn */ }
+          });
+        })().catch(() => { /* shadow never fails the turn */ });
       }
 
       const {

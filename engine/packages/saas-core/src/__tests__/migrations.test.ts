@@ -81,13 +81,14 @@ describe('migration runner — initial schema', () => {
     expect(res.pending).toEqual([]);
   });
 
-  it('verification passes: 54 tables, 617 columns, 120 explicit indexes', async () => {
+  it('verification passes: 54 tables, 618 columns, 120 explicit indexes', async () => {
     const check = await verifySchema(adapter);
     expect(check.errors).toEqual([]);
-    // 617/120: 028+029 tables/columns/indexes (counts were stale
+    // 618/120: 028+029 tables/columns/indexes (counts were stale
     // at 50/580/113) + 030 typed records (+4 catalogue columns,
-    // +1 kind index). Errors must stay [] — that is the gate.
-    expect(check.summary).toEqual({ tables: 54, columns: 617, indexes: 120 });
+    // +1 kind index) + 031 typed-plan override (+1 value column).
+    // Errors must stay [] — that is the gate.
+    expect(check.summary).toEqual({ tables: 54, columns: 618, indexes: 120 });
   });
 });
 

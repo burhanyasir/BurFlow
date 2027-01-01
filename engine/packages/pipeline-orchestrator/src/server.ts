@@ -793,7 +793,8 @@ const websiteScanScheduler = createWebsiteScanScheduler({
   onCatalogueScan: (tenantId, pages) => {
     const sources = pages.map((pg) => ({ text: pg.text, sourceUrl: pg.url }));
     syncCatalogueFromTexts(authDb, tenantId, sources);
-    // Phase 1 typed records, scan-time only; flag defaults off.
+    // Phase 1 typed records, scan-time only; mode resolves
+    // tenant override > env > default off (strict no-op).
     syncTypedRecordsFromTexts(authDb, tenantId, sources);
   },
 });

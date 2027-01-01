@@ -10,6 +10,7 @@ import {
   findPlanByWhopPlanId, normalizePlanId, effectivePlanId, getPlanLimits,
   getTierById, getTierWhopPlanId, whopVariantId,
   PAST_DUE_GRACE_DAYS, PAST_DUE_GRACE_ACTION, hashPasswordAsync,
+  parseTypedPlanMode, resolveTypedPlanMode, TYPED_PLAN_MODE_FLAG_KEY,
 } from '@conversation-engine/saas-core';
 import type { AsyncSqlDatabase } from '@conversation-engine/saas-core';
 import { parseWhopEvent, whopEventAction } from './whop-webhooks';
@@ -182,7 +183,8 @@ export function createOwnerAdminRoutes(
         );
         CREATE TABLE IF NOT EXISTS tenant_feature_flag_overrides (
           tenant_id TEXT NOT NULL, flag_key TEXT NOT NULL,
-          enabled INTEGER NOT NULL DEFAULT 0, updated_by TEXT, updated_at TEXT NOT NULL,
+          enabled INTEGER NOT NULL DEFAULT 0, value TEXT,
+          updated_by TEXT, updated_at TEXT NOT NULL,
           PRIMARY KEY (tenant_id, flag_key)
         );
         CREATE TABLE IF NOT EXISTS owner_audit_logs (
@@ -191,6 +193,9 @@ export function createOwnerAdminRoutes(
           before_summary TEXT, after_summary TEXT, created_at TEXT NOT NULL
         );
       `);
+      // Mode value column (migration 031) on a pre-031 table.
+      try { db.exec('ALTER TABLE tenant_feature_flag_overrides ADD COLUMN IF NOT EXISTS value TEXT'); }
+      catch { try { db.exec('ALTER TABLE tenant_feature_flag_overrides ADD COLUMN value TEXT'); } catch {} }
       powerSchemaReady = true;
       return true;
     } catch (err: any) {
@@ -1456,12 +1461,14 @@ export function createOwnerAdminRoutes(
     { key: 'BURFLOW_CATALOGUE_QUOTE_MODE', read: () => (process.env.BURFLOW_CATALOGUE_QUOTE_MODE || 'live').trim().toLowerCase() },
     { key: 'REQUIRE_EMAIL_VERIFICATION', read: () => (process.env.REQUIRE_EMAIL_VERIFICATION || '').trim().toLowerCase() === 'true' },
     { key: 'DEMO_DAILY_CHAT_CAP', read: () => Number(process.env.DEMO_DAILY_CHAT_CAP) || 2000 },
+    // Env level only; a tenant override (below) wins over this.
+    { key: 'BURFLOW_TYPED_PLAN_MODE', read: () => resolveTypedPlanMode() },
   ];
 
   router.get('/feature-flags', ownerOnly, (req: Request, res: Response) => {
     try {
       const tenantId = typeof req.query.tenantId === 'string' ? req.query.tenantId : undefined;
-      let overrides: Array<{ tenantId: string; flagKey: string; enabled: boolean; updatedBy: string | null; updatedAt: string }> = [];
+      let overrides: Array<{ tenantId: string; flagKey: string; enabled: boolean; value: string | null; updatedBy: string | null; updatedAt: string }> = [];
       if (ensurePowerSchema()) {
         const rows = (tenantId
           ? db.prepare('SELECT * FROM tenant_feature_flag_overrides WHERE tenant_id = ? ORDER BY flag_key').all(tenantId)
@@ -1470,6 +1477,7 @@ export function createOwnerAdminRoutes(
           tenantId: r.tenant_id,
           flagKey: r.flag_key,
           enabled: r.enabled === true || r.enabled === 1 || r.enabled === '1' || r.enabled === 't',
+          value: typeof r.value === 'string' ? r.value : null,
           updatedBy: r.updated_by,
           updatedAt: r.updated_at,
         }));
@@ -1477,7 +1485,7 @@ export function createOwnerAdminRoutes(
       res.json({
         globalFlags: KNOWN_ENV_FLAGS.map((f) => ({ key: f.key, value: f.read(), readOnly: true })),
         tenantOverrides: overrides,
-        note: 'Global flags are env-controlled and read-only here. Per-tenant overrides are stored state; a feature honours one only where its code reads it.',
+        note: 'Global flags are env-controlled and read-only here. Per-tenant overrides are stored state; a feature honours one only where its code reads it. typed_plan_mode value (off|shadow|live) IS honoured: tenant > env > off, with live fail-safing to shadow until the Phase 4 canary.',
       });
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'Owner feature flags list failed');
@@ -1487,14 +1495,29 @@ export function createOwnerAdminRoutes(
 
   router.post('/feature-flags', ownerOnly, (req: Request, res: Response) => {
     try {
-      const { tenantId, flagKey, enabled } = req.body || {};
+      const { tenantId, flagKey, enabled, value } = req.body || {};
       if (!tenantId || typeof tenantId !== 'string') {
         return res.status(400).json({ error: 'tenantId is required — global env flags cannot be flipped from the API' });
       }
       if (typeof flagKey !== 'string' || !/^[a-zA-Z0-9_.-]{1,64}$/.test(flagKey)) {
         return res.status(400).json({ error: 'flagKey must be 1-64 chars of letters, digits, _ . -' });
       }
-      if (enabled !== null && typeof enabled !== 'boolean') {
+      if (enabled !== undefined && enabled !== null && typeof enabled !== 'boolean') {
+        return res.status(400).json({ error: 'enabled must be a boolean, or null to remove the override' });
+      }
+      if (value !== undefined && value !== null
+        && (typeof value !== 'string' || value.length > 64)) {
+        return res.status(400).json({ error: 'value must be a string of at most 64 chars, or null to clear it' });
+      }
+      // The one honoured value flag: only real modes may be stored,
+      // so a typo can never reach the reader as a silent no-op.
+      const modeValue = flagKey === TYPED_PLAN_MODE_FLAG_KEY && typeof value === 'string'
+        ? parseTypedPlanMode(value) : undefined;
+      if (flagKey === TYPED_PLAN_MODE_FLAG_KEY
+        && typeof value === 'string' && !modeValue) {
+        return res.status(400).json({ error: 'typed_plan_mode value must be off, shadow or live' });
+      }
+      if (enabled === undefined && value === undefined) {
         return res.status(400).json({ error: 'enabled must be a boolean, or null to remove the override' });
       }
       const tenant = tenantRepo.findById(tenantId);
@@ -1503,27 +1526,47 @@ export function createOwnerAdminRoutes(
         return res.status(503).json({ error: 'Feature-flag storage unavailable' });
       }
       const existing = db.prepare(
-        'SELECT enabled FROM tenant_feature_flag_overrides WHERE tenant_id = ? AND flag_key = ?',
+        'SELECT enabled, value FROM tenant_feature_flag_overrides WHERE tenant_id = ? AND flag_key = ?',
       ).get(tenant.id, flagKey) as any;
       const before = existing
         ? (existing.enabled === true || existing.enabled === 1 || existing.enabled === '1' || existing.enabled === 't')
         : null;
+      const beforeValue = typeof existing?.value === 'string' ? existing.value : null;
       const now = new Date().toISOString();
-      if (enabled === null) {
+      // Removal contract unchanged: enabled:null with no value
+      // deletes the row. A value-only write mirrors enabled from
+      // the mode (off=false, shadow/live=true) so the boolean
+      // listing never contradicts the honoured value; an omitted
+      // value preserves the stored one, value:null clears it.
+      const removing = enabled === null && (value === undefined || value === null);
+      const nextValue = removing ? null
+        : value === undefined ? beforeValue
+        : value === null ? null
+        : (modeValue ?? value);
+      const nextEnabled = removing ? null
+        : typeof enabled === 'boolean' ? enabled
+        : nextValue !== null && nextValue !== 'off';
+      if (removing) {
         db.prepare('DELETE FROM tenant_feature_flag_overrides WHERE tenant_id = ? AND flag_key = ?')
           .run(tenant.id, flagKey);
       } else {
         db.prepare(
-          `INSERT INTO tenant_feature_flag_overrides (tenant_id, flag_key, enabled, updated_by, updated_at)
-           VALUES (?, ?, ?, ?, ?)
+          `INSERT INTO tenant_feature_flag_overrides (tenant_id, flag_key, enabled, value, updated_by, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?)
            ON CONFLICT(tenant_id, flag_key) DO UPDATE SET
-             enabled = excluded.enabled, updated_by = excluded.updated_by, updated_at = excluded.updated_at`,
-        ).run(tenant.id, flagKey, enabled ? 1 : 0, (req as any).user?.email || OWNER_EMAIL || null, now);
+             enabled = excluded.enabled, value = excluded.value,
+             updated_by = excluded.updated_by, updated_at = excluded.updated_at`,
+        ).run(tenant.id, flagKey, nextEnabled ? 1 : 0, nextValue,
+          (req as any).user?.email || OWNER_EMAIL || null, now);
       }
       const auditLogged = auditOwner(req, 'owner.feature_flag_override',
         { id: tenant.id, name: tenant.name },
-        { flagKey, enabled: before }, { flagKey, enabled });
-      res.json({ ok: true, tenantId: tenant.id, flagKey, enabled, auditLogged });
+        { flagKey, enabled: before, value: beforeValue },
+        { flagKey, enabled: nextEnabled, value: nextValue });
+      res.json({
+        ok: true, tenantId: tenant.id, flagKey,
+        enabled: nextEnabled, value: nextValue, auditLogged,
+      });
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'Owner feature flag override failed');
       res.status(500).json({ error: 'Failed to set feature flag override' });

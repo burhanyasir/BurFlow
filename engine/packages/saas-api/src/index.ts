@@ -31,6 +31,7 @@ import {
   SessionHandoffService,
   WebsiteScanRepository, ScannedPageRepository, KbChunkRepository,
   WebsiteScannerService, BrandExtractor, getCatalogueRows, getTypedRecords, syncCatalogueFromTexts, syncTypedRecordsFromTexts,
+  readTypedPlanModeOverride, readTypedPlanModeOverrideAsync,
   MailerService,
   SignupEventRepository, effectivePlanId, getPlanConfig, isUnlimited,
 } from '@conversation-engine/saas-core';
@@ -466,8 +467,9 @@ const websiteScanner = new WebsiteScannerService({
     const sources = pages.map((pg) => ({ text: pg.text, sourceUrl: pg.url }));
     syncCatalogueFromTexts(db, tenantId, sources);
     // Phase 1 typed records (plan/policy/booking-option), scan-time
-    // only. BURFLOW_TYPED_PLAN_MODE defaults off = strict no-op;
-    // shadow/live write records, no answer path reads them yet.
+    // only. Mode resolves tenant override > env
+    // BURFLOW_TYPED_PLAN_MODE > default off = strict no-op;
+    // shadow/live write records.
     syncTypedRecordsFromTexts(db, tenantId, sources);
   },
 });
@@ -964,6 +966,11 @@ app.use('/api/chat', createChatMountBudget(), createChatMountIpLimiter(), create
   // Only read when BURFLOW_TYPED_PLAN_MODE != off (default off).
   typedRecords: (tenantId: string) =>
     getTypedRecords(db, tenantId, { limit: 2000 }),
+  // Per-tenant mode override (migration 031): async pool when
+  // wired, sync fallback otherwise; absent row/column = env mode.
+  typedPlanModeOverride: (tenantId: string) => asyncDb
+    ? readTypedPlanModeOverrideAsync(asyncDb, tenantId)
+    : readTypedPlanModeOverride(db, tenantId),
   featureDb: db,
 }, sessionHandoff, unansweredRepo, widgetConfigRepo, subRepo, asyncDb));
 // Whop is the sole billing provider.

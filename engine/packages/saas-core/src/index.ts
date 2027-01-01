@@ -148,9 +148,13 @@ export type {
 } from './catalogue/typed-store';
 export {
   TYPED_PLAN_MODE_ENV, TYPED_PLAN_MODE_FLAG_KEY,
-  parseTypedPlanMode, resolveTypedPlanMode, typedPlanModeFromEnv,
+  parseTypedPlanMode, resolveTypedPlanMode,
+  resolveTypedPlanModeWithSource, typedPlanModeFromEnv,
+  readTypedPlanModeOverride, readTypedPlanModeOverrideAsync,
 } from './catalogue/typed-plan-mode';
-export type { TypedPlanMode } from './catalogue/typed-plan-mode';
+export type {
+  TypedPlanMode, TypedPlanModeSource,
+} from './catalogue/typed-plan-mode';
 // Typed extractors (Phase 1 slice B jan1) + extractor->store bridge
 // (integration jan1): scan-time only, flag-gated, chat untouched.
 export {
