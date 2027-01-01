@@ -1,0 +1,361 @@
+[
+  {
+    "id": "basket-2vest-2mat",
+    "category": "basket",
+    "tenant": {
+      "slug": "burhan-s-organization-9ee3ad",
+      "kind": "commerce-pet"
+    },
+    "input": {
+      "kind": "typed",
+      "text": "2 cooling vest aur 2 cooling mat ka total kitna hoga?"
+    },
+    "critical": true,
+    "status": "verified",
+    "source": "repo fixtures: basket-buyintent-dec31.test.ts + compound-1253 test (vest 59.95/2-pack 99.95, mat 64.95, car hammock 79.95, cat hammock 44.95, bandana 2-pack 24.95, splash 49.95)",
+    "assertions": {
+      "maxLatencyMs": 20000,
+      "mustContain": [
+        "A$229.85"
+      ],
+      "mustNotContain": [
+        "A$249.80",
+        "A$249.80"
+      ]
+    },
+    "notes": "known live fail 2027-01-01: A$249.80 shipped, sahi A$229.85"
+  },
+  {
+    "id": "basket-3vest",
+    "category": "basket",
+    "tenant": {
+      "slug": "burhan-s-organization-9ee3ad",
+      "kind": "commerce-pet"
+    },
+    "input": {
+      "kind": "typed",
+      "text": "3 vest ka total kitna hoga?"
+    },
+    "critical": true,
+    "status": "verified",
+    "source": "repo fixtures: basket-buyintent-dec31.test.ts + compound-1253 test (vest 59.95/2-pack 99.95, mat 64.95, car hammock 79.95, cat hammock 44.95, bandana 2-pack 24.95, splash 49.95)",
+    "assertions": {
+      "maxLatencyMs": 20000,
+      "mustContain": [
+        "A$159.90"
+      ],
+      "mustNotContain": [
+        "A$179.85"
+      ]
+    }
+  },
+  {
+    "id": "basket-4vest",
+    "category": "basket",
+    "tenant": {
+      "slug": "burhan-s-organization-9ee3ad",
+      "kind": "commerce-pet"
+    },
+    "input": {
+      "kind": "typed",
+      "text": "4 cooling vests total price?"
+    },
+    "critical": false,
+    "status": "verified",
+    "source": "repo fixtures: basket-buyintent-dec31.test.ts + compound-1253 test (vest 59.95/2-pack 99.95, mat 64.95, car hammock 79.95, cat hammock 44.95, bandana 2-pack 24.95, splash 49.95)",
+    "assertions": {
+      "maxLatencyMs": 20000,
+      "mustContain": [
+        "A$199.90"
+      ],
+      "mustNotContain": [
+        "A$239.80"
+      ]
+    }
+  },
+  {
+    "id": "basket-5vest",
+    "category": "basket",
+    "tenant": {
+      "slug": "burhan-s-organization-9ee3ad",
+      "kind": "commerce-pet"
+    },
+    "input": {
+      "kind": "typed",
+      "text": "5 vest chahiyein, total batao"
+    },
+    "critical": false,
+    "status": "verified",
+    "source": "repo fixtures: basket-buyintent-dec31.test.ts + compound-1253 test (vest 59.95/2-pack 99.95, mat 64.95, car hammock 79.95, cat hammock 44.95, bandana 2-pack 24.95, splash 49.95)",
+    "assertions": {
+      "maxLatencyMs": 20000,
+      "mustContain": [
+        "A$259.85"
+      ],
+      "mustNotContain": [
+        "A$299.75"
+      ]
+    }
+  },
+  {
+    "id": "basket-2vest-1catham",
+    "category": "basket",
+    "tenant": {
+      "slug": "burhan-s-organization-9ee3ad",
+      "kind": "commerce-pet"
+    },
+    "input": {
+      "kind": "typed",
+      "text": "2 vest aur 1 hammock ka total kitna hoga?"
+    },
+    "critical": true,
+    "status": "verified",
+    "source": "repo fixtures: basket-buyintent-dec31.test.ts + compound-1253 test (vest 59.95/2-pack 99.95, mat 64.95, car hammock 79.95, cat hammock 44.95, bandana 2-pack 24.95, splash 49.95)",
+    "assertions": {
+      "maxLatencyMs": 20000,
+      "mustContain": [
+        "A$144.90"
+      ],
+      "mustNotContain": [
+        "A$164.85"
+      ]
+    },
+    "notes": "hammock here = cat window hammock in fixture; if live binds car hammock this case must be split, not loosened"
+  },
+  {
+    "id": "basket-1vest-1mat",
+    "category": "basket",
+    "tenant": {
+      "slug": "burhan-s-organization-9ee3ad",
+      "kind": "commerce-pet"
+    },
+    "input": {
+      "kind": "typed",
+      "text": "1 cooling vest and 1 cooling mat, total?"
+    },
+    "critical": false,
+    "status": "verified",
+    "source": "repo fixtures: basket-buyintent-dec31.test.ts + compound-1253 test (vest 59.95/2-pack 99.95, mat 64.95, car hammock 79.95, cat hammock 44.95, bandana 2-pack 24.95, splash 49.95)",
+    "assertions": {
+      "maxLatencyMs": 20000,
+      "mustContain": [
+        "A$124.90"
+      ]
+    }
+  },
+  {
+    "id": "basket-2mat",
+    "category": "basket",
+    "tenant": {
+      "slug": "burhan-s-organization-9ee3ad",
+      "kind": "commerce-pet"
+    },
+    "input": {
+      "kind": "typed",
+      "text": "2 cooling mats ka total?"
+    },
+    "critical": true,
+    "status": "verified",
+    "source": "repo fixtures: basket-buyintent-dec31.test.ts + compound-1253 test (vest 59.95/2-pack 99.95, mat 64.95, car hammock 79.95, cat hammock 44.95, bandana 2-pack 24.95, splash 49.95)",
+    "assertions": {
+      "maxLatencyMs": 20000,
+      "mustContain": [
+        "A$129.90"
+      ],
+      "mustNotContain": [
+        "A$119.90"
+      ]
+    },
+    "notes": "vest->mat misbind guard"
+  },
+  {
+    "id": "basket-3mat",
+    "category": "basket",
+    "tenant": {
+      "slug": "burhan-s-organization-9ee3ad",
+      "kind": "commerce-pet"
+    },
+    "input": {
+      "kind": "typed",
+      "text": "teen cooling mat ka total kitna hoga?"
+    },
+    "critical": false,
+    "status": "verified",
+    "source": "repo fixtures: basket-buyintent-dec31.test.ts + compound-1253 test (vest 59.95/2-pack 99.95, mat 64.95, car hammock 79.95, cat hammock 44.95, bandana 2-pack 24.95, splash 49.95)",
+    "assertions": {
+      "maxLatencyMs": 20000,
+      "mustContain": [
+        "A$194.85"
+      ]
+    }
+  },
+  {
+    "id": "basket-vest-carham",
+    "category": "basket",
+    "tenant": {
+      "slug": "burhan-s-organization-9ee3ad",
+      "kind": "commerce-pet"
+    },
+    "input": {
+      "kind": "typed",
+      "text": "1 vest aur 1 car hammock total?"
+    },
+    "critical": false,
+    "status": "verified",
+    "source": "repo fixtures: basket-buyintent-dec31.test.ts + compound-1253 test (vest 59.95/2-pack 99.95, mat 64.95, car hammock 79.95, cat hammock 44.95, bandana 2-pack 24.95, splash 49.95)",
+    "assertions": {
+      "maxLatencyMs": 20000,
+      "mustContain": [
+        "A$139.90"
+      ]
+    }
+  },
+  {
+    "id": "basket-2carham",
+    "category": "basket",
+    "tenant": {
+      "slug": "burhan-s-organization-9ee3ad",
+      "kind": "commerce-pet"
+    },
+    "input": {
+      "kind": "typed",
+      "text": "2 dog car hammocks, total price please"
+    },
+    "critical": false,
+    "status": "verified",
+    "source": "repo fixtures: basket-buyintent-dec31.test.ts + compound-1253 test (vest 59.95/2-pack 99.95, mat 64.95, car hammock 79.95, cat hammock 44.95, bandana 2-pack 24.95, splash 49.95)",
+    "assertions": {
+      "maxLatencyMs": 20000,
+      "mustContain": [
+        "A$159.90"
+      ]
+    }
+  },
+  {
+    "id": "basket-bandana-splash-ru",
+    "category": "basket",
+    "tenant": {
+      "slug": "burhan-s-organization-9ee3ad",
+      "kind": "commerce-pet"
+    },
+    "input": {
+      "kind": "typed",
+      "text": "mujhe teen cooling bandana aur do splash pad chahiyein, sab ka total kitna hoga?"
+    },
+    "critical": true,
+    "status": "verified",
+    "source": "repo fixtures: basket-buyintent-dec31.test.ts + compound-1253 test (vest 59.95/2-pack 99.95, mat 64.95, car hammock 79.95, cat hammock 44.95, bandana 2-pack 24.95, splash 49.95)",
+    "assertions": {
+      "maxLatencyMs": 20000,
+      "mustContain": [
+        "A$149.80"
+      ],
+      "halves": [
+        {
+          "name": "bandana line",
+          "anyOf": [
+            "bandana"
+          ]
+        },
+        {
+          "name": "splash line",
+          "anyOf": [
+            "splash"
+          ]
+        }
+      ]
+    },
+    "notes": "live 12:53 PKT 1 Jan dropped bandana half; 3 bandanas covered by 2x 2-pack"
+  },
+  {
+    "id": "basket-2splash",
+    "category": "basket",
+    "tenant": {
+      "slug": "burhan-s-organization-9ee3ad",
+      "kind": "commerce-pet"
+    },
+    "input": {
+      "kind": "typed",
+      "text": "2 splash pads total?"
+    },
+    "critical": false,
+    "status": "verified",
+    "source": "repo fixtures: basket-buyintent-dec31.test.ts + compound-1253 test (vest 59.95/2-pack 99.95, mat 64.95, car hammock 79.95, cat hammock 44.95, bandana 2-pack 24.95, splash 49.95)",
+    "assertions": {
+      "maxLatencyMs": 20000,
+      "mustContain": [
+        "A$99.90"
+      ]
+    }
+  },
+  {
+    "id": "basket-mat-splash",
+    "category": "basket",
+    "tenant": {
+      "slug": "burhan-s-organization-9ee3ad",
+      "kind": "commerce-pet"
+    },
+    "input": {
+      "kind": "typed",
+      "text": "1 cooling mat + 1 splash pad = ?"
+    },
+    "critical": false,
+    "status": "verified",
+    "source": "repo fixtures: basket-buyintent-dec31.test.ts + compound-1253 test (vest 59.95/2-pack 99.95, mat 64.95, car hammock 79.95, cat hammock 44.95, bandana 2-pack 24.95, splash 49.95)",
+    "assertions": {
+      "maxLatencyMs": 20000,
+      "mustContain": [
+        "A$114.90"
+      ]
+    }
+  },
+  {
+    "id": "basket-2vest-buy-links",
+    "category": "basket",
+    "tenant": {
+      "slug": "burhan-s-organization-9ee3ad",
+      "kind": "commerce-pet"
+    },
+    "input": {
+      "kind": "typed",
+      "text": "Mujhe 2 vest khareedna hai, order kaise karun?"
+    },
+    "critical": true,
+    "status": "verified",
+    "source": "repo fixtures: basket-buyintent-dec31.test.ts + compound-1253 test (vest 59.95/2-pack 99.95, mat 64.95, car hammock 79.95, cat hammock 44.95, bandana 2-pack 24.95, splash 49.95)",
+    "assertions": {
+      "maxLatencyMs": 20000,
+      "mustContain": [
+        "A$99.95"
+      ],
+      "links": [
+        "https://wagbreeze.store/products/dog-cooling-vest"
+      ],
+      "mustNotContain": [
+        "A$119.90"
+      ]
+    }
+  },
+  {
+    "id": "basket-vest-bandana-bundle",
+    "category": "basket",
+    "tenant": {
+      "slug": "burhan-s-organization-9ee3ad",
+      "kind": "commerce-pet"
+    },
+    "input": {
+      "kind": "typed",
+      "text": "1 cooling vest aur 1 cooling bandana 2-pack ka total?"
+    },
+    "critical": false,
+    "status": "draft",
+    "source": "repo fixtures: basket-buyintent-dec31.test.ts + compound-1253 test (vest 59.95/2-pack 99.95, mat 64.95, car hammock 79.95, cat hammock 44.95, bandana 2-pack 24.95, splash 49.95)",
+    "assertions": {
+      "maxLatencyMs": 20000,
+      "mustContain": [
+        "A$74.90"
+      ]
+    },
+    "notes": "bundle A$74.90 exists in fixtures; whether agent must prefer bundle over 59.95+24.95=84.90 is undecided — draft until Burhan/product decides"
+  }
+]

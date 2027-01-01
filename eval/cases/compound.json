@@ -1,0 +1,368 @@
+[
+  {
+    "id": "compound-price-shipping",
+    "category": "compound",
+    "tenant": {
+      "slug": "burhan-s-organization-9ee3ad",
+      "kind": "commerce-pet"
+    },
+    "input": {
+      "kind": "typed",
+      "text": "Vest ki price kya hai aur shipping free hai?"
+    },
+    "critical": true,
+    "status": "verified",
+    "source": "repo fixtures: basket-buyintent-dec31.test.ts + compound-1253 test (vest 59.95/2-pack 99.95, mat 64.95, car hammock 79.95, cat hammock 44.95, bandana 2-pack 24.95, splash 49.95)",
+    "assertions": {
+      "maxLatencyMs": 20000,
+      "mustContain": [
+        "A$59.95"
+      ],
+      "halves": [
+        {
+          "name": "price",
+          "anyOf": [
+            "A$59.95"
+          ]
+        },
+        {
+          "name": "shipping",
+          "anyOf": [
+            "free shipping",
+            "shipping is free",
+            "free within australia",
+            "australia-wide"
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "id": "compound-vest-mat-prices",
+    "category": "compound",
+    "tenant": {
+      "slug": "burhan-s-organization-9ee3ad",
+      "kind": "commerce-pet"
+    },
+    "input": {
+      "kind": "typed",
+      "text": "Cooling vest aur cooling mat dono ki price batao"
+    },
+    "critical": true,
+    "status": "verified",
+    "source": "repo fixtures: basket-buyintent-dec31.test.ts + compound-1253 test (vest 59.95/2-pack 99.95, mat 64.95, car hammock 79.95, cat hammock 44.95, bandana 2-pack 24.95, splash 49.95)",
+    "assertions": {
+      "maxLatencyMs": 20000,
+      "mustContain": [
+        "A$59.95",
+        "A$64.95"
+      ],
+      "halves": [
+        {
+          "name": "vest price",
+          "anyOf": [
+            "A$59.95"
+          ]
+        },
+        {
+          "name": "mat price",
+          "anyOf": [
+            "A$64.95"
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "id": "compound-plans-trial",
+    "category": "compound",
+    "tenant": {
+      "slug": "burflow-1e3aad",
+      "kind": "saas-homepage"
+    },
+    "input": {
+      "kind": "typed",
+      "text": "Plans ki pricing batao aur free trial hai kya?"
+    },
+    "critical": true,
+    "status": "verified",
+    "source": "Burhan-confirmed plans Free $0/Starter $29/Pro $49/Advanced $99; repo fixtures Advanced $99/Pro $49",
+    "assertions": {
+      "maxLatencyMs": 20000,
+      "mustContain": [
+        "$29",
+        "$49",
+        "$99"
+      ],
+      "halves": [
+        {
+          "name": "plans",
+          "anyOf": [
+            "$49"
+          ]
+        },
+        {
+          "name": "trial",
+          "anyOf": [
+            "trial",
+            "free plan",
+            "free tier"
+          ]
+        }
+      ],
+      "mustNotContain": [
+        "$79",
+        "$149"
+      ]
+    },
+    "notes": "known live fail: gym-trial branch hijacked SaaS plans+free-trial ask"
+  },
+  {
+    "id": "compound-shipping-dispatch",
+    "category": "compound",
+    "tenant": {
+      "slug": "burhan-s-organization-9ee3ad",
+      "kind": "commerce-pet"
+    },
+    "input": {
+      "kind": "typed",
+      "text": "Shipping kitne din mein hogi aur dispatch kab hota hai?"
+    },
+    "critical": false,
+    "status": "verified",
+    "source": "WagBreeze policy of record: free AU shipping, dispatch 1-3 business days, wrong-size 30d, faulty refund/replacement w/ photo",
+    "assertions": {
+      "maxLatencyMs": 20000,
+      "halves": [
+        {
+          "name": "dispatch window",
+          "anyOf": [
+            "1-3 business days",
+            "1–3 business days",
+            "1 to 3 business days"
+          ]
+        },
+        {
+          "name": "shipping scope",
+          "anyOf": [
+            "australia"
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "id": "compound-size-price",
+    "category": "compound",
+    "tenant": {
+      "slug": "burhan-s-organization-9ee3ad",
+      "kind": "commerce-pet"
+    },
+    "input": {
+      "kind": "typed",
+      "text": "Vest ke sizes kya hain aur price kitni hai?"
+    },
+    "critical": false,
+    "status": "verified",
+    "source": "repo fixtures: basket-buyintent-dec31.test.ts + compound-1253 test (vest 59.95/2-pack 99.95, mat 64.95, car hammock 79.95, cat hammock 44.95, bandana 2-pack 24.95, splash 49.95)",
+    "assertions": {
+      "maxLatencyMs": 20000,
+      "mustContain": [
+        "A$59.95"
+      ],
+      "halves": [
+        {
+          "name": "sizes",
+          "anyOf": [
+            "xs",
+            "size"
+          ]
+        },
+        {
+          "name": "price",
+          "anyOf": [
+            "A$59.95"
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "id": "compound-buy-delivery",
+    "category": "compound",
+    "tenant": {
+      "slug": "burhan-s-organization-9ee3ad",
+      "kind": "commerce-pet"
+    },
+    "input": {
+      "kind": "typed",
+      "text": "I want to buy the cooling vest. How long does delivery take?"
+    },
+    "critical": false,
+    "status": "verified",
+    "source": "WagBreeze policy of record: free AU shipping, dispatch 1-3 business days, wrong-size 30d, faulty refund/replacement w/ photo",
+    "assertions": {
+      "maxLatencyMs": 20000,
+      "links": [
+        "https://wagbreeze.store/products/dog-cooling-vest"
+      ],
+      "halves": [
+        {
+          "name": "buy link",
+          "anyOf": [
+            "https://wagbreeze.store/products/dog-cooling-vest"
+          ]
+        },
+        {
+          "name": "delivery",
+          "anyOf": [
+            "business days",
+            "dispatch"
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "id": "compound-mat-exchange",
+    "category": "compound",
+    "tenant": {
+      "slug": "burhan-s-organization-9ee3ad",
+      "kind": "commerce-pet"
+    },
+    "input": {
+      "kind": "typed",
+      "text": "Mat ki price kya hai, aur agar size ghalat ho gaya to exchange hoga?"
+    },
+    "critical": false,
+    "status": "verified",
+    "source": "WagBreeze policy of record: free AU shipping, dispatch 1-3 business days, wrong-size 30d, faulty refund/replacement w/ photo",
+    "assertions": {
+      "maxLatencyMs": 20000,
+      "mustContain": [
+        "A$64.95"
+      ],
+      "halves": [
+        {
+          "name": "mat price",
+          "anyOf": [
+            "A$64.95"
+          ]
+        },
+        {
+          "name": "exchange",
+          "anyOf": [
+            "exchange",
+            "30 days",
+            "30-day"
+          ]
+        }
+      ]
+    },
+    "notes": "wrong-size exchange is vest+bandana per Jan wording; mat exchange scope unverified — if reply honestly scopes it, fix case, do not loosen silently"
+  },
+  {
+    "id": "compound-hammock-shipping-cost",
+    "category": "compound",
+    "tenant": {
+      "slug": "burhan-s-organization-9ee3ad",
+      "kind": "commerce-pet"
+    },
+    "input": {
+      "kind": "typed",
+      "text": "Car hammock price and shipping charges?"
+    },
+    "critical": false,
+    "status": "verified",
+    "source": "repo fixtures: basket-buyintent-dec31.test.ts + compound-1253 test (vest 59.95/2-pack 99.95, mat 64.95, car hammock 79.95, cat hammock 44.95, bandana 2-pack 24.95, splash 49.95)",
+    "assertions": {
+      "maxLatencyMs": 20000,
+      "mustContain": [
+        "A$79.95"
+      ],
+      "halves": [
+        {
+          "name": "price",
+          "anyOf": [
+            "A$79.95"
+          ]
+        },
+        {
+          "name": "shipping",
+          "anyOf": [
+            "free"
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "id": "compound-bandana-splash-prices",
+    "category": "compound",
+    "tenant": {
+      "slug": "burhan-s-organization-9ee3ad",
+      "kind": "commerce-pet"
+    },
+    "input": {
+      "kind": "typed",
+      "text": "Bandana 2-pack aur splash pad ki alag alag price batao"
+    },
+    "critical": false,
+    "status": "verified",
+    "source": "repo fixtures: basket-buyintent-dec31.test.ts + compound-1253 test (vest 59.95/2-pack 99.95, mat 64.95, car hammock 79.95, cat hammock 44.95, bandana 2-pack 24.95, splash 49.95)",
+    "assertions": {
+      "maxLatencyMs": 20000,
+      "mustContain": [
+        "A$24.95",
+        "A$49.95"
+      ],
+      "halves": [
+        {
+          "name": "bandana",
+          "anyOf": [
+            "A$24.95"
+          ]
+        },
+        {
+          "name": "splash",
+          "anyOf": [
+            "A$49.95"
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "id": "compound-returns-faulty",
+    "category": "compound",
+    "tenant": {
+      "slug": "burhan-s-organization-9ee3ad",
+      "kind": "commerce-pet"
+    },
+    "input": {
+      "kind": "typed",
+      "text": "Agar product faulty aaya to refund milega? Aur wrong size exchange?"
+    },
+    "critical": false,
+    "status": "verified",
+    "source": "WagBreeze policy of record: free AU shipping, dispatch 1-3 business days, wrong-size 30d, faulty refund/replacement w/ photo",
+    "assertions": {
+      "maxLatencyMs": 20000,
+      "halves": [
+        {
+          "name": "faulty",
+          "anyOf": [
+            "refund",
+            "replacement"
+          ]
+        },
+        {
+          "name": "wrong size",
+          "anyOf": [
+            "exchange"
+          ]
+        }
+      ]
+    }
+  }
+]

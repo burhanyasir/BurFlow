@@ -46,6 +46,15 @@ export interface CatalogueRow {
   validUntil: string | null;
   approvedByOwner: boolean;
   status: CatalogueStatus;
+  // Phase 1 typed-records envelope (spec §2.1/§2.9), additive:
+  // storage keeps approved_by_owner, ownerApproved is its logical
+  // alias (row mapper + parser always populate both). Optional in
+  // the type so pre-Phase-1 row literals keep compiling; readers
+  // that need the envelope use typed-records.ts regrouping.
+  ownerApproved?: boolean;
+  kind?: 'product' | 'service';
+  confidence?: number;
+  sourceKind?: string;
 }
 
 /** A parsed-but-not-yet-stored row (writer assigns status). */
@@ -136,7 +145,7 @@ const SYMBOL_TO_CODE: Record<string, string> = {
  *    suffix is prose ("59.95 per unit") and is ignored;
  *  - no token at all -> tenant hint.
  */
-function resolvePriceCurrency(
+export function resolvePriceCurrency(
   prefixToken: string | undefined,
   suffixToken: string | undefined,
   currencyHint: string | undefined,
@@ -205,6 +214,13 @@ export interface ParseCatalogueOptions {
   sourceUrl?: string;
   observedAt?: string;
   validUntil?: string | null;
+  /**
+   * Typed-records provenance (spec §2.1/§2.8). Defaults:
+   * labelled-record shape — sourceKind 'page-text', confidence
+   * 0.9. Feed/JSON-LD callers pass 0.95 with their sourceKind.
+   */
+  sourceKind?: string;
+  confidence?: number;
 }
 
 export interface ParseCatalogueResult {
@@ -278,6 +294,10 @@ export function parseCatalogueRecords(
         observedAt,
         validUntil: opts.validUntil ?? null,
         approvedByOwner: false,
+        ownerApproved: false,
+        kind: form === 'service' || form === 'menu' ? 'service' : 'product',
+        confidence: opts.confidence ?? 0.9,
+        sourceKind: opts.sourceKind ?? 'page-text',
       });
     };
 
@@ -324,7 +344,12 @@ export function parseCatalogueJsonLd(
   html: string,
   opts: ParseCatalogueOptions,
 ): ParseCatalogueResult {
-  return parseCatalogueRecords(extractJsonLdText(html), opts);
+  // JSON-LD Offer with price+currency: confidence 0.95 (§2.8).
+  return parseCatalogueRecords(extractJsonLdText(html), {
+    sourceKind: 'json-ld',
+    confidence: 0.95,
+    ...opts,
+  });
 }
 
 // ─── Conflict marking ────────────────────────────────────────────

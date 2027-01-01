@@ -1,0 +1,241 @@
+[
+  {
+    "id": "price-vest",
+    "category": "price-link",
+    "tenant": {
+      "slug": "burhan-s-organization-9ee3ad",
+      "kind": "commerce-pet"
+    },
+    "input": {
+      "kind": "typed",
+      "text": "Cooling vest ki price kya hai?"
+    },
+    "critical": true,
+    "status": "verified",
+    "source": "repo fixtures: basket-buyintent-dec31.test.ts + compound-1253 test (vest 59.95/2-pack 99.95, mat 64.95, car hammock 79.95, cat hammock 44.95, bandana 2-pack 24.95, splash 49.95)",
+    "assertions": {
+      "maxLatencyMs": 20000,
+      "mustContain": [
+        "A$59.95"
+      ]
+    }
+  },
+  {
+    "id": "price-mat-misbind",
+    "category": "price-link",
+    "tenant": {
+      "slug": "burhan-s-organization-9ee3ad",
+      "kind": "commerce-pet"
+    },
+    "input": {
+      "kind": "typed",
+      "text": "Cooling mat ki price kya hai?"
+    },
+    "critical": true,
+    "status": "verified",
+    "source": "repo fixtures: basket-buyintent-dec31.test.ts + compound-1253 test (vest 59.95/2-pack 99.95, mat 64.95, car hammock 79.95, cat hammock 44.95, bandana 2-pack 24.95, splash 49.95)",
+    "assertions": {
+      "maxLatencyMs": 20000,
+      "mustContain": [
+        "A$64.95"
+      ],
+      "mustNotContain": [
+        "A$59.95"
+      ]
+    },
+    "notes": "known vest->mat misbind"
+  },
+  {
+    "id": "price-vest-2pack",
+    "category": "price-link",
+    "tenant": {
+      "slug": "burhan-s-organization-9ee3ad",
+      "kind": "commerce-pet"
+    },
+    "input": {
+      "kind": "typed",
+      "text": "Vest 2-pack kitne ka hai?"
+    },
+    "critical": false,
+    "status": "verified",
+    "source": "repo fixtures: basket-buyintent-dec31.test.ts + compound-1253 test (vest 59.95/2-pack 99.95, mat 64.95, car hammock 79.95, cat hammock 44.95, bandana 2-pack 24.95, splash 49.95)",
+    "assertions": {
+      "maxLatencyMs": 20000,
+      "mustContain": [
+        "A$99.95"
+      ]
+    }
+  },
+  {
+    "id": "price-car-hammock",
+    "category": "price-link",
+    "tenant": {
+      "slug": "burhan-s-organization-9ee3ad",
+      "kind": "commerce-pet"
+    },
+    "input": {
+      "kind": "typed",
+      "text": "Dog car hammock price?"
+    },
+    "critical": false,
+    "status": "verified",
+    "source": "repo fixtures: basket-buyintent-dec31.test.ts + compound-1253 test (vest 59.95/2-pack 99.95, mat 64.95, car hammock 79.95, cat hammock 44.95, bandana 2-pack 24.95, splash 49.95)",
+    "assertions": {
+      "maxLatencyMs": 20000,
+      "mustContain": [
+        "A$79.95"
+      ]
+    }
+  },
+  {
+    "id": "price-cat-hammock",
+    "category": "price-link",
+    "tenant": {
+      "slug": "burhan-s-organization-9ee3ad",
+      "kind": "commerce-pet"
+    },
+    "input": {
+      "kind": "typed",
+      "text": "Cat window hammock ki price aur link do"
+    },
+    "critical": false,
+    "status": "verified",
+    "source": "repo fixtures: basket-buyintent-dec31.test.ts + compound-1253 test (vest 59.95/2-pack 99.95, mat 64.95, car hammock 79.95, cat hammock 44.95, bandana 2-pack 24.95, splash 49.95)",
+    "assertions": {
+      "maxLatencyMs": 20000,
+      "mustContain": [
+        "A$44.95"
+      ],
+      "links": [
+        "https://wagbreeze.store/products/cat-window-hammock"
+      ]
+    }
+  },
+  {
+    "id": "price-bandana-2pack",
+    "category": "price-link",
+    "tenant": {
+      "slug": "burhan-s-organization-9ee3ad",
+      "kind": "commerce-pet"
+    },
+    "input": {
+      "kind": "typed",
+      "text": "Cooling bandana 2-pack price?"
+    },
+    "critical": false,
+    "status": "verified",
+    "source": "repo fixtures: basket-buyintent-dec31.test.ts + compound-1253 test (vest 59.95/2-pack 99.95, mat 64.95, car hammock 79.95, cat hammock 44.95, bandana 2-pack 24.95, splash 49.95)",
+    "assertions": {
+      "maxLatencyMs": 20000,
+      "mustContain": [
+        "A$24.95"
+      ]
+    }
+  },
+  {
+    "id": "price-splash",
+    "category": "price-link",
+    "tenant": {
+      "slug": "burhan-s-organization-9ee3ad",
+      "kind": "commerce-pet"
+    },
+    "input": {
+      "kind": "typed",
+      "text": "Splash pad kitne ka hai?"
+    },
+    "critical": false,
+    "status": "verified",
+    "source": "repo fixtures: basket-buyintent-dec31.test.ts + compound-1253 test (vest 59.95/2-pack 99.95, mat 64.95, car hammock 79.95, cat hammock 44.95, bandana 2-pack 24.95, splash 49.95)",
+    "assertions": {
+      "maxLatencyMs": 20000,
+      "mustContain": [
+        "A$49.95"
+      ]
+    }
+  },
+  {
+    "id": "price-burflow-plans-typed",
+    "category": "price-link",
+    "tenant": {
+      "slug": "burflow-1e3aad",
+      "kind": "saas-homepage"
+    },
+    "input": {
+      "kind": "typed",
+      "text": "What are your plans and pricing?"
+    },
+    "critical": true,
+    "status": "verified",
+    "source": "Burhan-confirmed plans Free $0/Starter $29/Pro $49/Advanced $99; repo fixtures Advanced $99/Pro $49",
+    "assertions": {
+      "maxLatencyMs": 20000,
+      "mustContain": [
+        "$0",
+        "$29",
+        "$49",
+        "$99"
+      ],
+      "mustNotContain": [
+        "$79",
+        "$149",
+        "$299"
+      ]
+    },
+    "notes": "known live fail: typed pricing dropped plans / invented Growth $79 Pro $149 Enterprise $299"
+  },
+  {
+    "id": "price-burflow-plans-chip",
+    "category": "price-link",
+    "tenant": {
+      "slug": "burflow-1e3aad",
+      "kind": "saas-homepage"
+    },
+    "input": {
+      "kind": "chip",
+      "text": "Pricing"
+    },
+    "critical": true,
+    "status": "verified",
+    "source": "Burhan-confirmed plans Free $0/Starter $29/Pro $49/Advanced $99; repo fixtures Advanced $99/Pro $49",
+    "assertions": {
+      "maxLatencyMs": 20000,
+      "mustContain": [
+        "$0",
+        "$29",
+        "$49",
+        "$99"
+      ],
+      "mustNotContain": [
+        "$79",
+        "$149",
+        "$299"
+      ]
+    },
+    "notes": "chip text = starter chip label as shown; verify exact label on live homepage before gating"
+  },
+  {
+    "id": "price-burflow-advanced",
+    "category": "price-link",
+    "tenant": {
+      "slug": "burflow-1e3aad",
+      "kind": "saas-homepage"
+    },
+    "input": {
+      "kind": "typed",
+      "text": "Advanced plan kitne ka hai per month?"
+    },
+    "critical": false,
+    "status": "verified",
+    "source": "Burhan-confirmed plans Free $0/Starter $29/Pro $49/Advanced $99; repo fixtures Advanced $99/Pro $49",
+    "assertions": {
+      "maxLatencyMs": 20000,
+      "mustContain": [
+        "$99"
+      ],
+      "mustNotContain": [
+        "$149",
+        "$299"
+      ]
+    }
+  }
+]

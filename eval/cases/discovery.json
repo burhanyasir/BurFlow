@@ -1,0 +1,213 @@
+[
+  {
+    "id": "discovery-products",
+    "category": "discovery",
+    "tenant": {
+      "slug": "burhan-s-organization-9ee3ad",
+      "kind": "commerce-pet"
+    },
+    "input": {
+      "kind": "typed",
+      "text": "What products do you sell?"
+    },
+    "critical": false,
+    "status": "verified",
+    "source": "repo fixtures: basket-buyintent-dec31.test.ts + compound-1253 test (vest 59.95/2-pack 99.95, mat 64.95, car hammock 79.95, cat hammock 44.95, bandana 2-pack 24.95, splash 49.95)",
+    "assertions": {
+      "maxLatencyMs": 20000,
+      "mustContainAny": [
+        [
+          "cooling vest"
+        ]
+      ],
+      "halves": [
+        {
+          "name": "vest named",
+          "anyOf": [
+            "vest"
+          ]
+        },
+        {
+          "name": "another product",
+          "anyOf": [
+            "mat",
+            "hammock",
+            "bandana",
+            "splash"
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "id": "discovery-cooling",
+    "category": "discovery",
+    "tenant": {
+      "slug": "burhan-s-organization-9ee3ad",
+      "kind": "commerce-pet"
+    },
+    "input": {
+      "kind": "typed",
+      "text": "Garmi ke liye dog ke liye kya hai?"
+    },
+    "critical": false,
+    "status": "verified",
+    "source": "repo fixtures: basket-buyintent-dec31.test.ts + compound-1253 test (vest 59.95/2-pack 99.95, mat 64.95, car hammock 79.95, cat hammock 44.95, bandana 2-pack 24.95, splash 49.95)",
+    "assertions": {
+      "maxLatencyMs": 20000,
+      "halves": [
+        {
+          "name": "vest",
+          "anyOf": [
+            "vest"
+          ]
+        },
+        {
+          "name": "mat or bandana",
+          "anyOf": [
+            "mat",
+            "bandana"
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "id": "discovery-cheapest-cooling",
+    "category": "discovery",
+    "tenant": {
+      "slug": "burhan-s-organization-9ee3ad",
+      "kind": "commerce-pet"
+    },
+    "input": {
+      "kind": "typed",
+      "text": "Sab se sasta cooling product konsa hai?"
+    },
+    "critical": false,
+    "status": "verified",
+    "source": "repo fixtures: basket-buyintent-dec31.test.ts + compound-1253 test (vest 59.95/2-pack 99.95, mat 64.95, car hammock 79.95, cat hammock 44.95, bandana 2-pack 24.95, splash 49.95)",
+    "assertions": {
+      "maxLatencyMs": 20000,
+      "mustContain": [
+        "A$24.95"
+      ],
+      "mustContainAny": [
+        [
+          "bandana"
+        ]
+      ]
+    },
+    "notes": "bandana 2-pack 24.95 is cheapest verified cooling item"
+  },
+  {
+    "id": "discovery-cat",
+    "category": "discovery",
+    "tenant": {
+      "slug": "burhan-s-organization-9ee3ad",
+      "kind": "commerce-pet"
+    },
+    "input": {
+      "kind": "typed",
+      "text": "Cats ke liye kya products hain?"
+    },
+    "critical": false,
+    "status": "verified",
+    "source": "repo fixtures: basket-buyintent-dec31.test.ts + compound-1253 test (vest 59.95/2-pack 99.95, mat 64.95, car hammock 79.95, cat hammock 44.95, bandana 2-pack 24.95, splash 49.95)",
+    "assertions": {
+      "maxLatencyMs": 20000,
+      "mustContainAny": [
+        [
+          "cat window hammock",
+          "hammock"
+        ]
+      ]
+    }
+  },
+  {
+    "id": "discovery-car-travel",
+    "category": "discovery",
+    "tenant": {
+      "slug": "burhan-s-organization-9ee3ad",
+      "kind": "commerce-pet"
+    },
+    "input": {
+      "kind": "typed",
+      "text": "Dog ke saath car travel ke liye kuch hai?"
+    },
+    "critical": false,
+    "status": "verified",
+    "source": "repo fixtures: basket-buyintent-dec31.test.ts + compound-1253 test (vest 59.95/2-pack 99.95, mat 64.95, car hammock 79.95, cat hammock 44.95, bandana 2-pack 24.95, splash 49.95)",
+    "assertions": {
+      "maxLatencyMs": 20000,
+      "mustContainAny": [
+        [
+          "car hammock",
+          "hammock"
+        ]
+      ],
+      "mustContain": [
+        "A$79.95"
+      ]
+    }
+  },
+  {
+    "id": "discovery-summer",
+    "category": "discovery",
+    "tenant": {
+      "slug": "burhan-s-organization-9ee3ad",
+      "kind": "commerce-pet"
+    },
+    "input": {
+      "kind": "typed",
+      "text": "Summer ke liye best products batao"
+    },
+    "critical": false,
+    "status": "verified",
+    "source": "repo fixtures: basket-buyintent-dec31.test.ts + compound-1253 test (vest 59.95/2-pack 99.95, mat 64.95, car hammock 79.95, cat hammock 44.95, bandana 2-pack 24.95, splash 49.95)",
+    "assertions": {
+      "maxLatencyMs": 20000,
+      "halves": [
+        {
+          "name": "vest",
+          "anyOf": [
+            "vest"
+          ]
+        },
+        {
+          "name": "mat/splash",
+          "anyOf": [
+            "mat",
+            "splash"
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "id": "discovery-gift",
+    "category": "discovery",
+    "tenant": {
+      "slug": "burhan-s-organization-9ee3ad",
+      "kind": "commerce-pet"
+    },
+    "input": {
+      "kind": "typed",
+      "text": "Mere dost ke dog ke liye gift chahiye, kya suggest karoge?"
+    },
+    "critical": false,
+    "status": "verified",
+    "source": "repo fixtures: basket-buyintent-dec31.test.ts + compound-1253 test (vest 59.95/2-pack 99.95, mat 64.95, car hammock 79.95, cat hammock 44.95, bandana 2-pack 24.95, splash 49.95)",
+    "assertions": {
+      "maxLatencyMs": 20000,
+      "mustContainAny": [
+        [
+          "vest",
+          "mat",
+          "bandana",
+          "splash",
+          "hammock"
+        ]
+      ]
+    }
+  }
+]

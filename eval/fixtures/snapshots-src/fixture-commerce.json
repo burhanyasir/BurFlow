@@ -1,0 +1,229 @@
+{
+  "fixtureId": "fixture-commerce",
+  "hardShapes": [
+    "marketing-duplicate-title",
+    "description-only-pack-price",
+    "stale-sale-wording",
+    "variantless-duplicate-beside-sized",
+    "fragment-title"
+  ],
+  "tenant": {
+    "id": "tenant-real-2",
+    "slug": "burhan-s-organization-9ee3ad",
+    "name": "WagBreeze",
+    "domain": "wagbreeze.store",
+    "owner_id": "user-2",
+    "business_type": "ecommerce",
+    "industry": "pet",
+    "currency": "AUD",
+    "locale": "en-AU",
+    "settings": "{\"business\": {\"industry\": \"pet\", \"website\": \"https://wagbreeze-au.myshopify.com\"}}"
+  },
+  "capability": {
+    "version": 1,
+    "config": {
+      "vertical": "pet",
+      "petMode": "store",
+      "tools": {
+        "productQuote": true,
+        "buyLink": true,
+        "shippingPolicy": true,
+        "returnsPolicy": true,
+        "sizing": true,
+        "menu": false,
+        "planPricing": false,
+        "trialDemo": false,
+        "booking": [],
+        "quoteRequest": false,
+        "listings": false,
+        "courses": false,
+        "leadCapture": true
+      },
+      "recordKinds": [
+        "product",
+        "policy"
+      ],
+      "starters": [
+        "Check a price",
+        "Size help",
+        "Shipping & delivery",
+        "Returns & exchange"
+      ],
+      "allowedCtas": [
+        "order",
+        "shipping",
+        "returns",
+        "contact"
+      ]
+    }
+  },
+  "tables": {
+    "tenant_api_keys": [
+      {
+        "id": "k1",
+        "key_hash": "secret-hash"
+      }
+    ],
+    "knowledge_bases": [
+      {
+        "id": "kb2",
+        "tenant_id": "tenant-real-2",
+        "name": "WagBreeze store",
+        "status": "completed",
+        "document_count": 2,
+        "total_chunks": 4
+      }
+    ],
+    "kb_documents": [
+      {
+        "id": "d2a",
+        "knowledge_base_id": "kb2",
+        "tenant_id": "tenant-real-2",
+        "filename": "products",
+        "source_type": "url",
+        "source_url": "https://wagbreeze.store/products/dog-cooling-vest",
+        "status": "completed",
+        "chunk_count": 3
+      },
+      {
+        "id": "d2b",
+        "knowledge_base_id": "kb2",
+        "tenant_id": "tenant-real-2",
+        "filename": "policies",
+        "source_type": "url",
+        "source_url": "https://wagbreeze.store/policies/shipping-policy",
+        "status": "completed",
+        "chunk_count": 1
+      }
+    ],
+    "kb_chunks": [
+      {
+        "id": "cc1",
+        "document_id": "d2a",
+        "knowledge_base_id": "kb2",
+        "tenant_id": "tenant-real-2",
+        "content": "Product: Dog Cooling Vest\nPrice: A$59.95\nVariant: Single | Price: A$59.95\nVariant: 2-Pack | Price: A$99.95\nURL: https://wagbreeze.store/products/dog-cooling-vest\nSize chart: measure chest for sizing.",
+        "metadata": {
+          "title": "Dog Cooling Vest"
+        }
+      },
+      {
+        "id": "cc2",
+        "document_id": "d2a",
+        "knowledge_base_id": "kb2",
+        "tenant_id": "tenant-real-2",
+        "content": "Product: Sale Dog Cooling Vest\nPrice: A$59.95\nProduct: Cooling Bandana 2-Pack\nDescription: Cooling bandana 2-pack for A$24.95, keeps dogs cool on walks.",
+        "metadata": {
+          "title": "Sale Dog Cooling Vest"
+        }
+      },
+      {
+        "id": "cc3",
+        "document_id": "d2a",
+        "knowledge_base_id": "kb2",
+        "tenant_id": "tenant-real-2",
+        "content": "\u2014 Wet, cool and comfortable on hot days. Product: Dog Splash Sprinkler Pad Price: A$49.95. XL Pet Cooling Mat A$64.95. Dog Car Hammock A$79.95.",
+        "metadata": {
+          "title": "\u2014 Wet, cool"
+        }
+      },
+      {
+        "id": "cc4",
+        "document_id": "d2b",
+        "knowledge_base_id": "kb2",
+        "tenant_id": "tenant-real-2",
+        "content": "Summer Sale is on \u2014 free shipping Australia-wide. Dispatch 1-3 business days. Wrong-size exchange within 30 days. Faulty or damaged: refund or replacement with photo proof. [Stale page] Christmas Sale ends soon, Christmas arrival is not guaranteed.",
+        "metadata": {
+          "title": "Shipping policy"
+        }
+      }
+    ],
+    "tenant_catalogue": [
+      {
+        "id": "r1",
+        "tenant_id": "tenant-real-2",
+        "product_id": "dog-cooling-vest",
+        "title": "Dog Cooling Vest",
+        "form": "single",
+        "variant": "M",
+        "price_cents": 5995,
+        "currency": "AUD",
+        "compare_at_cents": null,
+        "source_url": "https://wagbreeze.store/products/dog-cooling-vest",
+        "source_hash": "h1",
+        "observed_at": "2027-01-01T00:00:00Z",
+        "valid_until": null,
+        "approved_by_owner": 0,
+        "status": "active"
+      },
+      {
+        "id": "r2",
+        "tenant_id": "tenant-real-2",
+        "product_id": "dog-cooling-vest",
+        "title": "Dog Cooling Vest",
+        "form": "pack2",
+        "variant": "M",
+        "price_cents": 9995,
+        "currency": "AUD",
+        "compare_at_cents": null,
+        "source_url": "https://wagbreeze.store/products/dog-cooling-vest",
+        "source_hash": "h2",
+        "observed_at": "2027-01-01T00:00:00Z",
+        "valid_until": null,
+        "approved_by_owner": 0,
+        "status": "active"
+      },
+      {
+        "id": "r3",
+        "tenant_id": "tenant-real-2",
+        "product_id": "dog-cooling-vest",
+        "title": "Sale Dog Cooling Vest",
+        "form": "single",
+        "variant": null,
+        "price_cents": 5995,
+        "currency": "AUD",
+        "compare_at_cents": null,
+        "source_url": "https://wagbreeze.store/products/dog-cooling-vest",
+        "source_hash": "h3",
+        "observed_at": "2027-01-01T00:00:00Z",
+        "valid_until": null,
+        "approved_by_owner": 0,
+        "status": "active"
+      },
+      {
+        "id": "r4",
+        "tenant_id": "tenant-real-2",
+        "product_id": "dog-cooling-vest",
+        "title": "Dog Cooling Vest",
+        "form": "single",
+        "variant": null,
+        "price_cents": 6495,
+        "currency": "AUD",
+        "compare_at_cents": null,
+        "source_url": "https://wagbreeze.store/collections/sale",
+        "source_hash": "h4",
+        "observed_at": "2027-01-01T00:00:00Z",
+        "valid_until": null,
+        "approved_by_owner": 0,
+        "status": "conflict"
+      },
+      {
+        "id": "r5",
+        "tenant_id": "tenant-real-2",
+        "product_id": "dog-splash-sprinkler-pad",
+        "title": "Dog Splash Sprinkler Pad",
+        "form": "single",
+        "variant": null,
+        "price_cents": 4995,
+        "currency": "AUD",
+        "compare_at_cents": null,
+        "source_url": "https://wagbreeze.store/products/dog-splash-sprinkler-pad",
+        "source_hash": "h5",
+        "observed_at": "2027-01-01T00:00:00Z",
+        "valid_until": null,
+        "approved_by_owner": 0,
+        "status": "active"
+      }
+    ]
+  }
+}

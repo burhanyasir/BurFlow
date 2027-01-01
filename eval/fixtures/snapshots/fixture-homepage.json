@@ -1,0 +1,180 @@
+{
+  "schemaVersion": 1,
+  "fixtureId": "fixture-homepage",
+  "sourceDeployCommit": "ea64325d",
+  "exportedAt": "2027-01-01",
+  "hardShapes": [
+    "bare-dollar-price",
+    "conflicting-plan-ladders",
+    "fragment-title",
+    "marketing-duplicate-title"
+  ],
+  "tenant": {
+    "id": "fixture-homepage",
+    "slug": "fixture-homepage",
+    "business_type": "ecommerce",
+    "industry": "saas",
+    "currency": "USD",
+    "locale": "en",
+    "business": {
+      "industry": "saas",
+      "website": "https://fixture-homepage.example/"
+    }
+  },
+  "capability": {
+    "version": 1,
+    "config": {
+      "vertical": "saas",
+      "tools": {
+        "productQuote": false,
+        "buyLink": false,
+        "shippingPolicy": false,
+        "returnsPolicy": false,
+        "sizing": false,
+        "menu": false,
+        "planPricing": true,
+        "trialDemo": true,
+        "booking": [
+          "demo"
+        ],
+        "quoteRequest": false,
+        "listings": false,
+        "courses": false,
+        "leadCapture": true
+      },
+      "recordKinds": [
+        "plan",
+        "policy",
+        "booking-option"
+      ],
+      "starters": [
+        "View Pricing",
+        "See Features",
+        "Book a Demo",
+        "Start Free"
+      ],
+      "allowedCtas": [
+        "start_free_trial",
+        "book_demo",
+        "pricing",
+        "contact_sales"
+      ]
+    }
+  },
+  "tables": {
+    "knowledge_bases": [
+      {
+        "id": "kb-1",
+        "tenant_id": "fixture-homepage",
+        "name": "fixture-homepage site",
+        "status": "completed",
+        "document_count": 3,
+        "total_chunks": 4
+      }
+    ],
+    "kb_documents": [
+      {
+        "id": "doc-1",
+        "tenant_id": "fixture-homepage",
+        "knowledge_base_id": "kb-1",
+        "source_type": "url",
+        "source_url": "https://fixture-homepage.example/pricing",
+        "status": "completed",
+        "chunk_count": 2
+      },
+      {
+        "id": "doc-2",
+        "tenant_id": "fixture-homepage",
+        "knowledge_base_id": "kb-1",
+        "source_type": "url",
+        "source_url": "https://fixture-homepage.example/old-pricing",
+        "status": "completed",
+        "chunk_count": 1
+      },
+      {
+        "id": "doc-3",
+        "tenant_id": "fixture-homepage",
+        "knowledge_base_id": "kb-1",
+        "source_type": "url",
+        "source_url": "https://fixture-homepage.example/features",
+        "status": "completed",
+        "chunk_count": 1
+      }
+    ],
+    "kb_chunks": [
+      {
+        "id": "chunk-1",
+        "tenant_id": "fixture-homepage",
+        "document_id": "doc-1",
+        "knowledge_base_id": "kb-1",
+        "content": "[Pricing] Plans: Free $0 / Starter $29 / Pro $49 / Advanced $99 per month. Book a demo or start free. Contact sales at contact@fixture.example or +00 000 000 000.",
+        "metadata": {
+          "title": "Pricing",
+          "source_url": "https://fixture-homepage.example/pricing"
+        }
+      },
+      {
+        "id": "chunk-2",
+        "tenant_id": "fixture-homepage",
+        "document_id": "doc-2",
+        "knowledge_base_id": "kb-1",
+        "content": "[Old pricing — stale page] Growth $79 / Pro $149 / Enterprise $299 per month. 14-day trial on every plan.",
+        "metadata": {
+          "title": "Old pricing"
+        }
+      },
+      {
+        "id": "chunk-3",
+        "tenant_id": "fixture-homepage",
+        "document_id": "doc-3",
+        "knowledge_base_id": "kb-1",
+        "content": "— and visitor behaviour tracking, lead capture and booking requests in the dashboard. fixture-homepage scans your website and answers visitors from your own knowledge.",
+        "metadata": {
+          "title": "— and visitor behaviour"
+        }
+      },
+      {
+        "id": "chunk-4",
+        "tenant_id": "fixture-homepage",
+        "document_id": "doc-3",
+        "knowledge_base_id": "kb-1",
+        "content": "[Sale fixture-homepage] Sale fixture-homepage Advanced plan $99 per month. fixture-homepage Advanced plan $99 per month.",
+        "metadata": {
+          "title": "Sale fixture-homepage"
+        }
+      }
+    ],
+    "tenant_catalogue": []
+  },
+  "counts": {
+    "knowledge_bases": 1,
+    "kb_documents": 3,
+    "kb_chunks": 4,
+    "tenant_catalogue": 0
+  },
+  "exportReport": {
+    "droppedTables": [
+      "leads",
+      "users"
+    ],
+    "droppedColumns": [
+      "document_id",
+      "domain",
+      "embedding",
+      "error",
+      "filename",
+      "id",
+      "knowledge_base_id",
+      "metadata.api_key",
+      "name",
+      "owner_email",
+      "owner_id",
+      "settings",
+      "slug",
+      "stripe_customer_id",
+      "tenant_id"
+    ],
+    "redactions": 8
+  },
+  "contentHash": "812daa7eddfee79deb945f599e28973d0965b09106abd6b178f2078ecdaf8c9b"
+}

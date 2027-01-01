@@ -18,8 +18,17 @@
  */
 
 import { isValidTimezone, zonedTimeToUtc } from './booking-calendar';
+// Canonical capability config (Phase 1 slice C): BookingKind and the
+// booking-kind / clinic type maps live in core-types capability-config
+// and are delegated to here, behaviour-identical (equivalence tests).
+import {
+  bookingKindForTypeText,
+  isClinicTypeText,
+  type BookingKind,
+} from '@conversation-engine/core-types';
 
-export type BookingKind = 'demo' | 'appointment' | 'table' | 'viewing' | 'counselling';
+export type { BookingKind };
+
 export type BookingField = 'kind' | 'name' | 'contact' | 'date' | 'time' | 'service' | 'qualification';
 
 /** Per-vertical qualification detail, only ever what the visitor said. */
@@ -128,31 +137,7 @@ export function kindLabel(kind?: BookingKind): string {
 export function bookingKindForBusinessType(
   businessType?: string,
 ): BookingKind | 'none' | undefined {
-  const type = (businessType || '').toLowerCase().replace(/[_-]+/g, ' ').trim();
-  if (!type) return undefined;
-  // Service exceptions inside store-flavoured verticals first.
-  // Shop-suffix trades (barber shop, repair shop) and cafe-shaped
-  // shops (coffee shop, bakery) are not stores: the bare "shop"
-  // below blocked their booking flow while the capability profile
-  // already called them services/restaurant (vertical1753).
-  // Supplies/parts wording keeps the retail reading.
-  if (!/\b(supplies|parts|equipment store)\b/.test(type)
-    && (/\b(coffee shop|tea house|bakery|cafe|café)\b/.test(type))) return 'table';
-  if (/\b(pet|dog|cat)\s+(services?|grooming|training|walking|sitting|boarding|day ?care)\b/.test(type)
-    || /\b(dog|pet)\s+(trainer|walker|sitter)\b/.test(type)
-    || /\b(beauty|hair|nail)\s+(salon|spa|studio)\b/.test(type)
-    || /\bhome\s+(services?|care|cleaning|repair|renovation)\b/.test(type)
-    || (!/\b(supplies|parts)\b/.test(type)
-      && /\b(barber|barbershop|hairdresser|repair)\b/.test(type))) return 'appointment';
-  if (/\b(e ?commerce|retail|store|shop|boutique|marketplace|online store|home & living|home goods|furniture|pharmacy|supermarket|bookstore|florist|grocery|clothing|apparel|fashion|meal kit)\b/.test(type)
-    || /^(pet|beauty|home|pets|pet supplies)$/.test(type)) return 'none';
-  if (/real estate|property|realtor|estate agent|letting/.test(type)) return 'viewing';
-  if (/education|school|university|college|academy|institute|course|training|tutor|lessons?|admission/.test(type)) return 'counselling';
-  if (/restaurant|cafe|café|dining|bistro|eatery|food/.test(type)) return 'table';
-  if (/clinic|dental|health|medical|hospital|salon|spa|vet|physio|therapy|doctor/.test(type)) return 'appointment';
-  if (/\b(services?|legal|law firm|agency|consulting|consultancy|consultants?|advisors?|advisory|repair|plumbing|plumber|cleaning|fitness|gym|yoga|pilates|dance studio|tattoo|piercing|hotel|hospitality|accommodation|mortgage|insurance|broker|rental|hire|coaching|contractor|handyman|electrician|accounting)\b/.test(type)) return 'appointment';
-  if (/saas|software|platform|app\b|tech/.test(type)) return 'demo';
-  return undefined;
+  return bookingKindForTypeText(businessType);
 }
 
 function kindFromBusinessType(businessType?: string): BookingKind | undefined {
@@ -172,8 +157,7 @@ function isEducationType(businessType?: string): boolean {
  * doctor cannot be confirmed, is cross-vertical leakage.
  */
 export function isClinicBusinessType(businessType?: string): boolean {
-  const type = (businessType || '').toLowerCase().replace(/[_-]+/g, ' ');
-  return /\b(clinic|dental|dentist|healthcare|health care|medical|hospital|doctor|physio|physiotherapy|therapy|veterinary|vet)\b/.test(type);
+  return isClinicTypeText(businessType);
 }
 
 /** Per-vertical call-to-action label; null when the tenant takes no

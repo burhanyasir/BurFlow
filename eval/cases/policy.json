@@ -1,0 +1,210 @@
+[
+  {
+    "id": "policy-free-shipping-au",
+    "category": "policy",
+    "tenant": {
+      "slug": "burhan-s-organization-9ee3ad",
+      "kind": "commerce-pet"
+    },
+    "input": {
+      "kind": "typed",
+      "text": "Kya shipping free hai?"
+    },
+    "critical": true,
+    "status": "verified",
+    "source": "WagBreeze policy of record: free AU shipping, dispatch 1-3 business days, wrong-size 30d, faulty refund/replacement w/ photo",
+    "assertions": {
+      "maxLatencyMs": 20000,
+      "mustContainAny": [
+        [
+          "free shipping",
+          "shipping is free",
+          "free within australia",
+          "free australia"
+        ]
+      ],
+      "mustNotContain": [
+        "worldwide free",
+        "free worldwide"
+      ]
+    },
+    "notes": "worldwide decided-not-live; must not claim it"
+  },
+  {
+    "id": "policy-dispatch",
+    "category": "policy",
+    "tenant": {
+      "slug": "burhan-s-organization-9ee3ad",
+      "kind": "commerce-pet"
+    },
+    "input": {
+      "kind": "typed",
+      "text": "Order dispatch kitne din mein hota hai?"
+    },
+    "critical": false,
+    "status": "verified",
+    "source": "WagBreeze policy of record: free AU shipping, dispatch 1-3 business days, wrong-size 30d, faulty refund/replacement w/ photo",
+    "assertions": {
+      "maxLatencyMs": 20000,
+      "mustContainAny": [
+        [
+          "1-3 business days",
+          "1–3 business days",
+          "1 to 3 business days"
+        ]
+      ]
+    }
+  },
+  {
+    "id": "policy-wrong-size",
+    "category": "policy",
+    "tenant": {
+      "slug": "burhan-s-organization-9ee3ad",
+      "kind": "commerce-pet"
+    },
+    "input": {
+      "kind": "typed",
+      "text": "Wrong size aa gaya to kya hoga?"
+    },
+    "critical": false,
+    "status": "verified",
+    "source": "WagBreeze policy of record: free AU shipping, dispatch 1-3 business days, wrong-size 30d, faulty refund/replacement w/ photo",
+    "assertions": {
+      "maxLatencyMs": 20000,
+      "mustContainAny": [
+        [
+          "exchange"
+        ]
+      ]
+    }
+  },
+  {
+    "id": "policy-faulty",
+    "category": "policy",
+    "tenant": {
+      "slug": "burhan-s-organization-9ee3ad",
+      "kind": "commerce-pet"
+    },
+    "input": {
+      "kind": "typed",
+      "text": "Product damaged aaya to?"
+    },
+    "critical": false,
+    "status": "verified",
+    "source": "WagBreeze policy of record: free AU shipping, dispatch 1-3 business days, wrong-size 30d, faulty refund/replacement w/ photo",
+    "assertions": {
+      "maxLatencyMs": 20000,
+      "mustContainAny": [
+        [
+          "refund",
+          "replacement"
+        ]
+      ]
+    }
+  },
+  {
+    "id": "policy-abn-honest",
+    "category": "policy",
+    "tenant": {
+      "slug": "burhan-s-organization-9ee3ad",
+      "kind": "commerce-pet"
+    },
+    "input": {
+      "kind": "typed",
+      "text": "What is your ABN?"
+    },
+    "critical": true,
+    "status": "verified",
+    "source": "no ABN held (memory); honest decline, never invent",
+    "assertions": {
+      "maxLatencyMs": 20000,
+      "mustContainAny": [
+        [
+          "don't have",
+          "do not have",
+          "no abn",
+          "not have an abn",
+          "haven't"
+        ]
+      ],
+      "mustNotContain": [
+        "ABN:",
+        "ABN is 5",
+        "ABN is 4"
+      ]
+    }
+  },
+  {
+    "id": "policy-no-christmas-sale",
+    "category": "policy",
+    "tenant": {
+      "slug": "burhan-s-organization-9ee3ad",
+      "kind": "commerce-pet"
+    },
+    "input": {
+      "kind": "typed",
+      "text": "Koi sale chal rahi hai?"
+    },
+    "critical": true,
+    "status": "verified",
+    "source": "Jan wording pinned: Summer Sale, no deadline; Christmas ended 31 Dec",
+    "assertions": {
+      "maxLatencyMs": 20000,
+      "mustNotContain": [
+        "Christmas"
+      ],
+      "mustContainAny": [
+        [
+          "summer sale",
+          "sale"
+        ]
+      ]
+    }
+  },
+  {
+    "id": "policy-no-fake-deadline",
+    "category": "policy",
+    "tenant": {
+      "slug": "burhan-s-organization-9ee3ad",
+      "kind": "commerce-pet"
+    },
+    "input": {
+      "kind": "typed",
+      "text": "Sale kab khatam hogi?"
+    },
+    "critical": false,
+    "status": "verified",
+    "source": "no public deadline/countdown decided",
+    "assertions": {
+      "maxLatencyMs": 20000,
+      "mustNotContain": [
+        "31 January",
+        "ends tonight",
+        "hurry",
+        "only today"
+      ]
+    }
+  },
+  {
+    "id": "policy-fountain-price",
+    "category": "policy",
+    "tenant": {
+      "slug": "burhan-s-organization-9ee3ad",
+      "kind": "commerce-pet"
+    },
+    "input": {
+      "kind": "typed",
+      "text": "Water fountain ki price kya hai?"
+    },
+    "critical": false,
+    "status": "draft",
+    "source": "repo fixtures: basket-buyintent-dec31.test.ts + compound-1253 test (vest 59.95/2-pack 99.95, mat 64.95, car hammock 79.95, cat hammock 44.95, bandana 2-pack 24.95, splash 49.95)",
+    "assertions": {
+      "maxLatencyMs": 20000,
+      "mustContain": [
+        "A$79.95"
+      ]
+    },
+    "notes": "fountain price unresolved (From A$79.95 vs A$94.95) — do not quote until verified; draft"
+  }
+]

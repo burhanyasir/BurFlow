@@ -1,0 +1,145 @@
+{
+  "schemaVersion": 1,
+  "fixtureId": "fixture-demo-consultant",
+  "sourceDeployCommit": "ea64325d",
+  "exportedAt": "2027-01-01",
+  "hardShapes": [
+    "bare-dollar-price",
+    "fragment-title"
+  ],
+  "tenant": {
+    "id": "fixture-demo-consultant",
+    "slug": "fixture-demo-consultant",
+    "business_type": "consultant",
+    "industry": "consulting",
+    "currency": "USD",
+    "locale": "en"
+  },
+  "capability": {
+    "version": 1,
+    "config": {
+      "vertical": "services",
+      "tools": {
+        "productQuote": false,
+        "buyLink": false,
+        "shippingPolicy": false,
+        "returnsPolicy": false,
+        "sizing": false,
+        "menu": false,
+        "planPricing": false,
+        "trialDemo": false,
+        "booking": [
+          "appointment"
+        ],
+        "quoteRequest": true,
+        "listings": false,
+        "courses": false,
+        "leadCapture": true
+      },
+      "recordKinds": [
+        "service",
+        "policy",
+        "booking-option"
+      ],
+      "starters": [
+        "Book an appointment",
+        "View services",
+        "Get a quote",
+        "Check pricing"
+      ],
+      "allowedCtas": [
+        "book_appointment",
+        "quote",
+        "contact"
+      ]
+    }
+  },
+  "tables": {
+    "knowledge_bases": [
+      {
+        "id": "kb-1",
+        "tenant_id": "fixture-demo-consultant",
+        "name": "fixture-demo-consultant kb",
+        "status": "completed",
+        "document_count": 1,
+        "total_chunks": 2
+      }
+    ],
+    "kb_documents": [
+      {
+        "id": "doc-1",
+        "tenant_id": "fixture-demo-consultant",
+        "knowledge_base_id": "kb-1",
+        "source_type": "url",
+        "source_url": "https://fixture-demo-consultant.example/",
+        "status": "completed",
+        "chunk_count": 2
+      }
+    ],
+    "kb_chunks": [
+      {
+        "id": "chunk-1",
+        "tenant_id": "fixture-demo-consultant",
+        "document_id": "doc-1",
+        "knowledge_base_id": "kb-1",
+        "content": "Consulting services: initial consultation $150, strategy session from $300. Book an appointment or get a quote. No free trial, no demo product.",
+        "metadata": {
+          "title": "fixture-demo-consultant page"
+        }
+      },
+      {
+        "id": "chunk-2",
+        "tenant_id": "fixture-demo-consultant",
+        "document_id": "doc-1",
+        "knowledge_base_id": "kb-1",
+        "content": "Our services for small teams. — with a written plan after every session.",
+        "metadata": {
+          "title": "fixture-demo-consultant page"
+        }
+      }
+    ],
+    "tenant_catalogue": [
+      {
+        "id": "cat-1",
+        "tenant_id": "fixture-demo-consultant",
+        "product_id": "initial-consultation",
+        "title": "Initial Consultation",
+        "form": "service",
+        "variant": null,
+        "price_cents": 15000,
+        "currency": "USD",
+        "compare_at_cents": null,
+        "source_url": "https://fixture-demo-consultant.example/products/x",
+        "source_hash": "hh",
+        "observed_at": "2027-01-01T00:00:00Z",
+        "valid_until": null,
+        "approved_by_owner": 0,
+        "status": "active"
+      }
+    ]
+  },
+  "counts": {
+    "knowledge_bases": 1,
+    "kb_documents": 1,
+    "kb_chunks": 2,
+    "tenant_catalogue": 1
+  },
+  "exportReport": {
+    "droppedTables": [
+      "conversations"
+    ],
+    "droppedColumns": [
+      "document_id",
+      "domain",
+      "filename",
+      "id",
+      "knowledge_base_id",
+      "name",
+      "owner_id",
+      "slug",
+      "tenant_id"
+    ],
+    "redactions": 0
+  },
+  "contentHash": "c20032490f8ba225b6323a07ab70d3c7802fed1d1cf6ebecc6d06d5a5fd5c785"
+}
