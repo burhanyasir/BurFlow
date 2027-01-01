@@ -24,6 +24,7 @@ export type TranslationKey =
   | 'input.too_long'
   | 'link.new_tab'
   | 'header.restart'
+  | 'header.language'
   | 'chat.messages'
   | 'chat.suggested'
   | 'chat.products'
@@ -212,6 +213,7 @@ export type TranslationKey =
   | 'product.was';
 
 const en: Record<string, string> = {
+  'header.language': 'Language',
   "bubble.unread_one": "{count} unread message",
   "bubble.unread_many": "{count} unread messages",
   'bubble.label': 'Talk to sales',
@@ -425,6 +427,7 @@ const en: Record<string, string> = {
 };
 
 const es: Record<string, string> = {
+  'header.language': 'Idioma',
   "input.label": "Escribe tu mensaje",
   "input.stop": "Detener",
   'input.limit_warning': "Quedan {remaining} caracteres",
@@ -612,6 +615,7 @@ const es: Record<string, string> = {
 };
 
 const nl: Record<string, string> = {
+  'header.language': 'Taal',
   "input.label": "Typ je bericht",
   "input.stop": "Stoppen",
   'input.limit_warning': "Nog {remaining} tekens over",
@@ -798,6 +802,7 @@ const nl: Record<string, string> = {
 };
 
 const fr: Record<string, string> = {
+  'header.language': 'Langue',
   "input.label": "Écrivez votre message",
   "input.stop": "Arrêter",
   'input.limit_warning': "Plus que {remaining} caractères",
@@ -985,6 +990,7 @@ const fr: Record<string, string> = {
 };
 
 const de: Record<string, string> = {
+  'header.language': 'Sprache',
   "input.label": "Nachricht eingeben",
   "input.stop": "Stopp",
   'input.limit_warning': "Noch {remaining} Zeichen übrig",
@@ -1172,6 +1178,7 @@ const de: Record<string, string> = {
 };
 
 const it: Record<string, string> = {
+  'header.language': 'Lingua',
   "input.label": "Scrivi il tuo messaggio",
   "input.stop": "Ferma",
   'input.limit_warning': "Restano {remaining} caratteri",
@@ -1359,6 +1366,7 @@ const it: Record<string, string> = {
 };
 
 const pt: Record<string, string> = {
+  'header.language': 'Idioma',
   "input.label": "Escreva a sua mensagem",
   "input.stop": "Parar",
   'input.limit_warning': "Restam {remaining} caracteres",
@@ -1546,6 +1554,7 @@ const pt: Record<string, string> = {
 };
 
 const pl: Record<string, string> = {
+  'header.language': 'Język',
   "input.label": "Wpisz wiadomość",
   "input.stop": "Zatrzymaj",
   'input.limit_warning': "Pozostało {remaining} znaków",
@@ -1731,6 +1740,7 @@ const pl: Record<string, string> = {
 };
 
 const cs: Record<string, string> = {
+  'header.language': 'Jazyk',
   "input.label": "Napište zprávu",
   "input.stop": "Zastavit",
   'input.limit_warning': "Zbývá {remaining} znaků",
@@ -1916,6 +1926,7 @@ const cs: Record<string, string> = {
 };
 
 const sv: Record<string, string> = {
+  'header.language': 'Språk',
   "input.label": "Skriv ditt meddelande",
   "input.stop": "Stoppa",
   'input.limit_warning': "{remaining} tecken kvar",
@@ -2101,6 +2112,7 @@ const sv: Record<string, string> = {
 };
 
 const da: Record<string, string> = {
+  'header.language': 'Sprog',
   "input.label": "Skriv din besked",
   "input.stop": "Stop",
   'input.limit_warning': "{remaining} tegn tilbage",
@@ -2286,6 +2298,7 @@ const da: Record<string, string> = {
 };
 
 const fi: Record<string, string> = {
+  'header.language': 'Kieli',
   "input.label": "Kirjoita viestisi",
   "input.stop": "Pysäytä",
   'input.limit_warning': "{remaining} merkkiä jäljellä",
@@ -2471,6 +2484,7 @@ const fi: Record<string, string> = {
 };
 
 const bg: Record<string, string> = {
+  'header.language': 'Език',
   "input.label": "Напишете съобщението си",
   "input.stop": "Спри",
   'input.limit_warning': "Остават {remaining} знака",
@@ -2656,6 +2670,7 @@ const bg: Record<string, string> = {
 };
 
 const ro: Record<string, string> = {
+  'header.language': 'Limbă',
   "input.label": "Scrieți mesajul",
   "input.stop": "Opriți",
   'input.limit_warning': "Au mai rămas {remaining} caractere",
@@ -2841,6 +2856,7 @@ const ro: Record<string, string> = {
 };
 
 const hu: Record<string, string> = {
+  'header.language': 'Nyelv',
   "input.label": "Írja be az üzenetét",
   "input.stop": "Leállítás",
   'input.limit_warning': "Még {remaining} karakter maradt",
@@ -3026,6 +3042,7 @@ const hu: Record<string, string> = {
 };
 
 const el: Record<string, string> = {
+  'header.language': 'Γλώσσα',
   "input.label": "Γράψτε το μήνυμά σας",
   "input.stop": "Διακοπή",
   'input.limit_warning': "Απομένουν {remaining} χαρακτήρες",
@@ -3211,6 +3228,7 @@ const el: Record<string, string> = {
 };
 
 const mt: Record<string, string> = {
+  'header.language': 'Lingwa',
   "input.label": "Ikteb il-messaġġ tiegħek",
   "input.stop": "Waqqaf",
   'input.limit_warning': "Fadal {remaining} karattru",
@@ -3396,6 +3414,7 @@ const mt: Record<string, string> = {
 };
 
 const ga: Record<string, string> = {
+  'header.language': 'Teanga',
   "input.label": "Clóscríobh do theachtaireacht",
   "input.stop": "Stop",
   'input.limit_warning': "{remaining} carachtar fágtha",
@@ -3581,6 +3600,7 @@ const ga: Record<string, string> = {
 };
 
 const lt: Record<string, string> = {
+  'header.language': 'Kalba',
   "input.label": "Įveskite žinutę",
   "input.stop": "Stabdyti",
   'input.limit_warning': "Liko {remaining} simbolių",
@@ -3766,6 +3786,7 @@ const lt: Record<string, string> = {
 };
 
 const lv: Record<string, string> = {
+  'header.language': 'Valoda',
   "input.label": "Ierakstiet ziņojumu",
   "input.stop": "Apturēt",
   'input.limit_warning': "Atlikušas {remaining} rakstzīmes",
@@ -3951,6 +3972,7 @@ const lv: Record<string, string> = {
 };
 
 const et: Record<string, string> = {
+  'header.language': 'Keel',
   "input.label": "Kirjutage oma sõnum",
   "input.stop": "Peata",
   'input.limit_warning': "Jäänud on {remaining} märki",
@@ -4136,6 +4158,7 @@ const et: Record<string, string> = {
 };
 
 const sl: Record<string, string> = {
+  'header.language': 'Jezik',
   "input.label": "Vnesite sporočilo",
   "input.stop": "Ustavi",
   'input.limit_warning': "Preostalo je še {remaining} znakov",
@@ -4321,6 +4344,7 @@ const sl: Record<string, string> = {
 };
 
 const sk: Record<string, string> = {
+  'header.language': 'Jazyk',
   "input.label": "Napíšte správu",
   "input.stop": "Zastaviť",
   'input.limit_warning': "Zostáva {remaining} znakov",
@@ -4506,6 +4530,7 @@ const sk: Record<string, string> = {
 };
 
 const hr: Record<string, string> = {
+  'header.language': 'Jezik',
   "input.label": "Upišite poruku",
   "input.stop": "Zaustavi",
   'input.limit_warning': "Preostalo je {remaining} znakova",
@@ -4691,6 +4716,7 @@ const hr: Record<string, string> = {
 };
 
 const ar: Record<string, string> = {
+  'header.language': 'اللغة',
   'bubble.unread_one': '{count} رسالة غير مقروءة',
   'bubble.unread_many': '{count} رسائل غير مقروءة',
   'bubble.label': 'تحدث إلى المبيعات',
@@ -4885,6 +4911,7 @@ const ar: Record<string, string> = {
 };
 
 const ur: Record<string, string> = {
+  'header.language': 'زبان',
   'bubble.unread_one': '{count} غیر پڑھا پیغام',
   'bubble.unread_many': '{count} غیر پڑھے پیغامات',
   'bubble.label': 'سیلز سے بات کریں',
@@ -5088,6 +5115,7 @@ const ur: Record<string, string> = {
  * LTR, unlike Urdu script.
  */
 const urLatn: Record<string, string> = {
+  'header.language': 'Zuban',
   'handoff.instruction': 'Team aap se follow up kare? Apna naam, email ya phone chhor dein — aur agar booking chahiye to pasandeeda date/time bhi. Details seedha team ko jayengi, booking team confirm karegi.',
   'handoff.name_label': 'Naam (optional)',
   'handoff.name_placeholder': 'Aap ka naam',
