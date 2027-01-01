@@ -6,12 +6,18 @@
 // syncTypedRecordsFromTexts next to the legacy catalogue sync.
 // Chat time never extracts and never writes.
 //
-// Flag discipline (spec §5.6): BURFLOW_TYPED_PLAN_MODE defaults
-// OFF and off is a strict no-op — the extractor does not even run,
-// so rollback is a flag flip with zero behaviour change. Shadow
-// and live both write records (shadow = legacy answers, new path
-// measured; records written stay valid for legacy surfaces). No
-// answer path reads these records yet (Phase 2-3 executor).
+// Flag discipline (spec §5.6): mode resolves per tenant —
+// tenant_feature_flag_overrides value (migration 031) > env
+// BURFLOW_TYPED_PLAN_MODE > default OFF, same precedence and
+// fail-safe rules as the chat path (typed-plan-mode.ts). Off is a
+// strict no-op — the extractor does not even run, so rollback is
+// a flag flip with zero behaviour change. Shadow and live both
+// write records (shadow = legacy answers, new path measured;
+// records written stay valid for legacy surfaces; live cutover
+// deferral is an answer-path concern, scan writes are identical).
+// A tenant set to shadow via override therefore gets typed
+// plan/policy records from a scan even while env is off, and a
+// tenant set to off writes nothing even while env is shadow.
 //
 // Batch discipline mirrors writeTypedRecords: an empty extraction
 // writes NOTHING (a partial/failed scan must never stale existing
@@ -37,8 +43,10 @@ import {
 } from './typed-extractors';
 import { writeTypedRecords, type TypedWriteResult } from './typed-store';
 import {
-  resolveTypedPlanMode,
+  readTypedPlanModeOverride,
+  resolveTypedPlanModeWithSource,
   type TypedPlanMode,
+  type TypedPlanModeSource,
 } from './typed-plan-mode';
 
 export interface TypedExtractWriteResult extends TypedWriteResult {
@@ -137,6 +145,8 @@ export function writeExtractedTypedRecords(
 
 export interface TypedSyncResult extends TypedExtractWriteResult {
   mode: TypedPlanMode;
+  /** Where the mode came from ('explicit' = test/override hook). */
+  modeSource: TypedPlanModeSource | 'explicit';
   /** Records extracted across all sources (before skips). */
   extracted: number;
 }
@@ -148,23 +158,38 @@ const EMPTY: TypedExtractWriteResult = {
 
 /**
  * Scan entry: extract Plan/Policy/BookingOption records from
- * crawled page texts and write them as one batch. Flag off
- * (default) is a strict no-op. Sources are extracted separately
- * (per-page sourceUrl provenance) and written together so stale
- * marking sees the whole scan.
+ * crawled page texts and write them as one batch. Mode resolves
+ * tenant override > env > default(off) via the honoured reader
+ * (tenant_id bound in the lookup; missing table/column, DB error,
+ * boolean-only row, or invalid value all fail-safe to env, never
+ * enable). Resolved off is a strict no-op: extractor not run,
+ * nothing written, result identical to the pre-override shape
+ * plus modeSource. Sources are extracted separately (per-page
+ * sourceUrl provenance) and written together so stale marking
+ * sees the whole scan. Both scanner call sites (saas-api
+ * on-demand scan, pipeline scheduled scan) pass db + tenantId and
+ * ignore the result, so wiring here covers both.
  */
 export function syncTypedRecordsFromTexts(
   db: SqlDatabase,
   tenantId: string,
   sources: Array<{ text: string; sourceUrl?: string | null }>,
   opts: Omit<ExtractTypedOptions, 'tenantId' | 'sourceUrl'> & {
-    /** Test/override hook; defaults to the env flag reader. */
+    /** Test/override hook; bypasses tenant+env resolution. */
     mode?: TypedPlanMode;
+    /** Test hook for the env level; defaults to process.env. */
+    env?: Record<string, string | undefined>;
   } = {},
 ): TypedSyncResult {
-  const mode = opts.mode ?? resolveTypedPlanMode();
+  const resolved = opts.mode
+    ? { mode: opts.mode, source: 'explicit' as const }
+    : resolveTypedPlanModeWithSource({
+      env: opts.env,
+      tenantOverride: readTypedPlanModeOverride(db, tenantId),
+    });
+  const { mode } = resolved;
   if (mode === 'off') {
-    return { ...EMPTY, mode, extracted: 0 };
+    return { ...EMPTY, mode, modeSource: resolved.source, extracted: 0 };
   }
   assertTenantId(tenantId);
   const merged: ExtractTypedResult = {
@@ -190,7 +215,7 @@ export function syncTypedRecordsFromTexts(
     + merged.bookingOptions.length;
   if (!extracted) {
     return {
-      ...EMPTY, mode, extracted: 0,
+      ...EMPTY, mode, modeSource: resolved.source, extracted: 0,
       ownerReview: merged.ownerReviewQueue.length,
       extractConflicts: merged.conflicts.length,
     };
@@ -198,6 +223,7 @@ export function syncTypedRecordsFromTexts(
   return {
     ...writeExtractedTypedRecords(db, tenantId, merged),
     mode,
+    modeSource: resolved.source,
     extracted,
   };
 }

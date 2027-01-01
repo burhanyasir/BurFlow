@@ -1262,6 +1262,7 @@ function migrate(db: Database.Database): void {
         tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
         flag_key TEXT NOT NULL,
         enabled INTEGER NOT NULL DEFAULT 0,
+        value TEXT,
         updated_by TEXT,
         updated_at TEXT NOT NULL,
         PRIMARY KEY (tenant_id, flag_key)
@@ -1284,4 +1285,8 @@ function migrate(db: Database.Database): void {
   } catch (err: any) {
     console.warn(`[db] owner power admin tables creation skipped: ${err?.message || err}`);
   }
+  // Typed-plan per-tenant mode value (migration 031 on PG): a
+  // pre-031 SQLite table gains the nullable value column; existing
+  // boolean-only rows keep value NULL = no mode override.
+  try { db.exec(`ALTER TABLE tenant_feature_flag_overrides ADD COLUMN value TEXT;`); } catch {}
 }

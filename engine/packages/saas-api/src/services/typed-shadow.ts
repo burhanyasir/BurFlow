@@ -16,13 +16,14 @@
 //   shadow with an explicit liveCutoverDeferred log flag
 //   (fail-safe). Live cutover is the Phase 4 canary, gated on
 //   shadow measurement + per-tenant override (see below).
-// - Per-tenant override is NOT wired: tenant_feature_flag_
-//   overrides stores only a boolean `enabled` (no mode value
-//   column) and no honoured reader exists for flag_key
-//   'typed_plan_mode'. A boolean cannot express off|shadow|live,
-//   so inventing semantics here would be a half-reader. Phase 4
-//   must add a mode value (or a second key) + the honoured
-//   reader with precedence tenant > env > default, then test it.
+// - Per-tenant override (Phase 4 prep): the caller may supply
+//   tenantOverride (the `value` column, migration 031, on the
+//   tenant_feature_flag_overrides row flag_key='typed_plan_mode',
+//   read by readTypedPlanModeOverride[Async] in saas-core).
+//   Precedence tenant > env > default(off); the log records
+//   modeSource. Tenant mode=live fail-safes to shadow exactly
+//   like env live — the override selects off/shadow effectively
+//   until the canary gate lifts liveCutoverDeferred.
 // - Planner: no LLM planner exists yet. Shadow uses the §3.6
 //   deterministic code-only planner below (candidate binding by
 //   title tokens, visitor-stated quantity only). It emits IDs,
@@ -46,7 +47,7 @@ import {
   contentTokensOf,
   executePlan,
   renderExecution,
-  resolveTypedPlanMode,
+  resolveTypedPlanModeWithSource,
   runGuardedTypedTurn,
   uncoveredContentTokens,
   validateTypedPlan,
@@ -58,6 +59,7 @@ import {
   type RenderedReply,
   type TypedPlan,
   type TypedPlanMode,
+  type TypedPlanModeSource,
   type TypedRecord,
   type VerifierIncident,
 } from '@conversation-engine/saas-core';
@@ -78,6 +80,8 @@ export interface MoneyAmount {
 export interface TypedShadowResult {
   /** Mode the reader resolved (before live->shadow fail-safe). */
   requestedMode: TypedPlanMode;
+  /** Which level supplied the mode: tenant override, env, default. */
+  modeSource: TypedPlanModeSource;
   /** Mode actually executed. */
   effectiveMode: 'off' | 'shadow';
   liveCutoverDeferred: boolean;
@@ -94,7 +98,9 @@ export interface TypedShadowInput {
   /** Real tenant records, or a loader for them. */
   records: TypedRecord[] | (() => Promise<TypedRecord[]> | TypedRecord[]);
   env?: Record<string, string | undefined>;
-  /** Test/override hook; defaults to the one env reader. */
+  /** Per-tenant override value (migration 031); wins over env. */
+  tenantOverride?: string | null;
+  /** Test/override hook; defaults to the one mode reader. */
   mode?: TypedPlanMode;
   timeoutMs?: number;
   log?: (record: Record<string, unknown>) => void;
@@ -483,12 +489,16 @@ async function withBound<T>(
 export async function runTypedShadowTurn(
   input: TypedShadowInput,
 ): Promise<TypedShadowResult> {
-  const requestedMode = input.mode
-    ?? resolveTypedPlanMode({ env: input.env });
+  const resolved = resolveTypedPlanModeWithSource({
+    env: input.env, tenantOverride: input.tenantOverride,
+  });
+  const requestedMode = input.mode ?? resolved.mode;
+  // input.mode is a test hook; source still reports the reader.
+  const modeSource: TypedPlanModeSource = resolved.source;
   const liveCutoverDeferred = requestedMode === 'live';
   const effectiveMode = requestedMode === 'off' ? 'off' : 'shadow';
   const base: TypedShadowResult = {
-    requestedMode, effectiveMode, liveCutoverDeferred,
+    requestedMode, modeSource, effectiveMode, liveCutoverDeferred,
     ran: false, classification: null, logRecord: null,
   };
   if (effectiveMode === 'off') return base;
@@ -498,7 +508,7 @@ export async function runTypedShadowTurn(
   const emit = (record: Record<string, unknown>): TypedShadowResult => {
     const logRecord = {
       event: 'typed-shadow',
-      requestedMode, effectiveMode, liveCutoverDeferred,
+      requestedMode, modeSource, effectiveMode, liveCutoverDeferred,
       tenantId: input.tenantId,
       latencyMs: Date.now() - started,
       ...record,
