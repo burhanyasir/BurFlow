@@ -144,6 +144,28 @@ function validateTenantId(value: unknown, field: string) {
   return null;
 }
 
+// Settings read/save (GET/PUT /:id) deliberately do NOT use the strict
+// shape check above (settings-async jan1, dashboard-settings audit
+// class 5): seeded/demo-style workspaces carry slug-shaped ids
+// (e.g. `burflow-1e3aad`) that the strict regex 400s on every Settings
+// load/save while tenantGuard — which has no shape check — passes,
+// surfacing as a Retry-forever load error indistinguishable from a
+// server failure. The shape check added no security on these routes:
+// tenantGuard already proves membership in the claimed workspace and
+// the handler's DB-role gate (owner/admin in THIS tenant) authorizes
+// the requested one; a non-existent id 404s exactly like a
+// non-existent UUID. What remains is a bounded sanity check so
+// garbage (empty, whitespace/control, path separators, unbounded
+// length) still 400s before any DB read. Strict validation stays on
+// DELETE /:id and GET /:id/members below.
+const BOUNDED_TENANT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+function validateBoundedTenantId(value: unknown, field: string) {
+  if (typeof value !== 'string' || !BOUNDED_TENANT_ID_RE.test(value)) {
+    return { field, message: `${field} must be a valid tenant id` };
+  }
+  return null;
+}
+
 function tenantBusiness(tenant: { settings: unknown }): { website?: string; industry?: string } {
   const settings = (tenant.settings && typeof tenant.settings === 'object' ? tenant.settings : {}) as Record<string, any>;
   const business = (settings.business && typeof settings.business === 'object' ? settings.business : {}) as Record<string, unknown>;
@@ -164,6 +186,20 @@ export function createTenantRoutes(tenantRepo: TenantRepository, userRepo: UserR
   const roleForUser = async (tenantId: string, userId: string) => opts?.asyncDb && typeof tenantRepo.roleForUserAsync === 'function'
     ? tenantRepo.roleForUserAsync(opts.asyncDb, tenantId, userId)
     : tenantRepo.roleForUser(tenantId, userId);
+
+  // Settings-async jan1: the Settings read path (list + GET /:id) was
+  // a sync-bridge holdout — guard reads already ride the async pool,
+  // but the handler's tenant reads blocked on Atomics.wait in
+  // production, so a Neon stall/cold-wake there 500'd the Settings
+  // load. Same established pattern as roleForUser above: async twin
+  // when asyncDb is wired, exact sync fallback otherwise, same row /
+  // same payload, no cache.
+  const findTenantById = async (id: string) => opts?.asyncDb && typeof tenantRepo.findByIdAsync === 'function'
+    ? tenantRepo.findByIdAsync(opts.asyncDb, id)
+    : tenantRepo.findById(id);
+  const findTenantsByOwner = async (ownerId: string) => opts?.asyncDb && typeof tenantRepo.findByOwnerAsync === 'function'
+    ? tenantRepo.findByOwnerAsync(opts.asyncDb, ownerId)
+    : tenantRepo.findByOwner(ownerId);
 
   /**
    * Owner-selected industry is the explicit business type: map it to
@@ -195,10 +231,10 @@ export function createTenantRoutes(tenantRepo: TenantRepository, userRepo: UserR
     opts.widgetConfigRepo.upsert(tenantId, { businessProfile: profile });
   }
 
-  router.get('/', (req: Request, res: Response) => {
+  router.get('/', async (req: Request, res: Response) => {
     try {
       if (!req.user) return res.status(401).json({ error: 'Not authenticated' });
-      const tenants = tenantRepo.findByOwner(req.user.sub);
+      const tenants = await findTenantsByOwner(req.user.sub);
       res.json({ tenants: tenants.map(t => ({ id: t.id, name: t.name, slug: t.slug, plan: t.plan, subscriptionStatus: t.subscriptionStatus, currency: t.currency ?? null, createdAt: t.createdAt, ...tenantBusiness(t) })) });
     } catch (err: any) {
       createContextLogger(baseLogger).error({ err }, 'List tenants failed');
@@ -210,10 +246,10 @@ export function createTenantRoutes(tenantRepo: TenantRepository, userRepo: UserR
     try {
       if (!req.user) return res.status(401).json({ error: 'Not authenticated' });
 
-      const idErr = validateTenantId(req.params.id, 'id');
+      const idErr = validateBoundedTenantId(req.params.id, 'id');
       if (idErr) return validationError(res, [idErr]);
 
-      const tenant = tenantRepo.findById(req.params.id);
+      const tenant = await findTenantById(req.params.id);
       if (!tenant) return res.status(404).json({ error: 'Tenant not found' });
       // Same owner/admin DB-role gate as PUT: Settings is admin-accessible,
       // ownerId-only here meant admin/member accounts always 403'd on load
@@ -310,7 +346,7 @@ export function createTenantRoutes(tenantRepo: TenantRepository, userRepo: UserR
     try {
       if (!req.user) return res.status(401).json({ error: 'Not authenticated' });
 
-      const idErr = validateTenantId(req.params.id, 'id');
+      const idErr = validateBoundedTenantId(req.params.id, 'id');
       if (idErr) return validationError(res, [idErr]);
 
       const tenant = tenantRepo.findById(req.params.id);

@@ -498,6 +498,17 @@ export class TenantRepository {
     return rows.map(r => this.mapRow(r));
   }
 
+  /** Async-pool twin of findByMember (settings-async jan1): verbatim
+   *  SQL and row order, equally fresh — /auth/me workspace list
+   *  without the sync-bridge block. */
+  async findByMemberAsync(asyncDb: AsyncSqlDatabase, userId: string): Promise<Tenant[]> {
+    const rows = await asyncDb.query(
+      'SELECT t.* FROM tenants t JOIN team_members tm ON tm.tenant_id = t.id WHERE tm.user_id = ? ORDER BY tm.created_at ASC',
+      [userId],
+    ) as any[];
+    return rows.map(r => this.mapRow(r));
+  }
+
   findSubTenantsByParentId(parentId: string): Tenant[] {
     const rows = this.db.prepare('SELECT * FROM tenants WHERE parent_tenant_id = ? ORDER BY created_at ASC').all(parentId) as any[];
     return rows.map(r => this.mapRow(r));

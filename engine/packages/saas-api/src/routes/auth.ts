@@ -185,6 +185,22 @@ export function createAuthRoutes(userRepo: UserRepository, tenantRepo: TenantRep
     ? tenantRepo.roleForUserAsync(asyncDb, tenantId, userId)
     : tenantRepo.roleForUser(tenantId, userId);
 
+  // Settings-async jan1: /me and /rescope tenant reads were
+  // sync-bridge holdouts (dashboard-settings audit class 4) — a Neon
+  // stall/cold-wake on the blocking bridge 500'd the session refresh
+  // that Settings load depends on. Same pattern as roleForUser:
+  // async twin when asyncDb is wired, exact sync fallback otherwise,
+  // same rows / same payload, no cache.
+  const findTenantById = async (id: string) => asyncDb && typeof tenantRepo.findByIdAsync === 'function'
+    ? tenantRepo.findByIdAsync(asyncDb, id)
+    : tenantRepo.findById(id);
+  const findTenantsByOwner = async (ownerId: string) => asyncDb && typeof tenantRepo.findByOwnerAsync === 'function'
+    ? tenantRepo.findByOwnerAsync(asyncDb, ownerId)
+    : tenantRepo.findByOwner(ownerId);
+  const findTenantsByMember = async (userId: string) => asyncDb && typeof tenantRepo.findByMemberAsync === 'function'
+    ? tenantRepo.findByMemberAsync(asyncDb, userId)
+    : tenantRepo.findByMember(userId);
+
   // Role for the JWT: the user's real role in the primary tenant.
   // Team-only members (viewer/support/admin) must never receive an
   // owner token; a user with no tenant gets the least-privilege role.
@@ -512,7 +528,11 @@ export function createAuthRoutes(userRepo: UserRepository, tenantRepo: TenantRep
       // must show that workspace — not silently fall back to the first
       // owned one while API calls still hit the switched workspace.
       const byId = new Map<string, any>();
-      for (const t of [...tenantRepo.findByOwner(user.id), ...tenantRepo.findByMember(user.id)]) {
+      const [ownedTenants, memberTenants] = await Promise.all([
+        findTenantsByOwner(user.id),
+        findTenantsByMember(user.id),
+      ]);
+      for (const t of [...ownedTenants, ...memberTenants]) {
         byId.set(t.id, t);
       }
       const tenants = [...byId.values()];
@@ -556,7 +576,7 @@ export function createAuthRoutes(userRepo: UserRepository, tenantRepo: TenantRep
       if (!role) {
         return res.status(403).json({ error: 'You are not a member of that workspace' });
       }
-      const tenant = tenantRepo.findById(tenantId);
+      const tenant = await findTenantById(tenantId);
       if (!tenant) {
         return res.status(404).json({ error: 'Workspace not found' });
       }

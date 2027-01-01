@@ -70,6 +70,9 @@ import type { DataSourceStore } from '../services/db-connector';
 import {
   decideCatalogueLiveAnswer, type CatalogueLiveRow,
 } from '../services/catalogue-live';
+import { runTypedShadowTurn } from '../services/typed-shadow';
+import { resolveTypedPlanMode, type TypedRecord } from '@conversation-engine/saas-core';
+import { capabilityConfigFromProfile } from '@conversation-engine/core-types';
 
 const logger = createLogger('saas-api:chat');
 
@@ -467,6 +470,15 @@ export interface LeadCaptureOptions {
    */
   catalogueRows?: (tenantId: string) =>
     Promise<CatalogueLiveRow[]> | CatalogueLiveRow[];
+  /**
+   * Real tenant typed records for the typed-plan shadow
+   * (spec §3/§5.6). Consulted only when BURFLOW_TYPED_PLAN_MODE
+   * is shadow/live (live fail-safes to shadow until the Phase 4
+   * canary); mode off never calls this. Shadow measurement only:
+   * the legacy answer is sent unchanged whatever it returns.
+   */
+  typedRecords?: (tenantId: string) =>
+    Promise<TypedRecord[]> | TypedRecord[];
   /** Sync DB handle for competitor-parity features (order lookup,
    *  catalogue recommendations, round-robin assignment). Optional:
    *  absent, order asks become owner-visible requests and
@@ -2484,6 +2496,33 @@ export function createChatRoutes(
             }
           }
         } catch { /* catalogue gate is best-effort, never fails the turn */ }
+      }
+
+      // Typed-plan shadow (spec §3/§5.6): measure the typed path
+      // beside legacy, log the diff, send legacy unchanged.
+      // Mode off (default) costs one env read — records are not
+      // loaded and the typed path is not invoked. Shadow/live
+      // run fire-and-forget after the final legacy text is set,
+      // bounded inside runTypedShadowTurn, so visitor latency
+      // and the reply bytes are untouched. Live fail-safes to
+      // shadow until the Phase 4 canary (see typed-shadow.ts).
+      if (leadOptions?.typedRecords
+        && resolveTypedPlanMode() !== 'off') {
+        try {
+          const kbText = ((kb as KnowledgeBaseProvider)
+            .getBusinessKnowledge?.(tenantId!) || '').slice(0, 60_000);
+          const capability = capabilityConfigFromProfile(
+            resolveCapabilityProfile(businessProfile, kbText));
+          void runTypedShadowTurn({
+            message: normalizedText,
+            legacyAnswer: String((pipelineResult as any).response || ''),
+            tenantId: tenantId!,
+            capability,
+            records: () => leadOptions.typedRecords!(tenantId!),
+            log: (record) => createContextLogger(logger).info(
+              { ...record, traceId }, 'Typed plan shadow'),
+          }).catch(() => { /* shadow never fails the turn */ });
+        } catch { /* shadow wiring is best-effort, never fails the turn */ }
       }
 
       const {
