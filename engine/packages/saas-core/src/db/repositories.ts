@@ -669,6 +669,28 @@ export class TenantRepository {
     })();
   }
 
+  /**
+   * Stored JSON-object column -> plain object. dashboard1153: a
+   * legacy/other-writer row whose settings (or white-label
+   * branding) is malformed JSON, a JSON scalar/array, or already
+   * an object (jsonb-style drivers) made JSON.parse throw inside
+   * mapRow, so every tenant read — Settings load included —
+   * 500'd for that workspace forever. Degrade that one column to
+   * {} instead of taking the whole tenant row down with it.
+   */
+  private static parseJsonObject(value: unknown): Record<string, any> {
+    if (value && typeof value === 'object' && !Array.isArray(value)) {
+      return value as Record<string, any>;
+    }
+    if (typeof value !== 'string' || !value) return {};
+    try {
+      const parsed = JSON.parse(value);
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+
   private mapRow(row: any): Tenant {
     return {
       id: row.id, name: row.name, slug: row.slug, ownerId: row.owner_id,
@@ -676,10 +698,14 @@ export class TenantRepository {
       stripeCustomerId: row.stripe_customer_id, stripeSubscriptionId: row.stripe_subscription_id,
       subscriptionPeriodEnd: row.subscription_period_end || undefined,
       paddleCustomerId: row.paddle_customer_id,
-      trialEndsAt: row.trial_ends_at, settings: JSON.parse(row.settings || '{}'),
+      // Tenant.settings is typed string but has always carried the
+      // parsed object at runtime (JSON.parse returned any).
+      trialEndsAt: row.trial_ends_at,
+      settings: TenantRepository.parseJsonObject(row.settings) as unknown as string,
       parentTenantId: row.parent_tenant_id || undefined,
       customDomain: row.custom_domain || undefined,
-      whiteLabelBranding: row.white_label_branding ? JSON.parse(row.white_label_branding) : undefined,
+      whiteLabelBranding: row.white_label_branding
+        ? TenantRepository.parseJsonObject(row.white_label_branding) : undefined,
       notificationEmail: row.notification_email || undefined,
       currency: row.currency || null,
       createdAt: row.created_at, updatedAt: row.updated_at,

@@ -534,6 +534,55 @@ export function createAuthRoutes(userRepo: UserRepository, tenantRepo: TenantRep
     }
   });
 
+  // dashboard1153: re-scope a session whose tenant claim is dead or
+  // absent (workspace deleted, membership removed, token minted
+  // before any workspace existed). Such a session could never
+  // recover: tenantGuard 404/400s every tenant-scoped call —
+  // Settings showed a Retry-forever load error — switch-workspace
+  // sits behind that same guard, and the frontend stores no
+  // refresh token. Auth-only (no tenant guard, like /me): the
+  // target must be a workspace the caller verifiably belongs to,
+  // and the minted role is the exact DB role there, never a claim.
+  router.post('/rescope', auth, requireJsonObject, async (req: Request, res: Response) => {
+    if (!req.user) {
+      return res.status(401).json({ error: 'Not authenticated' });
+    }
+    try {
+      const { tenantId } = req.body || {};
+      if (!tenantId || typeof tenantId !== 'string' || tenantId.length > 128) {
+        return res.status(400).json({ error: 'tenantId is required' });
+      }
+      const role = await roleForUser(tenantId, req.user.sub);
+      if (!role) {
+        return res.status(403).json({ error: 'You are not a member of that workspace' });
+      }
+      const tenant = tenantRepo.findById(tenantId);
+      if (!tenant) {
+        return res.status(404).json({ error: 'Workspace not found' });
+      }
+      const user = userRepo.findById(req.user.sub);
+      if (!user) {
+        return res.status(404).json({ error: 'User not found' });
+      }
+      const token = generateToken({
+        sub: user.id,
+        email: user.email,
+        name: user.name,
+        tenantId: tenant.id,
+        role,
+        tv: user.tokenVersion ?? 0,
+      }, jwtSecret);
+      res.json({
+        token,
+        tenant: { id: tenant.id, name: tenant.name, slug: tenant.slug, plan: tenant.plan, subscriptionStatus: tenant.subscriptionStatus },
+        role,
+      });
+    } catch (err: any) {
+      createContextLogger(baseLogger).error({ err }, 'Rescope session failed');
+      res.status(500).json({ error: 'Failed to rescope session' });
+    }
+  });
+
   router.put('/me', auth, requireJsonObject, (req: Request, res: Response) => {
     if (!req.user) {
       return res.status(401).json({ error: 'Not authenticated' });

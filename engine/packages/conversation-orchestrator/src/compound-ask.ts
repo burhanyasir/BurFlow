@@ -8454,6 +8454,12 @@ function multiBuyEquationRepair(
     t = t.split(' ')
       .filter((w) => !GARBLE_TOKENS_0053.has(w.toLowerCase()))
       .join(' ').replace(/\s+/g, ' ').trim();
+    // Compound1153: a scanned duplicate record can carry
+    // only the tail of a title, dash first ("— Wet, Wring
+    // & Wear" for "Dog Cooling Vest — Wet, Wring &
+    // Wear"). The leading dash is never part of a product
+    // name and never ships in a segment/link label.
+    t = t.replace(/^[—–-]+\s*/, '').trim();
     return t || String(raw || '').trim();
   };
   const coreToks0053 = (title: string): string[] =>
@@ -8518,14 +8524,22 @@ function multiBuyEquationRepair(
     }
     // Display title: cleanest record title in the group —
     // no garble, no pack phrase when a plain title exists,
-    // then shortest.
-    const titleScore = (t: string) =>
+    // then shortest. Compound1153: a dash-first fragment
+    // title ("— Wet, Wring & Wear") is the tail of the
+    // full title, never the display name — it won the
+    // shortest-title race live, so the equation shipped
+    // the fragment and matching (keyed on the display
+    // title) never bound the product at all.
+    const titleScore = (t: string, raw?: string) =>
       (/\b(edit|aedt|aest|acdt|acst|awst)\b/i.test(t) ? 4 : 0)
       + (/\d+\s*[- ]?pack/i.test(t) ? 2 : 0)
+      + (/^\s*[—–-]/.test(raw ?? t) ? 10 : 0)
       + t.split(' ').length / 100;
     for (const r of group.records) {
       const cand = cleanTitle0053(r.title);
-      if (titleScore(cand) < titleScore(group.title)) group.title = cand;
+      if (titleScore(cand, r.title) < titleScore(group.title)) {
+        group.title = cand;
+      }
     }
     // Pool every listed form: variant lines, a pack-titled
     // record's price at its pack size, a plain record's
@@ -8555,6 +8569,26 @@ function multiBuyEquationRepair(
       });
     }
   }
+  // Compound1153: settle each group's display title once
+  // every pooled record is known, scoring the RAW title
+  // (the in-loop comparison scored the incumbent cleaned,
+  // so a dash-fragment first record kept the title).
+  for (const g of groups0053) {
+    let bestTitle1153 = g.title;
+    let bestScore1153 = Infinity;
+    for (const r of g.records) {
+      const cand = cleanTitle0053(r.title);
+      const score = (/\b(edit|aedt|aest|acdt|acst|awst)\b/i.test(cand) ? 4 : 0)
+        + (/\d+\s*[- ]?pack/i.test(cand) ? 2 : 0)
+        + (/^\s*[—–-]/.test(r.title) ? 10 : 0)
+        + cand.split(' ').length / 100;
+      if (score < bestScore1153) {
+        bestScore1153 = score;
+        bestTitle1153 = cand;
+      }
+    }
+    g.title = bestTitle1153;
+  }
   // Compound0553: title-token ownership across pooled
   // groups — a head noun owned by exactly one group
   // ("vest", "fountain") can name that product alone in
@@ -8576,20 +8610,39 @@ function multiBuyEquationRepair(
     formLinks: Array<{ label: string; url: string }>;
     hits0253: string[]; relaxed0253: boolean;
     formAmounts0953: number[];
+    fragmentAliases1153: string[];
   }> = [];
   for (const group of groups0053) {
     // Currency0832: pooled marketing-qualifier tokens stay
     // matchable ("sale vest" names the pooled product) even
     // though the display title is the plain record's.
-    const toks = [...new Set([
-      ...coreToks0053(group.title),
-      ...group.records.flatMap((r) => coreToks0053(r.title))
-        .filter((t) => /^(sale|shop|buy|get|new|best|top|official|online|store)$/.test(t)),
-    ])];
-    if (!toks.length) continue;
+    // Compound1153: binding is judged per pooled record
+    // title, never only on the chosen display title — a
+    // fragment duplicate ("— Wet, Wring & Wear") pooled by
+    // URL made the display title a fragment, so "cooling
+    // vest" hit zero display tokens and the whole basket
+    // (pack cover, mislabel repair, links) never bound,
+    // while the same-head harness sibling bound instead.
+    // The record title naming the ask best (most hits,
+    // then tightest ratio) decides; coreToks stays the
+    // union so any pooled naming counts downstream.
     const msgLow = msg.toLowerCase();
-    const hits = toks.filter((t) =>
-      new RegExp(`\\b${t}s?\\b`).test(msgLow));
+    const unionToks1153 = [...new Set([
+      ...group.records.flatMap((r) => coreToks0053(r.title)),
+    ])];
+    const recordToks1153 = group.records.map((r) => {
+      const rt = coreToks0053(r.title);
+      const rh = rt.filter((t) =>
+        new RegExp(`\\b${t}s?\\b`).test(msgLow));
+      return { rt, rh };
+    }).filter((x) => x.rt.length);
+    if (!recordToks1153.length) continue;
+    recordToks1153.sort((a, b) =>
+      b.rh.length - a.rh.length
+      || (b.rh.length / b.rt.length) - (a.rh.length / a.rt.length)
+      || a.rt.length - b.rt.length);
+    const toks = recordToks1153[0].rt;
+    const hits = recordToks1153[0].rh;
     // Compound0253: a long catalogue title dilutes the
     // hit ratio ("Dog Car Hammock & Waterproof Seat
     // Cover" asked as "1 car hammock" = 2/6 hits), so the
@@ -8828,9 +8881,14 @@ function multiBuyEquationRepair(
         url: group.url, currency: group.currency,
       },
       qty, at: firstHitAt, unit: lineTotal / qty, lineTotal, lineTotalHigh0353, form,
-      aliases, coreToks: toks, formLinks,
+      aliases, coreToks: unionToks1153, formLinks,
       hits0253: hits, relaxed0253,
       formAmounts0953: forms.map((f) => f.amount),
+      fragmentAliases1153: [...new Set(group.records
+        .filter((r) => /^\s*[—–-]/.test(r.title))
+        .map((r) => cleanTitle0053(r.title))
+        .filter((a) => a && a.toLowerCase()
+          !== group.title.toLowerCase()))],
     });
   }
   if (!matched.length) return null;
@@ -9004,8 +9062,14 @@ function multiBuyEquationRepair(
     // ("2-pack + single ki listed price A$159.90") stays.
     if (/(?:\d+\s*[- ]?pack|single)\s*\+\s*(?:single|\d+\s*[- ]?pack)/i.test(s)
       || /\d+\s*(?:x|×)\b/i.test(s)) return false;
+    // Compound1153: the English shape of the same
+    // mislabel — "The Dog Cooling Vest — Wet, Wring &
+    // Wear 2-Pack + Dog Cooling Vest — Wet, Wring & Wear
+    // 2-Pack is listed at A$199.90" for qty 4 — claims
+    // the basket total as a listed-at price with a
+    // duplicated title; "listed at" is the same claim.
     const claim0953 = s.match(
-      /\blisted price\b[^0-9]{0,24}?(?:A\$|US\$|NZ\$|CA\$|\$|€|£)\s?([\d,]+(?:\.\d+)?)/i)
+      /\b(?:listed price|is listed at|listed at)\b[^0-9]{0,24}?(?:A\$|US\$|NZ\$|CA\$|\$|€|£)\s?([\d,]+(?:\.\d+)?)/i)
       || s.match(
         /(?:A\$|US\$|NZ\$|CA\$|\$|€|£)\s?([\d,]+(?:\.\d+)?)[^.]{0,24}?\blisted price\b/i);
     if (!claim0953) return false;
@@ -9180,6 +9244,19 @@ function multiBuyEquationRepair(
   const garble2053 = packCountGarble2153
     || multiplierGarble2353
     || listedPriceMislabel0953
+    // Compound1153: a priced sentence opening on a dash
+    // fragment ("— Wet, Wring & Wear single ki listed
+    // price A$159.90 hai"), or naming a bound item only
+    // by its fragment alias beside money, is garble even
+    // when the number is the correct basket total — the
+    // repair restates the clean breakdown with the full
+    // product title, never a basket total as one form's
+    // listed price.
+    || bodySentences0153.some((s) => MONEY_RE.test(s)
+      && (/^\s*[—–-]/.test(s)
+        || matched.some((m) => m.fragmentAliases1153.some((a) =>
+          s.toLowerCase().includes(a.toLowerCase()))
+          && !s.toLowerCase().includes(m.record.title.toLowerCase()))))
     || /\b(AEDT|AEST|ACDT|ACST|AWST|edit)\b/i.test(eqSentence)
     || /\bpack value\b/i.test(eqSentence)
     // Compound0053: garble in a buy-link label beside a
