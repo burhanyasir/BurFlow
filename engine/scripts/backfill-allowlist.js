@@ -2,26 +2,35 @@
 'use strict';
 
 /**
- * Allowlist backfill for legacy tenants (empty allowed_domains).
+ * Allowlist backfill / repair (allowedDomains class fix).
  *
  * DRY-RUN BY DEFAULT: prints the plan and writes nothing. Applying
  * requires BOTH --apply and ALLOWLIST_BACKFILL_APPLY=1 in the
  * environment, and is an operator decision (Burhan) — never run it
  * as part of a deploy.
  *
- * Plan per tenant with an empty allowlist:
- *   seed               candidate domains found (tenant website in
- *                      settings.business.website, onboarding
- *                      primary_website, custom_domain, or an
- *                      explicit --seed slug=domain,... override):
+ * Plan per tenant:
+ *   seed               empty allowlist + candidate domains found
+ *                      (tenant website in settings.business.website,
+ *                      onboarding primary_website, custom_domain, or
+ *                      an explicit --seed slug=domain,... override):
  *                      set allowed_domains to the seed (+ operator
  *                      app host) and allowlist_required=1.
+ *   repair-union       non-empty allowlist that does NOT allow the
+ *                      tenant's known website origin — including the
+ *                      app-host-only shape a tenant created without
+ *                      a website carries, which the old planner
+ *                      skipped as "configured" while the store
+ *                      widget 403'd. Union the candidate domains
+ *                      into the current list (never remove entries)
+ *                      and set allowlist_required=1.
  *   flag-owner-prompt  no candidate: leave the tenant exactly as-is
- *                      (still allow-all) and report it — flipping
- *                      allowlist_required with no domains would kill
- *                      a live embed. The dashboard banner prompts
- *                      the owner to add domains.
- * Tenants with a non-empty allowlist are skipped untouched.
+ *                      and report it — flipping allowlist_required
+ *                      with no domains would kill a live embed. The
+ *                      dashboard banner prompts the owner.
+ * Tenants whose known website origin is already allowed (or who
+ * have no website on record and a customer domain configured) are
+ * skipped untouched. The dry-run plan is the lockout census.
  *
  * Usage:
  *   node scripts/backfill-allowlist.js [--seed slug=a.com,b.com]...
@@ -32,6 +41,90 @@
  */
 
 const fs = require('fs');
+
+// Keep in sync with MULTI_PART_SUFFIXES in
+// engine/packages/saas-core/src/widget/allowed-domains.ts
+// (contract test compares domainsForWebsite outputs).
+const MULTI_PART_SUFFIXES = new Set([
+  'ac.uk', 'co.uk', 'gov.uk', 'ltd.uk', 'me.uk', 'net.uk', 'nhs.uk',
+  'org.uk', 'plc.uk', 'police.uk', 'sch.uk',
+  'asn.au', 'com.au', 'edu.au', 'gov.au', 'id.au', 'net.au', 'org.au',
+  'ac.nz', 'co.nz', 'govt.nz', 'net.nz', 'org.nz', 'school.nz',
+  'co.za', 'gov.za', 'net.za', 'org.za', 'web.za',
+  'com.br', 'gov.br', 'net.br', 'org.br',
+  'com.cn', 'gov.cn', 'net.cn', 'org.cn',
+  'com.hk', 'gov.hk', 'net.hk', 'org.hk',
+  'ac.in', 'co.in', 'firm.in', 'gen.in', 'gov.in', 'ind.in', 'net.in', 'org.in',
+  'ac.jp', 'co.jp', 'go.jp', 'ne.jp', 'or.jp',
+  'co.kr', 'go.kr', 'ne.kr', 'or.kr',
+  'com.mx', 'gob.mx', 'org.mx',
+  'com.sg', 'gov.sg', 'net.sg', 'org.sg',
+  'com.tr', 'gov.tr', 'net.tr', 'org.tr',
+  'com.tw', 'gov.tw', 'net.tw', 'org.tw',
+  'ac.id', 'co.id', 'go.id', 'net.id', 'or.id', 'sch.id', 'web.id',
+  'com.my', 'gov.my', 'net.my', 'org.my',
+  'com.ph', 'gov.ph', 'net.ph', 'org.ph',
+  'com.pk', 'gov.pk', 'net.pk', 'org.pk',
+  'com.ar', 'gob.ar', 'net.ar', 'org.ar',
+  'com.co', 'gov.co', 'net.co', 'org.co',
+  'com.eg', 'gov.eg', 'net.eg', 'org.eg',
+  'com.ng', 'gov.ng', 'net.ng', 'org.ng',
+  'com.pl', 'gov.pl', 'net.pl', 'org.pl',
+  'com.ru', 'net.ru', 'org.ru',
+  'com.ua', 'gov.ua', 'net.ua', 'org.ua',
+  'com.vn', 'gov.vn', 'net.vn', 'org.vn',
+  'ac.th', 'co.th', 'go.th', 'net.th', 'or.th',
+  'com.bd', 'gov.bd', 'net.bd', 'org.bd',
+  'com.np', 'gov.np', 'net.np', 'org.np',
+  'com.lk', 'gov.lk', 'net.lk', 'org.lk',
+  'co.il', 'gov.il', 'net.il', 'org.il',
+  'com.sa', 'gov.sa', 'net.sa', 'org.sa',
+  'com.ae', 'gov.ae', 'net.ae', 'org.ae',
+  'co.ke', 'go.ke', 'ne.ke', 'or.ke',
+  'com.gh', 'gov.gh', 'net.gh', 'org.gh',
+]);
+
+/** Canonical entry normalization mirror (normalizeDomainEntry). */
+function normalizeDomainEntry(raw) {
+  if (typeof raw !== 'string') return null;
+  let entry = raw.trim().toLowerCase();
+  if (!entry || /[?#@\s]/.test(entry)) return null;
+  entry = entry.replace(/^[a-z][a-z0-9+.-]*:\/\//, '').split('/')[0];
+  const wildcard = entry.startsWith('*.');
+  const hostPart = wildcard ? entry.slice(2) : entry;
+  if (wildcard && hostPart.includes(':')) return null;
+  let host = (wildcard ? hostPart : hostPart.split(':')[0]).replace(/\.$/, '');
+  if (!host) return null;
+  if (/[^\x00-\x7f]/.test(host)) {
+    try { host = new URL(`https://${host}`).hostname.toLowerCase().replace(/\.$/, ''); } catch { return null; }
+  }
+  const valid = host === 'localhost'
+    || (/^\d{1,3}(\.\d{1,3}){3}$/.test(host) && host.split('.').every((n) => Number(n) <= 255))
+    || /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/.test(host);
+  if (!valid || host.length > 253) return null;
+  if (wildcard && (host === 'localhost' || /^\d+\.\d+\.\d+\.\d+$/.test(host))) return null;
+  return wildcard ? `*.${host}` : host;
+}
+
+function normalizeDomains(list) {
+  const out = [];
+  for (const item of Array.isArray(list) ? list : []) {
+    const clean = normalizeDomainEntry(item);
+    if (clean && !out.includes(clean)) out.push(clean);
+  }
+  return out;
+}
+
+function matchesAllowlist(host, domains) {
+  if (!host) return false;
+  return normalizeDomains(domains).some((d) => {
+    if (d.startsWith('*.')) {
+      const suffix = d.slice(1);
+      return host.length > suffix.length && host.endsWith(suffix);
+    }
+    return host === d;
+  });
+}
 
 /** Bare-host allowlist entries for a website value; [] if unusable. */
 function domainsForWebsite(websiteUrl, appHost) {
@@ -46,9 +139,14 @@ function domainsForWebsite(websiteUrl, appHost) {
     return [];
   }
   if (!host || host === 'localhost' || /^\d+\.\d+\.\d+\.\d+$/.test(host)) return [];
+  // Mirror of saas-core widget/allowed-domains.ts domainsForWebsite
+  // (contract-tested): apex+www twin for the registrable domain,
+  // including multi-part suffixes; deeper subdomains exact.
+  const labels = host.split('.');
+  const registrable = labels.length >= 2 && MULTI_PART_SUFFIXES.has(labels.slice(-2).join('.')) ? 3 : 2;
   const domains = new Set([host]);
-  if (host.startsWith('www.')) domains.add(host.slice(4));
-  else if (host.split('.').length === 2) domains.add(`www.${host}`);
+  if (labels.length === registrable) domains.add(`www.${host}`);
+  else if (labels.length === registrable + 1 && labels[0] === 'www') domains.add(labels.slice(1).join('.'));
   if (appHost) domains.add(appHost);
   return [...domains];
 }
@@ -92,17 +190,13 @@ function websiteFromSettings(settings) {
 function planBackfill(rows, { appHost = null, overrides = {} } = {}) {
   const plan = [];
   for (const row of rows) {
-    const current = parseAllowedDomains(row.allowedDomains);
+    const current = normalizeDomains(parseAllowedDomains(row.allowedDomains));
     const base = { tenantId: row.id, slug: row.slug, name: row.name };
-    if (current.length > 0) {
-      plan.push({ ...base, action: 'skip-configured', current });
-      continue;
-    }
     const override = overrides[row.slug];
     let seed = [];
     let source = null;
     if (Array.isArray(override) && override.length > 0) {
-      seed = [...new Set(override.map((d) => String(d).trim().toLowerCase()).filter(Boolean))];
+      seed = normalizeDomains(override);
       if (appHost && !seed.includes(appHost)) seed.push(appHost);
       source = 'operator-override';
     } else {
@@ -116,14 +210,45 @@ function planBackfill(rows, { appHost = null, overrides = {} } = {}) {
         if (seed.length > 0) { source = label; break; }
       }
     }
-    if (seed.length > 0) {
-      plan.push({
-        ...base,
-        action: row.hasConfigRow === false ? 'create-config-seed' : 'seed',
-        seed,
-        source,
-        setAllowlistRequired: true,
-      });
+    const customerSeed = seed.filter((d) => d !== appHost);
+    const websiteAllowed = customerSeed.length > 0
+      && customerSeed.every((d) => matchesAllowlist(d, current));
+    if (current.length > 0 && (customerSeed.length === 0 || websiteAllowed)) {
+      // Configured, and either no known website to repair against
+      // or the known website origin is already allowed. An
+      // app-host-only list with a known website falls through to
+      // repair-union below — that shape is the lockout census.
+      const appOnly = current.every((d) => d === appHost);
+      if (!appOnly || customerSeed.length === 0) {
+        plan.push({ ...base, action: 'skip-configured', current });
+        continue;
+      }
+    }
+    if (seed.length > 0 && customerSeed.length > 0) {
+      if (current.length === 0) {
+        plan.push({
+          ...base,
+          action: row.hasConfigRow === false ? 'create-config-seed' : 'seed',
+          seed,
+          source,
+          setAllowlistRequired: true,
+        });
+      } else {
+        const union = [...current];
+        for (const d of seed) if (!union.includes(d)) union.push(d);
+        plan.push({
+          ...base,
+          action: 'repair-union',
+          current,
+          seed: union.slice(0, 20),
+          additions: seed.filter((d) => !current.includes(d)),
+          source,
+          setAllowlistRequired: true,
+          note: 'known website origin not allowed; union repair, no entries removed',
+        });
+      }
+    } else if (current.length > 0) {
+      plan.push({ ...base, action: 'skip-configured', current });
     } else if (row.allowlistRequired === true || row.allowlistRequired === 1) {
       plan.push({ ...base, action: 'already-required-empty', note: 'fail-closed already; owner must add a domain' });
     } else {
@@ -163,18 +288,26 @@ const SELECT_SQL = `
    ORDER BY t.created_at`;
 
 async function applyPlan(client, plan) {
-  // One transaction; each seed re-checks emptiness inside the UPDATE
-  // so a concurrent owner edit is never overwritten.
+  // One transaction; each write re-reads the current row inside the
+  // transaction and unions, so a concurrent owner edit is never
+  // overwritten or removed.
   await client.query('BEGIN');
   try {
     for (const item of plan) {
-      if (item.action === 'seed') {
+      if (item.action === 'seed' || item.action === 'repair-union') {
+        const fresh = await client.query(
+          'SELECT allowed_domains FROM widget_configs WHERE tenant_id = $1 FOR UPDATE',
+          [item.tenantId],
+        );
+        if (!fresh.rows || fresh.rows.length === 0) continue;
+        const currentNow = normalizeDomains(parseAllowedDomains(fresh.rows[0].allowed_domains));
+        const union = [...currentNow];
+        for (const d of item.seed) if (!union.includes(d)) union.push(d);
         await client.query(
           `UPDATE widget_configs
               SET allowed_domains = $1, allowlist_required = 1, updated_at = $2
-            WHERE tenant_id = $3
-              AND (allowed_domains IS NULL OR allowed_domains IN ('[]', ''))`,
-          [JSON.stringify(item.seed), new Date().toISOString(), item.tenantId],
+            WHERE tenant_id = $3`,
+          [JSON.stringify(union.slice(0, 20)), new Date().toISOString(), item.tenantId],
         );
       } else if (item.action === 'create-config-seed') {
         await client.query(
@@ -239,4 +372,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { planBackfill, domainsForWebsite, parseAllowedDomains, parseArgs };
+module.exports = { planBackfill, domainsForWebsite, parseAllowedDomains, parseArgs, normalizeDomainEntry, matchesAllowlist, applyPlan };

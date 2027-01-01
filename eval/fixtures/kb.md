@@ -28,3 +28,19 @@ mat/car-hammock/bandana/splash product URLs, demo-tenant slugs (dentist etc.).
 ## BurFlow homepage (tenant `burflow-1e3aad`)
 Plans (Burhan-confirmed): Free $0 / Starter $29 / Pro $49 / Advanced $99 per month.
 Invented ladder Growth $79 / Pro $149 / Enterprise $299 seen live = mustNotContain.
+
+Visitor behaviour (Burhan's main product; source `BURFLOW_PRODUCT_KNOWLEDGE`
+in advanced-sales.ts, appended for the homepage tenant):
+"Analytics dashboard: … time on page, entry pages, exit pages and top
+journeys. Visitor behaviour is aggregate only, with no per-visitor records
+or replay." and "Visitor signals in the dashboard include visitor counts,
+page journeys, dwell time, add-to-cart actions and purchases (bought), in
+aggregate only." The aggregate-only qualifier is part of the fact — an
+answer naming the signals without it is a PARTIAL = FAIL.
+
+## Demo consultant (fixture `fixture-demo-consultant`)
+Source: eval/fixtures/snapshots/fixture-demo-consultant.json — catalogue
+Initial Consultation USD 150; chunk also mentions strategy session from
+$300 (no catalogue row, so typed listing asserts the catalogue service
+only). Live demo slug + full live service list UNVERIFIED — live twin
+stays draft until entered here.
