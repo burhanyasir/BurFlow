@@ -3727,7 +3727,15 @@ buyingIntentDetected: memory.buyingIntentDetected,
     || /\b(real person|human|person)\s+or\s+(an?\s+)?(ai|robot|bot|machine)\b/i.test(message)
     || /\bare you\s+(an?\s+)?(ai|robot|bot|machine|human|real person|real)\b/i.test(message)
     || /\b(kya|kia)\s+main\b[^?]{0,30}\b(insaan|insan)\b[^?]{0,20}\b(baat|bat)\s+(kar|ker)\s+(raha|rahi)\b/i.test(message);
-  if ((HANDOFF_PATTERN.test(message) || HANDOFF_ROMAN_URDU.test(message)) && !HANDOFF_NEGATED.test(message) && !IDENTITY_QUESTION) {
+  // Brain0353: an informational question ABOUT handoff
+  // availability/languages ("widget kin languages mein jawab
+  // de sakta hai, aur human agent ko handoff kis time
+  // available hota hai?") is not a handoff request — the
+  // bare "human agent" noun must not hijack it into English
+  // lead capture; the typed facets answer both halves.
+  const HANDOFF_INFORMATIONAL = /\b(handoff|hand over|handover)\b[^?]{0,64}\b(kis time|kab|when|what time|available|hours?|timing)\b|\b(kis time|kab|when|what time)\b[^?]{0,64}\b(handoff|human agent)\b|\blanguages?\b[^?]*\b(human agent|handoff)\b/i.test(message)
+    && !/\b(talk to|speak to|connect me|baat karni|baat karna|connect karo|connect kar do)\b/i.test(message);
+  if ((HANDOFF_PATTERN.test(message) || HANDOFF_ROMAN_URDU.test(message)) && !HANDOFF_NEGATED.test(message) && !IDENTITY_QUESTION && !HANDOFF_INFORMATIONAL) {
     // Same honest flow in the visitor's language: offer to connect
     // and capture a contact — never claim a human joined/notified.
     const handoffResponse = HANDOFF_ROMAN_URDU.test(message)
@@ -10824,6 +10832,28 @@ export function buildTimeoutFallback(input: BrainInput): BrainOutput {
         applyCompletion(brain152ResidualCompletion(input.message, kbAll, lang, answer));
         applyCompletion(brain156ResidualCompletion(input.message, kbAll, lang, answer, input.tenantCurrency));
         applyCompletion(brain159ResidualCompletion(input.message, kbAll, lang, answer));
+      }
+      // Compound0753: the timeout path never ran the
+      // compound/basket verifier, so a slow mixed-basket
+      // turn ("3 cooling vest aur 1 cooling mat … total
+      // … buy links", 18.1s live) shipped only the
+      // generic human handoff although every item binds
+      // from this tenant's KB. Run the same completion
+      // the main path runs — on the deterministic answer
+      // when one composed, else on the handoff itself so
+      // a bound basket replaces the deflection; the
+      // handoff remains only when nothing binds.
+      {
+        const candidate0753 = answer || responseText;
+        if (candidate0753 !== OUT_OF_KNOWLEDGE_REPLY) {
+          try {
+            const compound0753 = completeCompoundAnswer(
+              input.message, candidate0753, kbAll, lang as any);
+            if (compound0753.repaired.length) {
+              answer = compound0753.text;
+            }
+          } catch {}
+        }
       }
       if (answer && answer.length >= 30
         && answer !== OUT_OF_KNOWLEDGE_REPLY

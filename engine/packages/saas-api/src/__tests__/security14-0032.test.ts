@@ -106,7 +106,8 @@ describe('security14 owner-panel pre-hijack', () => {
   it('control: non-owner email rejected even with account password', async () => {
     ownerRow.emailVerified = true;
     const res = await request('POST', '/api/owner/auth/login', { email: 'someone-else@test.com', password: ACCOUNT_PASSWORD });
-    expect(res.status).toBe(403);
+    // security-ops jan1: uniform 401, not 403 (owner-mailbox oracle).
+    expect(res.status).toBe(401);
     expect(res.body?.token).toBeUndefined();
   });
 });
