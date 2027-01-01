@@ -231,7 +231,8 @@ describe('async owner-auth gate + roles effectiveRole (latency-1832)', () => {
 
     const wrongEmail = await request(app, 'POST', '/api/owner/auth/login',
       { email: 'someone@test.com', password: OWNER_PASS });
-    expect(wrongEmail.status).toBe(403);
+    // security-ops jan1: uniform 401 — a distinct 403 was an owner-mailbox oracle.
+    expect(wrongEmail.status).toBe(401);
   });
 
   itHttp('owner-auth POST /login: unknown user 401, pool error 500 Login failed (exact old verdicts)', async () => {

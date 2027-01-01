@@ -23,6 +23,10 @@ export interface CommandVisitorInput {
     linkedSessions?: number;
     revenueByCurrency: { currency: string; amount: number; orders: number }[];
   } | null;
+  /** Recorded outcomes from the same summary payload VisitorInsights
+   *  reads: 'booking' stage = booking/demo requests recorded on
+   *  leads. Absent stage = not measured, never a fabricated zero. */
+  engagementFunnel?: { stages: { type: string; count: number }[] } | null;
   topPaths?: { path: string; pageType: string; views: number; sessions?: number }[];
   sources?: { source: string; sessions: number; pageViews: number; sharePct: number | null }[];
   dwellBuckets?: { bucket: string; exits: number; sessions: number; sharePct: number | null }[];
@@ -75,8 +79,21 @@ export function outcomeLabel(kind: CommandKind): string {
   return 'Outcomes';
 }
 
+/** Intent wording per kind, mirroring business-kind-core
+ *  intentLabel: a clinic/SaaS owner never reads "Buying intent". */
+export function commandIntentLabel(kind: CommandKind): string {
+  if (kind === 'booking') return 'Booking intent';
+  if (kind === 'saas') return 'Demo intent';
+  return 'Buying intent';
+}
+
 export interface CommandCentreView {
   outcomeLabel: string;
+  /** The outcome KPI value for this kind: reported orders for a
+   *  store, recorded booking/demo requests for booking/SaaS.
+   *  Null = not measured (renders —), distinct from a real 0. */
+  outcomeCount: number | null;
+  intentLabel: string;
   showRevenue: boolean;
   revenue: { currency: string; amount: number; orders: number }[];
   revenuePerVisitor: { currency: string; amount: number } | null;
@@ -118,6 +135,33 @@ export function commandCentreView(input: CommandInput): CommandCentreView {
   const showRevenue = kind === 'store' || (kind === 'unknown' && !!v?.orderFeed);
   const revenue = showRevenue ? (v?.orderFeed?.revenueByCurrency ?? []) : [];
   const orders = showRevenue ? num(v?.orderFeed?.orders) : null;
+  // Outcome KPI per kind (custdash Jan 1): booking/SaaS owners read
+  // "Bookings/Demo requests —" forever because the KPI value was
+  // the store orders count, nulled off-store, while the recorded
+  // booking count sat unused in engagementFunnel. A known
+  // booking/SaaS kind never falls back to orders (cross-type leak
+  // in reverse); a store never counts the booking stage; unknown
+  // follows whichever signal was actually recorded, orders first
+  // when a feed exists (same rule as showRevenue).
+  const bookingStage = v?.engagementFunnel?.stages.find((s) => s.type === 'booking');
+  const recordedBookings = bookingStage ? num(bookingStage.count) : null;
+  // dash0432: the store twin of the custdash booking fix. The
+  // server purchase stage is feed orders PLUS lead-recorded sales
+  // no feed order references (deduped) — the same count
+  // VisitorInsights shows as Bought. Reading feed orders alone
+  // left a store with only lead-recorded sales (no order feed
+  // connected) at "Bought —"/0 while the panel below showed the
+  // sale, and undercounted every mixed store. Legacy payload
+  // without the stage falls back to feed orders.
+  const purchaseStage = v?.engagementFunnel?.stages.find((s) => s.type === 'purchase');
+  const recordedPurchases = purchaseStage ? num(purchaseStage.count) : null;
+  const outcomeCount = kind === 'booking' || kind === 'saas'
+    ? recordedBookings
+    : kind === 'store' || showRevenue
+      ? recordedPurchases ?? orders
+      : (recordedPurchases ?? 0) > 0 && !((recordedBookings ?? 0) > 0)
+        ? recordedPurchases
+        : recordedBookings;
   const visitors = num(v?.totalSessions)
     ?? (v?.dailySessions ? v.dailySessions.reduce((s, d) => s + (num(d.sessions) ?? 0), 0) : null);
   const chats = num(a?.totalSessions) ?? (sessions.length ? sessions.length : null);
@@ -185,6 +229,8 @@ export function commandCentreView(input: CommandInput): CommandCentreView {
 
   return {
     outcomeLabel: outcomeLabel(kind),
+    outcomeCount,
+    intentLabel: commandIntentLabel(kind),
     showRevenue,
     revenue,
     revenuePerVisitor: revenue.length === 1 && visitors
@@ -198,7 +244,7 @@ export function commandCentreView(input: CommandInput): CommandCentreView {
     chatToLeadPct: a && (num(a.totalSessions) ?? 0) > 0 ? num(a.qualificationCompletionRate) : null,
     overallConversionPct: funnel.length
       ? funnel[funnel.length - 1].fromFirstPct
-      : pct(orders, visitors),
+      : pct(outcomeCount, visitors),
     funnel,
     biggestDrop,
     agentAccuracyPct: num(input.groundedRate),

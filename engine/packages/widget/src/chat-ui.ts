@@ -1221,7 +1221,23 @@ export class ChatWidget {
     }
     if (next === this.visitorLocale) return;
     this.visitorLocale = next;
+    this.syncLanguageSelect();
     this.refreshComposerPlaceholder();
+  }
+
+  /** The header selector must show the language the chat is
+   *  actually in: replies/placeholder switched to Roman Urdu from
+   *  the visitor's typed message while the selector still read
+   *  "English" (live 2026-12-31, hunt-0553 persisted profile).
+   *  Display sync only — no explicit override is set or persisted,
+   *  and an explicit pick (which outranks visitorLocale in
+   *  composerLocale) is never clobbered. Every path that changes
+   *  visitorLocale (typed, restored transcript, restart, cross-tab
+   *  merge) must land here or the selector lies in one direction. */
+  private syncLanguageSelect(): void {
+    if (this.languageSelectEl) {
+      this.languageSelectEl.value = detectLocale(this.composerLocale());
+    }
   }
 
   /** Repaint the composer placeholder in the current composer locale
@@ -3244,8 +3260,8 @@ export class ChatWidget {
     // re-localizes the whole chrome incl. dir=rtl for ar/ur.
     const languageSelect = document.createElement('select');
     languageSelect.className = 'cw-language';
-    languageSelect.setAttribute('aria-label', 'Language');
-    languageSelect.title = 'Language';
+    languageSelect.setAttribute('aria-label', t('header.language', this.config.locale));
+    languageSelect.title = t('header.language', this.config.locale);
     languageSelect.style.cssText = 'max-width:92px;height:44px;border:1px solid rgba(255,255,255,0.35);border-radius:8px;background:transparent;color:#fff;font-size:11.5px;font-family:inherit;padding:0 4px;cursor:pointer;';
     const LANGUAGE_NAMES: Record<string, string> = {
       en: 'English', ar: 'العربية', ur: 'اردو', 'ur-latn': 'Roman Urdu',
@@ -3267,7 +3283,7 @@ export class ChatWidget {
       option.style.color = '#111827';
       languageSelect.appendChild(option);
     }
-    languageSelect.value = detectLocale(this.config.locale);
+    languageSelect.value = detectLocale(this.composerLocale());
     languageSelect.addEventListener('change', () => {
       this.setLocaleOverride(languageSelect.value);
     });
@@ -3450,7 +3466,7 @@ export class ChatWidget {
     const consentLink = document.createElement('button');
     consentLink.type = 'button';
     consentLink.className = 'cw-consent-link';
-    consentLink.style.cssText = 'background:none;border:none;padding:4px 8px;min-height:32px;font-size:10.5px;color:#6B7280;text-decoration:underline;text-underline-offset:2px;cursor:pointer;font-family:inherit;border-radius:6px;';
+    consentLink.style.cssText = 'background:none;border:none;padding:4px 8px;min-height:44px;font-size:10.5px;color:#6B7280;text-decoration:underline;text-underline-offset:2px;cursor:pointer;font-family:inherit;border-radius:6px;';
     consentLink.addEventListener('click', () => this.toggleConsentPanel());
     consentRow.appendChild(consentLink);
     this.consentRowEl = consentRow;
@@ -4629,7 +4645,12 @@ export class ChatWidget {
     this.welcomeMessageId = null;
     // A fresh conversation re-detects the visitor's language from
     // their next message; an explicit selector pick still stands.
+    // Selector + placeholder follow the clear at once — restart
+    // after a Roman Urdu chat kept "Roman Urdu" selected over
+    // English chrome (widget0632).
     this.visitorLocale = null;
+    this.syncLanguageSelect();
+    this.refreshComposerPlaceholder();
     this.messages = [];
     this.uiState = null;
     this.cta = null;
@@ -4663,6 +4684,9 @@ export class ChatWidget {
       this.inputEl.value = '';
       this.inputEl.style.height = 'auto';
       this.updateCharCounter();
+      // Composer is empty now: placeholder in the fresh locale,
+      // not the discarded conversation's (widget0632).
+      this.refreshComposerPlaceholder();
     }
     try { window.sessionStorage.removeItem(oldDraftKey); } catch { /* private mode */ }
     // fe1153: the old session's lead draft goes too — it must not
@@ -4884,7 +4908,7 @@ export class ChatWidget {
         if (safeImage) {
           const img = document.createElement('img');
           capImageReferrer(img);
-          img.src = safeImage; img.alt = ''; // title text next to it names the card/link
+          img.alt = ''; // title text next to it names the card/link
           // Eager, not lazy: at most 3 cards inside an already-open
           // chat, and lazy defers the horizontally offscreen 2nd/3rd
           // card images so they render blank (VM visual 2026-12-25
@@ -4895,7 +4919,11 @@ export class ChatWidget {
           img.style.cssText = 'width:100%;height:92px;object-fit:cover;display:block;background:#F3F4F6;';
           // Broken image swaps to the same graceful fallback as a
           // missing one — never a collapsed/uneven card top.
+          // Listener BEFORE src: a cached-broken URL can error
+          // before a post-src listener attaches in some webviews,
+          // leaving the broken glyph on the card (widget0632).
           img.addEventListener('error', () => img.replaceWith(this.cardMediaFallback(card.title)));
+          img.src = safeImage;
           el.appendChild(img);
         } else {
           el.appendChild(this.cardMediaFallback(card.title));
@@ -6396,6 +6424,15 @@ export class ChatWidget {
         }
       }
       if (restored.length === 0) return;
+      // Persisted-profile reload (hunt-0553): the transcript is
+      // already in the visitor's language (Roman Urdu history and
+      // chips) but visitorLocale started null, so the selector and
+      // placeholder read English. Replay the visitor's own turns
+      // through the same detection typed sends use — display sync
+      // only, an explicit stored pick still outranks it.
+      for (const msg of restored) {
+        if (msg.role === 'user') this.noteVisitorMessageLanguage(msg.content);
+      }
       // A lone restored assistant message is the earlier welcome greeting:
       // let fresh config refresh it instead of pinning stale copy forever.
       if (this.messages.length === 1 && this.messages[0].role === 'assistant' && !this.messages[0].sender) {
@@ -6489,6 +6526,9 @@ export class ChatWidget {
       if (msg.role === 'assistant') greetingPending = false;
       this.messages.push(msg);
       this.renderMessage(msg);
+      // A visitor turn synced from another tab carries the chat
+      // language with it — selector/placeholder follow (widget0632).
+      if (msg.role === 'user') this.noteVisitorMessageLanguage(msg.content);
       if (msg.role === 'assistant' && !isGreeting) newReplies.push(msg);
       if (msg.sender === 'agent' && msg.sequenceNumber) {
         this.lastAgentSeq = Math.max(this.lastAgentSeq, msg.sequenceNumber);
@@ -6853,6 +6893,12 @@ export class ChatWidget {
           logo.alt = '';
           capImageReferrer(logo);
           logo.style.cssText = 'width:30px;height:30px;border-radius:8px;object-fit:contain;flex-shrink:0;background:#fff;border:1px solid rgba(255,255,255,0.25);';
+          // Same dead-URL fallback as the mount-time logo: a logo
+          // arriving via remote config rendered the broken-image
+          // glyph in the header (widget0632). Listener before the
+          // src assignment below; headerLogoEl keeps pointing at
+          // the detached img so config polls don't recreate it.
+          logo.addEventListener('error', () => logo.replaceWith(this.headerMonogram()));
           info.insertBefore(logo, info.firstChild);
           this.headerLogoEl = logo;
         }
@@ -6865,6 +6911,16 @@ export class ChatWidget {
     } else if (this.headerEl && !this.headerEl.querySelector('.cw-logo')) {
       const info = this.headerTitleEl?.parentElement?.parentElement;
       info?.insertBefore(this.headerMonogram(), info.firstChild);
+    }
+    // No-logo tenants keep the mount-time monogram: it was minted
+    // from the fallback title ("AI Sales Agent" -> "A") before
+    // remote config named the business, and nothing refreshed it —
+    // the restaurant demo header read "Olive Table" beside a white
+    // "A" (live 2026-12-31). Keep the initial in step with the
+    // title on every header repaint.
+    const mono = this.headerEl?.querySelector('.cw-logo-monogram');
+    if (mono) {
+      mono.textContent = (String(this.headerTitleText() || '').trim()[0] || 'B').toUpperCase();
     }
   }
 
@@ -6882,8 +6938,17 @@ export class ChatWidget {
   private applyLocaleChrome(): void {
     const locale = this.config.locale;
     const lang = detectLocale(locale);
-    if (this.languageSelectEl && this.languageSelectEl.value !== lang) {
-      this.languageSelectEl.value = lang;
+    // Selector shows the language the chat is in (explicit pick,
+    // else detected visitor language, else tenant locale) — a
+    // config-locale repaint must not flip it back to "English"
+    // mid-Roman-Urdu conversation. Its own label localizes too.
+    if (this.languageSelectEl) {
+      const shown = detectLocale(this.composerLocale());
+      if (this.languageSelectEl.value !== shown) {
+        this.languageSelectEl.value = shown;
+      }
+      this.languageSelectEl.setAttribute('aria-label', t('header.language', locale));
+      this.languageSelectEl.title = t('header.language', locale);
     }
     const dir = dirForLocale(locale);
     for (const el of [this.container, this.bubbleEl, this.preOpenPanelEl]) {

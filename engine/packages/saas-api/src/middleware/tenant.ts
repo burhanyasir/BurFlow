@@ -71,6 +71,26 @@ export function requireTenant(tenantRepo: TenantRepository, opts?: { allowDemoTe
     const user: any = (req as any).user;
     const panel = isOwnerPanelUser(user);
 
+    // secops0432: conflicting tenant identifiers in one request
+    // (params vs query vs header naming different tenants) were
+    // first-wins — the guard validated the first while a handler
+    // reading another source would act on the second. For JWT/panel
+    // requests every supplied identifier must agree; the public
+    // upstream-authenticated path keeps ignoring client selection
+    // entirely (widget token / API key stays authoritative).
+    if (user) {
+      const supplied = [
+        req.params.tenantId,
+        typeof req.query?.tenantId === 'string' ? req.query.tenantId : undefined,
+        typeof req.headers['x-tenant-id'] === 'string' ? req.headers['x-tenant-id'] : undefined,
+      ].filter((v): v is string => typeof v === 'string' && v.length > 0);
+      if (new Set(supplied).size > 1) {
+        logger.warn({ userId: user.sub, supplied }, 'Conflicting tenant identifiers in one request');
+        res.status(403).json({ error: 'Cross-tenant access denied' });
+        return;
+      }
+    }
+
     let tenantId: string | undefined;
     if (panel) {
       // Owner panel: cross-tenant selection via params/query/header.
@@ -243,15 +263,24 @@ export function requireTenant(tenantRepo: TenantRepository, opts?: { allowDemoTe
 
 export function enforceTenantAccess(paramName = 'tenantId') {
   return (req: Request, res: Response, next: NextFunction): void => {
-    const resourceTenantId = req.params[paramName] || req.body?.tenantId;
+    // secops0432: param and body are independent identifier sources —
+    // checking only the first let param=A + body=B through, so a
+    // handler reading the body would act cross-tenant behind a guard
+    // that validated A. Every supplied identifier (including
+    // non-string body values, which can never equal a tenant id)
+    // must match the authenticated tenant.
+    const supplied: unknown[] = [req.params[paramName], req.body?.tenantId]
+      .filter((v) => v !== undefined && v !== null && v !== '');
     const userTenantId = req.tenantId;
-    if (resourceTenantId && !userTenantId && (req as any).user && !isOwnerPanelUser((req as any).user)) {
-      res.status(403).json({ error: 'Cross-tenant access denied' });
-      return;
-    }
-    if (resourceTenantId && userTenantId && resourceTenantId !== userTenantId) {
-      res.status(403).json({ error: 'Cross-tenant access denied' });
-      return;
+    for (const resourceTenantId of supplied) {
+      if (!userTenantId && (req as any).user && !isOwnerPanelUser((req as any).user)) {
+        res.status(403).json({ error: 'Cross-tenant access denied' });
+        return;
+      }
+      if (userTenantId && resourceTenantId !== userTenantId) {
+        res.status(403).json({ error: 'Cross-tenant access denied' });
+        return;
+      }
     }
     next();
   };

@@ -122,7 +122,8 @@ describe('OWNER_EMAIL runtime near-misses', () => {
     for (const v of ['owner@example.com, other@example.com', 'owner@example.com\r\nBcc: x@y.burflow.co']) {
       const r = await request(ownerApp(v), 'POST', '/api/owner/auth/login',
         { email: 'owner@example.com', password: 'owner-pass-123' });
-      expect(r.status, v).toBe(403);
+      // security-ops jan1: uniform 401 (fail closed, no owner-mailbox oracle).
+      expect(r.status, v).toBe(401);
     }
   }, 30_000);
 });

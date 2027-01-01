@@ -2629,6 +2629,11 @@ export function coolingDurationAskOf(message: string): boolean {
     || /\b(thanda|thandi|garam)\b[^?]{0,20}\b(rakhta|rakhti|rakhega|rehta|rehti)\b/.test(m)
     || /\bcooling\s+(rehti|rehta|duration|kitni|how long)\b/.test(m)
     || /\b(kitni der|kitni dair|kitne ghante|how long|how many hours)\b[^?]{0,30}\b(thanda|thandi|garam|stay cool|stays cool)\b/.test(m)
+    // Brain1653: "cooling vest kitni dair chalta hai" asks
+    // how long the cooling lasts (present tense), a genuine
+    // cooling-duration clause beside the wash half.
+    || (/\bkitni (dair|der)\s+(chalta|chalti)\b/.test(m)
+      && /\b(cooling|thandak|thanda)\b/.test(m))
     || /\bcooling duration\b/.test(m)
     || /\bhours? of cooling\b/.test(m);
   if (lifespanAskOf(m)
@@ -3067,6 +3072,14 @@ export function lifespanAskOf(message: string): boolean {
   // product lifespan ("how long will the cooling last").
   if (/\bhow long\b[^?]{0,20}\bcooling\s+(last|lasts|stay|stays)\b/.test(m)
     || /\bthandak\b[^?]{0,20}\b(chalegi|chalega|rehti|rehta)\b/.test(m)) return false;
+  // Brain1653: present-tense effect duration beside an
+  // effect noun ("cooling vest kitni dair chalta hai" =
+  // how long the cooling lasts) is duration-of-effect,
+  // never lifespan/durability. Future "kitni der chalega"
+  // and kitne saal/arse keep the lifespan facet.
+  if (/\bkitni (dair|der)\s+(chalta|chalti)\b/.test(m)
+    && /\b(cooling|thandak|thanda|heating|warm|effect|asar)\b/.test(m)
+    && !/\b(kitne saal|kitne arse|mazboot\w*|durable|durability)\b/.test(m)) return false;
   return /\blifespan\b/.test(m)
     || /\bhow long\b[^?]{0,50}\blast(s|ed)?\b/.test(m)
     || /\b(kitni der|kitni dair|kitne din|kitne saal|kitna arsa|kitne arse|kitna time)\s+(chalega|chalegi|chalti hai|chalta hai)\b/.test(m)
@@ -3580,7 +3593,13 @@ function parseProductCards(knowledge: string, limit = 4): ProductCard[] {
     // Fasttrack: protocol-relative CDN URLs (//cdn.shopify.com/…)
     // already sitting in scanned KB heal at read time as https —
     // mixed real/fallback cards must not wait for a rescan.
-    const labelledImg = line.match(/^Image:\s*((?:https?:)?\/\/\S+)/i);
+    // widget0632: site-relative paths (/cdn/shop/files/…) left in
+    // already-scanned KB bind too and resolve against the card's
+    // own product-URL origin below; dropped, they left the card
+    // on the broken-image placeholder despite a scanned photo.
+    // Single leading slash only — scheme-bearing and backslash
+    // forms never bind as relative paths.
+    const labelledImg = line.match(/^Image:\s*((?:https?:)?\/\/\S+|\/(?![/\\])[^\s"'<>]+)/i);
     const img = labelledImg || line.match(IMAGE_RE);
     if (img && !current.imageUrl) {
       const raw = cleanUrl(img[1] || img[0]);
@@ -3604,6 +3623,16 @@ function parseProductCards(knowledge: string, limit = 4): ProductCard[] {
       // 2026-12-31). The image already bound record-locally (its
       // own Product: block / chunk), which is the anti-leak fence;
       // the clickable URL keeps the host binding.
+    }
+  }
+  // widget0632: resolve a site-relative image against the card's
+  // own (host-binding-surviving) product URL origin, so the photo
+  // loads even when the widget is embedded off the store origin.
+  // No surviving URL: keep the relative path — the widget resolves
+  // it against the host page, correct for on-store embeds.
+  for (const card of cards) {
+    if (card.imageUrl && card.imageUrl.startsWith('/') && !card.imageUrl.startsWith('//') && card.url) {
+      try { card.imageUrl = new URL(card.imageUrl, card.url).href; } catch { /* keep relative */ }
     }
   }
   return cards.filter((c) => c.price || c.url).slice(0, limit);
@@ -3670,6 +3699,15 @@ export function dedupeDisplayCards(cards: ProductCard[], limit = Infinity): Prod
     pack: packSizeOf(card.title || ''),
     bundle: isBundleForm(card.title || ''),
     size: sizeOf(card.title || ''),
+    // Currency0632 hot-loop gates, computed once per card: the
+    // marketing-duplicate predicate builds term sets, so it only
+    // runs for pairs that can possibly match (a marketing word on
+    // either title, or identical base tokens in another order)
+    // with equal numeric tokens.
+    marketing: /\b(sale|shop|buy|get|new|best|top|official|online|store)\b/i
+      .test(card.title || ''),
+    numbers: ((card.title || '').match(/\d+/g) || []).sort().join(','),
+    baseKey: baseProductTitle(card.title || '').split(' ').sort().join(' '),
     // Richness only decides twin arbitration; defer it until a
     // twin actually collides (hot path: relevantProductCards).
     score: -1,
@@ -3679,6 +3717,14 @@ export function dedupeDisplayCards(cards: ProductCard[], limit = Infinity): Prod
     return id.score;
   };
   type Id = ReturnType<typeof identity>;
+  // Currency0632: title terms drop digits, so numbered siblings
+  // ("Pet Cooling Item 0 ..." / "Item 1 ...", lat0832 corpus)
+  // read as identical-term duplicates — differing numeric tokens
+  // are distinct products, never a marketing duplicate.
+  const marketingDupPair = (a: Id, b: Id): boolean =>
+    a.numbers === b.numbers
+    && (a.marketing || b.marketing || a.baseKey === b.baseKey)
+    && isMarketingDuplicateTitle1253(a.card.title, b.card.title);
   const sameCard = (a: Id, b: Id): boolean => {
     // Explicit forms must agree: single vs pack/bundle, pack size,
     // and explicit size are variant identity, never duplicates.
@@ -3687,6 +3733,13 @@ export function dedupeDisplayCards(cards: ProductCard[], limit = Infinity): Prod
     if (!!a.pack !== !!b.pack) return false;
     if (a.size && b.size && a.size !== b.size) return false;
     if (!!a.base && a.base === b.base) return true;
+    // Currency0632 (hunt-0553 VM visual): a marketing-qualifier
+    // duplicate record ("Sale Dog Cooling Vest" at the compare-at
+    // amount, no URL) rendered as its own card beside the plain
+    // record — one product, two card prices. Totals/bind already
+    // collapse this class (hunt1253/1353); the card payload path
+    // never did. Same predicate, form guards above still apply.
+    if (marketingDupPair(a, b)) return true;
     if (!a.url || a.url !== b.url) return false;
     // A shared collection/home URL is not product identity: the
     // URL's last segment must name a term both titles carry
@@ -3711,7 +3764,29 @@ export function dedupeDisplayCards(cards: ProductCard[], limit = Infinity): Prod
       continue;
     }
     const current = slots[slot];
-    const [winner, loser] = scoreOf(id) > scoreOf(current) ? [id, current] : [current, id];
+    // Currency0632: a marketing-qualifier pair (bases differ) is
+    // one product recorded twice — the cheapest listed single
+    // stands (hunt1253 rule), shortest title on a tie, and the
+    // dearer record's variant prices are stale, never unioned
+    // into the surviving card. Exact-base twins keep the
+    // priced/richest arbitration below.
+    const marketingDup = current.base !== id.base
+      && marketingDupPair(current, id);
+    let winner: Id;
+    let loser: Id;
+    if (marketingDup) {
+      const singleOf = (c: ProductCard) =>
+        moneyValue(singleVariantPrice(c) || c.price || '');
+      const curVal = singleOf(current.card);
+      const idVal = singleOf(id.card);
+      const idWins = idVal !== null
+        && (curVal === null || idVal < curVal
+          || (idVal === curVal
+            && id.card.title.length < current.card.title.length));
+      [winner, loser] = idWins ? [id, current] : [current, id];
+    } else {
+      [winner, loser] = scoreOf(id) > scoreOf(current) ? [id, current] : [current, id];
+    }
     const merged: ProductCard = { ...winner.card };
     merged.price = winner.card.price || loser.card.price;
     merged.url = winner.card.url || loser.card.url;
@@ -3720,10 +3795,11 @@ export function dedupeDisplayCards(cards: ProductCard[], limit = Infinity): Prod
       && loser.card.price && loser.card.price === merged.price) {
       merged.compareAtPrice = loser.card.compareAtPrice;
     }
-    const variants = [...new Set([...(winner.card.variants || []), ...(loser.card.variants || [])])];
+    const variants = [...new Set([...(winner.card.variants || []),
+      ...(marketingDup ? [] : loser.card.variants || [])])];
     if (variants.length) merged.variants = variants.slice(0, 8);
     const variantPrices = [...(winner.card.variantPrices || [])];
-    for (const vp of loser.card.variantPrices || []) {
+    for (const vp of marketingDup ? [] : loser.card.variantPrices || []) {
       if (!variantPrices.some((v) => v.variant === vp.variant && v.price === vp.price)) {
         variantPrices.push(vp);
       }
@@ -11994,8 +12070,14 @@ export function privacyDataReply(
         en: 'Visitor tracking and consent/opt-out', ru: 'Visitor tracking aur consent/opt-out' },
       // Storage location half ("mera data kahan store hota
       // hai", live 2026-12-31) had no facet and was evaded.
-      { when: /\b(kahan store|where (is|are) .{0,20}(stored|hosted)|storage location|hosted where|kis server|server par)\b/.test(m)
-          || (/\bdata\b/.test(m) && /\b(kahan|where)\b/.test(m) && /\b(store|stored|hosted|rehta|rehti)\b/.test(m)),
+      // Brain2253: the server-country paraphrase ("data
+      // kis mulk ke servers par rehta hai") missed every
+      // shape above (plural servers, kis mulk not kahan)
+      // and the storage half dropped beside the delete
+      // answer. Country/region/server location is the
+      // same typed storage facet.
+      { when: /\b(kahan store|where (is|are) .{0,20}(stored|hosted)|storage location|hosted where|kis server|servers? par)\b/.test(m)
+          || (/\bdata\b/.test(m) && /\b(kahan|where|kis mulk|kis country|kis region|which country|which region)\b/.test(m) && /\b(store|stored|hosted|rehta|rehti|servers?)\b/.test(m)),
         re: /\b(hosted on|hosted in|database on|stored in|stored on|servers? in|servers? located|api on|website is hosted|data residency)\b/i,
         en: 'Where data is stored/hosted', ru: 'Data kahan store/host hota hai' },
       // Brain1253: GDPR/compliance half beside the storage
@@ -14276,9 +14358,11 @@ function bindNamedCardsUncached(cards: ProductCard[], message: string): ProductC
     let score = 0;
     let hits = 0;
     let distinctiveHit = false;
+    const hitTerms: string[] = [];
     for (const term of terms) {
       if (m.includes(` ${term} `) || m.includes(` ${term}s `)) {
         hits++;
+        hitTerms.push(term);
         score += 1 / (termCards.get(term) || 1);
         if ((termCards.get(term) || 0) <= Math.max(1, priced.length / 2)) {
           distinctiveHit = true;
@@ -14340,7 +14424,7 @@ function bindNamedCardsUncached(cards: ProductCard[], message: string): ProductC
         const head = headTermOf(part.replace(/\b(bundle|combo)\b/gi, ''));
         return !!head && !m.includes(` ${head} `) && !m.includes(` ${head}s `);
       });
-    return { card, index, score, hits, unnamedComboPart, ratio: terms.length ? hits / terms.length : 0 };
+    return { card, index, score, hits, hitTerms, unnamedComboPart, ratio: terms.length ? hits / terms.length : 0 };
   }).filter((s) => !s.unnamedComboPart && s.hits >= 1 && (s.ratio >= 0.34 || s.score >= 0.9)
     // Brain0553: a one-token bind whose title qualifiers
     // contradict the named qualifiers is a different product
@@ -14352,12 +14436,67 @@ function bindNamedCardsUncached(cards: ProductCard[], message: string): ProductC
   // A two-term name ("cooling vest") must not bind a one-term
   // neighbour ("cooling bandana") into the answer.
   const maxHits = Math.max(0, ...scored.map((x) => x.hits));
-  const bound = maxHits >= 2 ? scored.filter((x) => x.hits >= 2 || x.score >= 0.9) : scored;
+  let bound = maxHits >= 2 ? scored.filter((x) => x.hits >= 2 || x.score >= 0.9) : scored;
+  // Compound0453 phantom cross-item pooling: in a mixed
+  // basket ("2 cooling mat aur 1 dog car hammock") a third
+  // product whose head noun was never named bound on tokens
+  // pooled from the two asked items ("cooling" from the mat
+  // + "dog" from the hammock -> Dog Cooling Vest), shipping
+  // its buy link and its size/weight clarifier beside a
+  // basket it is not part of. A bound card whose head term
+  // is unnamed and whose every hit term is already a hit of
+  // another bound card with a named head is that phantom —
+  // it never binds. A card named by a term no other bound
+  // card explains (synonym/brand naming) stays bound.
+  {
+    const headNamed0453 = (s: typeof bound[number]) => {
+      const head = headTermOf(s.card.title);
+      return !!head && (m.includes(` ${head} `) || m.includes(` ${head}s `)
+        || s.hitTerms.some((t) => stemTerm(t) === head));
+    };
+    // Only in a multi-item shape (two cards named by 2+
+    // terms): a lone-noun ambiguity ask ("hammock konsa")
+    // keeps every same-head sibling for the list composers.
+    // A long title's head can be a suffix noun ("... Seat
+    // Cover"), so explanation comes from the other bound
+    // cards' hit terms, not from their heads.
+    if (bound.filter((s) => s.hits >= 2).length >= 2) {
+      bound = bound.filter((s) => {
+        if (headNamed0453(s)) return true;
+        const explained0453 = new Set<string>();
+        for (const o of bound) {
+          if (o !== s) for (const t of o.hitTerms) explained0453.add(t);
+        }
+        return !s.hitTerms.every((t) => explained0453.has(t));
+      });
+    }
+  }
   // Exact/shortest title match first: score, then title coverage,
   // then shortest title — never retrieval order.
   bound.sort((a, b) => b.score - a.score || b.ratio - a.ratio
     || a.card.title.length - b.card.title.length || a.index - b.index);
-  if (bound.length) return bound.map((s) => s.card);
+  if (bound.length) {
+    // Currency0832: naming the qualifier ("sale vest order
+    // karna hai", "sale vest ka link do") bound the dearer
+    // duplicate record first — order/link flows then quoted
+    // its stale price or missed the plain record's URL.
+    // Resolve each bound card to its cheaper marketing-
+    // qualifier duplicate among the named candidates (the
+    // card's cheapest-single arbitration, on the bind).
+    // Candidates from the priced pool, not the ratio-filtered
+    // scored set: the plain record's lone head hit ("vest")
+    // falls under the ratio bar beside the duplicate's two
+    // hits, so it never reaches scored.
+    const named0832 = priced.filter((c, i) =>
+      termsList[i].some((t) => m.includes(` ${t} `) || m.includes(` ${t}s `)));
+    const resolved0832: ProductCard[] = [];
+    for (const s of bound) {
+      const winner = cheaperMarketingDuplicate0832(s.card, named0832)
+        || s.card;
+      if (!resolved0832.includes(winner)) resolved0832.push(winner);
+    }
+    return resolved0832;
+  }
   // Head-noun fallback (brain23 live buy-link): "vest ka direct
   // link de do" named the vest by its head noun only; with vest
   // also modifying harness/bundle titles its rarity score fell
@@ -14861,6 +15000,29 @@ export function namedSinglePriceReply(
       value: moneyValue(singleVariantPrice(x.card) || x.card.price || '') ?? -1,
     })).filter((r) => r.value >= 0));
     if (kept1853.length) top = kept1853.map((r) => r.x);
+  }
+  // Currency0832: naming the qualifier ("sale vest ki
+  // price") put only the dearer duplicate in top (sale+vest
+  // hits beat vest alone), so the collapse below never saw
+  // the plain record and the text quoted A$84.95 beside a
+  // A$59.95 card. Resolve each top card to its cheaper
+  // marketing-qualifier duplicate among the scored named
+  // candidates first — cheapest single stands in text as
+  // on the card. Lone/distinct sale records have no such
+  // duplicate and stand.
+  {
+    const named0832 = scored.map((x) => x.card);
+    const resolved0832: typeof top = [];
+    for (const x of top) {
+      const winner = cheaperMarketingDuplicate0832(x.card, named0832);
+      const entry = winner
+        ? (scored.find((s) => s.card === winner) || x)
+        : x;
+      if (!resolved0832.some((r) => r.card === entry.card)) {
+        resolved0832.push(entry);
+      }
+    }
+    top = resolved0832;
   }
   // Hunt1253: a marketing-qualifier duplicate ("Sale ..."
   // beside the plain record) collapses to the cheapest
@@ -18506,6 +18668,57 @@ function isMarketingDuplicateTitle1253(a: string, b: string): boolean {
 }
 
 /**
+ * Currency0832 (currency0632 residual): naming the qualifier
+ * ("sale vest ki price") scored the duplicate Sale record
+ * A$84.95 above the plain A$59.95 record, so the reply TEXT
+ * quoted the stale compare-at amount while the card showed
+ * the plain cheapest single — text/card mismatch. The
+ * hunt1253 class rule (one product recorded twice, cheapest
+ * listed single stands) must hold on the bind itself, not
+ * only inside an already-tied top set: a bound card that has
+ * a cheaper marketing-qualifier duplicate among the named
+ * candidates resolves to that duplicate (shortest title on
+ * a tie, matching the card arbitration). Form identity is
+ * never crossed — pack size and bundle/combo form must
+ * match, so a pack ask keeps its pack record and a bundle
+ * keeps its bundle record; a lone sale record and a genuine
+ * distinct sale product (distinguishing term on one side)
+ * have no such duplicate and stand as bound.
+ */
+function cheaperMarketingDuplicate0832(
+  card: ProductCard,
+  candidates: ProductCard[],
+): ProductCard | null {
+  const valueOf = (c: ProductCard) => moneyValue(
+    packSizeOf(c.title) ? (c.price || '')
+      : (singleVariantPrice(c) || c.price || ''));
+  const own = valueOf(card);
+  if (own === null) return null;
+  let best: ProductCard | null = null;
+  let bestValue = Number.POSITIVE_INFINITY;
+  for (const cand of candidates) {
+    if (cand === card || cand.title === card.title) continue;
+    if (packSizeOf(cand.title) !== packSizeOf(card.title)) continue;
+    if (isBundleForm(cand.title) !== isBundleForm(card.title)) continue;
+    if (isComboBundle(cand.title) !== isComboBundle(card.title)) continue;
+    if (!isMarketingDuplicateTitle1253(cand.title, card.title)) continue;
+    const v = valueOf(cand);
+    if (v === null) continue;
+    const cheaper = v < own - 0.001
+      || (Math.abs(v - own) <= 0.001
+        && cand.title.length < card.title.length);
+    if (!cheaper) continue;
+    if (v < bestValue - 0.001
+      || (Math.abs(v - bestValue) <= 0.001 && best
+        && cand.title.length < best.title.length)) {
+      best = cand;
+      bestValue = v;
+    }
+  }
+  return best;
+}
+
+/**
  * Hunt1853: drop lone stale-duplicate rows when one price
  * repeats across duplicate-titled records of the same
  * product (same head noun, >=2 shared title terms; a strict
@@ -18888,7 +19101,27 @@ function bindForQuantity(
   }
   const top = scored.filter((s) => s.hits === scored[0].hits);
   const topBases = new Set(top.map((s) => baseProductTitle(s.card.title)));
-  if (topBases.size === 1) return top.map((s) => s.card);
+  if (topBases.size === 1) {
+    // Currency0832: naming the qualifier ("3 sale vest ka
+    // total", "sale vest 2-pack ki price") made the dearer
+    // duplicate the sole top base, anchoring the total /
+    // pack-saving maths on its stale single (A$84.95). A
+    // cheaper marketing-qualifier duplicate among the named
+    // candidates is the same product — bind its family
+    // (single + pack forms) instead. Lone/distinct sale
+    // records and pack/bundle forms stand as bound.
+    const named0832 = scored.map((s) => s.card);
+    for (const s of top) {
+      const winner = cheaperMarketingDuplicate0832(s.card, named0832);
+      if (winner) {
+        const winnerBase = baseProductTitle(winner.title);
+        return scored
+          .filter((x) => baseProductTitle(x.card.title) === winnerBase)
+          .map((x) => x.card);
+      }
+    }
+    return top.map((s) => s.card);
+  }
   // Named size breaks a same-head tie (live brain25: "XL mat aur
   // fountain dono ka total?" canned-declined — XL is a title-stop
   // term, so XL Pet Cooling Mat tied with Snuffle/Litter mats on
@@ -25073,7 +25306,15 @@ function verticalTypedReplyInner(
           : 'Exporting leads and chats data as CSV is not listed here, so I cannot promise CSV export. Please let the team confirm which export formats are available — shall I book a demo?';
       }
       if (/\b(migrat\w*|switch kar\w*|move kar\w*)\b/.test(m)) {
-        const line = kbLine(/\b(migrat\w*|import\w*|switching)\b/i);
+        // Brain0253: a documentation/content-migration chunk
+        // ("Use it for documentation, content migration, AI
+        // training data…") is not conversation/chatbot
+        // migration — only a line binding migration/import
+        // to conversations, chats, data or switching tools
+        // (or assisted migration help) quotes here.
+        const line = kbLine(/\b(conversation migration|conversations?\b[^.]{0,80}\b(migrat\w*|import\w*)|migrat\w*\b[^.]{0,60}\bconversations?|assisted migration|migration (help|assistance)|switching\b[^.]{0,60}\b(help|assistance|chatbot|tool))\b/i)
+          || (kbLine(/\b(migrat\w*|import\w*|switching)\b/i) || '').match(/^(?!.*\b(content migration|documentation|ai training data)\b).*$/i)?.[0]
+          || null;
         if (line) return ru ? `Migration/switch ke baray mein ye listed hai: ${line}.`
           : `On migration/switching, this is listed: ${line}.`;
         return ru
@@ -33183,7 +33424,11 @@ if (/\b(qist|qistoon|qistein|qiston|installments?|instalments?|emi)\b/.test(m)) 
   // Brain47: "store se khud pick kar sakta hun?" / "shop par aa
   // kar product le sakta hun?" canned — self-pickup phrasings
   // beyond the pickup noun belong to this honest handler.
-  if (/\b(pickup|pick up|collect in store|store se le|dukaan se le|khud pick|pick kar|pick karke|self[- ]?pick|collect kar|aa kar le|aa ke le|aakar le|khud aa kar|khud le sakta|khud le sakti)\b/.test(m)) {
+  // Brain1653: return pickup/collection ("return pickup aap
+  // karenge") is collection from home, never store pickup —
+  // it keeps the returns/collection facet, not this handler.
+  if (/\b(pickup|pick up|collect in store|store se le|dukaan se le|khud pick|pick kar|pick karke|self[- ]?pick|collect kar|aa kar le|aa ke le|aakar le|khud aa kar|khud le sakta|khud le sakti)\b/.test(m)
+    && !/\b(return|returns|wapsi|wapas)\b[^?]{0,40}\b(pickup|pick up|collect\w*|collection)\b|\b(pickup|collect\w*|collection)\b[^?]{0,40}\b(return|returns|wapsi)\b/.test(m)) {
     const line = kbLine(/\b(pickup|pick up|collect in store|click and collect)\b/i);
     return line
       ? (ru ? `Pickup ke baray mein yahan ye listed hai: ${line}.` : `On pickup, here is what is listed: ${line}.`)
@@ -36848,6 +37093,45 @@ const specAttrRe = /\b(ram|storage|ssd|hdd|processor|cpu|gpu|graphics|display|re
       return (modeCount >= 2 || perUnitDropped) && distinct.size > 1
         ? win.price : null;
     };
+    // Currency0832: naming the qualifier ("sale dog cooling
+    // vest ki price", "sale vest 2-pack ki price") ranked the
+    // dearer duplicate record first in every pool below, and
+    // the headline correction then rewrote the correct plain
+    // price to the stale duplicate amount. A chosen record
+    // with a cheaper marketing-qualifier duplicate in the
+    // same pool (same pack/bundle form) resolves to that
+    // duplicate — cheapest listed single stands, as on the
+    // card. Lone/distinct sale records stand as ranked.
+    const marketingWinner0832 = <T,>(
+      chosen: T | undefined,
+      pool: T[],
+      titleOf: (c: T) => string,
+    ): T | undefined => {
+      if (!chosen) return chosen;
+      const chosenTitle = titleOf(chosen);
+      const chosenAmt = amountOf(chosen as unknown as string);
+      const chosenVal = chosenAmt
+        ? moneyValue(prettyAmt(chosenAmt)) : null;
+      if (chosenVal === null) return chosen;
+      let best: T | undefined;
+      let bestVal = Number.POSITIVE_INFINITY;
+      for (const cand of pool) {
+        if (cand === chosen) continue;
+        const candTitle = titleOf(cand);
+        if (packSizeOf(candTitle) !== packSizeOf(chosenTitle)) continue;
+        if (isBundleForm(candTitle) !== isBundleForm(chosenTitle)) continue;
+        if (isComboBundle(candTitle) !== isComboBundle(chosenTitle)) continue;
+        if (!isMarketingDuplicateTitle1253(candTitle, chosenTitle)) continue;
+        const amt = amountOf(cand as unknown as string);
+        const val = amt ? moneyValue(prettyAmt(amt)) : null;
+        if (val === null) continue;
+        const cheaper = val < chosenVal - 0.001
+          || (Math.abs(val - chosenVal) <= 0.001
+            && candTitle.length < chosenTitle.length);
+        if (cheaper && val < bestVal) { best = cand; bestVal = val; }
+      }
+      return best || chosen;
+    };
     // MatBinding1853 (live 18:53): a named-price candidate
     // binds only when its TITLE/product identity covers the
     // words the visitor named — a bundle or other product
@@ -36861,8 +37145,13 @@ const specAttrRe = /\b(ram|storage|ssd|hdd|processor|cpu|gpu|graphics|display|re
     const formQualifier = new Set(['single', 'pack', 'packs', 'bundle',
       'combo', 'blue', 'red', 'green', 'black', 'white', 'pink',
       'yellow', 'orange', 'purple', 'grey', 'gray', 'brown']);
+    // Currency0832: a marketing qualifier the visitor named
+    // ("sale vest 2-pack") is not product identity — requiring
+    // title coverage of it excluded the plain record from
+    // every pool, leaving only the dearer duplicate to bind.
     const identityWords = [...new Set(words)]
-      .filter((w) => !formQualifier.has(w));
+      .filter((w) => !formQualifier.has(w)
+        && !/^(sale|shop|buy|get|new|best|top|official|online|store)$/.test(w));
     const askIdentity = identityWords.length ? identityWords : [...new Set(words)];
     const titleCoversAsk = memoStr((title: string) => {
       const toks = new Set(titleTokens(title).map(stemWord));
@@ -36952,9 +37241,11 @@ const specAttrRe = /\b(ram|storage|ssd|hdd|processor|cpu|gpu|graphics|display|re
     const rankedUnits = rankByHead(unitPool, unitTitle, unitQualifierTitle);
     const canonicalUnitAmt1853 = canonicalAmount1853(
       rankedUnits.map((u) => ({ title: unitTitle(u), amount: amountOf(u) })));
-    let unit: string | undefined = (canonicalUnitAmt1853
-      ? rankedUnits.find((u) => amountOf(u) === canonicalUnitAmt1853)
-      : undefined) || rankedUnits[0];
+    let unit: string | undefined = marketingWinner0832(
+      (canonicalUnitAmt1853
+        ? rankedUnits.find((u) => amountOf(u) === canonicalUnitAmt1853)
+        : undefined) || rankedUnits[0],
+      rankedUnits, unitTitle);
     // Brain0953: a pack-form sentence unit ("Dog Cooling Vest
     // 2-Pack A$99.95 — A$49.98 per vest") never binds a plain
     // price ask — it outranked the structured single record
@@ -36962,7 +37253,8 @@ const specAttrRe = /\b(ram|storage|ssd|hdd|processor|cpu|gpu|graphics|display|re
     // pack amount. The block/card pools below bind the
     // single (or quote the pack labelled when pack-only).
     if (unit && !packAsk && unitForm(unit)) unit = undefined;
-    const unitTie = !canonicalUnitAmt1853 && rankedUnits.length > 1
+    const unitTie = !canonicalUnitAmt1853 && unit === rankedUnits[0]
+      && rankedUnits.length > 1
       && headScore(unitTitle(rankedUnits[0]))
         - headScore(unitTitle(rankedUnits[1])) <= 2
       && qualifierScore(unitQualifierTitle(rankedUnits[0])).matched
@@ -37037,16 +37329,19 @@ const specAttrRe = /\b(ram|storage|ssd|hdd|processor|cpu|gpu|graphics|display|re
       const rankedBlocks = rankByHead(effectiveBlockPool, blockTitle, headOf);
       const canonicalBlockAmt1853 = canonicalAmount1853(
         rankedBlocks.map((b) => ({ title: blockTitle(b), amount: amountOf(b) })));
-      const block = (canonicalBlockAmt1853
-        ? rankedBlocks.find((b) => amountOf(b) === canonicalBlockAmt1853)
-        : undefined) || rankedBlocks[0];
+      const block = marketingWinner0832(
+        (canonicalBlockAmt1853
+          ? rankedBlocks.find((b) => amountOf(b) === canonicalBlockAmt1853)
+          : undefined) || rankedBlocks[0],
+        rankedBlocks, blockTitle);
       // Brain0753: one unnamed qualifier apart is still a
       // genuine ambiguity ("teeth cleaning dental" beside
       // Dental Cleaning $120 and Deep Dental Cleaning $200 —
       // visitor never said deep, so both options list; the
       // dentist's Teeth Cleaning GBP 65 wins by a wide margin
       // over Dental Checkup and binds alone).
-      const blockTie = !canonicalBlockAmt1853 && rankedBlocks.length > 1
+      const blockTie = !canonicalBlockAmt1853 && block === rankedBlocks[0]
+        && rankedBlocks.length > 1
         && headScore(blockTitle(rankedBlocks[0]))
           - headScore(blockTitle(rankedBlocks[1])) <= 2
         && qualifierScore(headOf(rankedBlocks[0])).matched
@@ -37104,7 +37399,7 @@ const specAttrRe = /\b(ram|storage|ssd|hdd|processor|cpu|gpu|graphics|display|re
             : cardCandidates.filter((u) => !isComboBundle(cardTitle(u))));
         const rankedCards = rankByHead(
           cardPool.filter((u) => strictTitleBind(cardTitle(u))), cardTitle, cardTitle);
-        const card = rankedCards[0];
+        const card = marketingWinner0832(rankedCards[0], rankedCards, cardTitle);
         const cardAmount = card ? amountOf(card) : undefined;
         const title = card ? cardTitle(card) : '';
         if (card && cardAmount && title) {
@@ -43626,6 +43921,31 @@ export function comparisonCompletion(
   );
   const canned = /don't have that in the details listed here|ye tafseel mere paas yahan listed nahi hai|temporarily unavailable/i
     .test(answer);
+  // Speed0632 (2027-01-01 freeze hunt): the priced-items build
+  // below (plan/block/sentence regex scans over the whole joined
+  // corpus) ran on EVERY turn before any branch gate, and the
+  // joined completion knowledge differs per visitor message
+  // (per-message grounding prefix), so the memo missed and a
+  // plain shipping/exchange/payment ask paid the full scan to
+  // return null — measured 106-157ms/call on a 144k corpus with
+  // a fresh joined variant per call, CPU-blocking the shared
+  // event loop under concurrent chat. Every non-null path in
+  // this completer needs one of these message cues (pack-vs-
+  // single, demo-vs-free, canned single-item price rescue, or
+  // the generic comparison cue), so a cue-less ask returns the
+  // same null without building items. Cue patterns are copied
+  // verbatim from the branches below; widening a branch cue
+  // means widening this gate in the same change.
+  const comparisonCue0632 = /\b(sasta|mehnga|cheaper|expensive|farq|difference|vs|versus|compare|comparison|behtar|better|konsa|which one)\b/i
+    .test(msg);
+  const packSingleCue0632 = /\b2[-\s]?pack\b/i.test(msg)
+    && /\bsingle\b/i.test(msg);
+  const demoFreeCue0632 = /\bdemo\b/i.test(msg) && /\bfree\b/i.test(msg)
+    && /\b(behtar|direct|shuru|start|better|ya)\b/i.test(msg);
+  const cannedPriceCue0632 = canned
+    && /\b(kitne ka|kitne ki|kitna hai|price|qeemat|rate|cost)\b/i.test(msg);
+  if (!comparisonCue0632 && !packSingleCue0632
+    && !demoFreeCue0632 && !cannedPriceCue0632) return null;
   const fmt = (n: number, cur: string): string =>
     `${cur}${Number.isInteger(n) && !/\.\d{2}/.test(String(n)) ? n.toLocaleString('en-US') : n.toFixed(2)}`;
   interface Item { label: string; price: number; cur: string; extra?: string }
@@ -44509,62 +44829,79 @@ export function verticalDetailCompletion(
   const team = ru
     ? 'Team se confirm kar dein — main team se connect kar dunga.'
     : 'Please confirm with the team — I can connect you.';
-  const sentences: string[] = memoisedKbDerived('vertical-detail-sentences', kb, () => {
-    const sentences = kbSentences(kb)
-      .map((s) => s.replace(/^\[[^\]]*\]\s*/, '').replace(/\s+/g, ' ').trim())
-      .filter((s) => s.length > 8 && !/^(product|price|variant):/i.test(s));
-    return sentences;
-  }, (cached) => cached.slice());
+  // Speed0832: sentences + priced items are built lazily on
+  // first use, not eagerly at entry. Every non-null branch
+  // below is behind a message/answer cue (negated switch,
+  // pack per-unit, quantity total, payment plan, compound
+  // halves, named-price append, header-label answer,
+  // canned/leak quote); a cue-less ask (shipping, exchange,
+  // suitability, hours) reached none of them yet paid both
+  // full-corpus builds — 65-82ms/call measured on a 167k
+  // fresh joined KB returning null. Lazy singletons keep the
+  // exact same arrays/objects within the call (identity
+  // checks like itemFor(...) === i below still hold), so
+  // answers are identical by construction; only the timing
+  // of the memoised build changes.
+  let sentencesCache: string[] | null = null;
+  const getSentences = (): string[] => (sentencesCache ??=
+    memoisedKbDerived('vertical-detail-sentences', kb, () => {
+      const sentences = kbSentences(kb)
+        .map((s) => s.replace(/^\[[^\]]*\]\s*/, '').replace(/\s+/g, ' ').trim())
+        .filter((s) => s.length > 8 && !/^(product|price|variant):/i.test(s));
+      return sentences;
+    }, (cached) => cached.slice()));
   const sentenceWith = (re: RegExp): string | null =>
-    sentences.find((s) => re.test(s)) || null;
+    getSentences().find((s) => re.test(s)) || null;
   const dot = (s: string) => (/[.!?]$/.test(s) ? s : `${s}.`);
   interface Item { label: string; price: number; cur: string; period?: string }
-  const items: Item[] = memoisedKbDerived('vertical-detail-items-v3', kb, () => {
-    const items: Item[] = [];
-    const push = (label: string, price: number, cur: string, period?: string) => {
-      const clean = label.replace(/\s+/g, ' ').trim();
-      if (clean && isFinite(price)
-        && !items.some((i) => i.label.toLowerCase() === clean.toLowerCase() && i.price === price)) {
-        items.push({ label: clean, price, cur, period });
+  let itemsCache: Item[] | null = null;
+  const getItems = (): Item[] => (itemsCache ??=
+      memoisedKbDerived('vertical-detail-items-v3', kb, () => {
+      const items: Item[] = [];
+      const push = (label: string, price: number, cur: string, period?: string) => {
+        const clean = label.replace(/\s+/g, ' ').trim();
+        if (clean && isFinite(price)
+          && !items.some((i) => i.label.toLowerCase() === clean.toLowerCase() && i.price === price)) {
+          items.push({ label: clean, price, cur, period });
+        }
+      };
+      let m: RegExpExecArray | null;
+      const sentRe = /([A-Za-z][A-Za-z0-9 '&,/-]{1,60}?)\s+(?:from\s+)?(A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)([\d,]+(?:\.\d{2})?)/g;
+      while ((m = sentRe.exec(kb)) !== null) {
+        let label = m[1].replace(/^.*[.\n\]]\s*/, '').replace(/^\s*(?:and|or|,)\s*/i, '').trim();
+        label = label.split(/\s+/).slice(-6).join(' ');
+        if (/^(price|variant|product|total|fees|services|menu|policy)$/i.test(label) || /[|:]/.test(label)) continue;
+        // Hunt1853: a form word alone ("Pack A$49.98 each",
+        // "Single A$59.95") is not a product identity — binding
+        // it totalled "2 x Pack + Single" over the typed pack
+        // answer live (PR #244).
+        if (/^(packs?|singles?|bundles?|combos?)$/i.test(label)) continue;
+        // Brain0953: a qualified amount is not a unit price —
+        // "(A$84.90 bought separately)" beside the bundle and
+        // "A$49.98 per vest" beside the 2-pack became bindable
+        // sentence items live, so a qty-2 basket bound the
+        // bandana bundle at the bought-separately amount and a
+        // size+price ask quoted the per-vest amount as the
+        // price. Compare-at / was / per-unit / bought-separately
+        // amounts never enter the item pool.
+        const qualTail = kb.slice(sentRe.lastIndex, sentRe.lastIndex + 32);
+        if (/^\s*(?:\)\s*)?(?:bought separately|separately|per\s+\w+|each\b|was\b|compare[- ]at\b|originally\b)/i.test(qualTail)) continue;
+        const qualHead = kb.slice(Math.max(0, m.index - 32), m.index);
+        if (/\b(?:was|compare[- ]at|originally|rrp)\s*\(?\s*$/i.test(qualHead)) continue;
+        // Brain0653: a period-qualified amount ("Starter plan
+        // $278/year") is not the bare listed price — quoting it
+        // without its period appended "Starter plan ki listed
+        // price $278 hai" beside a data-export answer (Starter
+        // is $29/month). Keep the qualifier on the item; bare
+        // price quotes below skip period items the visitor did
+        // not ask about.
+        const tail = kb.slice(sentRe.lastIndex, sentRe.lastIndex + 24);
+        const period = tail.match(/^\s*(?:\/\s*(month|year|week|day|session|visit|hour)\b|per\s+(month|year|week|day|session|visit|hour)\b)/i);
+        push(label, Number(m[3].replace(/,/g, '')), m[2],
+          period ? (period[1] || period[2]).toLowerCase() : undefined);
       }
-    };
-    let m: RegExpExecArray | null;
-    const sentRe = /([A-Za-z][A-Za-z0-9 '&,/-]{1,60}?)\s+(?:from\s+)?(A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)([\d,]+(?:\.\d{2})?)/g;
-    while ((m = sentRe.exec(kb)) !== null) {
-      let label = m[1].replace(/^.*[.\n\]]\s*/, '').replace(/^\s*(?:and|or|,)\s*/i, '').trim();
-      label = label.split(/\s+/).slice(-6).join(' ');
-      if (/^(price|variant|product|total|fees|services|menu|policy)$/i.test(label) || /[|:]/.test(label)) continue;
-      // Hunt1853: a form word alone ("Pack A$49.98 each",
-      // "Single A$59.95") is not a product identity — binding
-      // it totalled "2 x Pack + Single" over the typed pack
-      // answer live (PR #244).
-      if (/^(packs?|singles?|bundles?|combos?)$/i.test(label)) continue;
-      // Brain0953: a qualified amount is not a unit price —
-      // "(A$84.90 bought separately)" beside the bundle and
-      // "A$49.98 per vest" beside the 2-pack became bindable
-      // sentence items live, so a qty-2 basket bound the
-      // bandana bundle at the bought-separately amount and a
-      // size+price ask quoted the per-vest amount as the
-      // price. Compare-at / was / per-unit / bought-separately
-      // amounts never enter the item pool.
-      const qualTail = kb.slice(sentRe.lastIndex, sentRe.lastIndex + 32);
-      if (/^\s*(?:\)\s*)?(?:bought separately|separately|per\s+\w+|each\b|was\b|compare[- ]at\b|originally\b)/i.test(qualTail)) continue;
-      const qualHead = kb.slice(Math.max(0, m.index - 32), m.index);
-      if (/\b(?:was|compare[- ]at|originally|rrp)\s*\(?\s*$/i.test(qualHead)) continue;
-      // Brain0653: a period-qualified amount ("Starter plan
-      // $278/year") is not the bare listed price — quoting it
-      // without its period appended "Starter plan ki listed
-      // price $278 hai" beside a data-export answer (Starter
-      // is $29/month). Keep the qualifier on the item; bare
-      // price quotes below skip period items the visitor did
-      // not ask about.
-      const tail = kb.slice(sentRe.lastIndex, sentRe.lastIndex + 24);
-      const period = tail.match(/^\s*(?:\/\s*(month|year|week|day|session|visit|hour)\b|per\s+(month|year|week|day|session|visit|hour)\b)/i);
-      push(label, Number(m[3].replace(/,/g, '')), m[2],
-        period ? (period[1] || period[2]).toLowerCase() : undefined);
-    }
-    return items;
-  }, (cached) => cached.map((i) => ({ ...i })));
+        return items;
+    }, (cached) => cached.map((i) => ({ ...i }))));
   const fmtN = (n: number) => (Number.isInteger(n)
     ? n.toLocaleString('en-US') : n.toFixed(2));
   const genericTok = new Set(['the', 'and', 'for', 'per', 'with', 'from', 'price',
@@ -44588,7 +44925,7 @@ export function verticalDetailCompletion(
     const segToks = new Set(toks(segment));
     const segWantsPack0753 = /\bpacks?\b|\bbundle\b|\bcombo\b/i.test(segment);
     let best: Item | null = null; let bestScore = 0;
-    for (const i of items) {
+    for (const i of getItems()) {
       if (!segWantsPack0753 && packFormItem0753(i.label)) continue;
       const lt = toks(i.label);
       if (!lt.length) continue;
@@ -44691,7 +45028,7 @@ export function verticalDetailCompletion(
     // Joining fee + first week: the weekly membership is the
     // unnamed second half.
     if (parts.length === 1 && /joining/i.test(msg) && /\b(hafte|hafta|week)\b/i.test(msg)) {
-      const weekly = items.find((i) => /membership/i.test(i.label)
+      const weekly = getItems().find((i) => /membership/i.test(i.label)
         && !/student/i.test(i.label) && i !== parts[0].item
         && cachedRegExp(`${i.label}[^.]{0,30}per week`, 'i').test(kb));
       if (weekly) parts.push({ item: weekly, qty: 1, seg: 'joining week' });
@@ -44739,7 +45076,7 @@ export function verticalDetailCompletion(
           { size: 1, price: part.item.price, label },
         ];
         if (part.qty >= 2) {
-          for (const cand of items) {
+          for (const cand of getItems()) {
             if (!packFormItem0753(cand.label)) continue;
             if (toks(cand.label).filter((t) => toks(part.item.label).includes(t)).length < 2) continue;
             const size = packSizeOf(cand.label);
@@ -44921,8 +45258,9 @@ export function verticalDetailCompletion(
   const headerLabel = answer.match(/^(?:Fees|Services|Menu|Policy) ki price (A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)([\d,]+(?:\.\d{2})?)/i);
   if (headerLabel) {
     const price = Number(headerLabel[2].replace(/,/g, ''));
-    const item = items.find((i) => i.price === price && itemFor(lower) === i)
-      || items.find((i) => i.price === price);
+    const allItems = getItems();
+    const item = allItems.find((i) => i.price === price && itemFor(lower) === i)
+      || allItems.find((i) => i.price === price);
     if (item) {
       return replace(ru
         ? `${item.label} ki listed price ${item.cur}${fmtN(item.price)} hai.`
@@ -44946,7 +45284,7 @@ export function verticalDetailCompletion(
       'included', 'alag', 'charge', 'service', 'services', 'membership', 'dessert', 'menu']);
     const msgToks = toks(lower).filter((t) => t.length >= 4 && !stop.has(t));
     let bestLine: string | null = null; let bestScore = 0;
-    for (const s of sentences) {
+    for (const s of getSentences()) {
       const sToks = new Set(toks(s).map((t) => t.replace(/s$/, '')));
       let score = msgToks.filter((t) => sToks.has(t.replace(/s$/, ''))).length;
       if (!score) continue;
@@ -51494,7 +51832,10 @@ export function funeralPhotoFloristCompletion(
       keyAll: [/album/i],
       kbRe: /\bprinted album is included\b/i,
       ...L('Printed album package mein shamil hona', 'Printed album included in the package') },
-    { when: /\b(guarantee|garanti)\b/i.test(msg) && /\b(backup|photographer|bimar|sick)\b/i.test(msg),
+    // Brain2353: a data-backup + uptime-guarantee ask is
+    // never a backup-photographer ask — photo context only.
+    { when: /\b(guarantee|garanti)\b/i.test(msg) && photoCtx
+        && /\b(backup|photographer|bimar|sick)\b/i.test(msg),
       keyAll: [/backup|photographer/i, /guarantee|garanti/i],
       kbRe: /\bbackup photographer\b[^.]*\bguarantee\b|\bguarantee\b[^.]*\bbackup photographer\b/i,
       ...L('Backup photographer ki guarantee', 'Backup photographer guarantee') },
@@ -61888,6 +62229,18 @@ export function qualificationPrompt(
   // question must not block or trail the total/link answer.
   const m1353 = (message || '').toLowerCase();
   if (/\b(alag|different)\b[^?]{0,24}\bsizes?\b|\b(ek|one)\s+(xs|s|m|l|xl|xxl|small|medium|large)\b[^?]{0,32}\b(ek|one)\s+(xs|s|m|l|xl|xxl|small|medium|large)\b|\b(xs|s|m|l|xl|xxl)\s+size\b/.test(m1353)) return null;
+  // Compound0453: a mixed-basket total/buy-link ask (two
+  // quantity segments, "2 cooling mat aur 1 dog car hammock
+  // ... total ... buy links") is completed by the basket
+  // total + links — the size/weight question must not trail
+  // or replace it (live: it replaced the hammock + links).
+  // A single-product quantity ask keeps the question after
+  // its total/link (compound0153).
+  const qtyTokens0453 = m1353.match(
+    /\b(?:\d+|ek|one|do|two|teen|three|char|chaar|four|paanch|panch|five)\b/g) || [];
+  if (qtyTokens0453.length >= 2
+    && /\b(aur|and|plus)\b|\+/.test(m1353)
+    && /\b(total|buy|order|link|khareed\w*|lena|lene)\b/.test(m1353)) return null;
   return language === 'roman-urdu'
     ? 'Order se pehle bas ye confirm kar dein: pet ka weight kitna hai, taake size sahi bheja jaye?'
     : 'Before you order, one quick check so the right size ships: how much does your pet weigh?';

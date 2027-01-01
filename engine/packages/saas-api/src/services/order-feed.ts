@@ -296,10 +296,26 @@ export function validateOrderEvent(
   let currency: string | undefined;
   if (input.amount !== undefined && input.amount !== null) {
     const n = typeof input.amount === 'number' ? input.amount : Number(input.amount);
-    if (!Number.isFinite(n) || n <= 0 || n > MAX_AMOUNT) {
-      return { ok: false, error: 'amount must be a number greater than 0', field: 'amount' };
+    // Exactly 0 is a stated value, not a missing one (dash-jan1):
+    // a genuinely free paid/completed order (100% discount, gift,
+    // free-sample checkout; Shopify total_price "0.00") was
+    // rejected here, so its bought signal never reached the owner
+    // dashboard and the sender retried a payload that could never
+    // land. A partially_refunded net of 0 stays refused below —
+    // nothing of the sale remains, so that is a refund, and
+    // counting it bought at 0 would resurrect a fully-refunded
+    // sale (the Shopify bridge already maps net <= 0 to refunded).
+    if (!Number.isFinite(n) || n < 0 || n > MAX_AMOUNT) {
+      return { ok: false, error: 'amount must be a number of 0 or more', field: 'amount' };
     }
     amount = Math.round(n * 100) / 100;
+  }
+  if (status === 'partially_refunded' && amount === 0) {
+    return {
+      ok: false,
+      error: 'amount is the net amount remaining after the refund; a net of 0 means the sale is fully refunded — report status refunded instead',
+      field: 'amount',
+    };
   }
   if (input.currency !== undefined && input.currency !== null) {
     if (typeof input.currency !== 'string' || !/^[A-Za-z]{3}$/.test(input.currency.trim())) {
@@ -816,7 +832,12 @@ export function summarizeOrderFeed(
     }
     const amount = Number(props.amount);
     const currency = typeof props.currency === 'string' ? props.currency : '';
-    if (Number.isFinite(amount) && amount > 0 && /^[A-Z]{3}$/.test(currency)) {
+    // amount >= 0, not > 0 (dash-jan1): a free order adds 0 to the
+    // currency total but is still one of that currency's orders —
+    // excluding it left the dashboard revenue label reading
+    // "(1 order)" under a Bought count of 2. A missing amount
+    // reads NaN and stays out, as before.
+    if (Number.isFinite(amount) && amount >= 0 && /^[A-Z]{3}$/.test(currency)) {
       const entry = byCurrency.get(currency) || { currency, amount: 0, orders: 0 };
       entry.amount = Math.round((entry.amount + amount) * 100) / 100;
       entry.orders += 1;

@@ -17,7 +17,14 @@ export interface TakeoverEvent {
 type Listener = (event: TakeoverEvent) => void;
 
 function channelKey(tenantId: string, sessionId: string): string {
-  return `${tenantId}:${sessionId}`;
+  // secops0832: '\n' separator (pendingReleaseKey precedent in
+  // agent-chat.ts). sessionId is visitor-supplied and may contain
+  // ':' (SESSION_ID_RE), so a ':' join made the pair boundary
+  // ambiguous — (tenant 'a', session 'b:c') and (tenant 'a:b',
+  // session 'c') shared one room and received each other's
+  // OPERATOR_MESSAGE payloads. Neither tenant ids nor valid session
+  // ids can contain '\n'.
+  return `${tenantId}\n${sessionId}`;
 }
 
 /**

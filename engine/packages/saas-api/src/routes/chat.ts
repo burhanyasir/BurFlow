@@ -489,7 +489,7 @@ registerTenantDeletionCacheClearer((tenantId) => {
   starterOptionsCache.delete(tenantId);
   widgetConfigInFlight.delete(tenantId);
   starterOptionsInFlight.delete(tenantId);
-  const prefix = `${tenantId}:`;
+  const prefix = `${tenantId}\n`;
   for (const key of bookingDrafts.keys()) {
     if (key.startsWith(prefix)) bookingDrafts.delete(key);
   }
@@ -502,8 +502,16 @@ registerTenantDeletionCacheClearer((tenantId) => {
 });
 const BOOKING_DRAFT_TTL_MS = 2 * 60 * 60 * 1000;
 
+// secops0832: '\n' separator, not ':' — sessionId is visitor-supplied
+// and may contain ':' (SESSION_ID_RE), so a ':' join made the
+// (tenant, session) boundary ambiguous across the booking/quiz/
+// pending-order draft maps (pendingReleaseKey precedent).
+function draftKey(tenantId: string, sessionId: string): string {
+  return `${tenantId}\n${sessionId}`;
+}
+
 function getBookingDraft(tenantId: string, sessionId: string): BookingDraft | null {
-  const key = `${tenantId}:${sessionId}`;
+  const key = draftKey(tenantId, sessionId);
   const entry = bookingDrafts.get(key);
   if (entry && Date.now() - entry.ts < BOOKING_DRAFT_TTL_MS) return entry.draft;
   if (entry) bookingDrafts.delete(key);
@@ -511,7 +519,7 @@ function getBookingDraft(tenantId: string, sessionId: string): BookingDraft | nu
 }
 
 function setBookingDraft(tenantId: string, sessionId: string, draft: BookingDraft | null) {
-  const key = `${tenantId}:${sessionId}`;
+  const key = draftKey(tenantId, sessionId);
   if (!draft) { bookingDrafts.delete(key); return; }
   // Hard cap: keys are visitor-controlled (tenant:session) and the
   // old sweep only evicted EXPIRED drafts, so fresh drafts grew the
@@ -1510,7 +1518,7 @@ export function createChatRoutes(
       {
         const featureKind = classifyBusinessKind(bookingBusinessType);
         const storeLike = featureKind === 'store' || featureKind === 'unknown';
-        const featureKey = `${tenantId}:${convSessionId}`;
+        const featureKey = draftKey(tenantId!, convSessionId);
         const pendingOrder = (() => {
           const entry = pendingOrderActions.get(featureKey);
           if (entry && Date.now() - entry.ts < BOOKING_DRAFT_TTL_MS) return entry;

@@ -31,6 +31,17 @@ const REFRESH_TOKEN_EXPIRY_DAYS = 30;
 export const REFRESH_REUSE_GRACE_MS = 30_000;
 
 /**
+ * Dummy bcrypt hash (cost 12, same as real password hashes) compared
+ * against on the unknown-user login path. Returning instantly for an
+ * unregistered email while a registered one pays a ~0.3-0.6s compare
+ * is a timing oracle for account enumeration, whatever the identical
+ * 401 body says. The plaintext is not a credential and the compare
+ * result is always discarded. Precomputed so import never pays a
+ * sync hash.
+ */
+const DUMMY_LOGIN_HASH = '$2a$12$NN4/UWXdMdQ7IbxoZkPzTeYqr3F4SqTZfb7l8AHvu7jmZBhId1DrS';
+
+/**
  * Email-verification enforcement. When REQUIRE_EMAIL_VERIFICATION=true,
  * unverified accounts cannot log in or refresh (signup still issues a
  * first session so onboarding is not blocked, and
@@ -416,6 +427,9 @@ export function createAuthRoutes(userRepo: UserRepository, tenantRepo: TenantRep
 
       const user = userRepo.findByEmail(email);
       if (!user) {
+        // Pay the same bcrypt compare a known user pays, so response
+        // timing does not enumerate registered emails.
+        await comparePasswordAsync(password, DUMMY_LOGIN_HASH).catch(() => false);
         logAuditEvent(createContextLogger(baseLogger), { event: 'login', success: false, ip: req.ip, detail: 'invalid credentials' });
         return res.status(401).json({ error: 'Invalid credentials' });
       }

@@ -61,11 +61,20 @@ export function createOwnerAuthRoutes(
       }
 
       if (!OWNER_EMAIL || typeof email !== 'string' || email.trim().toLowerCase() !== OWNER_EMAIL) {
-        return res.status(403).json({ error: 'Forbidden' });
+        // Same verdict + same bcrypt work as a wrong owner password:
+        // a distinct 403 (or an instant return) was an oracle for the
+        // platform-owner mailbox — anyone could test candidate
+        // addresses against this endpoint until one answered 401.
+        await comparePasswordAsync(password, OWNER_PASSWORD).catch(() => false);
+        await comparePasswordAsync(password, OWNER_PASSWORD).catch(() => false);
+        createContextLogger(logger).info({ email }, 'Owner login failed - invalid credentials');
+        return res.status(401).json({ error: 'Invalid credentials' });
       }
 
       const user = await findUserByEmail(OWNER_EMAIL);
       if (!user) {
+        await comparePasswordAsync(password, OWNER_PASSWORD).catch(() => false);
+        await comparePasswordAsync(password, OWNER_PASSWORD).catch(() => false);
         createContextLogger(logger).info({ email }, 'Owner login failed - unknown email');
         return res.status(401).json({ error: 'Invalid credentials' });
       }

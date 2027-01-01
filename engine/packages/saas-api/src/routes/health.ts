@@ -285,15 +285,45 @@ export function createHealthRoutes(db: SqlDatabase, opts: HealthRouteOptions = {
   // but reports database state honestly (non-blocking flag read — a
   // sync SELECT here would freeze the loop during a DB stall, and a
   // green health hid a dead database during the chat outage).
-  router.get('/health', (_req: Request, res: Response) => {
+  // Security-ops jan1: the bridge flag alone was not honest once the
+  // async pool carried chat reads — a dead/wedged pool with a live
+  // bridge reported database "connected" while visitors failed.
+  // The pool is probed asynchronously (never the sync bridge), with
+  // a short cache + single-flight: /health is exempt from the global
+  // limiter, so an uncached probe per hit would let a flood drive
+  // unbounded pool queries. 5s bounds both staleness and probe rate.
+  let livenessProbeCache: { connected: boolean; ts: number } | null = null;
+  let livenessProbeInFlight: Promise<boolean> | null = null;
+  const LIVENESS_PROBE_CACHE_MS = 5_000;
+  const livenessDatabaseConnected = async (): Promise<boolean> => {
     const recoverable = db as { bridgeDead?: boolean };
     // The pg bridge exposes bridgeDead (non-blocking); SQLite has no
     // such flag, and inferring "connected" from its absence reported
     // a closed database as healthy. A local SELECT 1 cannot stall on
     // the network, so probe directly when there is no bridge flag.
-    const databaseConnected = 'bridgeDead' in recoverable
+    const bridgeConnected = 'bridgeDead' in recoverable
       ? recoverable.bridgeDead !== true
       : checkDatabase(db).connected;
+    if (!bridgeConnected || !asyncDb) return bridgeConnected;
+    if (livenessProbeCache && Date.now() - livenessProbeCache.ts < LIVENESS_PROBE_CACHE_MS) {
+      return livenessProbeCache.connected;
+    }
+    if (!livenessProbeInFlight) {
+      livenessProbeInFlight = checkDatabaseAsync(asyncDb, probeTimeoutMs)
+        .then((result) => {
+          livenessProbeCache = { connected: result.connected, ts: Date.now() };
+          return result.connected;
+        })
+        .catch(() => {
+          livenessProbeCache = { connected: false, ts: Date.now() };
+          return false;
+        })
+        .finally(() => { livenessProbeInFlight = null; });
+    }
+    return livenessProbeInFlight;
+  };
+  router.get('/health', async (_req: Request, res: Response) => {
+    const databaseConnected = await livenessDatabaseConnected();
     res.status(200).json({
       status: databaseConnected ? 'ok' : 'degraded',
       service: SERVICE_NAME,

@@ -21,7 +21,9 @@ import { bindNamedCards, extractProductCards } from '../advanced-sales';
  * other collapse to the cheapest listed single before the
  * ambiguity veto (same typed rule as hunt1253). Distinct
  * same-head products (red vs blue vest) stay ambiguous, and
- * naming the qualifier ("sale vest") still binds its record.
+ * naming the qualifier ("sale vest") binds the cheapest
+ * single too (currency0832 superseded the own-record guard:
+ * text quoted A$84.95 beside a A$59.95 card).
  * Half-dozen and both-dogs candidates from hunt1253 were
  * verified already fixed on this base (hunt1353/1453 Dec29).
  */
@@ -126,9 +128,10 @@ describe('hunt1353 guards: real ambiguity and named records stand', () => {
     expect(bindNamedCards(extractProductCards(dup, 12), 'Vest')
       .map((c) => c.title)).toEqual(['Dog Cooling Vest']);
   });
-  it('naming the qualifier still binds its own record', async () => {
+  it('naming the qualifier binds the cheapest single (currency0832)', async () => {
     const out = await ask('sale vest ki price kitni hai?');
-    expect(out.responseText).toMatch(/84\.95/);
+    expect(out.responseText).toMatch(/59\.95/);
+    expect(out.responseText).not.toMatch(/84\.95/);
   });
   it('multi-word name unchanged', async () => {
     const out = await ask('Cooling Vest');
