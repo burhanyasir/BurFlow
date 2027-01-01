@@ -714,7 +714,10 @@ export function cleanDisplayTitle(title: string): string {
   const cleaned = decodeHtmlEntities(raw)
     .split(/\s*\|\s*/)[0]
     .replace(/\s+/g, ' ').trim()
-    .replace(/^[—–-]+\s*/, '').trim();
+    .replace(/^[—–-]+\s*/, '').trim()
+    // Brain1153: CTA label is not a product name.
+    .replace(/^(?:shop|buy|order)\s+(?:the|our|now|a|an)\s+/i, '')
+    .trim();
   cleanTitleCache.set(raw, cleaned);
   while (cleanTitleCache.size > CLEAN_TITLE_CACHE_MAX) {
     const oldest = cleanTitleCache.keys().next().value;
@@ -3184,6 +3187,20 @@ function parseProductCards(knowledge: string, limit = 4): ProductCard[] {
 
   const flush = () => {
     if (current && current.title) {
+      // Brain1153: a CTA label is never a product title —
+      // the live catalogue record "Shop the Cooling Vest"
+      // rendered as the card title. Strip the CTA prefix,
+      // keep the product name it pointed at. A placeholder/
+      // spacer image URL is catalogue junk, not a photo:
+      // drop it so the widget's clean fallback shows instead
+      // of a broken-image placeholder.
+      current.title = current.title
+        .replace(/^(?:shop|buy|order)\s+(?:the|our|now|a|an)\s+/i, '')
+        .trim() || current.title;
+      if (current.imageUrl
+        && /placeholder|data:image|spacer|blank\.(?:png|gif|jpe?g)|1x1/i.test(current.imageUrl)) {
+        current.imageUrl = undefined;
+      }
       applyVariantRange(current);
       const key = current.title.toLowerCase();
       const existing = byTitle.get(key);
@@ -3278,6 +3295,14 @@ function parseProductCards(knowledge: string, limit = 4): ProductCard[] {
         .replace(/\s*[—\-:,]?\s*\b(compare[- ]at|list price|retail price|regular price|old price|down from|reduced from|starting at|starts at|as low as|was|rrp|originally|previously|save|saving|savings|from|now|only)\s*$/i, '')
         .replace(/\s+(is|are|was|now|only|from|for|with|and|or|to|of|over|above|under|below|at|on|in)$/i, '')
         .replace(/[\s\-—:,]+$/, '').trim();
+      // Brain1153: a per-unit derived amount ("A$99.95 for
+      // two vests — A$49.98 per vest") is never a card price
+      // — it carded the 2-Pack at the per-vest A$49.98 live.
+      // The pack's own amount in the same line cards; the
+      // per-unit arithmetic never does.
+      if (/^\s*per\s+(vest|unit|item|each|piece|dog|cat|pair)\b/i.test(remainder0553)
+        || /\b(works out|per\s+(vest|unit|item|each|piece))\b/i.test(title)) continue;
+      title = title.replace(/^(?:shop|buy|order)\s+(?:the|our|now|a|an)\s+/i, '').trim();
       if (!title || title.split(/\s+/).length > 9) continue;
       if (/\b(delivery|shipping|postage|fee|charge|total|orders?|discount|saving|save|price|cost|free|checkout|cart|subtotal|was|now|only|over|above|under|below|spend|minimum|threshold)\b/i.test(title)) continue;
       if (/[$€£]|\d+\.\d{2}/.test(title)) continue;
@@ -3353,7 +3378,11 @@ function parseProductCards(knowledge: string, limit = 4): ProductCard[] {
         };
       })
       .filter((a) => !/\b(regular price|compare[- ]?at|was|rrp|retail price|list price|original price|valued at|bought separately|save|discount|free shipping|shipping|delivery|threshold|spend|orders? over|minimum)\b[^A$€£]{0,24}$/i
-        .test(ownText.slice(Math.max(0, a.at - 64), a.at)));
+        .test(ownText.slice(Math.max(0, a.at - 64), a.at)))
+      // Brain1153: per-unit arithmetic after the amount
+      // ("A$49.98 per vest") never binds as the record price.
+      .filter((a) => !/^\s*(?:AUD|USD|EUR|GBP|NZD|CAD)?\s*per\s+(vest|unit|item|each|piece|dog|cat|pair)\b/i
+        .test(ownText.slice(a.at + a.text.length, a.at + a.text.length + 28)));
     const saleAmt = amounts.find((a) =>
       /\b(sale|now|only|special price|our price)\b[^A$€£]{0,24}$/i
         .test(ownText.slice(Math.max(0, a.at - 64), a.at)));
@@ -12834,6 +12863,16 @@ export const BURFLOW_PRODUCT_KNOWLEDGE = [
   'Free plan is for trying BurFlow on one site. Knowledge bases per plan: Free 1, Starter 5, Pro 20, Advanced 50.',
   'Multi-workspace control: manage multiple client environments or brand portfolios from one dashboard, with team roles. Each workspace has its own knowledge base, conversations, and team roles. How many websites or brands one plan covers is not listed.',
   'Analytics dashboard: conversation volume, average confidence, qualification rate, handoff rate, conversation stage distribution, top objections, traffic sources, time on page, entry pages, exit pages and top journeys. Visitor behaviour is aggregate only, with no per-visitor records or replay. Stage distribution is not a conversion rate between stages. ROI figures come from recorded deals only, nothing is estimated. Pro plan lists advanced analytics.',
+  // Brain1153: visitor-behaviour tracking is the main
+  // product — the widget emits page_view/page_exit/
+  // product_view/add_to_cart/checkout_view signals
+  // (engine/packages/widget/src/behavior.ts) and the owner
+  // dashboard shows add-to-cart and bought/purchase rows
+  // (visitor-behavior service), consent-gated and aggregate
+  // only. The supplement omitted those signals, so the
+  // homepage agent false-declined its own main feature as
+  // "listed nahi" live.
+  'Visitor signals in the dashboard include visitor counts, page journeys, dwell time, add-to-cart actions and purchases (bought), in aggregate only.',
   'Human handoff and human takeover: a team member can take over a conversation from the agent inbox and reply to the visitor directly in the widget. When the agent is unsure it can capture visitor details as a lead for the team to follow up. Support tiers: Free community support, Starter email support, Pro priority support, Advanced dedicated support. Support hours are not listed.',
   'REST API access: programmatic access to chat, knowledge and configuration, with an API key generated from Settings, API Keys. Leads can be sent to your stack via webhook or the API, with signed lead webhooks and Slack lead alerts. No native HubSpot, Salesforce, Zapier or Intercom integration, and no conversation transfer to Intercom. BurFlow is not a full help desk suite.',
   'Channels: the website chat widget is the main channel. WhatsApp is operator-configured for a single tenant, not self-serve per workspace. Facebook and Instagram channels are not available. Email is used for alerts and consented follow-ups, not an inbound email inbox agent.',
@@ -26749,9 +26788,19 @@ function verticalTypedReplyInner(
     // membership choice + capture, annual-vs-monthly comparison.
     // Brain1353: a SaaS compound trial+plan-limits ask is
     // never a gym trial — the facet composer owns it.
+    // Brain1153: same class, wider — a SaaS plans/pricing +
+    // free-trial-existence ask ("plans aur pricing kya hai,
+    // free trial milta hai kya") was hijacked here: trial
+    // quote only, plan prices dropped, gym-visit booking
+    // note appended on the homepage tenant. A plans/pricing
+    // ask, a SaaS vertical, or a trial record that itself
+    // speaks of plans/months is never a gym trial.
     if (/\b(trial|free trial)\b/.test(m)
       && /\b(workout|session|gym|training|milta|milti|hai|free)\b/.test(m)
       && !/\b(class|lesson)\b/.test(m)
+      && !/\b(plans|pricing|plan prices|monthly prices)\b/.test(m)
+      && vertical !== 'saas'
+      && !/\b(plan|plans)\b[^.]{0,60}\$\s?\d|\$\s?\d[^.]{0,30}\/\s*month\b/i.test(kbLine(/\btrial\b/i) || '')
       && !(/\b(conversations?|documents?|knowledge bases?|team members?|websites?|limits?)\b/.test(m)
         && /\b(plan|plans|pricing)\b/.test(m))) {
       const line = kbLine(/\btrial\b/i);
@@ -32520,12 +32569,42 @@ if (/\b(qist|qistoon|qistein|qiston|installments?|instalments?|emi)\b/.test(m)) 
         // never claim commerce signals that are not listed.
         const cartListed = /\b(add[- ]to[- ]cart|cart|purchases?|bought|orders?)\b/i.test(line)
           || /\b(add[- ]to[- ]cart|visitor purchases?)\b/i.test(kb);
+        // Brain1153: listed commerce signals are stated
+        // positively in visitor words (how many, page
+        // from/to, time, add-to-cart, bought) — silently
+        // omitting them read as not-listed live, and facet
+        // selection varied by phrasing. Only signals the KB
+        // actually lists are claimed; unlisted stays honest.
+        const signalsListed1153 = /\badd[- ]to[- ]cart\b/i.test(kb)
+          && /\b(bought|purchases?)\b/i.test(kb);
         const gloss = ru
-          ? `${/time on page/i.test(line) ? ' Yani visitor kitni der page par ruka (time on page) dikhta hai.' : ''}${/entry pages/i.test(line) && /exit pages/i.test(line) ? ' Kis page se aaya aur kis page par gaya, ye entry/exit pages aur top journeys se pata chalta hai.' : ''}${cartListed ? '' : ' Add-to-cart ya bought (khareed) signals yahan listed nahi hain, is liye main un ka wada nahi karunga — team se confirm kar dein.'}`
-          : `${/time on page/i.test(line) ? ' That includes how long a visitor stayed (time on page).' : ''}${/entry pages/i.test(line) && /exit pages/i.test(line) ? ' Which page they came from and went to shows in entry/exit pages and top journeys.' : ''}${cartListed ? '' : ' Add-to-cart or bought signals are not listed here, so I will not promise those — please confirm with the team.'}`;
+          ? `${/time on page/i.test(line) ? ' Yani visitor kitni der page par ruka (time on page) dikhta hai.' : ''}${/entry pages/i.test(line) && /exit pages/i.test(line) ? ' Kis page se aaya aur kis page par gaya, ye entry/exit pages aur top journeys se pata chalta hai.' : ''}${signalsListed1153 ? ' Kitne visitors aaye, add-to-cart kiya aur bought (khareeda) — ye signals bhi dashboard mein dikhte hain.' : cartListed ? '' : ' Add-to-cart ya bought (khareed) signals yahan listed nahi hain, is liye main un ka wada nahi karunga — team se confirm kar dein.'}`
+          : `${/time on page/i.test(line) ? ' That includes how long a visitor stayed (time on page).' : ''}${/entry pages/i.test(line) && /exit pages/i.test(line) ? ' Which page they came from and went to shows in entry/exit pages and top journeys.' : ''}${signalsListed1153 ? ' How many visitors came, add-to-cart actions and bought (purchases) also show in the dashboard.' : cartListed ? '' : ' Add-to-cart or bought signals are not listed here, so I will not promise those — please confirm with the team.'}`;
+        // Brain1153: a features half beside the tracking ask
+        // ("main features kya hain, visitor tracking kaise
+        // kaam karta hai") is answered from typed feature
+        // records present in this tenant's KB — never
+        // dropped, never invented.
+        const featuresPrefix1153 = /\b(features?|khaas baatein|main cheezein)\b/i.test(m)
+          ? (() => {
+            const items: Array<[RegExp, string, string]> = [
+              [/\b(visitor tracking|visitor signals|visitor analytics)\b/i, 'visitor tracking (kitne visitors, kis page se kis page par, kitni der ruke, add-to-cart, bought)', 'visitor tracking (how many visitors, page from/to, time stayed, add-to-cart, bought)'],
+              [/\b(verified answers|answers visitors|grounded)\b/i, 'website knowledge se verified jawab', 'verified answers from your website knowledge'],
+              [/\bhuman handoff\b/i, 'human handoff', 'human handoff'],
+              [/\b(lead|leads)\b/i, 'lead capture', 'lead capture'],
+              [/\b(API|webhooks?)\b/, 'API/webhooks', 'API/webhooks'],
+              [/\bwidget customi[sz]ation\b/i, 'widget customisation', 'widget customisation'],
+            ];
+            const present = items.filter(([re]) => re.test(kb))
+              .map(([, r, e]) => (ru ? r : e));
+            return present.length
+              ? (ru ? `Main features ye hain: ${present.join(', ')}. ` : `The main features are: ${present.join(', ')}. `)
+              : '';
+          })()
+          : '';
         return ru
-          ? `Ji — visitor/analytics ke baray mein yahan ye listed hai: ${line}.${gloss} Aur kuch janna hai to bata dein.`
-          : `Yes — on visitor analytics, here is what is listed: ${line}.${gloss} Anything else you'd like to know?`;
+          ? `${featuresPrefix1153}Ji — visitor/analytics ke baray mein yahan ye listed hai: ${line}.${gloss} Aur kuch janna hai to bata dein.`
+          : `${featuresPrefix1153}Yes — on visitor analytics, here is what is listed: ${line}.${gloss} Anything else you'd like to know?`;
       }
       const analytics = kbLine(/\banalytics\b/i);
       return analytics
@@ -32794,7 +32873,10 @@ if (/\b(qist|qistoon|qistein|qiston|installments?|instalments?|emi)\b/.test(m)) 
         ? `Free plan mein card lagana pare ga ya nahi, ye card requirement yahan listed nahi hai, is liye main andaza nahi lagaunga.${free ? ` ${free.name} plan $${fmtPlanAmount(free.amount)}/month listed hai.` : ''} Signup par jo manga jaye wahi final hoga — chahein to main demo book kar dun?`
         : `Whether a card is required for the free plan is not listed here, so I will not guess.${free ? ` The ${free.name} plan is listed at $${fmtPlanAmount(free.amount)}/month.` : ''} Whatever signup asks for is final — shall I book a demo?`;
     }
-    if (/\btrial\b/.test(m) && /\b(kitne din|kitna|how long|days|din ka|milta|hai kya)\b/.test(m)) {
+    // Brain1153: trial EXISTENCE shapes ("is there a free
+    // trial", "do you offer a trial") bind the same branch
+    // as trial-length — EN existence dropped beside pricing.
+    if (/\btrial\b/.test(m) && /\b(kitne din|kitna|how long|days|din ka|milta|hai kya|is there|do you offer|do you have|available)\b/.test(m)) {
       const line = kbLine(/\btrial\b/i);
       const plans = parsePlanPricing(kb);
       const free = plans.find((pl) => pl.amount === 0);
@@ -37183,6 +37265,31 @@ const specAttrRe = /\b(ram|storage|ssd|hdd|processor|cpu|gpu|graphics|display|re
     });
     const bodyLedUnit = (u: string) =>
       /^\s*(description|details|what'?s included|included|features?)\s*:/i.test(u);
+    // Brain1153 accessory misbind: a single named noun
+    // binds only a record whose HEAD noun it is. "laptop
+    // ki price" beside a lone Laptop Stand quoted the
+    // stand's US$39.99 as the laptop price (titleCoversAsk
+    // only checks ask ⊆ title); a modifier-only sibling
+    // (Laptop Stand, Phone Case, Vest Harness for "vest")
+    // is a different product — excluded from every price
+    // pool, so the absent-price honest fires, or a real
+    // head-matching record binds. Trailing form/size/
+    // generic tokens (XL, 2-Pack, for Dogs) are not heads.
+    const modifierOnlySibling1153 = memoStr((title: string) => {
+      if (askIdentity.length !== 1) return false;
+      const toks = titleTokens(title)
+        .filter((t) => !/^(for|the|a|an)$/.test(t));
+      while (toks.length > 1
+        && (formQualifier.has(toks[toks.length - 1])
+          || genericTitleTok.has(toks[toks.length - 1])
+          || /^(xs|s|m|l|xl|xxl|\d+|dogs?|cats?|pets?|[a-z]*\d[a-z0-9]*)$/.test(toks[toks.length - 1]))) {
+        toks.pop();
+      }
+      if (toks.length < 2) return false;
+      const noun = stemWord(askIdentity[0]);
+      return toks.some((t) => stemWord(t) === noun)
+        && stemWord(toks[toks.length - 1]) !== noun;
+    });
     const cardTitle = compoundCardTitle;
     let rejectedPricedCandidate = false;
     let honestSegment = false;
@@ -37219,9 +37326,11 @@ const specAttrRe = /\b(ram|storage|ssd|hdd|processor|cpu|gpu|graphics|display|re
       + rawUnitCandidates.length > 0;
     const cardCandidates = rawCardCandidates.filter((u) =>
       !bodyLedUnit(u) && titleCoversAsk(cardTitle(u))
+      && !modifierOnlySibling1153(cardTitle(u))
       && strictTitleBind(cardTitle(u)));
     const unitCandidates = rawUnitCandidates.filter((u) =>
       !bodyLedUnit(u) && titleCoversAsk(unitTitle(u))
+      && !modifierOnlySibling1153(unitTitle(u))
       && strictTitleBind(unitTitle(u)));
     // Brain0032 (live PR #230): a record's FORM is its title
     // identity, never a pack/bundle mention in its body. A
@@ -37298,6 +37407,7 @@ const specAttrRe = /\b(ram|storage|ssd|hdd|processor|cpu|gpu|graphics|display|re
       const blockCandidates = rawBlockCandidates.filter((b) =>
         (titleCoversAsk(blockLabel(b))
           || (!!blockProduct(b) && titleCoversAsk(blockProduct(b))))
+        && !modifierOnlySibling1153(blockTitle(b))
         && strictTitleBind(blockTitle(b)));
       // Brain0032: form from the block TITLE (label/Product
       // line), not headOf — a scraped record is one line, so
