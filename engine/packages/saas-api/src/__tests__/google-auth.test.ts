@@ -302,3 +302,37 @@ describe('access JWT revocation on password rotation', () => {
     expect(me.status).toBe(401);
   }, 30000);
 });
+
+describe('multi-workspace primary selection (WagBreeze/Dantal 2027-01-01)', () => {
+  it('Google sign-in lands in the paid established workspace, not a newer free one, and rescope can switch', async () => {
+    const owner = userRepo.create({ email: 'multi@company.com', password: 'password123', name: 'Multi' });
+    userRepo.update(owner.id, { emailVerified: true });
+    const main = tenantRepo.create({ name: 'Main Store', ownerId: owner.id });
+    tenantRepo.update(main.id, { plan: 'advanced', subscriptionStatus: 'active' } as any);
+    const side = tenantRepo.create({ name: 'Side Test', ownerId: owner.id });
+    profile = { sub: 'google-sub-multi', email: 'multi@company.com', email_verified: true, name: 'Multi' };
+    const res = await googleCallback();
+    expect(res.status).toBe(302);
+    const token = fragmentToken(res.headers.location as string);
+    const me = await request('/api/auth/me', undefined, { headers: { Authorization: `Bearer ${token}` } });
+    expect(me.status).toBe(200);
+    // Both workspaces still exist (no merge/delete) and are listed.
+    expect(me.body.tenants.map((t: any) => t.id).sort()).toEqual([main.id, side.id].sort());
+    expect(me.body.currentTenantId).toBe(main.id);
+    // Switcher path: rescope to the other owned workspace and back.
+    const switched = await request('/api/auth/rescope', undefined, {
+      method: 'POST', headers: { Authorization: `Bearer ${token}` }, body: { tenantId: side.id },
+    });
+    expect(switched.status).toBe(200);
+    expect(switched.body.tenant.id).toBe(side.id);
+    const back = await request('/api/auth/rescope', undefined, {
+      method: 'POST', headers: { Authorization: `Bearer ${switched.body.token}` }, body: { tenantId: main.id },
+    });
+    expect(back.status).toBe(200);
+    expect(back.body.tenant.id).toBe(main.id);
+    // Password login agrees on the primary workspace.
+    const login = await request('/api/auth/login', undefined, { method: 'POST', body: { email: 'multi@company.com', password: 'password123' } });
+    expect(login.status).toBe(200);
+    expect(login.body.tenant.id).toBe(main.id);
+  }, 30000);
+});

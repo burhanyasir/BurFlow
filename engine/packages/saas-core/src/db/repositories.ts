@@ -478,7 +478,14 @@ export class TenantRepository {
   }
 
   findByOwner(ownerId: string): Tenant[] {
-    const rows = this.db.prepare('SELECT * FROM tenants WHERE owner_id = ?').all(ownerId) as any[];
+    // Deterministic oldest-first: callers take [0] as the primary
+    // workspace, and an unordered SELECT let Postgres hand back an
+    // arbitrary tenant — a multi-workspace owner landed in a newer
+    // empty/test workspace instead of their established business
+    // (WagBreeze/Dantal, 2027-01-01) with no switcher to escape.
+    const rows = this.db.prepare(
+      'SELECT * FROM tenants WHERE owner_id = ? ORDER BY created_at ASC, id ASC'
+    ).all(ownerId) as any[];
     return rows.map(r => this.mapRow(r));
   }
 
@@ -486,7 +493,9 @@ export class TenantRepository {
    *  row order, equally fresh — widget/support auth tenant resolution
    *  without the sync-bridge block. */
   async findByOwnerAsync(asyncDb: AsyncSqlDatabase, ownerId: string): Promise<Tenant[]> {
-    const rows = await asyncDb.query('SELECT * FROM tenants WHERE owner_id = ?', [ownerId]) as any[];
+    const rows = await asyncDb.query(
+      'SELECT * FROM tenants WHERE owner_id = ? ORDER BY created_at ASC, id ASC', [ownerId]
+    ) as any[];
     return rows.map(r => this.mapRow(r));
   }
 
