@@ -185,6 +185,16 @@ export type {
   PlanValidation, PlanValidationContext,
 } from './catalogue/typed-plan';
 export { executePlan } from './catalogue/typed-executor';
+// Typed claim-ledger verifier + §3.6 failure seam (Phase 3 slice
+// B jan1): pure, renderer-agnostic, nothing in chat path yet.
+export {
+  verifyRenderedReply, runGuardedTypedTurn, handoffText,
+} from './catalogue/typed-verifier';
+export type {
+  RenderedSegment, VerifyRenderedInput, OffendingKind,
+  OffendingClaim, VerifierIncident, VerifyResult,
+  GuardedTurnDeps, GuardedTurnResult,
+} from './catalogue/typed-verifier';
 export type {
   ExecutorCapabilities, ExecutorContext, ClaimOperand, Claim,
   QuotePart, QuoteResult, PricedOption, PriceResult, PolicyResult,
@@ -192,6 +202,16 @@ export type {
   NonAnswerResult, SubResult, BasketResult, DeclineEvent,
   ExecutorOutput,
 } from './catalogue/typed-executor';
+// Deterministic renderer (Phase 3 slice A jan1, integrated):
+// templates en + roman-urdu over SubResults/ledger only; the ONE
+// canonical verifier is verifyRenderedReply above (the slice-A
+// duplicate verifyRenderedClaims was deleted at integration).
+// Answer path untouched, flag default off.
+export { renderExecution } from './catalogue/typed-renderer';
+export type {
+  RendererLocale, RenderCard, RenderCta, RenderSegment,
+  RenderedReply, ClaimVerification, RenderOptions,
+} from './catalogue/typed-renderer';
 export { assertPublicUrl, resolvePublicUrl, createPublicUrlResolver, isPrivateHostname, isPrivateIpAddress, isAllowedUrlPort, isAllowedRedirectTarget, SsrfBlockedError } from './services/ssrf-guard';
 export type { AssertPublicUrlOptions, DnsLookupAll, ResolvedPublicUrl, PublicUrlResolver } from './services/ssrf-guard';
 export { fetchPublicUrl } from './services/safe-fetch';

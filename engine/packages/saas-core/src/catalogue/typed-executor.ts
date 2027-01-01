@@ -533,6 +533,16 @@ function productQuote(
       field: 'unitsDelivered', value: best.qty,
     }));
   }
+  // Link claim (Phase 3 integrate): the rendered buy CTA must
+  // resolve to the ledger like every other printed fact, bound
+  // to this record only — an unledgered link fails verification.
+  const buyUrl = primary.buyUrl ?? primary.sourceUrl;
+  if (buyUrl) {
+    claimIds.push(ledger.add({
+      subrequestId: sub.id, recordId: primary.id,
+      field: 'buyUrl', value: buyUrl,
+    }));
+  }
   return {
     kind: 'quote',
     subrequestId: sub.id,
@@ -548,7 +558,7 @@ function productQuote(
     parts,
     equation: best.equation,
     variant: sub.variant,
-    buyUrl: primary.buyUrl ?? primary.sourceUrl,
+    buyUrl,
     imageUrl: primary.imageUrl,
     claimIds,
   };
@@ -606,10 +616,17 @@ function productPrice(
       priceBasis: 'fixed',
     };
   });
+  const buyUrl = primary.buyUrl ?? primary.sourceUrl;
+  if (buyUrl) {
+    claimIds.push(ledger.add({
+      subrequestId: sub.id, recordId: primary.id,
+      field: 'buyUrl', value: buyUrl,
+    }));
+  }
   return {
     kind: 'price', subrequestId: sub.id, intent: sub.intent,
     recordId: primary.id, title: primary.title, options: priced,
-    buyUrl: primary.buyUrl ?? primary.sourceUrl,
+    buyUrl,
     imageUrl: primary.imageUrl, claimIds,
   };
 }
@@ -878,6 +895,22 @@ function policyResult(
           || typeof value === 'boolean') ? value : JSON.stringify(value),
       }));
     }
+  }
+  // Contact link claims: the renderer prints the listed email /
+  // contact page, so each needs its own exact-value ledger claim
+  // (the JSON 'contact' slot claim cannot ground a link).
+  if (record.contact?.email) {
+    claimIds.push(ledger.add({
+      subrequestId: sub.id, recordId: record.id,
+      field: 'contact.email', value: record.contact.email,
+    }));
+  }
+  if (record.contact?.contactPageUrl) {
+    claimIds.push(ledger.add({
+      subrequestId: sub.id, recordId: record.id,
+      field: 'contact.contactPageUrl',
+      value: record.contact.contactPageUrl,
+    }));
   }
   return {
     kind: 'policy', subrequestId: sub.id, intent: sub.intent,
