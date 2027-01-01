@@ -19,8 +19,9 @@ import { processConversationBrain } from '../conversation-brain';
  * two options — the cheapest listed single stands. A
  * distinguishing term (Premium, with Filter, Harness) or a
  * species swap (Cat vs Dog fountain) stays a real ambiguity,
- * and naming the qualifier ("sale vest") still binds its own
- * record.
+ * and naming the qualifier ("sale vest") binds the cheapest
+ * single too (currency0832 superseded the own-record guard:
+ * text quoted A$84.95 beside a A$59.95 card).
  */
 const rec = (t: string, p: string) =>
   `[${t}] Product: ${t}\nPrice: ${p}\nVariant: Default | Price: ${p} | Availability: In stock`;
@@ -193,9 +194,10 @@ describe('hunt1253 guards: real ambiguity and named records stand', () => {
     expect(out.responseText).toMatch(/79\.95/);
     expect(out.responseText).toMatch(CLARIFIER);
   });
-  it('naming the qualifier binds its own record', async () => {
+  it('naming the qualifier binds the cheapest single (currency0832)', async () => {
     const out = await ask('sale vest ki price kitni hai?');
-    expect(out.responseText).toMatch(/84\.95/);
+    expect(out.responseText).toMatch(/59\.95/);
+    expect(out.responseText).not.toMatch(/84\.95/);
   });
   it('lone sale record stands at its listed price', async () => {
     const out = await ask('vest ki price kitni hai?', rec('Sale Dog Cooling Vest', 'AUD 84.95'));
