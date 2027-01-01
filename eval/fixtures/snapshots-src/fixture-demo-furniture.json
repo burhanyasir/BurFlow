@@ -1,0 +1,127 @@
+{
+  "fixtureId": "fixture-demo-furniture",
+  "hardShapes": [
+    "range-headline",
+    "marketing-duplicate-title",
+    "bare-dollar-price"
+  ],
+  "tenant": {
+    "id": "tenant-fixture-demo-furniture",
+    "slug": "fixture-demo-furniture-real-slug",
+    "name": "fixture-demo-furniture Real Name",
+    "domain": "fixture-demo-furniture.real.example",
+    "owner_id": "u",
+    "business_type": "furniture",
+    "industry": "home",
+    "currency": "USD",
+    "locale": "en"
+  },
+  "capability": {
+    "version": 1,
+    "config": {
+      "vertical": "home",
+      "tools": {
+        "productQuote": true,
+        "buyLink": true,
+        "shippingPolicy": true,
+        "returnsPolicy": true,
+        "sizing": false,
+        "menu": false,
+        "planPricing": false,
+        "trialDemo": false,
+        "booking": [],
+        "quoteRequest": false,
+        "listings": false,
+        "courses": false,
+        "leadCapture": true
+      },
+      "recordKinds": [
+        "product",
+        "policy"
+      ],
+      "starters": [
+        "Check a price",
+        "Delivery & assembly",
+        "Dimensions & materials",
+        "Returns & exchange"
+      ],
+      "allowedCtas": [
+        "order",
+        "delivery",
+        "returns",
+        "contact"
+      ]
+    }
+  },
+  "tables": {
+    "conversations": [
+      {
+        "id": "conv1",
+        "session_id": "sess-secret"
+      }
+    ],
+    "knowledge_bases": [
+      {
+        "id": "kb",
+        "tenant_id": "tenant-fixture-demo-furniture",
+        "name": "fixture-demo-furniture kb",
+        "status": "completed",
+        "document_count": 1,
+        "total_chunks": 2
+      }
+    ],
+    "kb_documents": [
+      {
+        "id": "doc",
+        "knowledge_base_id": "kb",
+        "tenant_id": "tenant-fixture-demo-furniture",
+        "filename": "site",
+        "source_type": "url",
+        "source_url": "https://fixture-demo-furniture.real.example/",
+        "status": "completed",
+        "chunk_count": 2
+      }
+    ],
+    "kb_chunks": [
+      {
+        "id": "c0",
+        "document_id": "doc",
+        "knowledge_base_id": "kb",
+        "tenant_id": "tenant-fixture-demo-furniture",
+        "content": "Product: Oak Dining Table\nPrice: $899.00\nDimensions and materials listed. Delivery and assembly available, returns within 30 days.",
+        "metadata": {
+          "title": "fixture-demo-furniture page"
+        }
+      },
+      {
+        "id": "c1",
+        "document_id": "doc",
+        "knowledge_base_id": "kb",
+        "tenant_id": "tenant-fixture-demo-furniture",
+        "content": "Sofas from $599 to $1,899. Product: Sale Oak Dining Table Price: $899.00",
+        "metadata": {
+          "title": "fixture-demo-furniture page"
+        }
+      }
+    ],
+    "tenant_catalogue": [
+      {
+        "id": "row-oak-dining-table-single-None",
+        "tenant_id": "tenant-fixture-demo-furniture",
+        "product_id": "oak-dining-table",
+        "title": "Oak Dining Table",
+        "form": "single",
+        "variant": null,
+        "price_cents": 89900,
+        "currency": "USD",
+        "compare_at_cents": null,
+        "source_url": "https://demo.real.example/products/x",
+        "source_hash": "hh",
+        "observed_at": "2027-01-01T00:00:00Z",
+        "valid_until": null,
+        "approved_by_owner": 0,
+        "status": "active"
+      }
+    ]
+  }
+}

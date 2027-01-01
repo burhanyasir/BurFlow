@@ -1,0 +1,164 @@
+{
+  "schemaVersion": 1,
+  "fixtureId": "fixture-demo-restaurant",
+  "sourceDeployCommit": "ea64325d",
+  "exportedAt": "2027-01-01",
+  "hardShapes": [
+    "bare-dollar-price",
+    "fragment-title",
+    "range-headline"
+  ],
+  "tenant": {
+    "id": "fixture-demo-restaurant",
+    "slug": "fixture-demo-restaurant",
+    "business_type": "restaurant",
+    "industry": "restaurant",
+    "currency": "USD",
+    "locale": "en"
+  },
+  "capability": {
+    "version": 1,
+    "config": {
+      "vertical": "restaurant",
+      "tools": {
+        "productQuote": false,
+        "buyLink": false,
+        "shippingPolicy": true,
+        "returnsPolicy": false,
+        "sizing": false,
+        "menu": true,
+        "planPricing": false,
+        "trialDemo": false,
+        "booking": [
+          "table"
+        ],
+        "quoteRequest": false,
+        "listings": false,
+        "courses": false,
+        "leadCapture": true
+      },
+      "recordKinds": [
+        "service",
+        "policy",
+        "booking-option"
+      ],
+      "starters": [
+        "View the menu",
+        "Make a reservation",
+        "Opening hours",
+        "Delivery options"
+      ],
+      "allowedCtas": [
+        "reservation",
+        "menu",
+        "order",
+        "contact"
+      ]
+    }
+  },
+  "tables": {
+    "knowledge_bases": [
+      {
+        "id": "kb-1",
+        "tenant_id": "fixture-demo-restaurant",
+        "name": "fixture-demo-restaurant kb",
+        "status": "completed",
+        "document_count": 1,
+        "total_chunks": 2
+      }
+    ],
+    "kb_documents": [
+      {
+        "id": "doc-1",
+        "tenant_id": "fixture-demo-restaurant",
+        "knowledge_base_id": "kb-1",
+        "source_type": "url",
+        "source_url": "https://fixture-demo-restaurant.example/",
+        "status": "completed",
+        "chunk_count": 2
+      }
+    ],
+    "kb_chunks": [
+      {
+        "id": "chunk-1",
+        "tenant_id": "fixture-demo-restaurant",
+        "document_id": "doc-1",
+        "knowledge_base_id": "kb-1",
+        "content": "Our menu: biryani $18, burger $16, pizza $22. Make a reservation. Opening hours 11am-10pm. Delivery options within 5km, delivery fee $4.",
+        "metadata": {
+          "title": "fixture-demo-restaurant page"
+        }
+      },
+      {
+        "id": "chunk-2",
+        "tenant_id": "fixture-demo-restaurant",
+        "document_id": "doc-1",
+        "knowledge_base_id": "kb-1",
+        "content": "Set menus from $25 to $45 per person. — chef specials every Friday.",
+        "metadata": {
+          "title": "fixture-demo-restaurant page"
+        }
+      }
+    ],
+    "tenant_catalogue": [
+      {
+        "id": "cat-1",
+        "tenant_id": "fixture-demo-restaurant",
+        "product_id": "biryani",
+        "title": "Biryani",
+        "form": "menu",
+        "variant": null,
+        "price_cents": 1800,
+        "currency": "USD",
+        "compare_at_cents": null,
+        "source_url": "https://fixture-demo-restaurant.example/products/x",
+        "source_hash": "hh",
+        "observed_at": "2027-01-01T00:00:00Z",
+        "valid_until": null,
+        "approved_by_owner": 0,
+        "status": "active"
+      },
+      {
+        "id": "cat-2",
+        "tenant_id": "fixture-demo-restaurant",
+        "product_id": "burger",
+        "title": "Burger",
+        "form": "menu",
+        "variant": null,
+        "price_cents": 1600,
+        "currency": "USD",
+        "compare_at_cents": null,
+        "source_url": "https://fixture-demo-restaurant.example/products/x",
+        "source_hash": "hh",
+        "observed_at": "2027-01-01T00:00:00Z",
+        "valid_until": null,
+        "approved_by_owner": 0,
+        "status": "active"
+      }
+    ]
+  },
+  "counts": {
+    "knowledge_bases": 1,
+    "kb_documents": 1,
+    "kb_chunks": 2,
+    "tenant_catalogue": 2
+  },
+  "exportReport": {
+    "droppedTables": [
+      "conversations"
+    ],
+    "droppedColumns": [
+      "document_id",
+      "domain",
+      "filename",
+      "id",
+      "knowledge_base_id",
+      "name",
+      "owner_id",
+      "slug",
+      "tenant_id"
+    ],
+    "redactions": 0
+  },
+  "contentHash": "62f6e68d8ec6a46125662ec1da4727b23ecb3a5557ea577fc2893d5e5ff9f719"
+}

@@ -27,46 +27,137 @@ import {
   parseCatalogueRecords,
   quoteFromCatalogue,
 } from './catalogue';
+import {
+  LEGACY_CATALOGUE_CONFIDENCE,
+  RecordKind,
+  SourceKind,
+  TypedRecordRow,
+  isRecordKind,
+  isSourceKind,
+} from './typed-records';
 
 const schemaReady = new WeakSet<object>();
 
-/** Idempotent SQLite schema (PostgreSQL: migration 027). */
+// Phase 1 typed records (2027-01-01, spec §2): tenant_catalogue
+// gains additive kind/confidence/source_kind/payload columns and
+// its form/price constraints relax so plan/policy/booking-option
+// option-rows (period forms, unpriced policy/booking rows) share
+// the table family. Existing rows read unchanged: kind backfills
+// from form (service|menu => 'service', else 'product'),
+// confidence/source_kind stay NULL for legacy rows and the typed
+// reader assigns the labelled-record defaults. PostgreSQL:
+// migration 030 (constraint surgery lives there, not in ensure).
+const CATALOGUE_TABLE_DDL = `
+  CREATE TABLE IF NOT EXISTS tenant_catalogue (
+    id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
+    product_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    form TEXT NOT NULL CHECK (
+      form IN ('single', 'service', 'menu', 'monthly', 'annual',
+               'one-time', 'policy', 'booking-option')
+      OR (form LIKE 'pack%' AND CAST(substr(form, 5) AS INTEGER) >= 2)
+    ),
+    variant TEXT,
+    price_cents INTEGER CHECK (price_cents IS NULL OR price_cents >= 0),
+    currency TEXT,
+    compare_at_cents INTEGER CHECK (compare_at_cents IS NULL OR compare_at_cents >= 0),
+    source_url TEXT,
+    source_hash TEXT NOT NULL,
+    observed_at TEXT NOT NULL,
+    valid_until TEXT,
+    approved_by_owner INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'active'
+      CHECK (status IN ('active', 'conflict', 'stale')),
+    kind TEXT NOT NULL DEFAULT 'product'
+      CHECK (kind IN ('product', 'service', 'plan', 'policy', 'booking-option')),
+    confidence REAL CHECK (confidence IS NULL OR (confidence >= 0 AND confidence <= 1)),
+    source_kind TEXT CHECK (
+      source_kind IS NULL OR source_kind IN (
+        'shopify-feed', 'json-ld', 'page-text', 'whop-page',
+        'owner-entry', 'import')),
+    payload TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )`;
+
+const CATALOGUE_INDEX_DDL = `
+  CREATE INDEX IF NOT EXISTS idx_catalogue_tenant_product_status
+    ON tenant_catalogue (tenant_id, product_id, status);
+  CREATE INDEX IF NOT EXISTS idx_catalogue_tenant_status
+    ON tenant_catalogue (tenant_id, status);
+  CREATE INDEX IF NOT EXISTS idx_catalogue_tenant_kind_status
+    ON tenant_catalogue (tenant_id, kind, status);
+`;
+
+/** Idempotent schema (PostgreSQL: migrations 027 + 030). */
 export function ensureCatalogueSchema(db: SqlDatabase): void {
   if (schemaReady.has(db)) return;
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS tenant_catalogue (
-      id TEXT PRIMARY KEY,
-      tenant_id TEXT NOT NULL,
-      product_id TEXT NOT NULL,
-      title TEXT NOT NULL,
-      form TEXT NOT NULL CHECK (
-        form IN ('single', 'service', 'menu')
-        OR (form LIKE 'pack%' AND CAST(substr(form, 5) AS INTEGER) >= 2)
-      ),
-      variant TEXT,
-      price_cents INTEGER NOT NULL CHECK (price_cents >= 0),
-      currency TEXT NOT NULL,
-      compare_at_cents INTEGER CHECK (compare_at_cents IS NULL OR compare_at_cents >= 0),
-      source_url TEXT,
-      source_hash TEXT NOT NULL,
-      observed_at TEXT NOT NULL,
-      valid_until TEXT,
-      approved_by_owner INTEGER NOT NULL DEFAULT 0,
-      status TEXT NOT NULL DEFAULT 'active'
-        CHECK (status IN ('active', 'conflict', 'stale')),
-      created_at TEXT NOT NULL,
-      updated_at TEXT NOT NULL
-    );
-    CREATE INDEX IF NOT EXISTS idx_catalogue_tenant_product_status
-      ON tenant_catalogue (tenant_id, product_id, status);
-    CREATE INDEX IF NOT EXISTS idx_catalogue_tenant_status
-      ON tenant_catalogue (tenant_id, status);
-  `);
+  if (isPostgresDatabase(db)) {
+    db.exec(`${CATALOGUE_TABLE_DDL};`);
+    // Additive columns for a pre-030 table; form/price constraint
+    // relaxation is migration 030 (boot-gated by
+    // LATEST_REQUIRED_MIGRATION), never improvised here.
+    db.exec(`
+      ALTER TABLE tenant_catalogue
+        ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT 'product';
+      ALTER TABLE tenant_catalogue
+        ADD COLUMN IF NOT EXISTS confidence DOUBLE PRECISION;
+      ALTER TABLE tenant_catalogue
+        ADD COLUMN IF NOT EXISTS source_kind TEXT;
+      ALTER TABLE tenant_catalogue
+        ADD COLUMN IF NOT EXISTS payload TEXT;
+    `);
+    db.exec(CATALOGUE_INDEX_DDL);
+    schemaReady.add(db);
+    return;
+  }
+  // SQLite: rebuild only when a legacy table still carries the
+  // pre-typed constraints (form CHECK without plan/policy forms,
+  // price_cents/currency NOT NULL) or lacks the new columns.
+  // Same additive-rebuild pattern as the leads table in
+  // db/database.ts; every existing row is copied across.
+  const existing = db.prepare(
+    `SELECT sql FROM sqlite_master WHERE type='table' AND name='tenant_catalogue'`,
+  ).get() as { sql?: string } | undefined;
+  const ddl = existing?.sql || '';
+  const needsRebuild = !!existing
+    && (!ddl.includes("'monthly'") || ddl.includes('price_cents INTEGER NOT NULL')
+      || !ddl.includes('source_kind'));
+  if (needsRebuild) {
+    const columns = (db.prepare(
+      `PRAGMA table_info(tenant_catalogue)`,
+    ).all() as Array<{ name: string }>).map((c) => c.name);
+    const shared = [
+      'id', 'tenant_id', 'product_id', 'title', 'form', 'variant',
+      'price_cents', 'currency', 'compare_at_cents', 'source_url',
+      'source_hash', 'observed_at', 'valid_until', 'approved_by_owner',
+      'status', 'created_at', 'updated_at',
+    ].filter((c) => columns.includes(c));
+    const kindExpr = columns.includes('kind')
+      ? 'kind'
+      : `CASE WHEN form IN ('service', 'menu') THEN 'service' ELSE 'product' END`;
+    const extra = ['confidence', 'source_kind', 'payload']
+      .filter((c) => columns.includes(c));
+    db.exec(`
+      ALTER TABLE tenant_catalogue RENAME TO tenant_catalogue_legacy;
+      ${CATALOGUE_TABLE_DDL};
+      INSERT INTO tenant_catalogue (${shared.join(', ')}, kind${extra.length ? `, ${extra.join(', ')}` : ''})
+        SELECT ${shared.join(', ')}, ${kindExpr}${extra.length ? `, ${extra.join(', ')}` : ''}
+        FROM tenant_catalogue_legacy;
+      DROP TABLE tenant_catalogue_legacy;
+    `);
+  } else {
+    db.exec(`${CATALOGUE_TABLE_DDL};`);
+  }
+  db.exec(CATALOGUE_INDEX_DDL);
   schemaReady.add(db);
 }
 
 function mapRow(r: any): CatalogueRow {
   const form = (isCatalogueForm(r.form) ? r.form : 'single') as CatalogueForm;
+  // PG BOOLEAN or SQLite INTEGER.
+  const approved = r.approved_by_owner === true || Number(r.approved_by_owner) === 1;
   return {
     id: r.id,
     tenantId: r.tenant_id,
@@ -83,10 +174,67 @@ function mapRow(r: any): CatalogueRow {
     sourceHash: r.source_hash,
     observedAt: r.observed_at,
     validUntil: r.valid_until ?? null,
-    // PG BOOLEAN or SQLite INTEGER.
-    approvedByOwner: r.approved_by_owner === true || Number(r.approved_by_owner) === 1,
+    approvedByOwner: approved,
+    // Spec §2.9 alias: logical ownerApproved, storage unchanged.
+    ownerApproved: approved,
+    kind: form === 'service' || form === 'menu' ? 'service' : 'product',
+    confidence: r.confidence === null || r.confidence === undefined
+      ? LEGACY_CATALOGUE_CONFIDENCE : Number(r.confidence),
+    sourceKind: isSourceKind(r.source_kind) ? r.source_kind : 'page-text',
     status: (['active', 'conflict', 'stale'].includes(r.status)
       ? r.status : 'stale') as CatalogueStatus,
+  };
+}
+
+/**
+ * Typed-records row mapper (all kinds). Legacy rows (kind column
+ * defaulted, confidence/source_kind NULL) read as product/service
+ * with labelled-record defaults — never invented provenance.
+ * product_id column carries the identity for every kind.
+ */
+export function mapTypedCatalogueRow(r: any): TypedRecordRow {
+  const form = String(r.form || 'single');
+  let kind: RecordKind = isRecordKind(r.kind) ? r.kind : 'product';
+  if (kind === 'product' && (form === 'service' || form === 'menu')) {
+    kind = 'service';
+  }
+  let payload: Record<string, unknown> | null = null;
+  if (typeof r.payload === 'string' && r.payload) {
+    try {
+      const parsed = JSON.parse(r.payload);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        payload = parsed as Record<string, unknown>;
+      }
+    } catch { payload = null; }
+  } else if (r.payload && typeof r.payload === 'object') {
+    payload = r.payload as Record<string, unknown>;
+  }
+  return {
+    id: r.id,
+    tenantId: r.tenant_id,
+    kind,
+    identityId: r.product_id,
+    title: r.title,
+    form,
+    variant: r.variant ?? null,
+    priceCents: r.price_cents === null || r.price_cents === undefined
+      ? null : Number(r.price_cents),
+    currency: r.currency ?? null,
+    compareAtCents: r.compare_at_cents === null || r.compare_at_cents === undefined
+      ? null : Number(r.compare_at_cents),
+    sourceUrl: r.source_url ?? null,
+    sourceHash: r.source_hash,
+    sourceKind: (isSourceKind(r.source_kind)
+      ? r.source_kind : 'page-text') as SourceKind,
+    observedAt: r.observed_at,
+    validUntil: r.valid_until ?? null,
+    confidence: r.confidence === null || r.confidence === undefined
+      ? LEGACY_CATALOGUE_CONFIDENCE : Number(r.confidence),
+    ownerApproved: r.approved_by_owner === true
+      || Number(r.approved_by_owner) === 1,
+    status: (['active', 'conflict', 'stale'].includes(r.status)
+      ? r.status : 'stale') as CatalogueStatus,
+    payload,
   };
 }
 
@@ -133,8 +281,9 @@ export function writeCatalogueScan(
         id, tenant_id, product_id, title, form, variant, price_cents,
         currency, compare_at_cents, source_url, source_hash,
         observed_at, valid_until, approved_by_owner, status,
+        kind, confidence, source_kind,
         created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
         title = excluded.title,
         compare_at_cents = excluded.compare_at_cents,
@@ -142,6 +291,9 @@ export function writeCatalogueScan(
         source_hash = excluded.source_hash,
         observed_at = excluded.observed_at,
         valid_until = excluded.valid_until,
+        kind = excluded.kind,
+        confidence = excluded.confidence,
+        source_kind = excluded.source_kind,
         updated_at = excluded.updated_at
       WHERE tenant_catalogue.tenant_id = excluded.tenant_id`);
     for (const r of parsed) {
@@ -154,7 +306,12 @@ export function writeCatalogueScan(
         r.id, r.tenantId, r.productId, r.title, r.form, r.variant,
         r.priceCents, r.currency, r.compareAtCents, r.sourceUrl,
         r.sourceHash, r.observedAt, r.validUntil,
-        bool(r.approvedByOwner), now, now);
+        bool(r.approvedByOwner),
+        r.kind ?? (r.form === 'service' || r.form === 'menu'
+          ? 'service' : 'product'),
+        r.confidence ?? LEGACY_CATALOGUE_CONFIDENCE,
+        r.sourceKind ?? 'page-text',
+        now, now);
       if (!result || result.changes === 0) {
         throw new Error('catalogue row id belongs to another tenant — refusing cross-tenant write');
       }
@@ -166,6 +323,7 @@ export function writeCatalogueScan(
       const existing = (db.prepare(
         `SELECT * FROM tenant_catalogue
           WHERE tenant_id = ? AND product_id IN (${placeholders})
+            AND kind IN ('product', 'service')
             AND status != 'stale'`).all(tenantId, ...productIds) as any[])
         .map(mapRow);
       const staleStmt = db.prepare(
@@ -214,7 +372,10 @@ export function getCatalogueRows(
   assertTenantId(tenantId);
   ensureCatalogueSchema(db);
   const limit = Math.min(Math.max(opts.limit ?? 500, 1), 5000);
-  const clauses = ['tenant_id = ?'];
+  // Legacy catalogue surface only: plan/policy/booking-option
+  // rows share the table (Phase 1) but must never enter the
+  // quote path — typed readers go through typed-store.ts.
+  const clauses = ['tenant_id = ?', `kind IN ('product', 'service')`];
   const params: unknown[] = [tenantId];
   if (opts.productId) { clauses.push('product_id = ?'); params.push(opts.productId); }
   if (opts.status) { clauses.push('status = ?'); params.push(opts.status); }
@@ -258,7 +419,7 @@ export function syncCatalogueFromTexts(
   db: SqlDatabase,
   tenantId: string,
   sources: CatalogueTextSource[],
-  opts: { currencyHint?: string } = {},
+  opts: { currencyHint?: string; sourceKind?: string; confidence?: number } = {},
 ): CatalogueScanResult & { parsed: number; skipped: number } {
   assertTenantId(tenantId);
   const byId = new Map<string, ParsedCatalogueRow>();
@@ -269,6 +430,8 @@ export function syncCatalogueFromTexts(
       tenantId,
       currencyHint: opts.currencyHint,
       sourceUrl: source.sourceUrl || undefined,
+      sourceKind: opts.sourceKind,
+      confidence: opts.confidence,
     });
     skipped += parsed.skipped;
     for (const row of parsed.rows) byId.set(row.id, row);

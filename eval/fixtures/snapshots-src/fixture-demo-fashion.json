@@ -1,0 +1,146 @@
+{
+  "fixtureId": "fixture-demo-fashion",
+  "hardShapes": [
+    "marketing-duplicate-title",
+    "variantless-duplicate-beside-sized",
+    "range-headline",
+    "bare-dollar-price",
+    "stale-sale-wording"
+  ],
+  "tenant": {
+    "id": "tenant-fixture-demo-fashion",
+    "slug": "fixture-demo-fashion-real-slug",
+    "name": "fixture-demo-fashion Real Name",
+    "domain": "fixture-demo-fashion.real.example",
+    "owner_id": "u",
+    "business_type": "fashion",
+    "industry": "clothing",
+    "currency": "USD",
+    "locale": "en"
+  },
+  "capability": {
+    "version": 1,
+    "config": {
+      "vertical": "ecommerce",
+      "tools": {
+        "productQuote": true,
+        "buyLink": true,
+        "shippingPolicy": true,
+        "returnsPolicy": true,
+        "sizing": true,
+        "menu": false,
+        "planPricing": false,
+        "trialDemo": false,
+        "booking": [],
+        "quoteRequest": false,
+        "listings": false,
+        "courses": false,
+        "leadCapture": true
+      },
+      "recordKinds": [
+        "product",
+        "policy"
+      ],
+      "starters": [
+        "Check a price",
+        "Best sellers",
+        "Shipping & delivery",
+        "Returns & exchange"
+      ],
+      "allowedCtas": [
+        "order",
+        "shipping",
+        "returns",
+        "contact"
+      ]
+    }
+  },
+  "tables": {
+    "conversations": [
+      {
+        "id": "conv1",
+        "session_id": "sess-secret"
+      }
+    ],
+    "knowledge_bases": [
+      {
+        "id": "kb",
+        "tenant_id": "tenant-fixture-demo-fashion",
+        "name": "fixture-demo-fashion kb",
+        "status": "completed",
+        "document_count": 1,
+        "total_chunks": 2
+      }
+    ],
+    "kb_documents": [
+      {
+        "id": "doc",
+        "knowledge_base_id": "kb",
+        "tenant_id": "tenant-fixture-demo-fashion",
+        "filename": "site",
+        "source_type": "url",
+        "source_url": "https://fixture-demo-fashion.real.example/",
+        "status": "completed",
+        "chunk_count": 2
+      }
+    ],
+    "kb_chunks": [
+      {
+        "id": "c0",
+        "document_id": "doc",
+        "knowledge_base_id": "kb",
+        "tenant_id": "tenant-fixture-demo-fashion",
+        "content": "Product: Linen Summer Dress\nPrice: $79.00\nVariant: S | Price: $79.00\nVariant: M | Price: $79.00\nSize chart listed. Free shipping over $100, returns within 30 days.",
+        "metadata": {
+          "title": "fixture-demo-fashion page"
+        }
+      },
+      {
+        "id": "c1",
+        "document_id": "doc",
+        "knowledge_base_id": "kb",
+        "tenant_id": "tenant-fixture-demo-fashion",
+        "content": "Product: Sale Linen Summer Dress\nPrice: $79.00\nDresses from $49 to $129. [Stale] Winter Sale ends tonight.",
+        "metadata": {
+          "title": "fixture-demo-fashion page"
+        }
+      }
+    ],
+    "tenant_catalogue": [
+      {
+        "id": "row-linen-summer-dress-single-S",
+        "tenant_id": "tenant-fixture-demo-fashion",
+        "product_id": "linen-summer-dress",
+        "title": "Linen Summer Dress",
+        "form": "single",
+        "variant": "S",
+        "price_cents": 7900,
+        "currency": "USD",
+        "compare_at_cents": null,
+        "source_url": "https://demo.real.example/products/x",
+        "source_hash": "hh",
+        "observed_at": "2027-01-01T00:00:00Z",
+        "valid_until": null,
+        "approved_by_owner": 0,
+        "status": "active"
+      },
+      {
+        "id": "row-linen-summer-dress-single-None",
+        "tenant_id": "tenant-fixture-demo-fashion",
+        "product_id": "linen-summer-dress",
+        "title": "Linen Summer Dress",
+        "form": "single",
+        "variant": null,
+        "price_cents": 6900,
+        "currency": "USD",
+        "compare_at_cents": null,
+        "source_url": "https://demo.real.example/products/x",
+        "source_hash": "hh",
+        "observed_at": "2027-01-01T00:00:00Z",
+        "valid_until": null,
+        "approved_by_owner": 0,
+        "status": "conflict"
+      }
+    ]
+  }
+}

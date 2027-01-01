@@ -62,6 +62,7 @@ import { recordTurnQualityFireAndForget } from '../services/knowledge-quality/wi
 import { registerTenantDeletionCacheClearer } from '../utils/tenant-deletion-caches';
 import { recordChatTurn, recordChatPersistenceDegraded } from '../utils/chat-turn-stats';
 import { recordStageTiming } from '../utils/stage-timing';
+import { emitTurnTrace, hashTraceVersion, isTurnTraceEnabled } from '../utils/turn-trace';
 import { shouldAlertSpend } from '../utils/spend-alert';
 import { isQuotaExemptDemoTenant } from '../middleware/auth';
 import { detectDbQuestion, answerFromSyncedRecords } from '../services/db-connector';
@@ -364,6 +365,17 @@ function sendChatFallback(
   },
 ) {
   if (res.writableEnded) return res;
+  // Phase 0 turn trace: SSE fallback never reaches res.json; the
+  // JSON branch below is traced by the handler's res.json wrapper
+  // and the once-guard there prevents a double line.
+  if (opts.sse) {
+    (res as any).__emitTurnTrace?.({
+      response: CHAT_FALLBACK_RESPONSE,
+      strategy: opts.strategy || 'error_fallback',
+      isFallback: true,
+      productCards: [],
+    });
+  }
   const reason: UnavailableReason = opts.reason || 'unknown';
   const clientCode = safeUnavailableClientCode(reason);
   logUnavailable({
@@ -789,6 +801,51 @@ export function createChatRoutes(
       ? mountStartedAt
       : Date.now();
     const traceId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    // Phase 0 turn trace (flag-gated, default OFF): one structured
+    // JSON line per answered turn. When off this block does not run
+    // and the turn path is byte-for-byte unchanged. When on, the
+    // first answer payload leaving via res.json (or an explicit SSE
+    // emit below) is traced exactly once; validation/error payloads
+    // without a string `response` are not turns and are skipped.
+    const turnTraceCtx: {
+      pipelineStartedAt?: number; kbVersionHash?: string | null;
+      promptVersionHash?: string | null;
+    } = {};
+    if (isTurnTraceEnabled()) {
+      let turnTraceEmitted = false;
+      const emitForPayload = (payload: any) => {
+        if (turnTraceEmitted) return;
+        if (!payload || typeof payload.response !== 'string') return;
+        turnTraceEmitted = true;
+        const endedAtMs = Date.now();
+        emitTurnTrace({
+          turnId: traceId,
+          tenantSlug: (req as any).tenant?.slug ?? null,
+          startedAtMs: startTime,
+          endedAtMs,
+          preBrainMs: turnTraceCtx.pipelineStartedAt != null
+            ? turnTraceCtx.pipelineStartedAt - startTime : undefined,
+          pipelineMs: turnTraceCtx.pipelineStartedAt != null
+            ? endedAtMs - turnTraceCtx.pipelineStartedAt : undefined,
+          strategy: typeof payload.strategy === 'string' ? payload.strategy : null,
+          isFallback: payload.isFallback === true,
+          pipelineRan: turnTraceCtx.pipelineStartedAt != null,
+          kbVersionHash: turnTraceCtx.kbVersionHash ?? null,
+          promptVersionHash: turnTraceCtx.promptVersionHash ?? null,
+          answerText: payload.response,
+          productCardCount: Array.isArray(payload.productCards)
+            ? payload.productCards.length : undefined,
+        });
+      };
+      const originalJson = res.json.bind(res);
+      (res as any).json = (payload: any) => {
+        emitForPayload(payload);
+        return originalJson(payload);
+      };
+      // SSE answers never pass through res.json; the stream branches
+      // (and sendChatFallback) call this with the same payload shape.
+      (res as any).__emitTurnTrace = emitForPayload;
+    }
     // Known-so-far ids so the outer catch can still return a usable
     // 200 fallback (never a 5xx/empty bubble) for a visitor question.
     let fallbackSessionId: string | undefined;
@@ -1618,6 +1675,7 @@ export function createChatRoutes(
               writeSseEvent(res, { type: 'ui_state', ...payload });
               writeSseEvent(res, { type: 'complete', fullContent: input.reply, turnId: convSessionId, suggestedOptions: options, productCards: payload.productCards });
               writeSseEvent(res, { type: 'done', finishReason: 'stop' });
+              (res as any).__emitTurnTrace?.(payload);
               return res.end();
             }
             return res.json(payload);
@@ -2235,6 +2293,9 @@ export function createChatRoutes(
           // Extract the system prompt hint set by the brand adapter after scanning
           if (typeof (businessProfile as any).systemPromptHint === 'string') {
             systemPromptHint = (businessProfile as any).systemPromptHint as string;
+            if (isTurnTraceEnabled()) {
+              turnTraceCtx.promptVersionHash = hashTraceVersion(systemPromptHint);
+            }
           }
         } catch {
           businessProfile = undefined;
@@ -2276,6 +2337,7 @@ export function createChatRoutes(
       }
       const CHAT_DEADLINE_MS = Math.min(pipelineDeadlineMs, remainingTurnMs);
       const pipelineStartedAt = Date.now();
+      turnTraceCtx.pipelineStartedAt = pipelineStartedAt;
       let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
       let pipelineError: unknown = null;
       const pipelineResult = await Promise.race([
@@ -2370,6 +2432,9 @@ export function createChatRoutes(
       // state VAT opt in via businessProfile.requireVatBundle.
       try {
         const kbText = ((kb as KnowledgeBaseProvider).getBusinessKnowledge?.(tenantId!) || '').slice(0, 60_000);
+        if (kbText && isTurnTraceEnabled()) {
+          turnTraceCtx.kbVersionHash = hashTraceVersion(kbText);
+        }
         if (kbText) {
           const bundle = guardBundleAnswer({
             answer: String((pipelineResult as any).response || ''),
@@ -2604,6 +2669,10 @@ export function createChatRoutes(
           writeSseEvent(res, { type: 'ui_state', composition, policy, quickReplies, uiState, cta, suggestedOptions, productCards, citations });
           writeSseEvent(res, { type: 'complete', fullContent: finalResponse, turnId: convSessionId, suggestedOptions, quickReplies, uiState, productCards, citations });
           writeSseEvent(res, { type: 'done', finishReason: 'stop' });
+          (res as any).__emitTurnTrace?.({
+            response: finalResponse, strategy,
+            isFallback: pipelineResult.isFallback === true, productCards,
+          });
         } catch (writeErr: any) {
           if (writeErr.code !== 'ERR_STREAM_WRITE_AFTER_END' && writeErr.name !== 'AbortError') {
             createContextLogger(logger).warn({ err: writeErr }, 'SSE write failed (client likely disconnected)');

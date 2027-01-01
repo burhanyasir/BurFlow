@@ -13,6 +13,7 @@
   },
   "dependencies": {
     "@conversation-engine/conversation-orchestrator": "*",
+    "@conversation-engine/core-types": "*",
     "@conversation-engine/knowledge-pipeline": "*",
     "@conversation-engine/saas-core": "*",
     "compression": "^1.7.4",

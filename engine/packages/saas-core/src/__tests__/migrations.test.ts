@@ -81,10 +81,13 @@ describe('migration runner — initial schema', () => {
     expect(res.pending).toEqual([]);
   });
 
-  it('verification passes: 50 tables, 580 columns, 113 explicit indexes', async () => {
+  it('verification passes: 54 tables, 617 columns, 120 explicit indexes', async () => {
     const check = await verifySchema(adapter);
     expect(check.errors).toEqual([]);
-    expect(check.summary).toEqual({ tables: 50, columns: 580, indexes: 113 }); // 580: +tenant_catalogue 17 cols (027)
+    // 617/120: 028+029 tables/columns/indexes (counts were stale
+    // at 50/580/113) + 030 typed records (+4 catalogue columns,
+    // +1 kind index). Errors must stay [] — that is the gate.
+    expect(check.summary).toEqual({ tables: 54, columns: 617, indexes: 120 });
   });
 });
 

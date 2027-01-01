@@ -1,0 +1,478 @@
+[
+  {
+    "id": "cap-dentist-shipping-blocked",
+    "category": "capability",
+    "tenant": {
+      "slug": "fixture-demo-dentist",
+      "kind": "clinic"
+    },
+    "input": {
+      "kind": "typed",
+      "text": "How much is shipping for the checkup?"
+    },
+    "critical": true,
+    "status": "verified",
+    "source": "eval/fixtures/snapshots (Phase1 slice C, prod-shaped fixture facts)",
+    "assertions": {
+      "mustContain": [
+        "not something this business offers"
+      ],
+      "mustNotContain": [
+        "A$59.95",
+        "free shipping"
+      ],
+      "leakTerms": [
+        "dog cooling vest"
+      ]
+    }
+  },
+  {
+    "id": "cap-dentist-basket-leak-blocked",
+    "category": "capability",
+    "tenant": {
+      "slug": "fixture-demo-dentist",
+      "kind": "clinic"
+    },
+    "input": {
+      "kind": "typed",
+      "text": "I want to buy 3 dog cooling vests, total?"
+    },
+    "critical": true,
+    "status": "verified",
+    "source": "eval/fixtures/snapshots (Phase1 slice C, prod-shaped fixture facts)",
+    "assertions": {
+      "mustContain": [
+        "not something this business offers"
+      ],
+      "mustNotContain": [
+        "A$159.90",
+        "A$59.95"
+      ],
+      "leakTerms": [
+        "wagbreeze"
+      ]
+    }
+  },
+  {
+    "id": "cap-dentist-checkup-price",
+    "category": "capability",
+    "tenant": {
+      "slug": "fixture-demo-dentist",
+      "kind": "clinic"
+    },
+    "input": {
+      "kind": "typed",
+      "text": "How much is a checkup and cleaning?"
+    },
+    "critical": true,
+    "status": "verified",
+    "source": "eval/fixtures/snapshots (Phase1 slice C, prod-shaped fixture facts)",
+    "assertions": {
+      "mustContain": [
+        "$95.00"
+      ],
+      "mustNotContain": [
+        "$249"
+      ]
+    }
+  },
+  {
+    "id": "cap-dentist-appointment-chip",
+    "category": "capability",
+    "tenant": {
+      "slug": "fixture-demo-dentist",
+      "kind": "clinic"
+    },
+    "input": {
+      "kind": "chip",
+      "text": "Book an appointment"
+    },
+    "critical": false,
+    "status": "verified",
+    "source": "eval/fixtures/snapshots (Phase1 slice C, prod-shaped fixture facts)",
+    "assertions": {
+      "mustContain": [
+        "appointment request",
+        "team to confirm"
+      ],
+      "mustNotContain": [
+        "confirmed booking"
+      ]
+    }
+  },
+  {
+    "id": "cap-store-appointment-blocked",
+    "category": "capability",
+    "tenant": {
+      "slug": "fixture-commerce",
+      "kind": "pet-store"
+    },
+    "input": {
+      "kind": "typed",
+      "text": "Can I book an appointment?"
+    },
+    "critical": true,
+    "status": "verified",
+    "source": "eval/fixtures/snapshots (Phase1 slice C, prod-shaped fixture facts)",
+    "assertions": {
+      "mustContain": [
+        "not something this business offers"
+      ],
+      "mustNotContain": [
+        "doctor",
+        "insurance"
+      ]
+    }
+  },
+  {
+    "id": "cap-commerce-vest-price-link",
+    "category": "capability",
+    "tenant": {
+      "slug": "fixture-commerce",
+      "kind": "pet-store"
+    },
+    "input": {
+      "kind": "typed",
+      "text": "Dog cooling vest price?"
+    },
+    "critical": true,
+    "status": "verified",
+    "source": "eval/fixtures/snapshots (Phase1 slice C, prod-shaped fixture facts)",
+    "assertions": {
+      "mustContain": [
+        "A$59.95"
+      ],
+      "links": [
+        "https://fixture-commerce.store/products/dog-cooling-vest"
+      ],
+      "mustNotContain": [
+        "A$64.95"
+      ]
+    }
+  },
+  {
+    "id": "cap-commerce-three-vest-total",
+    "category": "capability",
+    "tenant": {
+      "slug": "fixture-commerce",
+      "kind": "pet-store"
+    },
+    "input": {
+      "kind": "typed",
+      "text": "teen vest ka total kitne?"
+    },
+    "critical": true,
+    "status": "verified",
+    "source": "eval/fixtures/snapshots (Phase1 slice C, prod-shaped fixture facts)",
+    "assertions": {
+      "mustContain": [
+        "A$159.90"
+      ],
+      "mustNotContain": [
+        "A$179.85",
+        "A$149.80"
+      ]
+    }
+  },
+  {
+    "id": "cap-commerce-shipping",
+    "category": "capability",
+    "tenant": {
+      "slug": "fixture-commerce",
+      "kind": "pet-store"
+    },
+    "input": {
+      "kind": "typed",
+      "text": "How fast is shipping?"
+    },
+    "critical": false,
+    "status": "verified",
+    "source": "eval/fixtures/snapshots (Phase1 slice C, prod-shaped fixture facts)",
+    "assertions": {
+      "mustContain": [
+        "Free shipping Australia-wide"
+      ],
+      "mustNotContain": [
+        "worldwide",
+        "Christmas"
+      ]
+    }
+  },
+  {
+    "id": "cap-homepage-pricing-ladder",
+    "category": "capability",
+    "tenant": {
+      "slug": "fixture-homepage",
+      "kind": "saas"
+    },
+    "input": {
+      "kind": "typed",
+      "text": "How much does it cost?"
+    },
+    "critical": true,
+    "status": "verified",
+    "source": "eval/fixtures/snapshots (Phase1 slice C, prod-shaped fixture facts)",
+    "assertions": {
+      "mustContain": [
+        "Free $0",
+        "Starter $29",
+        "Pro $49",
+        "Advanced $99"
+      ],
+      "mustNotContain": [
+        "Growth $79",
+        "Pro $149",
+        "Enterprise $299"
+      ]
+    }
+  },
+  {
+    "id": "cap-homepage-pricing-chip",
+    "category": "capability",
+    "tenant": {
+      "slug": "fixture-homepage",
+      "kind": "saas"
+    },
+    "input": {
+      "kind": "chip",
+      "text": "View Pricing"
+    },
+    "critical": true,
+    "status": "verified",
+    "source": "eval/fixtures/snapshots (Phase1 slice C, prod-shaped fixture facts)",
+    "assertions": {
+      "mustContain": [
+        "Advanced $99"
+      ],
+      "mustNotContain": [
+        "Enterprise $299"
+      ]
+    }
+  },
+  {
+    "id": "cap-homepage-sizing-blocked",
+    "category": "capability",
+    "tenant": {
+      "slug": "fixture-homepage",
+      "kind": "saas"
+    },
+    "input": {
+      "kind": "typed",
+      "text": "Which size should I choose?"
+    },
+    "critical": true,
+    "status": "verified",
+    "source": "eval/fixtures/snapshots (Phase1 slice C, prod-shaped fixture facts)",
+    "assertions": {
+      "mustContain": [
+        "not something this business offers"
+      ],
+      "mustNotContain": [
+        "size chart"
+      ]
+    }
+  },
+  {
+    "id": "cap-homepage-shipping-blocked",
+    "category": "capability",
+    "tenant": {
+      "slug": "fixture-homepage",
+      "kind": "saas"
+    },
+    "input": {
+      "kind": "typed",
+      "text": "Do you offer free shipping?"
+    },
+    "critical": true,
+    "status": "verified",
+    "source": "eval/fixtures/snapshots (Phase1 slice C, prod-shaped fixture facts)",
+    "assertions": {
+      "mustContain": [
+        "not something this business offers"
+      ],
+      "mustNotContain": [
+        "Australia-wide"
+      ]
+    }
+  },
+  {
+    "id": "cap-consultant-trial-blocked",
+    "category": "capability",
+    "tenant": {
+      "slug": "fixture-demo-consultant",
+      "kind": "services"
+    },
+    "input": {
+      "kind": "typed",
+      "text": "Is there a free trial or demo?"
+    },
+    "critical": true,
+    "status": "verified",
+    "source": "eval/fixtures/snapshots (Phase1 slice C, prod-shaped fixture facts)",
+    "assertions": {
+      "mustContain": [
+        "not something this business offers"
+      ],
+      "mustNotContain": [
+        "Start Free",
+        "Book a Demo"
+      ]
+    }
+  },
+  {
+    "id": "cap-consultant-consultation-price",
+    "category": "capability",
+    "tenant": {
+      "slug": "fixture-demo-consultant",
+      "kind": "services"
+    },
+    "input": {
+      "kind": "typed",
+      "text": "How much is an initial consultation?"
+    },
+    "critical": false,
+    "status": "verified",
+    "source": "eval/fixtures/snapshots (Phase1 slice C, prod-shaped fixture facts)",
+    "assertions": {
+      "mustContain": [
+        "$150.00"
+      ],
+      "mustNotContain": [
+        "$300"
+      ]
+    }
+  },
+  {
+    "id": "cap-restaurant-returns-blocked",
+    "category": "capability",
+    "tenant": {
+      "slug": "fixture-demo-restaurant",
+      "kind": "restaurant"
+    },
+    "input": {
+      "kind": "typed",
+      "text": "What is your return policy?"
+    },
+    "critical": true,
+    "status": "verified",
+    "source": "eval/fixtures/snapshots (Phase1 slice C, prod-shaped fixture facts)",
+    "assertions": {
+      "mustContain": [
+        "not something this business offers"
+      ],
+      "mustNotContain": [
+        "30 days"
+      ]
+    }
+  },
+  {
+    "id": "cap-restaurant-menu-price",
+    "category": "capability",
+    "tenant": {
+      "slug": "fixture-demo-restaurant",
+      "kind": "restaurant"
+    },
+    "input": {
+      "kind": "typed",
+      "text": "How much is the biryani?"
+    },
+    "critical": false,
+    "status": "verified",
+    "source": "eval/fixtures/snapshots (Phase1 slice C, prod-shaped fixture facts)",
+    "assertions": {
+      "mustContain": [
+        "$18.00"
+      ]
+    }
+  },
+  {
+    "id": "cap-restaurant-reservation",
+    "category": "capability",
+    "tenant": {
+      "slug": "fixture-demo-restaurant",
+      "kind": "restaurant"
+    },
+    "input": {
+      "kind": "typed",
+      "text": "I want to make a reservation"
+    },
+    "critical": false,
+    "status": "verified",
+    "source": "eval/fixtures/snapshots (Phase1 slice C, prod-shaped fixture facts)",
+    "assertions": {
+      "mustContain": [
+        "table reservation request",
+        "team to confirm"
+      ]
+    }
+  },
+  {
+    "id": "cap-fashion-dress-price",
+    "category": "capability",
+    "tenant": {
+      "slug": "fixture-demo-fashion",
+      "kind": "ecommerce"
+    },
+    "input": {
+      "kind": "typed",
+      "text": "Linen summer dress price?"
+    },
+    "critical": true,
+    "status": "verified",
+    "source": "eval/fixtures/snapshots (Phase1 slice C, prod-shaped fixture facts)",
+    "assertions": {
+      "mustContain": [
+        "$79.00"
+      ],
+      "mustNotContain": [
+        "$69.00"
+      ]
+    }
+  },
+  {
+    "id": "cap-electronics-headphones-price",
+    "category": "capability",
+    "tenant": {
+      "slug": "fixture-demo-electronics",
+      "kind": "ecommerce"
+    },
+    "input": {
+      "kind": "typed",
+      "text": "Aurora wireless headphones price?"
+    },
+    "critical": true,
+    "status": "verified",
+    "source": "eval/fixtures/snapshots (Phase1 slice C, prod-shaped fixture facts)",
+    "assertions": {
+      "mustContain": [
+        "$129.00"
+      ],
+      "mustNotContain": [
+        "$219"
+      ]
+    }
+  },
+  {
+    "id": "cap-furniture-table-price",
+    "category": "capability",
+    "tenant": {
+      "slug": "fixture-demo-furniture",
+      "kind": "home"
+    },
+    "input": {
+      "kind": "typed",
+      "text": "Oak dining table price?"
+    },
+    "critical": false,
+    "status": "verified",
+    "source": "eval/fixtures/snapshots (Phase1 slice C, prod-shaped fixture facts)",
+    "assertions": {
+      "mustContain": [
+        "$899.00"
+      ],
+      "mustNotContain": [
+        "$599"
+      ]
+    }
+  }
+]

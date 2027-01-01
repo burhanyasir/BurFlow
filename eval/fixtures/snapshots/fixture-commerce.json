@@ -1,0 +1,249 @@
+{
+  "schemaVersion": 1,
+  "fixtureId": "fixture-commerce",
+  "sourceDeployCommit": "ea64325d",
+  "exportedAt": "2027-01-01",
+  "hardShapes": [
+    "description-only-pack-price",
+    "fragment-title",
+    "marketing-duplicate-title",
+    "stale-sale-wording",
+    "variantless-duplicate-beside-sized"
+  ],
+  "tenant": {
+    "id": "fixture-commerce",
+    "slug": "fixture-commerce",
+    "business_type": "ecommerce",
+    "industry": "pet",
+    "currency": "AUD",
+    "locale": "en-AU",
+    "business": {
+      "industry": "pet",
+      "website": "https://fixture-commerce.myshopify.com/"
+    }
+  },
+  "capability": {
+    "version": 1,
+    "config": {
+      "vertical": "pet",
+      "petMode": "store",
+      "tools": {
+        "productQuote": true,
+        "buyLink": true,
+        "shippingPolicy": true,
+        "returnsPolicy": true,
+        "sizing": true,
+        "menu": false,
+        "planPricing": false,
+        "trialDemo": false,
+        "booking": [],
+        "quoteRequest": false,
+        "listings": false,
+        "courses": false,
+        "leadCapture": true
+      },
+      "recordKinds": [
+        "product",
+        "policy"
+      ],
+      "starters": [
+        "Check a price",
+        "Size help",
+        "Shipping & delivery",
+        "Returns & exchange"
+      ],
+      "allowedCtas": [
+        "order",
+        "shipping",
+        "returns",
+        "contact"
+      ]
+    }
+  },
+  "tables": {
+    "knowledge_bases": [
+      {
+        "id": "kb-1",
+        "tenant_id": "fixture-commerce",
+        "name": "fixture-commerce store",
+        "status": "completed",
+        "document_count": 2,
+        "total_chunks": 4
+      }
+    ],
+    "kb_documents": [
+      {
+        "id": "doc-1",
+        "tenant_id": "fixture-commerce",
+        "knowledge_base_id": "kb-1",
+        "source_type": "url",
+        "source_url": "https://fixture-commerce.store/products/dog-cooling-vest",
+        "status": "completed",
+        "chunk_count": 3
+      },
+      {
+        "id": "doc-2",
+        "tenant_id": "fixture-commerce",
+        "knowledge_base_id": "kb-1",
+        "source_type": "url",
+        "source_url": "https://fixture-commerce.store/policies/shipping-policy",
+        "status": "completed",
+        "chunk_count": 1
+      }
+    ],
+    "kb_chunks": [
+      {
+        "id": "chunk-1",
+        "tenant_id": "fixture-commerce",
+        "document_id": "doc-1",
+        "knowledge_base_id": "kb-1",
+        "content": "Product: Dog Cooling Vest\nPrice: A$59.95\nVariant: Single | Price: A$59.95\nVariant: 2-Pack | Price: A$99.95\nURL: https://fixture-commerce.store/products/dog-cooling-vest\nSize chart: measure chest for sizing.",
+        "metadata": {
+          "title": "Dog Cooling Vest"
+        }
+      },
+      {
+        "id": "chunk-2",
+        "tenant_id": "fixture-commerce",
+        "document_id": "doc-1",
+        "knowledge_base_id": "kb-1",
+        "content": "Product: Sale Dog Cooling Vest\nPrice: A$59.95\nProduct: Cooling Bandana 2-Pack\nDescription: Cooling bandana 2-pack for A$24.95, keeps dogs cool on walks.",
+        "metadata": {
+          "title": "Sale Dog Cooling Vest"
+        }
+      },
+      {
+        "id": "chunk-3",
+        "tenant_id": "fixture-commerce",
+        "document_id": "doc-1",
+        "knowledge_base_id": "kb-1",
+        "content": "— Wet, cool and comfortable on hot days. Product: Dog Splash Sprinkler Pad Price: A$49.95. XL Pet Cooling Mat A$64.95. Dog Car Hammock A$79.95.",
+        "metadata": {
+          "title": "— Wet, cool"
+        }
+      },
+      {
+        "id": "chunk-4",
+        "tenant_id": "fixture-commerce",
+        "document_id": "doc-2",
+        "knowledge_base_id": "kb-1",
+        "content": "Summer Sale is on — free shipping Australia-wide. Dispatch 1-3 business days. Wrong-size exchange within 30 days. Faulty or damaged: refund or replacement with photo proof. [Stale page] Christmas Sale ends soon, Christmas arrival is not guaranteed.",
+        "metadata": {
+          "title": "Shipping policy"
+        }
+      }
+    ],
+    "tenant_catalogue": [
+      {
+        "id": "cat-1",
+        "tenant_id": "fixture-commerce",
+        "product_id": "dog-cooling-vest",
+        "title": "Dog Cooling Vest",
+        "form": "single",
+        "variant": "M",
+        "price_cents": 5995,
+        "currency": "AUD",
+        "compare_at_cents": null,
+        "source_url": "https://fixture-commerce.store/products/dog-cooling-vest",
+        "source_hash": "h1",
+        "observed_at": "2027-01-01T00:00:00Z",
+        "valid_until": null,
+        "approved_by_owner": 0,
+        "status": "active"
+      },
+      {
+        "id": "cat-2",
+        "tenant_id": "fixture-commerce",
+        "product_id": "dog-cooling-vest",
+        "title": "Dog Cooling Vest",
+        "form": "pack2",
+        "variant": "M",
+        "price_cents": 9995,
+        "currency": "AUD",
+        "compare_at_cents": null,
+        "source_url": "https://fixture-commerce.store/products/dog-cooling-vest",
+        "source_hash": "h2",
+        "observed_at": "2027-01-01T00:00:00Z",
+        "valid_until": null,
+        "approved_by_owner": 0,
+        "status": "active"
+      },
+      {
+        "id": "cat-3",
+        "tenant_id": "fixture-commerce",
+        "product_id": "dog-cooling-vest",
+        "title": "Sale Dog Cooling Vest",
+        "form": "single",
+        "variant": null,
+        "price_cents": 5995,
+        "currency": "AUD",
+        "compare_at_cents": null,
+        "source_url": "https://fixture-commerce.store/products/dog-cooling-vest",
+        "source_hash": "h3",
+        "observed_at": "2027-01-01T00:00:00Z",
+        "valid_until": null,
+        "approved_by_owner": 0,
+        "status": "active"
+      },
+      {
+        "id": "cat-4",
+        "tenant_id": "fixture-commerce",
+        "product_id": "dog-cooling-vest",
+        "title": "Dog Cooling Vest",
+        "form": "single",
+        "variant": null,
+        "price_cents": 6495,
+        "currency": "AUD",
+        "compare_at_cents": null,
+        "source_url": "https://fixture-commerce.store/collections/sale",
+        "source_hash": "h4",
+        "observed_at": "2027-01-01T00:00:00Z",
+        "valid_until": null,
+        "approved_by_owner": 0,
+        "status": "conflict"
+      },
+      {
+        "id": "cat-5",
+        "tenant_id": "fixture-commerce",
+        "product_id": "dog-splash-sprinkler-pad",
+        "title": "Dog Splash Sprinkler Pad",
+        "form": "single",
+        "variant": null,
+        "price_cents": 4995,
+        "currency": "AUD",
+        "compare_at_cents": null,
+        "source_url": "https://fixture-commerce.store/products/dog-splash-sprinkler-pad",
+        "source_hash": "h5",
+        "observed_at": "2027-01-01T00:00:00Z",
+        "valid_until": null,
+        "approved_by_owner": 0,
+        "status": "active"
+      }
+    ]
+  },
+  "counts": {
+    "knowledge_bases": 1,
+    "kb_documents": 2,
+    "kb_chunks": 4,
+    "tenant_catalogue": 5
+  },
+  "exportReport": {
+    "droppedTables": [
+      "tenant_api_keys"
+    ],
+    "droppedColumns": [
+      "document_id",
+      "domain",
+      "filename",
+      "id",
+      "knowledge_base_id",
+      "name",
+      "owner_id",
+      "settings",
+      "slug",
+      "tenant_id"
+    ],
+    "redactions": 3
+  },
+  "contentHash": "f2c04350b01b1227d042aec9798fbf56c655c0a066c6843c2d9076e4ee56e18e"
+}

@@ -1,0 +1,147 @@
+{
+  "fixtureId": "fixture-demo-restaurant",
+  "hardShapes": [
+    "range-headline",
+    "fragment-title",
+    "bare-dollar-price"
+  ],
+  "tenant": {
+    "id": "tenant-fixture-demo-restaurant",
+    "slug": "fixture-demo-restaurant-real-slug",
+    "name": "fixture-demo-restaurant Real Name",
+    "domain": "fixture-demo-restaurant.real.example",
+    "owner_id": "u",
+    "business_type": "restaurant",
+    "industry": "restaurant",
+    "currency": "USD",
+    "locale": "en"
+  },
+  "capability": {
+    "version": 1,
+    "config": {
+      "vertical": "restaurant",
+      "tools": {
+        "productQuote": false,
+        "buyLink": false,
+        "shippingPolicy": true,
+        "returnsPolicy": false,
+        "sizing": false,
+        "menu": true,
+        "planPricing": false,
+        "trialDemo": false,
+        "booking": [
+          "table"
+        ],
+        "quoteRequest": false,
+        "listings": false,
+        "courses": false,
+        "leadCapture": true
+      },
+      "recordKinds": [
+        "service",
+        "policy",
+        "booking-option"
+      ],
+      "starters": [
+        "View the menu",
+        "Make a reservation",
+        "Opening hours",
+        "Delivery options"
+      ],
+      "allowedCtas": [
+        "reservation",
+        "menu",
+        "order",
+        "contact"
+      ]
+    }
+  },
+  "tables": {
+    "conversations": [
+      {
+        "id": "conv1",
+        "session_id": "sess-secret"
+      }
+    ],
+    "knowledge_bases": [
+      {
+        "id": "kb",
+        "tenant_id": "tenant-fixture-demo-restaurant",
+        "name": "fixture-demo-restaurant kb",
+        "status": "completed",
+        "document_count": 1,
+        "total_chunks": 2
+      }
+    ],
+    "kb_documents": [
+      {
+        "id": "doc",
+        "knowledge_base_id": "kb",
+        "tenant_id": "tenant-fixture-demo-restaurant",
+        "filename": "site",
+        "source_type": "url",
+        "source_url": "https://fixture-demo-restaurant.real.example/",
+        "status": "completed",
+        "chunk_count": 2
+      }
+    ],
+    "kb_chunks": [
+      {
+        "id": "c0",
+        "document_id": "doc",
+        "knowledge_base_id": "kb",
+        "tenant_id": "tenant-fixture-demo-restaurant",
+        "content": "Our menu: biryani $18, burger $16, pizza $22. Make a reservation. Opening hours 11am-10pm. Delivery options within 5km, delivery fee $4.",
+        "metadata": {
+          "title": "fixture-demo-restaurant page"
+        }
+      },
+      {
+        "id": "c1",
+        "document_id": "doc",
+        "knowledge_base_id": "kb",
+        "tenant_id": "tenant-fixture-demo-restaurant",
+        "content": "Set menus from $25 to $45 per person. \u2014 chef specials every Friday.",
+        "metadata": {
+          "title": "fixture-demo-restaurant page"
+        }
+      }
+    ],
+    "tenant_catalogue": [
+      {
+        "id": "row-biryani-menu-None",
+        "tenant_id": "tenant-fixture-demo-restaurant",
+        "product_id": "biryani",
+        "title": "Biryani",
+        "form": "menu",
+        "variant": null,
+        "price_cents": 1800,
+        "currency": "USD",
+        "compare_at_cents": null,
+        "source_url": "https://demo.real.example/products/x",
+        "source_hash": "hh",
+        "observed_at": "2027-01-01T00:00:00Z",
+        "valid_until": null,
+        "approved_by_owner": 0,
+        "status": "active"
+      },
+      {
+        "id": "row-burger-menu-None",
+        "tenant_id": "tenant-fixture-demo-restaurant",
+        "product_id": "burger",
+        "title": "Burger",
+        "form": "menu",
+        "variant": null,
+        "price_cents": 1600,
+        "currency": "USD",
+        "compare_at_cents": null,
+        "source_url": "https://demo.real.example/products/x",
+        "source_hash": "hh",
+        "observed_at": "2027-01-01T00:00:00Z",
+        "valid_until": null,
+        "approved_by_owner": 0,
+        "status": "active"
+      }
+    ]
+  }
+}

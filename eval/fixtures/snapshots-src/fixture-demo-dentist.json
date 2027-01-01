@@ -1,0 +1,127 @@
+{
+  "fixtureId": "fixture-demo-dentist",
+  "hardShapes": [
+    "fragment-title",
+    "bare-dollar-price"
+  ],
+  "tenant": {
+    "id": "tenant-fixture-demo-dentist",
+    "slug": "fixture-demo-dentist-real-slug",
+    "name": "fixture-demo-dentist Real Name",
+    "domain": "fixture-demo-dentist.real.example",
+    "owner_id": "u",
+    "business_type": "dentist",
+    "industry": "dental clinic",
+    "currency": "USD",
+    "locale": "en"
+  },
+  "capability": {
+    "version": 1,
+    "config": {
+      "vertical": "clinic",
+      "tools": {
+        "productQuote": false,
+        "buyLink": false,
+        "shippingPolicy": false,
+        "returnsPolicy": false,
+        "sizing": false,
+        "menu": false,
+        "planPricing": false,
+        "trialDemo": false,
+        "booking": [
+          "appointment"
+        ],
+        "quoteRequest": false,
+        "listings": false,
+        "courses": false,
+        "leadCapture": true
+      },
+      "recordKinds": [
+        "service",
+        "policy",
+        "booking-option"
+      ],
+      "starters": [
+        "Book an appointment",
+        "View services",
+        "Check pricing",
+        "Opening hours"
+      ],
+      "allowedCtas": [
+        "book_appointment",
+        "contact"
+      ]
+    }
+  },
+  "tables": {
+    "conversations": [
+      {
+        "id": "conv1",
+        "session_id": "sess-secret"
+      }
+    ],
+    "knowledge_bases": [
+      {
+        "id": "kb",
+        "tenant_id": "tenant-fixture-demo-dentist",
+        "name": "fixture-demo-dentist kb",
+        "status": "completed",
+        "document_count": 1,
+        "total_chunks": 2
+      }
+    ],
+    "kb_documents": [
+      {
+        "id": "doc",
+        "knowledge_base_id": "kb",
+        "tenant_id": "tenant-fixture-demo-dentist",
+        "filename": "site",
+        "source_type": "url",
+        "source_url": "https://fixture-demo-dentist.real.example/",
+        "status": "completed",
+        "chunk_count": 2
+      }
+    ],
+    "kb_chunks": [
+      {
+        "id": "c0",
+        "document_id": "doc",
+        "knowledge_base_id": "kb",
+        "tenant_id": "tenant-fixture-demo-dentist",
+        "content": "Dental clinic services: checkup and cleaning $95, teeth whitening from $249. Book an appointment. Opening hours Monday to Friday 8am-6pm. Insurance accepted, cover mentioned only.",
+        "metadata": {
+          "title": "fixture-demo-dentist page"
+        }
+      },
+      {
+        "id": "c1",
+        "document_id": "doc",
+        "knowledge_base_id": "kb",
+        "tenant_id": "tenant-fixture-demo-dentist",
+        "content": "\u2014 Gentle care for nervous patients. Emergency appointments same day when available.",
+        "metadata": {
+          "title": "fixture-demo-dentist page"
+        }
+      }
+    ],
+    "tenant_catalogue": [
+      {
+        "id": "row-checkup-cleaning-service-None",
+        "tenant_id": "tenant-fixture-demo-dentist",
+        "product_id": "checkup-cleaning",
+        "title": "Checkup and Cleaning",
+        "form": "service",
+        "variant": null,
+        "price_cents": 9500,
+        "currency": "USD",
+        "compare_at_cents": null,
+        "source_url": "https://demo.real.example/products/x",
+        "source_hash": "hh",
+        "observed_at": "2027-01-01T00:00:00Z",
+        "valid_until": null,
+        "approved_by_owner": 0,
+        "status": "active"
+      }
+    ]
+  }
+}

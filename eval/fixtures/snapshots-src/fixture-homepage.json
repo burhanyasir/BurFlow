@@ -1,0 +1,171 @@
+{
+  "fixtureId": "fixture-homepage",
+  "hardShapes": [
+    "conflicting-plan-ladders",
+    "bare-dollar-price",
+    "fragment-title",
+    "marketing-duplicate-title"
+  ],
+  "tenant": {
+    "id": "tenant-real-1",
+    "slug": "burflow-1e3aad",
+    "name": "BurFlow",
+    "domain": "bur-flow.vercel.app",
+    "owner_id": "user-1",
+    "owner_email": "owner@real.example",
+    "stripe_customer_id": "cus_secret",
+    "business_type": "ecommerce",
+    "industry": "saas",
+    "currency": "USD",
+    "locale": "en",
+    "settings": "{\"business\": {\"industry\": \"saas\", \"website\": \"https://bur-flow.vercel.app\"}, \"apiKey\": \"sk-live-12345678\"}"
+  },
+  "capability": {
+    "version": 1,
+    "config": {
+      "vertical": "saas",
+      "tools": {
+        "productQuote": false,
+        "buyLink": false,
+        "shippingPolicy": false,
+        "returnsPolicy": false,
+        "sizing": false,
+        "menu": false,
+        "planPricing": true,
+        "trialDemo": true,
+        "booking": [
+          "demo"
+        ],
+        "quoteRequest": false,
+        "listings": false,
+        "courses": false,
+        "leadCapture": true
+      },
+      "recordKinds": [
+        "plan",
+        "policy",
+        "booking-option"
+      ],
+      "starters": [
+        "View Pricing",
+        "See Features",
+        "Book a Demo",
+        "Start Free"
+      ],
+      "allowedCtas": [
+        "start_free_trial",
+        "book_demo",
+        "pricing",
+        "contact_sales"
+      ]
+    }
+  },
+  "tables": {
+    "users": [
+      {
+        "id": "user-1",
+        "email": "owner@real.example",
+        "password_hash": "hash"
+      }
+    ],
+    "leads": [
+      {
+        "id": "lead-1",
+        "name": "Real Person",
+        "email": "lead@real.example",
+        "phone": "+61 400 000 000"
+      }
+    ],
+    "knowledge_bases": [
+      {
+        "id": "kb-real",
+        "tenant_id": "tenant-real-1",
+        "name": "BurFlow site",
+        "status": "completed",
+        "document_count": 3,
+        "total_chunks": 4
+      }
+    ],
+    "kb_documents": [
+      {
+        "id": "doc-real-1",
+        "knowledge_base_id": "kb-real",
+        "tenant_id": "tenant-real-1",
+        "filename": "pricing",
+        "source_type": "url",
+        "source_url": "https://bur-flow.vercel.app/pricing",
+        "status": "completed",
+        "chunk_count": 2,
+        "error": null
+      },
+      {
+        "id": "doc-real-2",
+        "knowledge_base_id": "kb-real",
+        "tenant_id": "tenant-real-1",
+        "filename": "old-pricing",
+        "source_type": "url",
+        "source_url": "https://bur-flow.vercel.app/old-pricing",
+        "status": "completed",
+        "chunk_count": 1,
+        "error": null
+      },
+      {
+        "id": "doc-real-3",
+        "knowledge_base_id": "kb-real",
+        "tenant_id": "tenant-real-1",
+        "filename": "features",
+        "source_type": "url",
+        "source_url": "https://bur-flow.vercel.app/features",
+        "status": "completed",
+        "chunk_count": 1,
+        "error": null
+      }
+    ],
+    "kb_chunks": [
+      {
+        "id": "c1",
+        "document_id": "doc-real-1",
+        "knowledge_base_id": "kb-real",
+        "tenant_id": "tenant-real-1",
+        "embedding": "blob",
+        "content": "[Pricing] Plans: Free $0 / Starter $29 / Pro $49 / Advanced $99 per month. Book a demo or start free. Contact sales at hello@burflow.example or +61 400 111 222.",
+        "metadata": {
+          "title": "Pricing",
+          "source_url": "https://bur-flow.vercel.app/pricing",
+          "api_key": "sk-chunk-12345678"
+        }
+      },
+      {
+        "id": "c2",
+        "document_id": "doc-real-2",
+        "knowledge_base_id": "kb-real",
+        "tenant_id": "tenant-real-1",
+        "content": "[Old pricing \u2014 stale page] Growth $79 / Pro $149 / Enterprise $299 per month. 14-day trial on every plan.",
+        "metadata": {
+          "title": "Old pricing"
+        }
+      },
+      {
+        "id": "c3",
+        "document_id": "doc-real-3",
+        "knowledge_base_id": "kb-real",
+        "tenant_id": "tenant-real-1",
+        "content": "\u2014 and visitor behaviour tracking, lead capture and booking requests in the dashboard. BurFlow scans your website and answers visitors from your own knowledge.",
+        "metadata": {
+          "title": "\u2014 and visitor behaviour"
+        }
+      },
+      {
+        "id": "c4",
+        "document_id": "doc-real-3",
+        "knowledge_base_id": "kb-real",
+        "tenant_id": "tenant-real-1",
+        "content": "[Sale BurFlow] Sale BurFlow Advanced plan $99 per month. BurFlow Advanced plan $99 per month.",
+        "metadata": {
+          "title": "Sale BurFlow"
+        }
+      }
+    ],
+    "tenant_catalogue": []
+  }
+}

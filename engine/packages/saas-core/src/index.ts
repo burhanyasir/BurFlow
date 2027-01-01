@@ -119,6 +119,54 @@ export type {
   CatalogueScanResult, GetCatalogueRowsOptions, CatalogueTextSource,
   CatalogueConflictGroup,
 } from './catalogue/catalogue-store';
+// Typed records (Phase 1 slice A jan1): five record kinds on the
+// catalogue table family; flag defaults off, chat path untouched.
+export {
+  SOURCE_KINDS, POLICY_TOPICS, QUOTE_CONFIDENCE_FLOOR,
+  SOURCE_SHAPE_CONFIDENCE, LEGACY_CATALOGUE_CONFIDENCE,
+  isRecordKind, isSourceKind, recordIdentityId, typedIdentityId,
+  confidenceForSourceShape, effectiveConfidence, canGroundClaim,
+  typedRecordId, typedRecordRowId, typedOptionId,
+  validateTypedRecord, flattenTypedRecord, regroupTypedRows,
+  typedRowValueSignature, markTypedConflicts,
+} from './catalogue/typed-records';
+export type {
+  RecordStatus, SourceKind, Availability, PriceBasis,
+  PlanPeriod, PolicyTopic, PolicySale, BookingField,
+  TypedRecordBase, ProductOption, ProductRecord, ServiceOption,
+  ServiceRecord, PlanOption, PlanRecord, PolicyRecord,
+  BookingOptionRecord, TypedRecord, TypedRecordInput,
+  SourceShape, TypedRecordRow, TypedConflict,
+} from './catalogue/typed-records';
+export {
+  writeTypedRecords, getTypedRows, getTypedRecords,
+  listTypedConflicts, approveTypedRecord, dismissTypedRecord,
+} from './catalogue/typed-store';
+export type {
+  TypedWriteResult, GetTypedRowsOptions, GetTypedRecordsOptions,
+  TypedConflictGroup,
+} from './catalogue/typed-store';
+export {
+  TYPED_PLAN_MODE_ENV, TYPED_PLAN_MODE_FLAG_KEY,
+  parseTypedPlanMode, resolveTypedPlanMode, typedPlanModeFromEnv,
+} from './catalogue/typed-plan-mode';
+export type { TypedPlanMode } from './catalogue/typed-plan-mode';
+// Typed extractors (Phase 1 slice B jan1) + extractor->store bridge
+// (integration jan1): scan-time only, flag-gated, chat untouched.
+export {
+  extractTypedRecords, policyFromSaleRecord, policyTopicOf,
+  bookingKindOf, fragmentReason, extractedIdentityId, CONFIDENCE,
+} from './catalogue/typed-extractors';
+export type {
+  ExtractedRecord, ExtractedConflict, ExtractTypedResult,
+  ExtractTypedOptions, OwnerReviewItem, FragmentReason,
+} from './catalogue/typed-extractors';
+export {
+  writeExtractedTypedRecords, syncTypedRecordsFromTexts,
+} from './catalogue/typed-extract-store';
+export type {
+  TypedExtractWriteResult, TypedSyncResult,
+} from './catalogue/typed-extract-store';
 export { assertPublicUrl, resolvePublicUrl, createPublicUrlResolver, isPrivateHostname, isPrivateIpAddress, isAllowedUrlPort, isAllowedRedirectTarget, SsrfBlockedError } from './services/ssrf-guard';
 export type { AssertPublicUrlOptions, DnsLookupAll, ResolvedPublicUrl, PublicUrlResolver } from './services/ssrf-guard';
 export { fetchPublicUrl } from './services/safe-fetch';
@@ -201,3 +249,21 @@ export { getPlanConfig, normalizePlanId, isUnlimited, UNLIMITED_THRESHOLD } from
 export type { PlanConfig, StripePlanConfig } from './stripe';
 export { deriveWidgetDefaults } from './widget-defaults/derive';
 export type { WidgetDerivedDefaults, DerivedStarterButton, DerivedBusinessType } from './widget-defaults/derive';
+// Canonical capability config (Phase 1 slice C): one Vertical /
+// CapabilityConfig for every surface, defined in core-types.
+export {
+  VERTICALS, BOOKING_KINDS, RECORD_KINDS,
+  VERTICAL_STARTERS, VERTICAL_CTAS,
+  capabilityConfigForVertical, capabilityConfigFromProfile,
+  applyOwnerOverrides, bookingKindForVertical, verticalFromAlias,
+  verticalFromDerivedBusinessType, derivedBusinessTypeFromVertical,
+  bookingKindForTypeText, isClinicTypeText,
+  serializeCapabilityConfig, parseCapabilityConfig,
+  capabilityConfigFromSettings, capabilityConfigSettingsPatch,
+  CAPABILITY_CONFIG_VERSION,
+} from '@conversation-engine/core-types';
+export type {
+  Vertical, BookingKind, RecordKind, CapabilityTools, CapabilityConfig,
+  CapabilityOverrides, CapabilityConfigOptions, CapabilityProfileLike,
+  StoredCapabilityConfig,
+} from '@conversation-engine/core-types';

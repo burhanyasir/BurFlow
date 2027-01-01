@@ -36,7 +36,7 @@ import { KnowledgeAdminStore } from './knowledge-admin-store';
 import { createKnowledgeAdminRouter } from './knowledge-admin-api';
 import { KnowledgeWorker } from './knowledge-worker';
 import { KnowledgeRetriever } from '@conversation-engine/knowledge-pipeline';
-import { createPrimaryDatabase, assertSaaSMigrationsApplied, UserRepository, TenantRepository, generateToken, generateVerificationToken, comparePasswordAsync, WebsiteScanRepository, ScannedPageRepository, KnowledgeBaseRepository, KbDocumentRepository, KbChunkRepository, syncCatalogueFromTexts } from '@conversation-engine/saas-core';
+import { createPrimaryDatabase, assertSaaSMigrationsApplied, UserRepository, TenantRepository, generateToken, generateVerificationToken, comparePasswordAsync, WebsiteScanRepository, ScannedPageRepository, KnowledgeBaseRepository, KbDocumentRepository, KbChunkRepository, syncCatalogueFromTexts, syncTypedRecordsFromTexts } from '@conversation-engine/saas-core';
 import { createWebsiteScanScheduler } from './scheduler';
 import { backgroundLoopStatuses } from './background-loops';
 import { guardServerListenErrors } from './http-listen-guard';
@@ -791,8 +791,10 @@ const websiteScanScheduler = createWebsiteScanScheduler({
   docRepo: new KbDocumentRepository(authDb),
   chunkRepo: new KbChunkRepository(authDb),
   onCatalogueScan: (tenantId, pages) => {
-    syncCatalogueFromTexts(authDb, tenantId,
-      pages.map((pg) => ({ text: pg.text, sourceUrl: pg.url })));
+    const sources = pages.map((pg) => ({ text: pg.text, sourceUrl: pg.url }));
+    syncCatalogueFromTexts(authDb, tenantId, sources);
+    // Phase 1 typed records, scan-time only; flag defaults off.
+    syncTypedRecordsFromTexts(authDb, tenantId, sources);
   },
 });
 websiteScanScheduler.start();

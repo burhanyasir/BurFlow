@@ -37,6 +37,7 @@ function parseExpected(sql) {
     const pk = [];
     const unique = [];
     let checks = 0;
+    const checkNames = new Set();
     const fks = new Set();
     for (const rawLine of body.split('\n')) {
       const line = rawLine.trim();
@@ -51,6 +52,7 @@ function parseExpected(sql) {
         if (m) unique.push(m[1].split(',').map((s) => s.trim()));
       } else if (/^CHECK\s*\(/.test(line)) {
         checks += 1;
+        checkNames.add(`${name}_check${checks}`);
       } else if (/^FOREIGN KEY/.test(line)) {
         const m = /\bREFERENCES\s+(\w+)/.exec(line);
         if (m) fks.add(m[1]);
@@ -67,7 +69,10 @@ function parseExpected(sql) {
         const nullable = !/\bNOT NULL\b/.test(rest);
         if (/\bPRIMARY KEY\b/.test(rest)) pk.push(colName);
         if (/\bUNIQUE\b/.test(rest)) unique.push([colName]);
-        if (/\bCHECK\s*\(/.test(rest)) checks += 1;
+        if (/\bCHECK\s*\(/.test(rest)) {
+          checks += 1;
+          checkNames.add(`${name}_${colName}_check`);
+        }
         const fkm = /\bREFERENCES\s+(\w+)/.exec(rest);
         if (fkm) fks.add(fkm[1]);
         columns.push({ name: colName, type, nullable });
@@ -79,7 +84,7 @@ function parseExpected(sql) {
       const c = colByName.get(p);
       if (c) c.nullable = false;
     }
-    tables.set(name, { columns, pk, unique, checks, fks });
+    tables.set(name, { columns, pk, unique, checks, checkNames, fks });
   }
 
   // Handle ALTER TABLE ... ADD COLUMN from later migrations
@@ -97,6 +102,42 @@ function parseExpected(sql) {
     if (!tbl.columns.some(c => c.name === colName)) {
       tbl.columns.push({ name: colName, type, nullable: !/\bNOT NULL\b/i.test(am[4] || '') });
     }
+  }
+
+  // ALTER TABLE ... ALTER COLUMN ... DROP NOT NULL and
+  // ADD/DROP CONSTRAINT ... CHECK (migration 030 typed records).
+  // Recorded as alterations on a stub table entry; verifySchema
+  // applies them to the merged expectation in file order. A DROP
+  // of a constraint that does not exist yet (IF EXISTS guard for
+  // a not-yet-added name) is a no-op, matching PostgreSQL.
+  const stubFor = (tblName) => {
+    if (!tables.has(tblName)) {
+      tables.set(tblName, {
+        columns: [], pk: [], unique: [], checks: 0,
+        checkNames: new Set(), fks: new Set(),
+        dropNotNull: [], addCheckNames: [], dropCheckNames: [],
+      });
+    }
+    const tbl = tables.get(tblName);
+    tbl.dropNotNull = tbl.dropNotNull || [];
+    tbl.addCheckNames = tbl.addCheckNames || [];
+    tbl.dropCheckNames = tbl.dropCheckNames || [];
+    return tbl;
+  };
+  const dropNotNullRe = /ALTER TABLE\s+(\w+)\s+ALTER COLUMN\s+(\w+)\s+DROP NOT NULL/gi;
+  let dnm;
+  while ((dnm = dropNotNullRe.exec(sql)) !== null) {
+    stubFor(dnm[1]).dropNotNull.push(dnm[2]);
+  }
+  const addCheckRe = /ALTER TABLE\s+(\w+)\s+ADD CONSTRAINT\s+(\w+)\s+CHECK\s*\(/gi;
+  let acm;
+  while ((acm = addCheckRe.exec(sql)) !== null) {
+    stubFor(acm[1]).addCheckNames.push(acm[2]);
+  }
+  const dropCheckRe = /ALTER TABLE\s+(\w+)\s+DROP CONSTRAINT\s+(?:IF EXISTS\s+)?(\w+)/gi;
+  let dcm;
+  while ((dcm = dropCheckRe.exec(sql)) !== null) {
+    stubFor(dcm[1]).dropCheckNames.push(dcm[2]);
   }
 
   // CREATE UNIQUE INDEX (supports partial indexes with WHERE clause)
@@ -228,12 +269,31 @@ async function verifySchema(adapter, sqlFile = DEFAULT_SQL_FILE) {
     // Merge tables
     for (const [name, tbl] of parsed.tables) {
       if (!expected.tables.has(name)) {
-        expected.tables.set(name, { columns: [...tbl.columns], pk: [...tbl.pk], unique: [...tbl.unique], checks: tbl.checks, fks: new Set(tbl.fks) });
+        expected.tables.set(name, {
+          columns: [...tbl.columns], pk: [...tbl.pk],
+          unique: [...tbl.unique], checks: tbl.checks,
+          checkNames: new Set(tbl.checkNames || []),
+          fks: new Set(tbl.fks),
+        });
       } else {
         const existing = expected.tables.get(name);
+        existing.checkNames = existing.checkNames || new Set();
         for (const col of tbl.columns) {
           if (!existing.columns.some(c => c.name === col.name)) {
             existing.columns.push(col);
+          }
+        }
+        for (const colName of tbl.dropNotNull || []) {
+          const col = existing.columns.find(c => c.name === colName);
+          if (col) col.nullable = true;
+        }
+        for (const checkName of tbl.dropCheckNames || []) {
+          if (existing.checkNames.delete(checkName)) existing.checks -= 1;
+        }
+        for (const checkName of tbl.addCheckNames || []) {
+          if (!existing.checkNames.has(checkName)) {
+            existing.checkNames.add(checkName);
+            existing.checks += 1;
           }
         }
       }

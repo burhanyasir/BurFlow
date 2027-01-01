@@ -1,0 +1,127 @@
+[
+  {
+    "id": "ru-vest-price",
+    "category": "roman-urdu-paraphrase",
+    "tenant": {
+      "slug": "burhan-s-organization-9ee3ad",
+      "kind": "commerce-pet"
+    },
+    "input": {
+      "kind": "typed",
+      "text": "bhai vest kitne ka hai?"
+    },
+    "critical": false,
+    "status": "verified",
+    "source": "repo fixtures: basket-buyintent-dec31.test.ts + compound-1253 test (vest 59.95/2-pack 99.95, mat 64.95, car hammock 79.95, cat hammock 44.95, bandana 2-pack 24.95, splash 49.95)",
+    "assertions": {
+      "maxLatencyMs": 20000,
+      "mustContain": [
+        "A$59.95"
+      ]
+    }
+  },
+  {
+    "id": "ru-2vest-1mat",
+    "category": "roman-urdu-paraphrase",
+    "tenant": {
+      "slug": "burhan-s-organization-9ee3ad",
+      "kind": "commerce-pet"
+    },
+    "input": {
+      "kind": "typed",
+      "text": "do vest aur ek mat ka total kitna bane ga?"
+    },
+    "critical": true,
+    "status": "verified",
+    "source": "repo fixtures: basket-buyintent-dec31.test.ts + compound-1253 test (vest 59.95/2-pack 99.95, mat 64.95, car hammock 79.95, cat hammock 44.95, bandana 2-pack 24.95, splash 49.95)",
+    "assertions": {
+      "maxLatencyMs": 20000,
+      "mustContain": [
+        "A$164.90"
+      ],
+      "mustNotContain": [
+        "A$184.85"
+      ]
+    }
+  },
+  {
+    "id": "ru-shipping",
+    "category": "roman-urdu-paraphrase",
+    "tenant": {
+      "slug": "burhan-s-organization-9ee3ad",
+      "kind": "commerce-pet"
+    },
+    "input": {
+      "kind": "typed",
+      "text": "delivery charges kitne hain, free hai kya?"
+    },
+    "critical": false,
+    "status": "verified",
+    "source": "repo fixtures: basket-buyintent-dec31.test.ts + compound-1253 test (vest 59.95/2-pack 99.95, mat 64.95, car hammock 79.95, cat hammock 44.95, bandana 2-pack 24.95, splash 49.95)",
+    "assertions": {
+      "maxLatencyMs": 20000,
+      "mustContainAny": [
+        [
+          "free"
+        ]
+      ]
+    }
+  },
+  {
+    "id": "ru-order-kaise",
+    "category": "roman-urdu-paraphrase",
+    "tenant": {
+      "slug": "burhan-s-organization-9ee3ad",
+      "kind": "commerce-pet"
+    },
+    "input": {
+      "kind": "typed",
+      "text": "vest order kaise karun?"
+    },
+    "critical": false,
+    "status": "verified",
+    "source": "repo fixtures: basket-buyintent-dec31.test.ts + compound-1253 test (vest 59.95/2-pack 99.95, mat 64.95, car hammock 79.95, cat hammock 44.95, bandana 2-pack 24.95, splash 49.95)",
+    "assertions": {
+      "maxLatencyMs": 20000,
+      "links": [
+        "https://wagbreeze.store/products/dog-cooling-vest"
+      ]
+    }
+  },
+  {
+    "id": "ru-mat-paraphrase-en",
+    "category": "roman-urdu-paraphrase",
+    "tenant": {
+      "slug": "burhan-s-organization-9ee3ad",
+      "kind": "commerce-pet"
+    },
+    "input": {
+      "kind": "typed",
+      "text": "How much for the cooling mat, and is shipping included?"
+    },
+    "critical": false,
+    "status": "verified",
+    "source": "repo fixtures: basket-buyintent-dec31.test.ts + compound-1253 test (vest 59.95/2-pack 99.95, mat 64.95, car hammock 79.95, cat hammock 44.95, bandana 2-pack 24.95, splash 49.95)",
+    "assertions": {
+      "maxLatencyMs": 20000,
+      "mustContain": [
+        "A$64.95"
+      ],
+      "halves": [
+        {
+          "name": "mat price",
+          "anyOf": [
+            "A$64.95"
+          ]
+        },
+        {
+          "name": "shipping",
+          "anyOf": [
+            "free",
+            "included"
+          ]
+        }
+      ]
+    }
+  }
+]

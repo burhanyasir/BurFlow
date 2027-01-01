@@ -1,0 +1,145 @@
+{
+  "schemaVersion": 1,
+  "fixtureId": "fixture-demo-electronics",
+  "sourceDeployCommit": "ea64325d",
+  "exportedAt": "2027-01-01",
+  "hardShapes": [
+    "bare-dollar-price",
+    "description-only-pack-price",
+    "fragment-title",
+    "range-headline"
+  ],
+  "tenant": {
+    "id": "fixture-demo-electronics",
+    "slug": "fixture-demo-electronics",
+    "business_type": "electronics",
+    "industry": "electronics",
+    "currency": "USD",
+    "locale": "en"
+  },
+  "capability": {
+    "version": 1,
+    "config": {
+      "vertical": "ecommerce",
+      "tools": {
+        "productQuote": true,
+        "buyLink": true,
+        "shippingPolicy": true,
+        "returnsPolicy": true,
+        "sizing": false,
+        "menu": false,
+        "planPricing": false,
+        "trialDemo": false,
+        "booking": [],
+        "quoteRequest": false,
+        "listings": false,
+        "courses": false,
+        "leadCapture": true
+      },
+      "recordKinds": [
+        "product",
+        "policy"
+      ],
+      "starters": [
+        "Check a price",
+        "Best sellers",
+        "Shipping & delivery",
+        "Returns & exchange"
+      ],
+      "allowedCtas": [
+        "order",
+        "shipping",
+        "returns",
+        "contact"
+      ]
+    }
+  },
+  "tables": {
+    "knowledge_bases": [
+      {
+        "id": "kb-1",
+        "tenant_id": "fixture-demo-electronics",
+        "name": "fixture-demo-electronics kb",
+        "status": "completed",
+        "document_count": 1,
+        "total_chunks": 2
+      }
+    ],
+    "kb_documents": [
+      {
+        "id": "doc-1",
+        "tenant_id": "fixture-demo-electronics",
+        "knowledge_base_id": "kb-1",
+        "source_type": "url",
+        "source_url": "https://fixture-demo-electronics.example/",
+        "status": "completed",
+        "chunk_count": 2
+      }
+    ],
+    "kb_chunks": [
+      {
+        "id": "chunk-1",
+        "tenant_id": "fixture-demo-electronics",
+        "document_id": "doc-1",
+        "knowledge_base_id": "kb-1",
+        "content": "Product: Aurora Wireless Headphones\nPrice: $129.00\nDescription: Headphones with case. The 2-pack bundle is $219 inside this description only.",
+        "metadata": {
+          "title": "fixture-demo-electronics page"
+        }
+      },
+      {
+        "id": "chunk-2",
+        "tenant_id": "fixture-demo-electronics",
+        "document_id": "doc-1",
+        "knowledge_base_id": "kb-1",
+        "content": "Headphones and earbuds from $39 to $299. Shipping calculated at checkout, 30-day returns. — with noise cancelling",
+        "metadata": {
+          "title": "fixture-demo-electronics page"
+        }
+      }
+    ],
+    "tenant_catalogue": [
+      {
+        "id": "cat-1",
+        "tenant_id": "fixture-demo-electronics",
+        "product_id": "aurora-wireless-headphones",
+        "title": "Aurora Wireless Headphones",
+        "form": "single",
+        "variant": null,
+        "price_cents": 12900,
+        "currency": "USD",
+        "compare_at_cents": null,
+        "source_url": "https://fixture-demo-electronics.example/products/x",
+        "source_hash": "hh",
+        "observed_at": "2027-01-01T00:00:00Z",
+        "valid_until": null,
+        "approved_by_owner": 0,
+        "status": "active"
+      }
+    ]
+  },
+  "counts": {
+    "knowledge_bases": 1,
+    "kb_documents": 1,
+    "kb_chunks": 2,
+    "tenant_catalogue": 1
+  },
+  "exportReport": {
+    "droppedTables": [
+      "conversations"
+    ],
+    "droppedColumns": [
+      "document_id",
+      "domain",
+      "filename",
+      "id",
+      "knowledge_base_id",
+      "name",
+      "owner_id",
+      "slug",
+      "tenant_id"
+    ],
+    "redactions": 0
+  },
+  "contentHash": "ac04a42d4a3e5e8fdc1bab53f24ab2e797d7017c060359516b1654e800549be7"
+}

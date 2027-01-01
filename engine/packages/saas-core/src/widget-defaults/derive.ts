@@ -1,3 +1,20 @@
+/**
+ * Widget derived defaults — adapter over the canonical capability
+ * config (core-types capability-config.ts, Phase 1 slice C).
+ * Detection scoring stays here; starter-question / primary-label
+ * tables live in the canonical module keyed by Vertical and are
+ * read through verticalFromDerivedBusinessType, so this surface
+ * can never drift from the one config. Behaviour-identical to the
+ * pre-adapter tables (equivalence tests pin every type).
+ */
+import {
+  verticalFromDerivedBusinessType,
+  WIDGET_STARTER_QUESTIONS,
+  WIDGET_TOPIC_QUESTIONS,
+  WIDGET_PRIMARY_LABELS,
+  WIDGET_PRIMARY_CATEGORIES,
+} from '@conversation-engine/core-types';
+
 export interface DerivedStarterButton {
   id: string;
   label: string;
@@ -81,111 +98,7 @@ const TYPE_KEYWORDS: Array<{ type: Exclude<DerivedBusinessType, 'general'>; word
   },
 ];
 
-const TYPE_BASES: Record<DerivedBusinessType, string[]> = {
-  pet: ['What are your best-selling products?', 'Which size should I choose?', 'How fast is shipping?', 'What is your return policy?'],
-  beauty: ['Which shade or product suits my skin?', 'What ingredients does it contain?', 'How fast is shipping?', 'What is your return policy?'],
-  home: ['What are the dimensions and materials?', 'How does delivery and assembly work?', 'What warranty applies?', 'What is your return policy?'],
-  education: ['What courses do you offer?', 'How do I book counselling?', 'What are the fees and admission steps?', 'What are the class timings?'],
-  services: ['What services do you offer?', 'How do I book an appointment?', 'Can I get a quote?', 'Which areas do you cover?'],
-  ecommerce: ['What are your best-selling products?', 'How fast is shipping?', 'What is your return policy?', 'Do you have any discounts or deals?'],
-  healthcare: ['What services do you offer?', 'How do I book an appointment?', 'Do you accept insurance?', 'What are your hours?'],
-  restaurant: ['What is on your menu?', 'How do I make a reservation?', 'Do you have dietary or vegetarian options?', 'What are your hours?'],
-  real_estate: ['What listings do you have available?', 'How do I book a showing?', 'What areas do you serve?', 'How do I get in touch?'],
-  saas: ['What does your product do?', 'How much does it cost?', 'Is there a free trial or demo?', 'How do I get started?'],
-  general: ['What do you offer?', 'How can I get started?', 'Do you have pricing or rates?', 'How do I contact you?'],
-};
-
-const TOPIC_QUESTIONS: Record<DerivedBusinessType, Partial<Record<string, string>>> = {
-  pet: {
-    shipping: 'How fast is shipping?',
-    returns: 'What is your return policy?',
-    pricing: 'Do you have any discounts or deals?',
-    products: 'What products do you offer?',
-    booking: 'Which size should I choose?',
-    hours: 'What are your hours?',
-    contact: 'How can I contact you?',
-  },
-  beauty: {
-    shipping: 'How fast is shipping?',
-    returns: 'What is your return policy?',
-    pricing: 'Do you have any discounts or deals?',
-    products: 'Which shade or product suits my skin?',
-    hours: 'What are your hours?',
-    contact: 'How can I contact you?',
-  },
-  home: {
-    shipping: 'How does delivery and assembly work?',
-    returns: 'What is your return policy?',
-    pricing: 'Do you have any discounts or deals?',
-    products: 'What are the dimensions and materials?',
-    hours: 'What are your hours?',
-    contact: 'How can I contact you?',
-  },
-  ecommerce: {
-    shipping: 'How fast is shipping?',
-    returns: 'What is your return policy?',
-    pricing: 'Do you have any discounts or deals?',
-    products: 'What products do you offer?',
-    booking: 'How do I place an order?',
-    hours: 'What are your hours?',
-    contact: 'How can I contact you?',
-  },
-  healthcare: {
-    pricing: 'How much do services cost?',
-    products: 'What services do you offer?',
-    booking: 'How do I book an appointment?',
-    hours: 'What are your hours?',
-    contact: 'How can I contact you?',
-    insurance: 'Do you accept insurance?',
-  },
-  restaurant: {
-    shipping: 'Do you offer delivery?',
-    pricing: 'Do you have set menus or specials?',
-    products: 'What is on your menu?',
-    booking: 'How do I make a reservation?',
-    hours: 'What are your hours?',
-    contact: 'How can I contact you?',
-  },
-  real_estate: {
-    pricing: 'What are the rental prices?',
-    products: 'What listings do you have available?',
-    booking: 'How do I book a viewing?',
-    hours: 'What are your hours?',
-    contact: 'How can I contact you?',
-  },
-  education: {
-    pricing: 'What are the fees and admission steps?',
-    products: 'What courses do you offer?',
-    booking: 'How do I book counselling?',
-    hours: 'What are the class timings?',
-    contact: 'How can I contact you?',
-  },
-  services: {
-    pricing: 'Can I get a quote?',
-    products: 'What services do you offer?',
-    booking: 'How do I book an appointment?',
-    hours: 'What are your hours?',
-    contact: 'How can I contact you?',
-  },
-  saas: {
-    pricing: 'How much does it cost?',
-    products: 'What does your product do?',
-    booking: 'How do I get started?',
-    hours: 'What are your hours?',
-    contact: 'How can I contact you?',
-  },
-  general: {
-    shipping: 'How fast is shipping?',
-    returns: 'What is your return policy?',
-    pricing: 'Do you have pricing or rates?',
-    products: 'What do you offer?',
-    booking: 'How do I book or place an order?',
-    hours: 'What are your hours?',
-    contact: 'How can I contact you?',
-  },
-};
-
-const TOPIC_PATTERNS: Array<{ topic: keyof (typeof TOPIC_QUESTIONS)[DerivedBusinessType]; re: RegExp }> = [
+const TOPIC_PATTERNS: Array<{ topic: keyof (typeof WIDGET_TOPIC_QUESTIONS)['generic']; re: RegExp }> = [
   { topic: 'products', re: /\bproduct[s]?\b|\bmenu\b|\blisting[s]?\b|\bcollection[s]?\b|\bservices\b|\bheadphones\b|\bwearable\b/ },
   { topic: 'pricing', re: /\$\s?\d|\bprice[sd]?\b|\bpricing\b|\bcost[s]?\b|\brates?\b|\bfee[s]?\b|\bquote\b/ },
   { topic: 'shipping', re: /\bshipping\b|\bdelivery\b|\bship\b|\barrives?\b|\bfulfillment\b/ },
@@ -226,34 +139,6 @@ const SHORT_LABELS: Record<string, string> = {
   'How do I book or place an order?': 'Book an order',
   'Do you have set menus or specials?': 'Specials',
   'How much does a showing cost?': 'Pricing',
-};
-
-const PRIMARY_LABELS: Record<DerivedBusinessType, string> = {
-  pet: 'Browse products',
-  beauty: 'Shade & skin help',
-  home: 'Dimensions & materials',
-  education: 'View courses',
-  services: 'Our services',
-  ecommerce: 'Browse products',
-  healthcare: 'Our services',
-  restaurant: 'View menu',
-  real_estate: 'Browse listings',
-  saas: 'What we do',
-  general: 'What we offer',
-};
-
-const PRIMARY_CATEGORIES: Record<DerivedBusinessType, string> = {
-  pet: 'products',
-  beauty: 'products',
-  home: 'products',
-  education: 'guidance',
-  services: 'guidance',
-  ecommerce: 'products',
-  healthcare: 'guidance',
-  restaurant: 'guidance',
-  real_estate: 'products',
-  saas: 'guidance',
-  general: 'guidance',
 };
 
 function shortLabel(question: string): string {
@@ -297,13 +182,14 @@ export function detectTopics(text: string): string[] {
 }
 
 export function buildStarterOptions(type: DerivedBusinessType, topics: string[]): string[] {
-  const topicQuestions = TOPIC_QUESTIONS[type] || TOPIC_QUESTIONS.general;
+  const vertical = verticalFromDerivedBusinessType(type);
+  const topicQuestions = WIDGET_TOPIC_QUESTIONS[vertical] || WIDGET_TOPIC_QUESTIONS.generic;
   const starters: string[] = [];
   for (const topic of topics) {
     const question = topicQuestions[topic];
     if (question && !starters.includes(question) && starters.length < 4) starters.push(question);
   }
-  for (const question of TYPE_BASES[type] || TYPE_BASES.general) {
+  for (const question of WIDGET_STARTER_QUESTIONS[vertical] || WIDGET_STARTER_QUESTIONS.generic) {
     if (!starters.includes(question) && starters.length < 4) starters.push(question);
   }
   return starters.slice(0, 4);
@@ -314,11 +200,11 @@ export function buildSuggestedActions(type: DerivedBusinessType, starters: strin
   if (starters.length > 0) {
     buttons.push({
       id: 'primary',
-      label: PRIMARY_LABELS[type] || 'What we offer',
+      label: WIDGET_PRIMARY_LABELS[verticalFromDerivedBusinessType(type)] || 'What we offer',
       action: 'send_text',
       payload: starters[0],
       variant: 'primary',
-      category: PRIMARY_CATEGORIES[type] || 'guidance',
+      category: WIDGET_PRIMARY_CATEGORIES[verticalFromDerivedBusinessType(type)] || 'guidance',
     });
   }
   for (let i = 1; i < starters.length && buttons.length < 3; i++) {

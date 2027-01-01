@@ -30,7 +30,7 @@ import {
   AnalyticsService,
   SessionHandoffService,
   WebsiteScanRepository, ScannedPageRepository, KbChunkRepository,
-  WebsiteScannerService, BrandExtractor, getCatalogueRows, syncCatalogueFromTexts,
+  WebsiteScannerService, BrandExtractor, getCatalogueRows, syncCatalogueFromTexts, syncTypedRecordsFromTexts,
   MailerService,
   SignupEventRepository, effectivePlanId, getPlanConfig, isUnlimited,
 } from '@conversation-engine/saas-core';
@@ -463,8 +463,12 @@ const websiteScanner = new WebsiteScannerService({
   // chat quotes + owner conflict queue read these, never chunk
   // text. Best-effort inside the scanner; failure keeps KB.
   onCatalogueScan: (tenantId: string, pages: Array<{ url: string; text: string }>) => {
-    syncCatalogueFromTexts(db, tenantId,
-      pages.map((pg) => ({ text: pg.text, sourceUrl: pg.url })));
+    const sources = pages.map((pg) => ({ text: pg.text, sourceUrl: pg.url }));
+    syncCatalogueFromTexts(db, tenantId, sources);
+    // Phase 1 typed records (plan/policy/booking-option), scan-time
+    // only. BURFLOW_TYPED_PLAN_MODE defaults off = strict no-op;
+    // shadow/live write records, no answer path reads them yet.
+    syncTypedRecordsFromTexts(db, tenantId, sources);
   },
 });
 
