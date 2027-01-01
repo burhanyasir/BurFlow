@@ -4,6 +4,7 @@ import { API_BASE } from './api-client';
 import { storage } from './storage';
 import { invalidateBusinessKindCache } from './business-kind';
 import { SingleFlight, withTimeout } from './poll-guard-core';
+import { rescopeTargetTenantId } from './auth-rescope-core';
 import type { AuthState, AuthUser, AuthTenant } from './auth-types';
 
 // Per-attempt bound for refreshUser's getMe (lat0553): a hung
@@ -109,6 +110,32 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           // Identity changed mid-flight (login/switch/logout): the
           // newer session owns state now, discard this stale result.
           if (storage.getToken() !== token) return;
+          // dashboard1153: /me currentTenantId=null means the token
+          // claim is dead/absent while workspaces exist. Displaying
+          // tenants[0] under that token left every tenant-scoped
+          // call failing (Settings load error, Retry forever) with
+          // no recovery. Re-scope the session to the displayed
+          // workspace first; on failure fall through to the old
+          // degraded display and retry on the next refresh.
+          const rescopeTarget = rescopeTargetTenantId(
+            (data as any).currentTenantId, data.tenants);
+          if (rescopeTarget) {
+            try {
+              const scoped = await authClient.rescope(rescopeTarget);
+              if (storage.getToken() !== token) return;
+              const user = { ...data.user, emailVerified: data.user.emailVerified ?? false, role: decodeTokenRole(scoped.token) };
+              const tenant = scoped.tenant
+                ? { id: scoped.tenant.id, name: scoped.tenant.name, slug: scoped.tenant.slug, plan: scoped.tenant.plan, subscriptionStatus: scoped.tenant.subscriptionStatus }
+                : null;
+              storage.setAuthSession(scoped.token, user, tenant);
+              setUser(user, tenant);
+              return;
+            } catch {
+              if (storage.getToken() !== token) return;
+              // Rescope failed (offline/cold wake): keep the
+              // degraded display below; next focus/boot retries.
+            }
+          }
           applyUser(data);
           return;
         } catch (err: any) {

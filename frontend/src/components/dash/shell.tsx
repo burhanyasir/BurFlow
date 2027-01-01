@@ -848,7 +848,7 @@ export function DashShell({
 
       {/* ─── Content column ────────────────────────────────────── */}
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-30 flex h-14 items-center gap-2 border-b border-hairline bg-background/85 px-4 backdrop-blur-md sm:h-16 sm:gap-3 md:px-8">
+        <header className="sticky top-0 z-30 flex min-h-14 items-center gap-2 border-b border-hairline bg-background/85 px-4 py-2 backdrop-blur-md sm:min-h-16 sm:gap-3 md:px-8">
           <div className="md:hidden">
             <Link to="/dashboard" className="inline-flex min-h-11 items-center" aria-label="BurFlow home — your dashboard">
               <Logo />
@@ -857,7 +857,7 @@ export function DashShell({
           <p className="hidden min-w-0 truncate text-sm font-semibold tracking-tight text-foreground sm:block">
             {routeTitle(pathname, visibleNav)}
           </p>
-          <div className="relative ml-auto hidden w-full max-w-sm sm:block">
+          <div className="relative ml-auto hidden w-full min-w-0 max-w-sm shrink sm:block">
             <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
             <input
               aria-label="Search chats"

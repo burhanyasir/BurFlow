@@ -708,6 +708,8 @@ app.use('/api/auth/google', createRateLimit({ windowMs: 900000, max: 30 }));
 app.use('/api/auth/reset-password', createRateLimit({ windowMs: 900000, max: 20 }));
 app.use('/api/auth/verify-email', createRateLimit({ windowMs: 900000, max: 20 }));
 app.use('/api/auth/refresh', createRateLimit({ windowMs: 900000, max: 60 }));
+// dashboard1153: session rescope mints tokens; cap it like refresh.
+app.use('/api/auth/rescope', createRateLimit({ windowMs: 900000, max: 60 }));
 
 // Public routes
 // Pre-hijack claim purge deps: when the mailbox owner claims a

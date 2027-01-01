@@ -166,7 +166,7 @@ async function fetchTenant(tenantId: string): Promise<TenantRecord> {
   // Retry button (TenantLoadError) instead of an empty editable form.
   for (let attempt = 0; ; attempt++) {
     try {
-      const res = await apiClient.get<{ tenant: TenantRecord }>(`/tenants/${tenantId}`);
+      const res = await apiClient.get<{ tenant: TenantRecord }>(`/tenants/${encodeURIComponent(tenantId)}`);
       if (!res.tenant || typeof res.tenant !== 'object') {
         throw new Error('Business details response was incomplete');
       }
@@ -221,7 +221,7 @@ async function saveMergedSettings(
   name?: string,
 ): Promise<void> {
   const current = await fetchTenant(tenantId);
-  await apiClient.put(`/tenants/${tenantId}`, {
+  await apiClient.put(`/tenants/${encodeURIComponent(tenantId)}`, {
     ...(name !== undefined ? { name } : {}),
     settings: { ...current.settings, ...patch(current.settings) },
   });
@@ -276,10 +276,10 @@ export default function SettingsPage() {
       <div className="mx-auto max-w-6xl">
         <PageHead title="Settings" sub="Your business details, appearance, team, notifications, billing and security — with advanced tools at the end if you ever need them." />
 
-        <div className="overflow-x-auto mb-8 -mx-4 md:-mx-0 px-4 md:px-0">
-          <div className="flex gap-1 min-w-max border-b border-hairline pb-px" role="tablist" aria-label="Settings sections">
+        <div className="mb-8">
+          <div className="flex flex-wrap gap-x-1 gap-y-1 border-b border-hairline pb-px" role="tablist" aria-label="Settings sections">
             {SETTINGS_TAB_GROUPS.map((group) => (
-              <div key={group.label ?? 'everyday'} className="flex items-end gap-1">
+              <div key={group.label ?? 'everyday'} className="flex flex-wrap items-end gap-x-1 gap-y-1">
                 {group.label && (
                   <span aria-hidden="true" className="mb-2.5 ml-3 mr-1 border-l border-hairline pl-4 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
                     {group.label}

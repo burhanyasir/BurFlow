@@ -97,7 +97,15 @@ class AuthClient {
   // stay unbounded — a client abort does not cancel the server and
   // a retry could double-apply them.
   getMe(signal?: AbortSignal) {
-    return this.request<{ user: { id: string; email: string; name: string; avatarUrl?: string; emailVerified?: boolean }; tenants: Array<{ id: string; name: string; slug: string; plan: string; subscriptionStatus?: string }> }>('GET', '/auth/me', undefined, signal);
+    return this.request<{ user: { id: string; email: string; name: string; avatarUrl?: string; emailVerified?: boolean }; tenants: Array<{ id: string; name: string; slug: string; plan: string; subscriptionStatus?: string }>; currentTenantId?: string | null }>('GET', '/auth/me', undefined, signal);
+  }
+
+  // dashboard1153: re-mint the access token scoped to a workspace
+  // the caller belongs to, when the current claim is dead/absent
+  // (/auth/me currentTenantId=null). Unlike switchWorkspace this
+  // works from a dead claim — it is not behind the tenant guard.
+  rescope(tenantId: string) {
+    return this.request<{ token: string; tenant: { id: string; name: string; slug: string; plan: string; subscriptionStatus?: string }; role: string }>('POST', '/auth/rescope', { tenantId });
   }
 
   updateProfile(name?: string, avatarUrl?: string) {
