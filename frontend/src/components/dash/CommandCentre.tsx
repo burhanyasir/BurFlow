@@ -40,7 +40,7 @@ export default function CommandCentre(props: CommandInput) {
     },
     {
       label: view.outcomeLabel,
-      value: view.orders === null ? dash : view.orders.toLocaleString(),
+      value: view.outcomeCount === null ? dash : view.outcomeCount.toLocaleString(),
       sub: view.overallConversionPct === null ? 'Conversion not measured yet' : `${view.overallConversionPct}% of visitors converted`,
       href: '/dashboard/leads',
     },
@@ -159,7 +159,7 @@ export default function CommandCentre(props: CommandInput) {
             <PanelHead title="Lead quality" sub="How ready your leads are" className="mb-0" />
             <div className="mt-5 space-y-3 text-sm">
               <p className="flex justify-between gap-3"><span className="text-muted-foreground">Average lead score</span><strong className="tabular-nums">{view.leadQuality === null ? dash : Math.round(view.leadQuality)}</strong></p>
-              <p className="flex justify-between gap-3"><span className="text-muted-foreground">Buying intent</span><strong className="tabular-nums">{view.buyingIntentPct === null ? dash : `${view.buyingIntentPct}%`}</strong></p>
+              <p className="flex justify-between gap-3"><span className="text-muted-foreground">{view.intentLabel}</span><strong className="tabular-nums">{view.buyingIntentPct === null ? dash : `${view.buyingIntentPct}%`}</strong></p>
               <p className="flex justify-between gap-3"><span className="text-muted-foreground">Chats that became leads</span><strong className="tabular-nums">{view.chatToLeadPct === null ? dash : `${view.chatToLeadPct}%`}</strong></p>
             </div>
           </Panel>
