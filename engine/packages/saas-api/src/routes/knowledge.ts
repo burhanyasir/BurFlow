@@ -18,6 +18,7 @@ import { INSTRUCTION_HIERARCHY, quarantineUntrusted, hasInstructionInjection, us
 import { applyBrandAdaptation, explicitBusinessType, shouldScanReplaceCompanyName } from '../services/scan-brand-adapter';
 import { persistCrawledPages, embeddingProviderFromEnv, embeddingModelLabel, retrievalMode, backfillChunkEmbeddings, rankChunks, deserializeEmbedding, deleteKnowledgeEverywhere, sweepStaleCrawlPagesDetailed, sweepBlockReason, sweepBlockedWarning, sweepMassDeleteWarning, SWEEP_FAILED_WARNING } from '../utils/knowledge-indexing';
 import { adminOrOwner } from '../middleware/roles';
+import { unionSeedAllowedDomains } from '../services/allowed-domains-seed';
 import {
   parseTesterRequest, evaluateTesterCase, summarizeTesterResults,
   type TesterChunk,
@@ -909,6 +910,18 @@ export function createKnowledgeRoutes(deps: KnowledgeRouteDeps): Router {
     }
     crawlsInFlight.add(tenantId);
 
+    // Crawling a site is a domain-establishing event: union-seed
+    // its origin (apex+www) into the widget allowlist so the widget
+    // works there (allowedDomains class fix — crawl used to load
+    // knowledge while the widget 403'd on that origin). After SSRF
+    // validation, before the background crawl; best-effort.
+    let allowedDomainsSeed: ReturnType<typeof unionSeedAllowedDomains> | null = null;
+    if (deps.widgetConfigRepo) {
+      try {
+        allowedDomainsSeed = unionSeedAllowedDomains(deps.widgetConfigRepo, tenantId, url);
+      } catch { /* best-effort; owner editor can fix it */ }
+    }
+
     const crawlDepth = clampInt(maxDepth, 0, MAX_CRAWL_DEPTH, 2);
     const crawlPages = clampInt(maxPages, 1, MAX_CRAWL_PAGES, 10);
     const crawlLocale = typeof req.body.locale === 'string' ? req.body.locale : process.env.CRAWL_LOCALE;
@@ -930,6 +943,10 @@ export function createKnowledgeRoutes(deps: KnowledgeRouteDeps): Router {
         pagesCrawled: 0,
         crawlOptions: { maxDepth: crawlDepth, maxPages: crawlPages },
         warning: null,
+        ...(allowedDomainsSeed ? {
+          allowedDomains: allowedDomainsSeed.allowedDomains,
+          websiteDomainAllowed: allowedDomainsSeed.websiteDomainAllowed,
+        } : {}),
       });
 
       // Background crawl + embed

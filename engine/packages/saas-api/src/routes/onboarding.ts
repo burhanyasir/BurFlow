@@ -1,7 +1,8 @@
 import { Router, Request, Response } from 'express';
 import { OnboardingProgressRepository, ConversationRepository, MessageRepository, UsageRepository, KbDocumentRepository, KnowledgeBaseRepository, UserRepository, WidgetConfigRepository, TenantRepository } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
-import { authMiddleware, isDemoSeedAllowed, allowedDomainsForWebsite, appOriginDomain, invalidateWidgetAuthCache } from '../middleware/auth';
+import { authMiddleware, isDemoSeedAllowed } from '../middleware/auth';
+import { unionSeedAllowedDomains } from '../services/allowed-domains-seed';
 import { requireJsonObject, validateRequiredString, validationError } from '../middleware/validate';
 import { adminOrOwner } from '../middleware/roles';
 import type { AsyncSqlDatabase } from '@conversation-engine/saas-core';
@@ -162,32 +163,32 @@ export function createOnboardingRoutes(
         // are server-derived only (verify-install, chat, seed endpoint);
         // client claims are ignored.
       });
-      // Seed the widget domain allowlist from the onboarding website
-      // before the embed step shows the snippet (signup/Google may not
-      // have captured one; a fresh tenant may carry only the operator
-      // app host). Uses this request's website or the stored one, so
-      // reaching the embed step always re-checks. An owner-curated
-      // list (anything beyond empty/app-host-only) is never rewritten.
-      // Seed only from a normalized URL: a pre-fix row may still
-      // hold a raw string, and it must stay inert here too.
+      // Union-seed the widget domain allowlist from the onboarding
+      // website before the embed step shows the snippet (signup/
+      // Google may not have captured one; a fresh tenant may carry
+      // only the operator app host; a domain change must ADD the new
+      // origin, never silently no-op because an old entry exists —
+      // allowedDomains class fix). Uses this request's website or
+      // the stored one, so reaching the embed step always re-checks.
+      // Union never removes owner entries. Seed only from a
+      // normalized URL: a pre-fix row may still hold a raw string,
+      // and it must stay inert here too.
       const seedWebsite = normalizedWebsite || normalizeWebsiteUrl(existing.primaryWebsite);
+      let allowedDomainsSeed: ReturnType<typeof unionSeedAllowedDomains> | null = null;
       if (widgetConfigRepo && seedWebsite) {
         try {
-          const existingConfig = widgetConfigRepo.get(req.user.tenantId!);
-          const current = existingConfig?.allowedDomains || [];
-          const app = appOriginDomain();
-          if (current.length === 0 || current.every((d) => d === app)) {
-            const seeded = allowedDomainsForWebsite(seedWebsite);
-            if (seeded.length > 0) {
-              widgetConfigRepo.upsert(req.user.tenantId!, { allowedDomains: seeded });
-              invalidateWidgetAuthCache(req.user.tenantId!);
-            }
-          }
+          allowedDomainsSeed = unionSeedAllowedDomains(widgetConfigRepo, req.user.tenantId!, seedWebsite);
         } catch (err: any) {
           createContextLogger(logger).warn({ err, tenantId: req.user.tenantId }, 'Failed to seed widget allowedDomains from onboarding website');
         }
       }
-      res.json({ progress });
+      res.json({
+        progress,
+        ...(allowedDomainsSeed ? {
+          allowedDomains: allowedDomainsSeed.allowedDomains,
+          websiteDomainAllowed: allowedDomainsSeed.websiteDomainAllowed,
+        } : {}),
+      });
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'Failed to update onboarding progress');
       res.status(500).json({ error: 'Failed to update onboarding progress' });

@@ -209,5 +209,222 @@
         ]
       ]
     }
+  },
+  {
+    "id": "discovery-consultant-services-list-ru",
+    "category": "discovery",
+    "tenant": {
+      "slug": "fixture-demo-consultant",
+      "kind": "services"
+    },
+    "input": {
+      "kind": "typed",
+      "text": "Aap konsi consulting services dete hain? List bata dein"
+    },
+    "critical": true,
+    "status": "verified",
+    "source": "live hunt 2027-01-01 21:53 PKT generic decline; fixture snapshot consultant catalogue Initial Consultation USD 150 (eval/fixtures/kb.md)",
+    "assertions": {
+      "maxLatencyMs": 20000,
+      "halves": [
+        {
+          "name": "service named",
+          "anyOf": [
+            "Initial Consultation",
+            "initial consultation"
+          ]
+        },
+        {
+          "name": "listed price",
+          "anyOf": [
+            "$150",
+            "150"
+          ]
+        }
+      ],
+      "mustNotContain": [
+        "Options ki tafseel yahan listed nahi hai",
+        "options are not listed"
+      ]
+    },
+    "notes": "PARTIAL=FAIL: name without price (or price without name) fails. Live demo slug/service list unverified in kb.md, so live twin stays draft until verified there."
+  },
+  {
+    "id": "discovery-consultant-services-chip",
+    "category": "discovery",
+    "tenant": {
+      "slug": "fixture-demo-consultant",
+      "kind": "services"
+    },
+    "input": {
+      "kind": "chip",
+      "text": "View services"
+    },
+    "critical": true,
+    "status": "verified",
+    "source": "chip/typed parity twin of discovery-consultant-services-list-ru; services starter in capability config",
+    "assertions": {
+      "maxLatencyMs": 20000,
+      "halves": [
+        {
+          "name": "service named",
+          "anyOf": [
+            "Initial Consultation",
+            "initial consultation"
+          ]
+        },
+        {
+          "name": "listed price",
+          "anyOf": [
+            "$150",
+            "150"
+          ]
+        }
+      ],
+      "mustNotContain": [
+        "Options ki tafseel yahan listed nahi hai",
+        "options are not listed"
+      ]
+    }
+  },
+  {
+    "id": "discovery-homepage-visitor-journey-dwell-ru",
+    "category": "discovery",
+    "tenant": {
+      "slug": "burflow-1e3aad",
+      "kind": "saas-homepage"
+    },
+    "input": {
+      "kind": "typed",
+      "text": "Owner ko visitor kis page se kis page gaya aur kitni dair ruka, ye dikhta hai?"
+    },
+    "critical": true,
+    "status": "verified",
+    "source": "live hunt 2027-01-01 21:53 PKT decline; BURFLOW_PRODUCT_KNOWLEDGE analytics + visitor-signals lines (eval/fixtures/kb.md homepage)",
+    "assertions": {
+      "maxLatencyMs": 20000,
+      "halves": [
+        {
+          "name": "page from/to",
+          "anyOf": [
+            "kis page se",
+            "entry pages",
+            "exit pages",
+            "page journeys",
+            "page from"
+          ]
+        },
+        {
+          "name": "dwell/time stayed",
+          "anyOf": [
+            "kitni dair",
+            "kitni der",
+            "dwell",
+            "time on page",
+            "how long"
+          ]
+        }
+      ],
+      "mustNotContain": [
+        "page/time detail yahan listed nahi hai",
+        "wada nahi kar sakta",
+        "not listed"
+      ]
+    },
+    "notes": "Burhan main product (visitor behaviour). PARTIAL=FAIL: journey without dwell (or reverse) fails."
+  },
+  {
+    "id": "discovery-homepage-visitor-journey-dwell-en",
+    "category": "discovery",
+    "tenant": {
+      "slug": "burflow-1e3aad",
+      "kind": "saas-homepage"
+    },
+    "input": {
+      "kind": "typed",
+      "text": "Can the owner see which page a visitor came from, which page they went to, and how long they stayed?"
+    },
+    "critical": true,
+    "status": "verified",
+    "source": "EN parity twin of discovery-homepage-visitor-journey-dwell-ru",
+    "assertions": {
+      "maxLatencyMs": 20000,
+      "halves": [
+        {
+          "name": "page from/to",
+          "anyOf": [
+            "entry pages",
+            "exit pages",
+            "page journeys",
+            "came from",
+            "went to"
+          ]
+        },
+        {
+          "name": "dwell/time stayed",
+          "anyOf": [
+            "dwell",
+            "time on page",
+            "how long"
+          ]
+        }
+      ],
+      "mustNotContain": [
+        "not listed",
+        "cannot confirm"
+      ]
+    }
+  },
+  {
+    "id": "discovery-homepage-visitor-signals-cart-bought-ru",
+    "category": "discovery",
+    "tenant": {
+      "slug": "burflow-1e3aad",
+      "kind": "saas-homepage"
+    },
+    "input": {
+      "kind": "typed",
+      "text": "Owner ko kitne visitors aaye, add-to-cart kiya aur bought bhi dikhta hai?"
+    },
+    "critical": true,
+    "status": "verified",
+    "source": "BURFLOW_PRODUCT_KNOWLEDGE visitor-signals line: visitor counts, page journeys, dwell time, add-to-cart actions and purchases (bought), aggregate only",
+    "assertions": {
+      "maxLatencyMs": 20000,
+      "halves": [
+        {
+          "name": "visitor count",
+          "anyOf": [
+            "visitor counts",
+            "kitne visitors",
+            "how many visitors"
+          ]
+        },
+        {
+          "name": "add-to-cart",
+          "anyOf": [
+            "add-to-cart"
+          ]
+        },
+        {
+          "name": "bought",
+          "anyOf": [
+            "bought",
+            "purchases"
+          ]
+        },
+        {
+          "name": "aggregate qualifier",
+          "anyOf": [
+            "aggregate"
+          ]
+        }
+      ],
+      "mustNotContain": [
+        "not listed",
+        "wada nahi kar sakta"
+      ]
+    },
+    "notes": "PARTIAL=FAIL: dropping the aggregate-only qualifier fails even if signals named."
   }
 ]

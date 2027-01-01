@@ -1,6 +1,6 @@
 import { Router, Request, Response } from 'express';
 import { createHash } from 'crypto';
-import { WidgetConfigRepository, TenantRepository, UserRepository, OnboardingProgressRepository, deriveWidgetDefaults, createPublicUrlResolver, fetchPublicUrl, isPrivateHostname, isAllowedUrlPort, isAllowedRedirectTarget, linearRemoveHtmlComments } from '@conversation-engine/saas-core';
+import { WidgetConfigRepository, TenantRepository, UserRepository, OnboardingProgressRepository, deriveWidgetDefaults, createPublicUrlResolver, fetchPublicUrl, isPrivateHostname, isAllowedUrlPort, isAllowedRedirectTarget, linearRemoveHtmlComments, MAX_ALLOWED_DOMAINS, normalizeDomainEntry, normalizeAllowedDomains, matchesAllowlist, domainsForWebsite, evaluateWidgetOrigin, hasCustomerDomain, originHost } from '@conversation-engine/saas-core';
 import type { DnsLookupAll } from '@conversation-engine/saas-core';
 import type { WidgetDerivedDefaults } from '@conversation-engine/saas-core';
 import type { AsyncSqlDatabase, SqlDatabase } from '@conversation-engine/saas-core';
@@ -16,7 +16,8 @@ import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { requireJsonObject, validateRequiredString, validationError, LABEL_MAX } from '../middleware/validate';
 import { createRateLimit } from '../middleware/rate-limit';
 import { raceChatMountStage, isChatMountBudgetExceeded, sendChatMountBusy } from '../middleware/chat-load';
-import { authMiddleware, isDemoSeedAllowed, invalidateWidgetAuthCache, checkTokenVersionAsync } from '../middleware/auth';
+import { authMiddleware, isDemoSeedAllowed, invalidateWidgetAuthCache, checkTokenVersionAsync, appOriginDomain, legacyAllowlistMode } from '../middleware/auth';
+import { unionSeedAllowedDomains } from '../services/allowed-domains-seed';
 import { DEMO_TENANT_IDS } from '../middleware/tenant';
 import { getWidgetSecret, mintWidgetToken, verifyWidgetTokenPayload, WidgetTokenPayload } from '../utils/widget-token';
 import { resolveCapabilityProfile, optionAllowedForCapability } from '@conversation-engine/conversation-orchestrator';
@@ -144,7 +145,6 @@ const WIDGET_LOCALES = new Set([
 
 const MAX_STR_LEN = 5000;
 const MAX_STARTER_OPTIONS = 10;
-const MAX_ALLOWED_DOMAINS = 20;
 
 interface SanitizedBranding {
   ok: true;
@@ -360,16 +360,13 @@ export function sanitizeWidgetConfig(body: unknown): SanitizeResult {
     const domains: string[] = [];
     for (const item of raw.allowedDomains) {
       if (typeof item !== 'string') return { ok: false, error: 'allowedDomains must contain only strings' };
-      // Normalize to the bare hostname form every origin check compares
-      // against. Storing "https://shop.example.com/path" verbatim made
-      // some checks never match (widget offline) while others normalized
-      // at read time — one canonical form at write time instead.
-      let clean = item.trim().toLowerCase();
-      clean = clean.replace(/^[a-z][a-z0-9+.-]*:\/\//, '').split('/')[0];
-      if (!clean.startsWith('*.')) clean = clean.split(':')[0];
-      clean = clean.replace(/\.$/, '');
-      if (!clean) continue;
-      if (clean.length > 253 || (clean !== 'localhost' && !/^(\*\.)?[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/.test(clean))) {
+      if (!item.trim()) continue;
+      // One canonical form at write time (saas-core
+      // widget/allowed-domains.ts): scheme/path/port/trailing-dot
+      // stripped, IDN punycoded, wildcard-with-port and query/
+      // userinfo shapes rejected instead of stored unmatchable.
+      const clean = normalizeDomainEntry(item);
+      if (!clean) {
         return { ok: false, error: `allowedDomains contains an invalid domain: ${item.trim().slice(0, 100)}` };
       }
       if (!domains.includes(clean)) domains.push(clean);
@@ -624,60 +621,32 @@ export function canonicalWidgetSurface(
 }
 
 /**
- * Origin-vs-allowlist with one semantics everywhere: a plain entry
- * matches that exact host only; "*.example.com" matches subdomains
- * (not the apex). The public-token route previously treated a plain
- * entry as also matching every subdomain, so anyone controlling a
- * subdomain of an allowed host could mint tokens / embed the widget.
- * Stored entries are normalized the same way sanitizeWidgetConfig
- * writes them, so legacy "https://host/path" rows still match.
+ * Origin-vs-allowlist with one semantics everywhere (canonical
+ * saas-core matcher): a plain entry matches that exact host only;
+ * "*.example.com" matches subdomains (not the apex). Empty list
+ * reads allow-all here — the required/legacy decision belongs to
+ * widgetOriginGate / evaluateWidgetOrigin, not this matcher.
  */
 export function originAllowedForDomains(origin: string, allowedDomains: unknown): boolean {
   if (!Array.isArray(allowedDomains) || allowedDomains.length === 0) return true;
-  if (!origin) return false;
-  let host: string;
-  try { host = new URL(origin).hostname.toLowerCase().replace(/\.$/, ''); } catch { return false; }
-  return allowedDomains.some((entry) => {
-    if (typeof entry !== 'string') return false;
-    let d = entry.trim().toLowerCase().replace(/^[a-z][a-z0-9+.-]*:\/\//, '').split('/')[0];
-    if (!d.startsWith('*.')) d = d.split(':')[0];
-    d = d.replace(/\.$/, '');
-    if (!d) return false;
-    if (d.startsWith('*.')) {
-      const suffix = d.slice(1);
-      return host.length > suffix.length && host.endsWith(suffix);
-    }
-    return host === d;
-  });
+  return matchesAllowlist(originHost(origin), allowedDomains);
 }
 
 /**
- * Full public-widget gate for one stored config: owner kill-switch,
- * then the domain allowlist. Legacy tenants (no allowlistRequired
- * flag) with an empty list stay allow-all exactly as before; a
- * required tenant with an empty list is refused until the owner adds
- * a domain. Mirrors checkAllowedOrigin in middleware/auth.ts — the
- * guard there runs first in production wiring, this keeps the routes
- * correct when mounted without it.
+ * Full public-widget gate for one stored config. Delegates to the
+ * canonical evaluateWidgetOrigin so this route gate can never
+ * diverge from the auth guard again (legacy-deny mode, trailing-dot
+ * origins, corrupt-config 503, implicit operator app host).
  */
 export function widgetOriginGate(
   origin: string,
-  config: { allowedDomains?: unknown; allowlistRequired?: unknown; widgetPaused?: unknown } | null | undefined,
-): { ok: true } | { ok: false; error: string; code: string } {
-  if (config?.widgetPaused === true) {
-    return { ok: false, error: 'Widget is paused', code: 'WIDGET_PAUSED' };
-  }
-  const allowed = config?.allowedDomains;
-  if (!Array.isArray(allowed) || allowed.length === 0) {
-    if (config?.allowlistRequired === true) {
-      return { ok: false, error: 'Domain not allowed', code: 'ALLOWLIST_NOT_CONFIGURED' };
-    }
-    return { ok: true };
-  }
-  if (!originAllowedForDomains(origin, allowed)) {
-    return { ok: false, error: 'Domain not allowed', code: 'DOMAIN_NOT_ALLOWED' };
-  }
-  return { ok: true };
+  config: { allowedDomains?: unknown; allowlistRequired?: unknown; widgetPaused?: unknown; allowedDomainsInvalid?: unknown } | null | undefined,
+): { ok: true } | { ok: false; status: number; error: string; code: string } {
+  const verdict = evaluateWidgetOrigin(config, origin, {
+    legacyDeny: legacyAllowlistMode() === 'deny',
+    appHost: appOriginDomain(),
+  });
+  return verdict.ok ? { ok: true } : verdict;
 }
 
 /**
@@ -877,20 +846,14 @@ export function createWidgetRoutes(
   // additions are gated: round-tripping the stored list and removing
   // domains stay open, and website-seeded entries from tenant
   // create/onboarding (core onboarding) are untouched.
-  const normalizeDomainEntry = (entry: unknown): string => {
-    if (typeof entry !== 'string') return '';
-    let clean = entry.trim().toLowerCase();
-    clean = clean.replace(/^[a-z][a-z0-9+.-]*:\/\//, '').split('/')[0];
-    if (!clean.startsWith('*.')) clean = clean.split(':')[0];
-    return clean.replace(/\.$/, '');
-  };
+  const normalizeEntryOrEmpty = (entry: unknown): string => normalizeDomainEntry(entry) || '';
   const unverifiedAllowedDomainPlant = async (req: Request, tenantId: string, data: Record<string, unknown>): Promise<boolean> => {
     if (!Array.isArray(data.allowedDomains) || !userRepo || !req.user?.sub) return false;
     const stored = new Set(
-      (widgetConfigRepo.get(tenantId)?.allowedDomains || []).map(normalizeDomainEntry),
+      (widgetConfigRepo.get(tenantId)?.allowedDomains || []).map(normalizeEntryOrEmpty),
     );
     const addsNew = (data.allowedDomains as unknown[])
-      .some((d) => { const n = normalizeDomainEntry(d); return n !== '' && !stored.has(n); });
+      .some((d) => { const n = normalizeEntryOrEmpty(d); return n !== '' && !stored.has(n); });
     if (!addsNew) return false;
     try {
       const user = asyncDb && typeof userRepo.findByIdAsync === 'function'
@@ -902,6 +865,59 @@ export function createWidgetRoutes(
   const rejectUnverifiedDomain = (res: Response) => res.status(403).json({
     error: 'Verify your email address before adding widget embed domains. Check your inbox for the verification link.',
     code: 'EMAIL_NOT_VERIFIED',
+  });
+  // Self-lockout guard (allowedDomains class fix): a verified owner
+  // removing their own known website origin (apex or www twin), or
+  // removing the last customer domain, must confirm explicitly —
+  // the old editor saved app-host-only silently and the store widget
+  // died while the dashboard preview stayed green. 409 +
+  // DOMAIN_LOCKOUT_CONFIRM_REQUIRED; retry with confirmLockout:true.
+  // A known-unverified actor keeps the security49 contract
+  // (removals open; the claim purge resets the list anyway).
+  const knownWebsiteDomains = (tenantId: string): string[] => {
+    if (!tenantRepo) return [];
+    try {
+      const row: any = tenantRepo.findById(tenantId) || tenantRepo.findBySlug(tenantId);
+      const settings = row?.settings && typeof row.settings === 'object' ? row.settings : {};
+      const website = settings.business?.website;
+      const domains = new Set<string>([
+        ...domainsForWebsite(website),
+        ...domainsForWebsite(row?.customDomain),
+      ]);
+      const app = appOriginDomain();
+      return [...domains].filter((d) => d !== app);
+    } catch { return []; }
+  };
+  const lockoutConfirmRequired = async (
+    req: Request, tenantId: string, data: Record<string, unknown>, confirmLockout: unknown,
+  ): Promise<{ websiteDomains: string[] } | null> => {
+    if (!Array.isArray(data.allowedDomains) || confirmLockout === true) return null;
+    const existing = widgetConfigRepo.get(tenantId);
+    const current = normalizeAllowedDomains(existing?.allowedDomains);
+    const next = normalizeAllowedDomains(data.allowedDomains);
+    const app = appOriginDomain();
+    const removesLastCustomer = hasCustomerDomain(current, app) && !hasCustomerDomain(next, app);
+    const websiteDomains = knownWebsiteDomains(tenantId);
+    const removesOwnOrigin = websiteDomains.some(
+      (d) => matchesAllowlist(d, current) && !matchesAllowlist(d, next),
+    );
+    if (!removesLastCustomer && !removesOwnOrigin) return null;
+    if (userRepo && req.user?.sub) {
+      try {
+        const user = asyncDb && typeof userRepo.findByIdAsync === 'function'
+          ? await userRepo.findByIdAsync(asyncDb, req.user.sub)
+          : userRepo.findById(req.user.sub);
+        if (!user?.emailVerified) return null;
+      } catch { return null; }
+    }
+    return { websiteDomains };
+  };
+  const rejectLockout = (res: Response, websiteDomains: string[]) => res.status(409).json({
+    error: websiteDomains.length > 0
+      ? `This removes your own website domain (${websiteDomains.join(', ')}) from the allowed list — your chat will stop working on your website. Save again to confirm.`
+      : 'This removes the last website domain from the allowed list — your chat will stop working on your website. Save again to confirm.',
+    code: 'DOMAIN_LOCKOUT_CONFIRM_REQUIRED',
+    websiteDomains,
   });
   // Legacy callers passed a bare db handle; that was always the primary db.
   const primaryDb = dbs && typeof dbs === 'object' && 'prepare' in dbs ? dbs : dbs?.primaryDb;
@@ -1725,10 +1741,22 @@ export function createWidgetRoutes(
       const tenantRow: any = tenantRepo
         ? (tenantRepo.findById(req.tenantId) || tenantRepo.findBySlug(req.tenantId))
         : null;
+      // Own-origin mismatch surfacing (allowedDomains class fix):
+      // the dashboard banners "your store domain X is not allowed"
+      // with one-click add instead of the widget silently 403ing
+      // while the preview stays green.
+      const websiteDomains = knownWebsiteDomains(req.tenantId);
+      const storedDomains = normalizeAllowedDomains(config?.allowedDomains);
       res.json({
         tenantId: req.tenantId,
         tenantSlug: typeof tenantRow?.slug === 'string' ? tenantRow.slug : null,
-        allowedDomains: Array.isArray(config?.allowedDomains) ? config.allowedDomains : [],
+        allowedDomains: storedDomains,
+        allowedDomainsInvalid: config?.allowedDomainsInvalid === true,
+        websiteDomain: websiteDomains[0] || null,
+        websiteDomains,
+        websiteDomainAllowed: websiteDomains.length > 0
+          ? websiteDomains.every((d) => matchesAllowlist(d, storedDomains))
+          : null,
         allowlistRequired: config?.allowlistRequired === true,
         widgetPaused: config?.widgetPaused === true,
         theme: (THEMES as readonly string[]).includes(config?.theme) ? config.theme : undefined,
@@ -1772,13 +1800,15 @@ export function createWidgetRoutes(
         return res.status(400).json({ error: 'Tenant context required' });
       }
       // Strip tenantId before schema validation — it's a routing hint, not a config field.
-      const { tenantId: _tid, tenant_id: _tnid, ...bodyWithoutTenant } = (req.body as any) || {};
+      const { tenantId: _tid, tenant_id: _tnid, confirmLockout, ...bodyWithoutTenant } = (req.body as any) || {};
       const result = sanitizeWidgetConfig(bodyWithoutTenant);
       if (!result.ok) {
         return res.status(400).json({ error: result.error });
       }
       if (await unverifiedNotificationTarget(req, result.data)) return rejectUnverifiedTarget(res);
       if (await unverifiedAllowedDomainPlant(req, req.tenantId, result.data)) return rejectUnverifiedDomain(res);
+      const lockout = await lockoutConfirmRequired(req, req.tenantId, result.data, confirmLockout);
+      if (lockout) return rejectLockout(res, lockout.websiteDomains);
       // Merge, never replace, the stored business profile: a partial
       // owner payload must not wipe scan-derived type/prompt fields.
       if (result.data.businessProfile) {
@@ -1812,13 +1842,15 @@ export function createWidgetRoutes(
       if (!req.tenantId) {
         return res.status(400).json({ error: 'Tenant context required' });
       }
-      const { tenantId: _tid, tenant_id: _tnid, ...bodyWithoutTenant } = (req.body as any) || {};
+      const { tenantId: _tid, tenant_id: _tnid, confirmLockout, ...bodyWithoutTenant } = (req.body as any) || {};
       const result = sanitizeWidgetConfig(bodyWithoutTenant);
       if (!result.ok) {
         return res.status(400).json({ error: result.error });
       }
       if (await unverifiedNotificationTarget(req, result.data)) return rejectUnverifiedTarget(res);
       if (await unverifiedAllowedDomainPlant(req, req.tenantId, result.data)) return rejectUnverifiedDomain(res);
+      const lockout = await lockoutConfirmRequired(req, req.tenantId, result.data, confirmLockout);
+      if (lockout) return rejectLockout(res, lockout.websiteDomains);
       // Merge, never replace, the stored business profile: a partial
       // owner payload must not wipe scan-derived type/prompt fields.
       if (result.data.businessProfile) {
@@ -1941,7 +1973,26 @@ export function createWidgetRoutes(
       if (installed && primaryDb && tenant?.id) {
         try { new OnboardingProgressRepository(primaryDb).update(tenant.id, { widgetInstalled: true }); } catch { /* best effort */ }
       }
-      res.json({ installed, scriptFound, tenantFound, status });
+      // A verified install proves this origin is the tenant's own:
+      // union-seed it (apex+www) so the widget actually works there
+      // (allowedDomains class fix — verify used to report installed
+      // while mint still 403'd on that origin).
+      let allowedDomainsSeed: ReturnType<typeof unionSeedAllowedDomains> | null = null;
+      if (installed && tenant?.id) {
+        try {
+          allowedDomainsSeed = unionSeedAllowedDomains(widgetConfigRepo, tenant.id, url);
+          if (allowedDomainsSeed.changed) {
+            configCache.delete(tenant.id); companyNameCache.delete(tenant.id);
+          }
+        } catch { /* best-effort */ }
+      }
+      res.json({
+        installed, scriptFound, tenantFound, status,
+        ...(allowedDomainsSeed ? {
+          allowedDomains: allowedDomainsSeed.allowedDomains,
+          websiteDomainAllowed: allowedDomainsSeed.websiteDomainAllowed,
+        } : {}),
+      });
     } catch (err: any) {
       if (err?.name === 'SsrfBlockedError' || /private|blocked/i.test(String(err?.message || ''))) {
         return res.status(400).json({ installed: false, scriptFound: false, tenantFound: false, error: 'URL is not a public address' });

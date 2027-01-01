@@ -232,9 +232,29 @@ export interface BookingOptionRecord extends TypedRecordBase {
   confirmation: 'request-only';
 }
 
+// ─── Feature (Phase 4 listing/feature slice, 2027-01-01) ────────
+// A standalone capability statement the business lists about
+// itself ("Visitor signals in the dashboard include …, in
+// aggregate only."). Decided under Burhan's delegated-decisions
+// order: product-level features do NOT ride PlanRecord.features
+// (that would imply a plan tier includes them) and do NOT ride a
+// policy statement (not a policy). The statement is rendered
+// verbatim-or-templated from the ledger claim, qualifiers
+// (aggregate-only, consent) carried inside the statement, never
+// dropped. Numbers inside a statement still face the claim
+// verifier like everything else — a statement carrying unledgered
+// money/dates fails verification whole, never ships in part.
+
+export interface FeatureRecord extends TypedRecordBase {
+  kind: 'feature';
+  featureId: string;
+  /** The listed statement(s), for rendering. */
+  statement: string;
+}
+
 export type TypedRecord =
   | ProductRecord | ServiceRecord | PlanRecord
-  | PolicyRecord | BookingOptionRecord;
+  | PolicyRecord | BookingOptionRecord | FeatureRecord;
 
 /** What extractors/owner-entry hand the writer (id/status derived). */
 export type TypedRecordInput = {
@@ -251,6 +271,7 @@ export function recordIdentityId(record: TypedRecord | TypedRecordInput): string
     case 'policy': return `policy:${record.topic}`;
     case 'booking-option':
       return `booking:${record.bookingKind}:${record.serviceId ?? ''}`;
+    case 'feature': return record.featureId;
   }
 }
 
@@ -368,7 +389,8 @@ export function typedOptionId(
 // above is the contract). `form` carries the option discriminator:
 // product single|pack<N>, service service|menu, plan period,
 // policy 'policy' (variant = topic), booking 'booking-option'
-// (variant = bookingKind). Kind-specific slots ride in `payload`
+// (variant = bookingKind), feature 'feature' (unpriced, statement
+// in payload). Kind-specific slots ride in `payload`
 // JSON; money stays in price_cents/currency columns (integer
 // cents + ISO 4217, null when no price is listed).
 
@@ -477,6 +499,10 @@ export function validateTypedRecord(record: TypedRecordInput): string[] {
       moneyErrors('policy shipping', record.shippingCents, record.currency, errors);
       break;
     }
+    case 'feature': {
+      if (!record.statement?.trim()) errors.push('feature: statement required');
+      break;
+    }
     case 'booking-option': {
       if (record.confirmation !== 'request-only') {
         errors.push('booking-option: confirmation must be request-only');
@@ -573,6 +599,11 @@ export function flattenTypedRecord(record: TypedRecordInput): TypedRecordRow[] {
           contact: record.contact,
           statement: record.statement,
         },
+      )];
+    case 'feature':
+      return [row(
+        'feature', null, null, null, null,
+        { statement: record.statement },
       )];
     case 'booking-option':
       return [row(
@@ -771,6 +802,13 @@ export function regroupTypedRows(rows: TypedRecordRow[]): TypedRecord[] {
         });
         break;
       }
+      case 'feature': {
+        records.push({
+          ...envelope, kind: 'feature', featureId: identityId,
+          statement: payloadStr(head.payload, 'statement') ?? head.title,
+        });
+        break;
+      }
       case 'booking-option': {
         const p = head.payload;
         const fields = Array.isArray(p?.fields)
@@ -849,6 +887,7 @@ export function markTypedConflicts(
     // legitimate); for policy/booking the currency is part of
     // the disagreement itself (free vs A$9.95 shipping).
     const currencyKey = r.kind === 'policy' || r.kind === 'booking-option'
+      || r.kind === 'feature'
       ? '' : r.currency ?? '';
     const key = `${r.tenantId}|${r.kind}|${r.identityId}|${r.form}|${currencyKey}`;
     groups.set(key, [...(groups.get(key) || []), r]);

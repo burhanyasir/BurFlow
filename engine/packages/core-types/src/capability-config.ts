@@ -59,10 +59,11 @@ export const BOOKING_KINDS: readonly BookingKind[] = [
 
 /** Typed record kinds (spec §2.1). */
 export type RecordKind =
-  | 'product' | 'service' | 'plan' | 'policy' | 'booking-option';
+  | 'product' | 'service' | 'plan' | 'policy' | 'booking-option'
+  | 'feature';
 
 export const RECORD_KINDS: readonly RecordKind[] = [
-  'product', 'service', 'plan', 'policy', 'booking-option',
+  'product', 'service', 'plan', 'policy', 'booking-option', 'feature',
 ];
 
 export interface CapabilityTools {
@@ -207,10 +208,10 @@ export function capabilityConfigForVertical(
           booking: services ? ['appointment'] : [],
         }),
         recordKinds: store && services
-          ? ['product', 'service', 'policy', 'booking-option']
+          ? ['product', 'service', 'policy', 'booking-option', 'feature']
           : store
-            ? ['product', 'policy']
-            : ['service', 'policy', 'booking-option'],
+            ? ['product', 'policy', 'feature']
+            : ['service', 'policy', 'booking-option', 'feature'],
         starters: services && !store
           ? [...PET_SERVICES_STARTERS]
           : [...VERTICAL_STARTERS.pet],
@@ -232,7 +233,7 @@ export function capabilityConfigForVertical(
           returnsPolicy: true,
           sizing,
         }),
-        recordKinds: ['product', 'policy'],
+        recordKinds: ['product', 'policy', 'feature'],
         starters: [...VERTICAL_STARTERS[vertical]],
         allowedCtas: [...VERTICAL_CTAS[vertical]],
       };
@@ -245,7 +246,7 @@ export function capabilityConfigForVertical(
           trialDemo: true,
           booking: ['demo'],
         }),
-        recordKinds: ['plan', 'policy', 'booking-option'],
+        recordKinds: ['plan', 'policy', 'booking-option', 'feature'],
         starters: [...VERTICAL_STARTERS.saas],
         allowedCtas: [...VERTICAL_CTAS.saas],
       };
@@ -260,7 +261,7 @@ export function capabilityConfigForVertical(
           shippingPolicy: true,
           booking: ['table'],
         }),
-        recordKinds: ['service', 'policy', 'booking-option'],
+        recordKinds: ['service', 'policy', 'booking-option', 'feature'],
         starters: [...VERTICAL_STARTERS.restaurant],
         allowedCtas: [...VERTICAL_CTAS.restaurant],
       };
@@ -271,7 +272,7 @@ export function capabilityConfigForVertical(
       config = {
         vertical,
         tools: tools({ booking: ['appointment'] }),
-        recordKinds: ['service', 'policy', 'booking-option'],
+        recordKinds: ['service', 'policy', 'booking-option', 'feature'],
         starters: [...VERTICAL_STARTERS.clinic],
         allowedCtas: [...VERTICAL_CTAS.clinic],
       };
@@ -280,7 +281,7 @@ export function capabilityConfigForVertical(
       config = {
         vertical,
         tools: tools({ listings: true, booking: ['viewing'] }),
-        recordKinds: ['product', 'policy', 'booking-option'],
+        recordKinds: ['product', 'policy', 'booking-option', 'feature'],
         starters: [...VERTICAL_STARTERS['real-estate']],
         allowedCtas: [...VERTICAL_CTAS['real-estate']],
       };
@@ -290,7 +291,7 @@ export function capabilityConfigForVertical(
       config = {
         vertical,
         tools: tools({ courses: true, booking: ['counselling'] }),
-        recordKinds: ['service', 'policy', 'booking-option'],
+        recordKinds: ['service', 'policy', 'booking-option', 'feature'],
         starters: [...VERTICAL_STARTERS.education],
         allowedCtas: [...VERTICAL_CTAS.education],
       };
@@ -299,7 +300,7 @@ export function capabilityConfigForVertical(
       config = {
         vertical,
         tools: tools({ quoteRequest: true, booking: ['appointment'] }),
-        recordKinds: ['service', 'policy', 'booking-option'],
+        recordKinds: ['service', 'policy', 'booking-option', 'feature'],
         starters: [...VERTICAL_STARTERS.services],
         allowedCtas: [...VERTICAL_CTAS.services],
       };

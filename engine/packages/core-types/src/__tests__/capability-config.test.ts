@@ -29,7 +29,7 @@ describe('capabilityConfigForVertical: spec §4 table', () => {
     expect(c.tools.planPricing).toBe(false);
     expect(c.tools.trialDemo).toBe(false);
     expect(c.tools.booking).toEqual(['appointment']);
-    expect(c.recordKinds).toEqual(['service', 'policy', 'booking-option']);
+    expect(c.recordKinds).toEqual(['service', 'policy', 'booking-option', 'feature']);
     expect(c.recordKinds).not.toContain('product');
     expect(c.allowedCtas).toEqual(['book_appointment', 'contact']);
   });
@@ -42,7 +42,7 @@ describe('capabilityConfigForVertical: spec §4 table', () => {
     }
     expect(capabilityConfigForVertical('saas').tools.booking).toEqual(['demo']);
     expect(capabilityConfigForVertical('saas').recordKinds)
-      .toEqual(['plan', 'policy', 'booking-option']);
+      .toEqual(['plan', 'policy', 'booking-option', 'feature']);
   });
 
   it('stores quote/buy/ship/return and book nothing', () => {
@@ -53,7 +53,7 @@ describe('capabilityConfigForVertical: spec §4 table', () => {
       expect(c.tools.shippingPolicy, v).toBe(true);
       expect(c.tools.returnsPolicy, v).toBe(true);
       expect(c.tools.booking, v).toEqual([]);
-      expect(c.recordKinds, v).toEqual(['product', 'policy']);
+      expect(c.recordKinds, v).toEqual(['product', 'policy', 'feature']);
     }
   });
 
@@ -77,7 +77,7 @@ describe('capabilityConfigForVertical: spec §4 table', () => {
     expect(both.tools.productQuote).toBe(true);
     expect(both.tools.booking).toEqual(['appointment']);
     expect(both.recordKinds)
-      .toEqual(['product', 'service', 'policy', 'booking-option']);
+      .toEqual(['product', 'service', 'policy', 'booking-option', 'feature']);
   });
 
   it('sizing only when size data is listed', () => {

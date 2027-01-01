@@ -4,6 +4,8 @@ import {
   WebsiteScanRepository, ScannedPageRepository, KbChunkRepository,
   computeNextScanAt, validateRootUrl, verifyRescanToken, lastSyncedAt,
 } from '@conversation-engine/saas-core';
+import type { WidgetConfigRepository } from '@conversation-engine/saas-core';
+import { unionSeedAllowedDomains } from '../services/allowed-domains-seed';
 import { adminOrOwner } from '../middleware/roles';
 import { createRateLimit } from '../middleware/rate-limit';
 
@@ -13,6 +15,9 @@ export interface WebsiteScannerRouteDeps {
   pageRepo: ScannedPageRepository;
   /** When present, scan status surfaces the tenant's chunk count. */
   chunkRepo?: KbChunkRepository;
+  /** When present, starting a scan union-seeds its origin into the
+   *  widget allowlist (allowedDomains class fix). */
+  widgetConfigRepo?: WidgetConfigRepository;
 }
 
 const VALID_SCHEDULES = new Set<string>(['manual', 'daily', 'weekly']);
@@ -64,7 +69,25 @@ export function createWebsiteScannerRoutes(deps: WebsiteScannerRouteDeps): Route
         pageLimit,
         allowShrink: allowShrink === true,
       });
-      res.status(202).json({ scan });
+      // Scanning a site is a domain-establishing event: union-seed
+      // its origin (apex+www) so the widget works there. Scan used
+      // to never touch the allowlist — knowledge loaded, widget 403
+      // on that origin (allowedDomains class fix). Best-effort: a
+      // seed failure never fails the scan start, and the response
+      // says honestly whether the domain may embed now.
+      let allowedDomainsSeed: ReturnType<typeof unionSeedAllowedDomains> | null = null;
+      if (deps.widgetConfigRepo) {
+        try {
+          allowedDomainsSeed = unionSeedAllowedDomains(deps.widgetConfigRepo, tenantId, url.trim());
+        } catch { /* best-effort */ }
+      }
+      res.status(202).json({
+        scan,
+        ...(allowedDomainsSeed ? {
+          allowedDomains: allowedDomainsSeed.allowedDomains,
+          websiteDomainAllowed: allowedDomainsSeed.websiteDomainAllowed,
+        } : {}),
+      });
     } catch (err: any) {
       const message = err instanceof Error ? err.message : String(err);
       if (/url|http|https|private network|hostname/i.test(message)) {

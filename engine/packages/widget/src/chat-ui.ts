@@ -1383,12 +1383,8 @@ export class ChatWidget {
          clips the last flex item — the teaser chevron on both live
          sites (VM visual 2026-12-25 05:53, Team4 0632). */
       .cw-bubble, .cw-bubble *, .cw-container, .cw-container *, .cw-preopen-panel, .cw-preopen-panel *, .cw-consent-card, .cw-consent-card * { box-sizing:border-box !important; }
-      /* Card row is a horizontal scroller with a deliberate right-edge
-         peek; without a visible scrollbar the cut card reads as broken. */
-      .cw-product-cards { scrollbar-width:thin; scrollbar-color:#D1D5DB transparent; }
-      .cw-product-cards::-webkit-scrollbar { height:6px; }
-      .cw-product-cards::-webkit-scrollbar-thumb { background:#D1D5DB; border-radius:999px; }
-      .cw-product-cards::-webkit-scrollbar-track { background:transparent; }
+      /* Card row fits inside the panel: cards share the row width
+         equally, never clip at the right edge, no scrollbar. */
       @keyframes cw-blink { 0%,100%{opacity:1} 50%{opacity:0} }
       @keyframes cw-pulse { 0%,100%{opacity:0.4} 50%{opacity:1} }
       @keyframes cw-slide-up { from{opacity:0;transform:translateY(20px)} to{opacity:1;transform:translateY(0)} }
@@ -4894,7 +4890,7 @@ export class ChatWidget {
       // let 3x148px cards overflow the panel and clip instead of
       // scrolling. Stretch + min-width:0 + max-width keeps the
       // scroll region inside the message column.
-      wrap.style.cssText = 'display:flex;gap:8px;margin-top:8px;overflow-x:auto;overflow-y:hidden;width:100%;max-width:100%;min-width:0;align-self:stretch;box-sizing:border-box;padding-bottom:6px;scroll-snap-type:x proximity;-webkit-overflow-scrolling:touch;';
+      wrap.style.cssText = 'display:flex;gap:8px;margin-top:8px;overflow-x:hidden;overflow-y:hidden;width:100%;max-width:100%;min-width:0;align-self:stretch;box-sizing:border-box;';
       for (const card of cards.slice(0, 3)) {
         const safeUrl = sanitizeWidgetUrl(card.url);
         const safeImage = sanitizeWidgetImageUrl(card.imageUrl);
@@ -4904,7 +4900,7 @@ export class ChatWidget {
           (el as HTMLAnchorElement).target = '_blank';
           (el as HTMLAnchorElement).rel = 'noopener noreferrer';
         }
-        el.style.cssText = 'flex:0 0 auto;width:148px;max-width:72%;min-width:0;scroll-snap-align:start;border:1px solid #E5E7EB;border-radius:12px;overflow:hidden;background:#fff;text-decoration:none;color:#111827;display:flex;flex-direction:column;box-sizing:border-box;';
+        el.style.cssText = 'flex:1 1 0;width:auto;max-width:100%;min-width:0;border:1px solid #E5E7EB;border-radius:12px;overflow:hidden;background:#fff;text-decoration:none;color:#111827;display:flex;flex-direction:column;box-sizing:border-box;';
         if (safeImage) {
           const img = document.createElement('img');
           capImageReferrer(img);

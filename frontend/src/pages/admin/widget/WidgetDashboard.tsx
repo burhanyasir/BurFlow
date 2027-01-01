@@ -97,6 +97,10 @@ interface WidgetSecurityFields {
   allowedDomains?: string[];
   allowlistRequired?: boolean;
   widgetPaused?: boolean;
+  websiteDomain?: string | null;
+  websiteDomains?: string[];
+  websiteDomainAllowed?: boolean | null;
+  allowedDomainsInvalid?: boolean;
 }
 
 function AllowedDomainsPanel({ initial }: { initial?: WidgetSecurityFields | null }) {
@@ -113,6 +117,10 @@ function AllowedDomainsPanel({ initial }: { initial?: WidgetSecurityFields | nul
   );
   const [allowlistRequired, setAllowlistRequired] = useState(initial?.allowlistRequired === true);
   const [widgetPaused, setWidgetPaused] = useState(initial?.widgetPaused === true);
+  const [websiteDomains, setWebsiteDomains] = useState<string[]>(
+    Array.isArray(initial?.websiteDomains) ? initial.websiteDomains : [],
+  );
+  const [allowedDomainsInvalid, setAllowedDomainsInvalid] = useState(initial?.allowedDomainsInvalid === true);
   const [domainInput, setDomainInput] = useState('');
   const [loadError, setLoadError] = useState(false);
   const [savingDomains, setSavingDomains] = useState(false);
@@ -121,12 +129,14 @@ function AllowedDomainsPanel({ initial }: { initial?: WidgetSecurityFields | nul
   const load = useCallback(async () => {
     setLoadError(false);
     try {
-      const res = await apiClient.get<{ allowedDomains?: string[]; allowlistRequired?: boolean; widgetPaused?: boolean }>('/widget/owner-config');
+      const res = await apiClient.get<WidgetSecurityFields>('/widget/owner-config');
       const list = Array.isArray(res.allowedDomains) ? res.allowedDomains : [];
       setDomains(list);
       setSavedDomains(list);
       setAllowlistRequired(res.allowlistRequired === true);
       setWidgetPaused(res.widgetPaused === true);
+      setWebsiteDomains(Array.isArray(res.websiteDomains) ? res.websiteDomains : []);
+      setAllowedDomainsInvalid(res.allowedDomainsInvalid === true);
     } catch {
       setLoadError(true);
     }
@@ -134,8 +144,22 @@ function AllowedDomainsPanel({ initial }: { initial?: WidgetSecurityFields | nul
 
   useEffect(() => { if (!initial) load(); }, [load, initial]);
 
-  const normalizeDomain = (raw: string) => raw.trim().toLowerCase()
-    .replace(/^[a-z][a-z0-9+.-]*:\/\//, '').split('/')[0].split(':')[0].replace(/\.$/, '');
+  // Mirror of the canonical server normalizer
+  // (saas-core widget/allowed-domains.ts): wildcard-with-port is
+  // invalid (never matches), IDN is stored as punycode.
+  const normalizeDomain = (raw: string) => {
+    let clean = raw.trim().toLowerCase()
+      .replace(/^[a-z][a-z0-9+.-]*:\/\//, '').split('/')[0];
+    if (/[?#@\s]/.test(clean)) return '';
+    const wildcard = clean.startsWith('*.');
+    const hostPart = wildcard ? clean.slice(2) : clean;
+    if (wildcard && hostPart.includes(':')) return '';
+    let host = (wildcard ? hostPart : hostPart.split(':')[0]).replace(/\.$/, '');
+    if (/[^\x00-\x7f]/.test(host)) {
+      try { host = new URL(`https://${host}`).hostname.replace(/\.$/, ''); } catch { return ''; }
+    }
+    return wildcard ? `*.${host}` : host;
+  };
   const DOMAIN_RE = /^(\*\.)?[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/;
 
   const addDomain = () => {
@@ -151,16 +175,30 @@ function AllowedDomainsPanel({ initial }: { initial?: WidgetSecurityFields | nul
   const domainsDirty = domains !== null
     && JSON.stringify(domains) !== JSON.stringify(savedDomains);
 
-  const saveDomains = async () => {
+  const saveDomains = async (confirmLockout = false) => {
     if (!domains) return;
     setSavingDomains(true);
     try {
-      const res = await apiClient.patch<{ config?: { allowedDomains?: string[] } }>('/widget/config', { allowedDomains: domains });
+      const res = await apiClient.patch<{ config?: { allowedDomains?: string[] } }>(
+        '/widget/config',
+        { allowedDomains: domains, ...(confirmLockout ? { confirmLockout: true } : {}) },
+      );
       const saved = Array.isArray(res.config?.allowedDomains) ? res.config.allowedDomains : domains;
       setDomains(saved);
       setSavedDomains(saved);
+      setAllowedDomainsInvalid(false);
       addToast('Allowed domains saved', 'success');
-    } catch {
+    } catch (err: any) {
+      // Server self-lockout guard: removing your own website domain
+      // needs an explicit confirm, then the same save retries.
+      if (err?.code === 'DOMAIN_LOCKOUT_CONFIRM_REQUIRED') {
+        setSavingDomains(false);
+        const ok = window.confirm(
+          'This removes your own website domain from the allowed list — your chat will stop working on your website. Save anyway?',
+        );
+        if (ok) await saveDomains(true);
+        return;
+      }
       addToast('Failed to save allowed domains', 'error');
     } finally { setSavingDomains(false); }
   };
@@ -195,7 +233,7 @@ function AllowedDomainsPanel({ initial }: { initial?: WidgetSecurityFields | nul
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-lg font-bold tracking-tight">Allowed domains</h2>
-          <p className="mt-1 text-sm text-muted-foreground">Your chat only works on these websites. Add every domain your store uses, including the www version if visitors use it.</p>
+          <p className="mt-1 text-sm text-muted-foreground">Your chat only works on these websites. Your website domain (and its www version) is added automatically when you save your website, scan it, or verify the install.</p>
         </div>
         <span className="inline-flex items-center gap-1 rounded-full bg-ember-soft px-3 py-1 text-xs font-semibold"><Globe className="size-3" /> {domains.length} domain{domains.length === 1 ? '' : 's'}</span>
       </div>
@@ -204,6 +242,27 @@ function AllowedDomainsPanel({ initial }: { initial?: WidgetSecurityFields | nul
         <div className="mt-5 flex gap-3 rounded-2xl border border-error-500/40 bg-surface-2/60 p-4" role="alert">
           <ShieldAlert className="mt-0.5 size-5 shrink-0 text-error-500" />
           <p className="text-sm text-foreground"><span className="font-semibold">Chat is paused.</span> Visitors cannot open or use the chat on any website until you resume it below.</p>
+        </div>
+      )}
+      {allowedDomainsInvalid && (
+        <div className="mt-5 flex gap-3 rounded-2xl border border-error-500/40 bg-surface-2/60 p-4" role="alert">
+          <ShieldAlert className="mt-0.5 size-5 shrink-0 text-error-500" />
+          <p className="text-sm text-foreground"><span className="font-semibold">Your saved domain list is damaged</span> — chat is paused on every website until you save the list below again.</p>
+        </div>
+      )}
+      {websiteDomains.length > 0 && websiteDomains.some(d => !domains.includes(d)) && (
+        <div className="mt-5 flex flex-wrap items-center gap-3 rounded-2xl border border-error-500/40 bg-surface-2/60 p-4" role="alert">
+          <ShieldAlert className="size-5 shrink-0 text-error-500" />
+          <p className="min-w-0 flex-1 text-sm text-foreground">
+            <span className="font-semibold">Your website domain {websiteDomains.filter(d => !domains.includes(d)).join(', ')} is not allowed</span> — visitors there cannot open your chat.
+          </p>
+          <DashButton
+            variant="ghost"
+            className="h-10 shrink-0 px-4 text-xs"
+            onClick={() => setDomains([...domains, ...websiteDomains.filter(d => !domains.includes(d))])}
+          >
+            Add my website domain
+          </DashButton>
         </div>
       )}
       {domains.length === 0 && (
@@ -239,7 +298,7 @@ function AllowedDomainsPanel({ initial }: { initial?: WidgetSecurityFields | nul
           className="min-h-11 min-w-0 flex-1 rounded-full border border-hairline bg-surface px-4 text-sm text-foreground outline-none transition placeholder:text-muted-foreground focus:border-primary/40"
         />
         <DashButton variant="ghost" onClick={addDomain} className="h-10 shrink-0 px-4 text-xs">Add domain</DashButton>
-        <DashButton onClick={saveDomains} disabled={savingDomains || !domainsDirty} className="h-10 shrink-0 px-4 text-xs">
+        <DashButton onClick={() => saveDomains()} disabled={savingDomains || !domainsDirty} className="h-10 shrink-0 px-4 text-xs">
           {savingDomains ? 'Saving…' : 'Save domains'}
         </DashButton>
       </div>
@@ -330,7 +389,7 @@ export default function WidgetDashboard() {
       // never retried (dash0153; Settings already retries its
       // tenant load the same way). Now: parallel, owner-config
       // retried once on transient failure, /tenants best-effort.
-      type OwnerConfig = { tenantId?: string; tenantSlug?: string | null; allowedDomains?: string[]; allowlistRequired?: boolean; widgetPaused?: boolean; theme?: any; position?: string; primaryColor?: string; greeting?: string; launcherText?: string; starterOptions?: string[]; autoOpen?: boolean; autoOpenDelay?: number; businessProfile?: Record<string, unknown>; customPrimaryColor?: string; customHeaderBg?: string; detectedPrimaryColor?: string; detectedHeaderBg?: string; autoDetectTheme?: boolean; locale?: string | null; settingsLanguage?: string | null };
+      type OwnerConfig = { tenantId?: string; tenantSlug?: string | null; allowedDomains?: string[]; allowlistRequired?: boolean; widgetPaused?: boolean; websiteDomain?: string | null; websiteDomains?: string[]; websiteDomainAllowed?: boolean | null; allowedDomainsInvalid?: boolean; theme?: any; position?: string; primaryColor?: string; greeting?: string; launcherText?: string; starterOptions?: string[]; autoOpen?: boolean; autoOpenDelay?: number; businessProfile?: Record<string, unknown>; customPrimaryColor?: string; customHeaderBg?: string; detectedPrimaryColor?: string; detectedHeaderBg?: string; autoDetectTheme?: boolean; locale?: string | null; settingsLanguage?: string | null };
       const fetchOwnerConfig = async (): Promise<OwnerConfig> => {
         for (let attempt = 0; ; attempt++) {
           try {
@@ -367,6 +426,10 @@ export default function WidgetDashboard() {
         allowedDomains: widgetRes.allowedDomains,
         allowlistRequired: widgetRes.allowlistRequired,
         widgetPaused: widgetRes.widgetPaused,
+        websiteDomain: widgetRes.websiteDomain,
+        websiteDomains: widgetRes.websiteDomains,
+        websiteDomainAllowed: widgetRes.websiteDomainAllowed,
+        allowedDomainsInvalid: widgetRes.allowedDomainsInvalid,
       });
       {
         const storedPrimary = safeHexColor(widgetRes.primaryColor);

@@ -23,7 +23,7 @@
 // Chat time never writes records. Nothing in the answer path
 // reads this yet (BURFLOW_TYPED_PLAN_MODE defaults off).
 
-import type { SqlDatabase } from '../db/types';
+import type { AsyncSqlDatabase, SqlDatabase } from '../db/types';
 import { isPostgresDatabase } from '../db/types';
 import { assertTenantId } from '../db/repositories';
 import {
@@ -166,14 +166,10 @@ export interface GetTypedRowsOptions {
   limit?: number;
 }
 
-/** Tenant-bound option-row read (owner queue / executor input). */
-export function getTypedRows(
-  db: SqlDatabase,
+function typedRowsQuery(
   tenantId: string,
-  opts: GetTypedRowsOptions = {},
-): TypedRecordRow[] {
-  assertTenantId(tenantId);
-  ensureCatalogueSchema(db);
+  opts: GetTypedRowsOptions,
+): { sql: string; params: unknown[] } {
   const limit = Math.min(Math.max(opts.limit ?? 5000, 1), 20000);
   const clauses = ['tenant_id = ?'];
   const params: unknown[] = [tenantId];
@@ -195,9 +191,44 @@ export function getTypedRows(
   }
   if (opts.status) { clauses.push('status = ?'); params.push(opts.status); }
   params.push(limit);
-  const rows = db.prepare(
-    `SELECT * FROM tenant_catalogue WHERE ${clauses.join(' AND ')}
-      ORDER BY kind, product_id, form, price_cents LIMIT ?`).all(...params) as any[];
+  return {
+    sql: `SELECT * FROM tenant_catalogue WHERE ${clauses.join(' AND ')}
+      ORDER BY kind, product_id, form, price_cents LIMIT ?`,
+    params,
+  };
+}
+
+/** Tenant-bound option-row read (owner queue / executor input). */
+export function getTypedRows(
+  db: SqlDatabase,
+  tenantId: string,
+  opts: GetTypedRowsOptions = {},
+): TypedRecordRow[] {
+  assertTenantId(tenantId);
+  ensureCatalogueSchema(db);
+  const { sql, params } = typedRowsQuery(tenantId, opts);
+  const rows = db.prepare(sql).all(...params) as any[];
+  return rows.map(mapTypedCatalogueRow);
+}
+
+/**
+ * Async-pool twin of getTypedRows (lag jan1): typed shadow runs
+ * after every legacy turn while shadow mode is on, and the sync
+ * reader froze the event loop on the Atomics.wait bridge for the
+ * whole Neon round-trip — fire-and-forget for the answering
+ * visitor, a stall for everyone else. Same SQL/params/mapping
+ * via typedRowsQuery. No ensureCatalogueSchema (see
+ * getCatalogueRowsAsync); a missing table throws into the
+ * shadow's existing never-fails-the-turn catch.
+ */
+export async function getTypedRowsAsync(
+  asyncDb: AsyncSqlDatabase,
+  tenantId: string,
+  opts: GetTypedRowsOptions = {},
+): Promise<TypedRecordRow[]> {
+  assertTenantId(tenantId);
+  const { sql, params } = typedRowsQuery(tenantId, opts);
+  const rows = await asyncDb.query(sql, params);
   return rows.map(mapTypedCatalogueRow);
 }
 
@@ -224,6 +255,20 @@ export function getTypedRecords(
     identityId: opts.identityId,
     limit: opts.limit,
   }).filter((r) => opts.includeStale || r.status !== 'stale');
+  return regroupTypedRows(rows);
+}
+
+/** Async-pool twin of getTypedRecords (lag jan1, see above). */
+export async function getTypedRecordsAsync(
+  asyncDb: AsyncSqlDatabase,
+  tenantId: string,
+  opts: GetTypedRecordsOptions = {},
+): Promise<TypedRecord[]> {
+  const rows = (await getTypedRowsAsync(asyncDb, tenantId, {
+    kind: opts.kind,
+    identityId: opts.identityId,
+    limit: opts.limit,
+  })).filter((r) => opts.includeStale || r.status !== 'stale');
   return regroupTypedRows(rows);
 }
 

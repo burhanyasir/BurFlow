@@ -357,5 +357,29 @@
       ]
     },
     "notes": "bundle A$74.90 exists in fixtures; whether agent must prefer bundle over 59.95+24.95=84.90 is undecided — draft until Burhan/product decides"
+  },
+  {
+    "id": "basket-2vest-2mat-bare-ru",
+    "category": "basket",
+    "tenant": {
+      "slug": "burhan-s-organization-9ee3ad",
+      "kind": "commerce-pet"
+    },
+    "input": {
+      "kind": "typed",
+      "text": "2 cooling vest aur 2 cooling mat"
+    },
+    "critical": true,
+    "status": "verified",
+    "source": "live hunt 2027-01-01 21:53 PKT A$249.80; eval/fixtures/kb.md vest 2-pack A$99.95, mat A$64.95",
+    "assertions": {
+      "maxLatencyMs": 20000,
+      "mustContain": [
+        "A$229.85"
+      ],
+      "mustNotContain": [
+        "A$249.80"
+      ]
+    }
   }
 ]

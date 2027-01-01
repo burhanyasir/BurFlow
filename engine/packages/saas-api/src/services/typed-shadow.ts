@@ -135,7 +135,26 @@ const PLAN_PRICING_WORDS = new Set([
 ]);
 const ROMAN_URDU_WORDS = new Set([
   'kitna', 'kitne', 'kitni', 'chahiye', 'aur', 'hoga', 'hogi',
-  'hai', 'hain', 'ka', 'ki', 'ke', 'mujhe', 'batao',
+  'hai', 'hain', 'ka', 'ki', 'ke', 'mujhe', 'batao', 'konsi',
+  'dete', 'dikhta', 'dein', 'bata',
+]);
+// Phase 4 listing/feature kind-binding vocabulary. These words
+// only choose a kind set to bind; every fact still comes from
+// records through executor + ledger.
+const FEATURE_WORDS = new Set([
+  'features', 'feature', 'analytics', 'tracking', 'visitor',
+  'visitors', 'journey', 'journeys', 'dwell', 'bought', 'purchases',
+  'dashboard',
+]);
+const SERVICE_LISTING_WORDS = new Set([
+  'services', 'service', 'treatments', 'treatment', 'courses',
+  'course', 'menu', 'dishes',
+]);
+const PRODUCT_LISTING_WORDS = new Set([
+  'products', 'product', 'listings', 'listing',
+]);
+const GENERIC_LISTING_WORDS = new Set([
+  'offer', 'offers', 'offerings', 'list',
 ]);
 
 const NUMBER_WORDS: Record<string, number> = {
@@ -209,22 +228,46 @@ function matchRecords(
     const wanted = titleTokens(record.title);
     if (!wanted.length) continue;
     const head = wanted[wanted.length - 1];
-    const hitTokens: MsgToken[] = [];
-    let hits = 0;
-    for (const w of wanted) {
-      const found = byStem.get(w);
-      if (found?.length) { hits += 1; hitTokens.push(found[0]); }
+    // Occurrence assignment anchored on each head occurrence:
+    // a shared modifier ("2 cooling vest aur 2 cooling mat")
+    // must bind its nearest occurrence per line, not the first
+    // occurrence for both lines (which overlapped and dropped
+    // a basket line whole).
+    const headOccurrences = byStem.get(head) ?? [null];
+    let best: PlannedMatch | null = null;
+    for (const headToken of headOccurrences) {
+      const hitTokens: MsgToken[] = [];
+      let hits = 0;
+      for (const w of wanted) {
+        const found = byStem.get(w);
+        if (!found?.length) continue;
+        hits += 1;
+        hitTokens.push(headToken
+          ? [...found].sort((a, b) =>
+            Math.abs(a.start - headToken.start)
+            - Math.abs(b.start - headToken.start))[0]
+          : found[0]);
+      }
+      if (!headToken && hits < 2) continue;
+      if (hits === 0) continue;
+      hitTokens.sort((a, b) => a.start - b.start);
+      let spanStart = hitTokens[0].start;
+      const spanEnd = hitTokens[hitTokens.length - 1].end;
+      // Adjacent preceding quantity token ("2 vest", "do mat").
+      const idx = tokens.findIndex((t) => t.start === spanStart);
+      const quantity = quantityOf(tokens[idx - 1]);
+      if (quantity !== null) spanStart = tokens[idx - 1].start;
+      const candidate: PlannedMatch = {
+        record, spanStart, spanEnd, quantity, hits,
+      };
+      if (!best || candidate.hits > best.hits
+        || (candidate.hits === best.hits
+          && candidate.spanEnd - candidate.spanStart
+            < best.spanEnd - best.spanStart)) {
+        best = candidate;
+      }
     }
-    if (!byStem.has(head) && hits < 2) continue;
-    if (hits === 0) continue;
-    hitTokens.sort((a, b) => a.start - b.start);
-    let spanStart = hitTokens[0].start;
-    const spanEnd = hitTokens[hitTokens.length - 1].end;
-    // Adjacent preceding quantity token ("2 vest", "do mat").
-    const idx = tokens.findIndex((t) => t.start === spanStart);
-    const quantity = quantityOf(tokens[idx - 1]);
-    if (quantity !== null) spanStart = tokens[idx - 1].start;
-    matches.push({ record, spanStart, spanEnd, quantity, hits });
+    if (best) matches.push(best);
   }
   // Strongest first, drop overlaps, then visitor order.
   const kept: PlannedMatch[] = [];
@@ -272,6 +315,66 @@ export function buildDeterministicTypedPlan(input: {
   const tokens = messageTokens(message);
   const language = tokens.some((t) => ROMAN_URDU_WORDS.has(t.lower))
     ? 'roman-urdu' : 'en';
+  // Listing/feature ask (single facet): bind the whole kind set
+  // over the whole message span. A list ask names no record
+  // title, so title binding cannot see it (diagnosis-2153);
+  // kind-binding is the deterministic analogue of the plan/
+  // policy intent-word binding below. Compound guard: a policy
+  // or plan-pricing facet in the same message disables the
+  // shortcut so no facet is silently swallowed by the span.
+  const wordSet = new Set(tokens.map((t) => t.lower));
+  const hasCompoundFacet = [...PLAN_PRICING_WORDS].some((w) => wordSet.has(w))
+    || POLICY_TOPIC_WORDS.some(([w]) => wordSet.has(w))
+    || wordSet.has('price');
+  if (!hasCompoundFacet) {
+    const featureRecords = records.filter((r) => r.kind === 'feature');
+    const serviceRecords = records.filter((r) => r.kind === 'service');
+    const productRecords = records.filter((r) => r.kind === 'product');
+    const planRecords = records.filter((r) => r.kind === 'plan');
+    let bound: TypedRecord[] = [];
+    let intent: PlanSubrequest['intent'] = 'general-info';
+    if ([...FEATURE_WORDS].some((w) => wordSet.has(w))
+      && featureRecords.length) {
+      bound = featureRecords;
+      intent = 'features';
+    } else if ([...SERVICE_LISTING_WORDS].some((w) => wordSet.has(w))
+      && serviceRecords.length) {
+      bound = serviceRecords;
+    } else if ([...PRODUCT_LISTING_WORDS].some((w) => wordSet.has(w))
+      && productRecords.length) {
+      bound = productRecords;
+    } else if ([...GENERIC_LISTING_WORDS].some((w) => wordSet.has(w))) {
+      bound = serviceRecords.length ? serviceRecords
+        : productRecords.length ? productRecords
+          : featureRecords.length ? featureRecords : planRecords;
+      intent = featureRecords.length && bound === featureRecords
+        ? 'features' : 'general-info';
+    } else if ([...FEATURE_WORDS].some((w) => wordSet.has(w))
+      && planRecords.length) {
+      // No feature records yet: plan features are the only typed
+      // feature home (executor states features, never prices).
+      bound = planRecords;
+      intent = 'features';
+    }
+    if (bound.length) {
+      const content = contentTokensOf(message);
+      const span = content.length
+        ? spanOf(message, content[0].start,
+          content[content.length - 1].end)
+        : spanOf(message, 0, Math.max(1, message.length));
+      return {
+        version: 1, language,
+        subrequests: [{
+          id: 's1', span, intent,
+          candidateIds: bound.slice(0, 40).map((r) => r.id),
+          quantity: null, variant: null, policyTopic: null,
+          bookingKind: null, negated: false, confidence: 0.8,
+        }],
+        unresolvedSpans: [],
+      };
+    }
+  }
+
   const matches = matchRecords(message, tokens, records);
   const subrequests: PlanSubrequest[] = [];
   const covered: PlanSpan[] = [];
@@ -300,6 +403,8 @@ export function buildDeterministicTypedPlan(input: {
       });
     } else if (m.record.kind === 'plan') {
       push(span, 'plan-pricing', { candidateIds: [m.record.id] });
+    } else if (m.record.kind === 'feature') {
+      push(span, 'features', { candidateIds: [m.record.id] });
     } else if (m.record.kind === 'booking-option') {
       push(span, 'booking', {
         candidateIds: [m.record.id], bookingKind: m.record.bookingKind,
@@ -389,13 +494,42 @@ export function extractMoneyAmounts(text: string): MoneyAmount[] {
   return amounts;
 }
 
+// Measurement-only decline shape in the legacy answer (never
+// logged verbatim): a verified typed listing beside a legacy
+// decline is legacy-wrong, not both-money-free match.
+const LEGACY_DECLINE_RE =
+  /not listed|listed nahi|cannot confirm|confirm nahi|wada nahi|not something (?:this business )?offers/i;
+
 function classify(input: {
   typedStatus: 'verified' | 'handoff';
   typedTotal: MoneyAmount | null;
   legacyAmounts: MoneyAmount[];
   typedHasMoney: boolean;
+  typedHasListing?: boolean;
+  typedAmounts?: MoneyAmount[];
+  legacyIsDecline?: boolean;
 }): { classification: TypedShadowClassification; basis: string } {
   const { typedStatus, typedTotal, legacyAmounts, typedHasMoney } = input;
+  if (typedStatus === 'verified' && input.typedHasListing) {
+    if (input.legacyIsDecline) {
+      return {
+        classification: 'legacy-wrong',
+        basis: 'typed-listing-legacy-decline',
+      };
+    }
+    const typedAmounts = input.typedAmounts ?? [];
+    if (typedAmounts.length) {
+      const legacyHasAll = typedAmounts.every((t) =>
+        legacyAmounts.some((a) => a.cents === t.cents
+          && (a.currency === null || a.currency === t.currency)));
+      return legacyHasAll
+        ? { classification: 'match', basis: 'legacy-states-listing-amounts' }
+        : {
+            classification: 'legacy-wrong',
+            basis: 'typed-listing-amounts-missing-in-legacy',
+          };
+    }
+  }
   if (typedStatus === 'verified' && typedTotal) {
     const legacyHasTotal = legacyAmounts.some((a) =>
       a.cents === typedTotal.cents
@@ -616,6 +750,10 @@ export async function runTypedShadowTurn(
       typedTotal,
       legacyAmounts,
       typedHasMoney: typedAmounts.length > 0,
+      typedHasListing: (captured.execution?.results ?? [])
+        .some((r) => r.kind === 'listing'),
+      typedAmounts,
+      legacyIsDecline: LEGACY_DECLINE_RE.test(input.legacyAnswer),
     });
 
     return emit({

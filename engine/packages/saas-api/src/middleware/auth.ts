@@ -1,6 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
 import jwt from 'jsonwebtoken';
-import { JwtPayload, verifyApiKeyAsync, isApiKeyExpired, apiKeyCan, TenantRepository, WidgetConfigRepository, PAST_DUE_GRACE_DAYS } from '@conversation-engine/saas-core';
+import { JwtPayload, verifyApiKeyAsync, isApiKeyExpired, apiKeyCan, TenantRepository, WidgetConfigRepository, PAST_DUE_GRACE_DAYS, domainsForWebsite, evaluateWidgetOrigin, normalizeDomainEntry, originHost } from '@conversation-engine/saas-core';
 import type { ApiKeyRepository, AsyncSqlDatabase } from '@conversation-engine/saas-core';
 import { DEMO_TENANT_IDS } from './tenant';
 import { isExplicitDevOrTestEnv } from '../utils/env-config';
@@ -125,7 +125,7 @@ function isDemoTenant(tenant: TenantLike, requestedId?: string): boolean {
 // Only positive hits are cached; a suspended tenant is re-checked
 // within the TTL and stale-served for at most the stale window.
 const tenantCache = new Map<string, { tenant: TenantLike; ts: number }>();
-type WidgetGateConfig = { allowedDomains?: unknown; allowlistRequired?: unknown; widgetPaused?: unknown };
+type WidgetGateConfig = { allowedDomains?: unknown; allowlistRequired?: unknown; widgetPaused?: unknown; allowedDomainsInvalid?: unknown };
 const widgetConfigCache = new Map<string, { config: WidgetGateConfig; ts: number }>();
 const TENANT_CACHE_TTL_MS = 60_000;
 const TENANT_CACHE_STALE_MS = 15 * 60_000;
@@ -233,69 +233,20 @@ async function resolveTenantAsync(
 
 /** Hostname from Origin, falling back to Referer. Null when absent/unparseable. */
 function requestOriginHost(req: Request): string | null {
-  const raw = req.get('Origin') || req.get('Referer') || '';
-  if (!raw || raw === 'null') return null;
-  try {
-    return new URL(raw).hostname.toLowerCase();
-  } catch {
-    return null;
-  }
-}
-
-function normalizeAllowedDomain(entry: string): string {
-  let d = entry.trim().toLowerCase();
-  d = d.replace(/^[a-z][a-z0-9+.-]*:\/\//, '');
-  d = d.split('/')[0];
-  if (!d.startsWith('*.')) d = d.split(':')[0];
-  return d.replace(/\.$/, '');
-}
-
-function originMatchesAllowlist(host: string, allowedDomains: string[]): boolean {
-  return allowedDomains.some((entry) => {
-    if (typeof entry !== 'string') return false;
-    const d = normalizeAllowedDomain(entry);
-    if (!d) return false;
-    if (d.startsWith('*.')) {
-      const suffix = d.slice(1); // ".example.com"
-      return host.length > suffix.length && host.endsWith(suffix);
-    }
-    return host === d;
-  });
+  return originHost(req.get('Origin') || req.get('Referer') || '');
 }
 
 /**
- * Default widget domain allowlist for a tenant's own website, used to seed
- * `allowedDomains` at signup/onboarding so a fresh tenant is not
- * embeddable from any origin by default. Apex and www forms are both
- * included (customers paste either); a deeper subdomain is kept exact.
- * The operator app origin (APP_URL, when configured) is included so the
- * dashboard widget preview keeps working. Returns [] for an unparseable
- * or non-http(s) URL — seeding must never invent a domain.
+ * Default widget domain allowlist for a tenant's own website, used to
+ * seed `allowedDomains` so a tenant is never locked out of its own
+ * origin. Canonical logic lives in saas-core
+ * (widget/allowed-domains.ts): apex+www twin incl. multi-part
+ * suffixes (example.co.uk), deeper subdomains exact, operator app
+ * host included for the dashboard preview. Returns [] for an
+ * unparseable or non-http(s) URL — seeding must never invent a domain.
  */
 export function allowedDomainsForWebsite(websiteUrl: unknown): string[] {
-  if (typeof websiteUrl !== 'string' || !websiteUrl.trim()) return [];
-  let host: string;
-  try {
-    const url = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(websiteUrl.trim())
-      ? websiteUrl.trim()
-      : `https://${websiteUrl.trim()}`);
-    if (url.protocol !== 'http:' && url.protocol !== 'https:') return [];
-    host = url.hostname.toLowerCase().replace(/\.$/, '');
-  } catch {
-    return [];
-  }
-  if (!host || host === 'localhost' || /^\d+\.\d+\.\d+\.\d+$/.test(host)) return [];
-  const domains = new Set<string>([host]);
-  if (host.startsWith('www.')) domains.add(host.slice(4));
-  else if (host.split('.').length === 2) domains.add(`www.${host}`);
-  const appUrl = process.env.APP_URL;
-  if (appUrl) {
-    try {
-      const appHost = new URL(appUrl).hostname.toLowerCase();
-      if (appHost && appHost !== 'localhost') domains.add(appHost);
-    } catch { /* APP_URL is operator config; ignore when malformed */ }
-  }
-  return [...domains];
+  return domainsForWebsite(websiteUrl, appOriginDomain());
 }
 
 /** Operator app host (APP_URL) as an allowlist entry, or null. */
@@ -303,8 +254,8 @@ export function appOriginDomain(): string | null {
   const appUrl = process.env.APP_URL;
   if (!appUrl) return null;
   try {
-    const host = new URL(appUrl).hostname.toLowerCase().replace(/\.$/, '');
-    return host && host !== 'localhost' ? host : null;
+    const host = normalizeDomainEntry(new URL(appUrl).hostname);
+    return host && host !== 'localhost' && !host.startsWith('*.') ? host : null;
   } catch {
     return null;
   }
@@ -385,30 +336,21 @@ function logLegacyAllowlistUse(tenantId: string | undefined, host: string | null
 }
 
 function evaluateOrigin(config: WidgetGateConfig | null, req: Request, tenantId?: string): OriginCheck {
-  if (config?.widgetPaused === true) {
-    return { ok: false, status: 403, error: 'Widget is paused', code: 'WIDGET_PAUSED' };
-  }
-  const allowed = config?.allowedDomains;
-  if (!Array.isArray(allowed) || allowed.length === 0) {
-    if (config?.allowlistRequired === true) {
-      return { ok: false, status: 403, error: 'Domain not allowed', code: 'ALLOWLIST_NOT_CONFIGURED' };
+  const verdict = evaluateWidgetOrigin(
+    config,
+    req.get('Origin') || req.get('Referer') || '',
+    { legacyDeny: legacyAllowlistMode() === 'deny', appHost: appOriginDomain() },
+  );
+  if (verdict.ok) {
+    const allowed = config?.allowedDomains;
+    if (!Array.isArray(allowed) || allowed.length === 0) {
+      if (config?.allowlistRequired !== true && legacyAllowlistMode() !== 'deny') {
+        logLegacyAllowlistUse(tenantId, requestOriginHost(req));
+      }
     }
-    if (legacyAllowlistMode() === 'deny') {
-      return { ok: false, status: 403, error: 'Domain not allowed', code: 'ALLOWLIST_NOT_CONFIGURED' };
-    }
-    logLegacyAllowlistUse(tenantId, requestOriginHost(req));
     return { ok: true };
   }
-  const host = requestOriginHost(req);
-  // ops2053: code every terminal gate refusal (mirrors
-  // widgetOriginGate's DOMAIN_NOT_ALLOWED) — a bare 403 reads as an
-  // expired widget token, so the widget burned a doomed token mint
-  // + retry before generic "temporarily unavailable".
-  if (!host) return { ok: false, status: 403, error: 'Domain not allowed', code: 'DOMAIN_NOT_ALLOWED' };
-  if (!originMatchesAllowlist(host, allowed as string[])) {
-    return { ok: false, status: 403, error: 'Domain not allowed', code: 'DOMAIN_NOT_ALLOWED' };
-  }
-  return { ok: true };
+  return { ok: false, status: verdict.status, error: verdict.error, code: verdict.code };
 }
 
 export function checkAllowedOrigin(

@@ -5,6 +5,7 @@ import { adminOrOwner } from '../middleware/roles';
 import type { AsyncSqlDatabase } from '@conversation-engine/saas-core';
 import { isSafeImageUrl, isHexColor, customCssError } from '../utils/branding-validation';
 import { initialAllowedDomains, invalidateWidgetAuthCache } from '../middleware/auth';
+import { unionSeedAllowedDomains } from '../services/allowed-domains-seed';
 
 const logger = createLogger('saas-api:agency');
 
@@ -288,7 +289,25 @@ export function createAgencyRoutes({ tenantRepo, jwtSecret, widgetConfigRepo, te
       if (!updated) {
         return res.status(404).json({ error: 'Tenant not found' });
       }
-      res.json({ tenant: serializeWorkspace(updated), whiteLabelBranding: updated.whiteLabelBranding || {} });
+      // A customDomain change is a domain-establishing event:
+      // union-seed it (apex+www) so the widget works on the new
+      // domain instead of 403ing while the preview stays green
+      // (allowedDomains class fix). Clearing the domain removes
+      // nothing from the allowlist — owner entries stay owner-owned.
+      let allowedDomainsSeed: ReturnType<typeof unionSeedAllowedDomains> | null = null;
+      if (widgetConfigRepo && domain) {
+        try {
+          allowedDomainsSeed = unionSeedAllowedDomains(widgetConfigRepo, req.tenantId!, domain);
+        } catch { /* seeding is best-effort; owner editor can fix it */ }
+      }
+      res.json({
+        tenant: serializeWorkspace(updated),
+        whiteLabelBranding: updated.whiteLabelBranding || {},
+        ...(allowedDomainsSeed ? {
+          allowedDomains: allowedDomainsSeed.allowedDomains,
+          websiteDomainAllowed: allowedDomainsSeed.websiteDomainAllowed,
+        } : {}),
+      });
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'Failed to update agency branding');
       res.status(500).json({ error: 'Failed to update agency branding' });

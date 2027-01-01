@@ -28,6 +28,7 @@
 //   Sale policy: Summer Sale is on.  + Sale starts/ends/timezone/
 //                                    auto-extends structured lines
 //   Business: X / Phone: / Email: / Opening hours: Mon-Fri 9-5
+//   Feature: Visitor signals  + statement lines (qualifiers kept)
 //   Booking: Book a demo  (or Booking option: Appointment)
 //   Fields: name, contact, date, time / Qualification: ... /
 //   Fee: USD 20 / Min lead hours: 24 / Capacity per slot: 2
@@ -51,6 +52,7 @@ import {
   type BookingField,
   type BookingKind,
   type BookingOptionRecord,
+  type FeatureRecord,
   type PlanOption,
   type PlanRecord,
   type PolicyRecord,
@@ -73,7 +75,8 @@ import {
 // identical). ExtractedRecord is the three kinds this module mints.
 
 export type {
-  BookingField, BookingKind, BookingOptionRecord, PlanOption,
+  BookingField, BookingKind, BookingOptionRecord, FeatureRecord,
+  PlanOption,
   PlanRecord, PolicyRecord, PolicyTopic, RecordKind, RecordStatus,
   SourceKind, TypedRecordBase,
 } from './typed-records';
@@ -81,7 +84,8 @@ export {
   QUOTE_CONFIDENCE_FLOOR, effectiveConfidence, canGroundClaim,
 } from './typed-records';
 
-export type ExtractedRecord = PlanRecord | PolicyRecord | BookingOptionRecord;
+export type ExtractedRecord =
+  PlanRecord | PolicyRecord | BookingOptionRecord | FeatureRecord;
 
 /** §2.8 table, derived from the canonical SOURCE_SHAPE_CONFIDENCE
  *  so there is exactly one set of numbers. `structuredLine` is the
@@ -131,6 +135,7 @@ export interface ExtractTypedResult {
   plans: PlanRecord[];
   policies: PolicyRecord[];
   bookingOptions: BookingOptionRecord[];
+  features: FeatureRecord[];
   ownerReviewQueue: OwnerReviewItem[];
   conflicts: ExtractedConflict[];
   fragments: {
@@ -267,7 +272,7 @@ function isStrictTitleSubset(fragment: string, target: string): boolean {
 
 // ─── Block splitting over the labelled grammar ───────────────────
 
-const HEAD_RE = /^(Plan|Policy|Booking option|Booking|Product|Service|Dish|Course|Treatment|Item|Business|Offer):\s*(.+)$/i;
+const HEAD_RE = /^(Plan|Policy|Feature|Booking option|Booking|Product|Service|Dish|Course|Treatment|Item|Business|Offer):\s*(.+)$/i;
 const SALE_HEAD_RE = /^Sale policy:\s*(.+)$/i;
 const TOPIC_POLICY_RE = /^(Shipping|Returns?|Exchange|Refund|Warranty|Payment|Privacy|Delivery|Dispatch) policy:\s*(.+)$/i;
 
@@ -835,6 +840,33 @@ function extractPolicyBlock(ctx: Ctx, block: Block): PolicyRecord {
       ? CONFIDENCE.ownerEntry : CONFIDENCE.policyStructuredLine);
 }
 
+
+/**
+ * Feature block (Phase 4 listing/feature slice): a labelled
+ * capability statement. Statement lines join verbatim — qualifiers
+ * (aggregate only, consent) are part of the fact and are never
+ * stripped. No prose mining: an unlabelled feature sentence in
+ * page text does not mint a feature record.
+ */
+function extractFeatureBlock(ctx: Ctx, block: Block): FeatureRecord | null {
+  const statementLines = block.lines
+    .map((l) => l.trim())
+    .filter((l) => l && !/^(URL|Statement):/i.test(l));
+  const statement = (lineValue(block.lines, 'Statement')
+    || statementLines.join(' ')).replace(/\s+/g, ' ').trim().slice(0, 1000);
+  if (!statement) {
+    ctx.skipped['feature-no-statement'] =
+      (ctx.skipped['feature-no-statement'] ?? 0) + 1;
+    return null;
+  }
+  const featureId = extractedIdentityId(block.title);
+  const base = baseOf(ctx, 'feature', block.title, featureId, 'feature',
+    null, null, null, blockUrl(block, ctx.sourceUrl), block.raw,
+    ctx.sourceKind === 'owner-entry'
+      ? CONFIDENCE.ownerEntry : CONFIDENCE.policyStructuredLine);
+  return { ...base, kind: 'feature', featureId, statement };
+}
+
 function extractBusinessBlock(ctx: Ctx, block: Block): PolicyRecord[] {
   const out: PolicyRecord[] = [];
   const sourceUrl = blockUrl(block, ctx.sourceUrl);
@@ -1085,6 +1117,7 @@ function markConflicts(
   plans: PlanRecord[],
   policies: PolicyRecord[],
   bookings: BookingOptionRecord[],
+  features: FeatureRecord[] = [],
 ): ExtractedConflict[] {
   const conflicts: ExtractedConflict[] = [];
   const conflictIds = new Set<string>();
@@ -1161,7 +1194,20 @@ function markConflicts(
     adjudicate('booking-option', kind, entries[0].record.title, 'fee', entries);
   }
 
-  for (const record of [...plans, ...policies, ...bookings]) {
+  const featureGroups = new Map<string,
+    Array<{ record: FeatureRecord; value: string }>>();
+  for (const feature of features) {
+    const key = `${feature.tenantId}|${feature.featureId}`;
+    featureGroups.set(key, [...(featureGroups.get(key) || []),
+      { record: feature, value: feature.statement }]);
+  }
+  for (const [key, entries] of featureGroups) {
+    const [, featureId] = key.split('|');
+    adjudicate('feature', featureId, entries[0].record.title,
+      'statement', entries);
+  }
+
+  for (const record of [...plans, ...policies, ...bookings, ...features]) {
     if (conflictIds.has(record.id) && record.status !== 'stale') {
       record.status = 'conflict';
     }
@@ -1265,6 +1311,18 @@ function mergeBookings(bookings: BookingOptionRecord[]): BookingOptionRecord[] {
   return out;
 }
 
+function mergeFeatures(features: FeatureRecord[]): FeatureRecord[] {
+  const out: FeatureRecord[] = [];
+  for (const feature of features) {
+    const target = out.find((f) => f.featureId === feature.featureId
+      && f.statement === feature.statement);
+    if (!target) { out.push(feature); continue; }
+    target.confidence = Math.min(target.confidence, feature.confidence);
+    target.ownerApproved = target.ownerApproved || feature.ownerApproved;
+  }
+  return out;
+}
+
 // ─── Main entry ──────────────────────────────────────────────────
 
 const ANCHOR_HEADS = new Set(
@@ -1290,6 +1348,7 @@ export function extractTypedRecords(
   let plans: PlanRecord[] = [];
   let policies: PolicyRecord[] = [];
   let bookings: BookingOptionRecord[] = [];
+  let features: FeatureRecord[] = [];
   const anchors: Array<{ title: string; sourceUrl: string | null }> = [];
   const fragmentBlocks: Array<{ block: Block; reason: FragmentReason }> = [];
 
@@ -1307,6 +1366,11 @@ export function extractTypedRecords(
       case 'policy':
         policies.push(extractPolicyBlock(ctx, block));
         break;
+      case 'feature': {
+        const feature = extractFeatureBlock(ctx, block);
+        if (feature) features.push(feature);
+        break;
+      }
       case 'topic-policy': {
         const statement = block.lines.join(' ').trim();
         const slots = emptySlots();
@@ -1364,6 +1428,7 @@ export function extractTypedRecords(
   plans = mergePlans(dedupeById(plans));
   policies = mergePolicies(dedupeById(policies));
   bookings = mergeBookings(dedupeById(bookings));
+  features = mergeFeatures(dedupeById(features));
 
   // Fragment merge/drop (§2.7): merge only into a same-source
   // record whose title strictly contains the fragment and only
@@ -1373,6 +1438,7 @@ export function extractTypedRecords(
     ...plans.map((record) => ({ title: record.title, sourceUrl: record.sourceUrl, record })),
     ...policies.map((record) => ({ title: record.title, sourceUrl: record.sourceUrl, record })),
     ...bookings.map((record) => ({ title: record.title, sourceUrl: record.sourceUrl, record })),
+    ...features.map((record) => ({ title: record.title, sourceUrl: record.sourceUrl, record })),
     ...anchors.map((a) => ({ title: a.title, sourceUrl: a.sourceUrl })),
   ];
   for (const { block, reason } of fragmentBlocks) {
@@ -1385,6 +1451,11 @@ export function extractTypedRecords(
       const note = block.lines.map((l) => l.trim()).filter(Boolean).join(' ');
       if (note && target.record?.kind === 'policy') {
         target.record.conditions = [...new Set([...target.record.conditions, note])];
+      } else if (note && target.record?.kind === 'feature') {
+        if (!target.record.statement.includes(note)) {
+          target.record.statement =
+            `${target.record.statement} ${note}`.slice(0, 1000);
+        }
       } else if (note && target.record?.kind === 'plan') {
         target.record.features = [...new Set([...target.record.features, note])].slice(0, 40);
       }
@@ -1394,10 +1465,10 @@ export function extractTypedRecords(
     }
   }
 
-  const conflicts = markConflicts(plans, policies, bookings);
+  const conflicts = markConflicts(plans, policies, bookings, features);
   const skippedCount = Object.values(ctx.skipped).reduce((a, b) => a + b, 0);
   return {
-    plans, policies, bookingOptions: bookings,
+    plans, policies, bookingOptions: bookings, features,
     ownerReviewQueue: ctx.queue,
     conflicts,
     fragments,

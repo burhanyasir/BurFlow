@@ -112,6 +112,7 @@ export type {
 } from './catalogue/catalogue';
 export {
   ensureCatalogueSchema, writeCatalogueScan, getCatalogueRows,
+  getCatalogueRowsAsync,
   quoteTenantProduct, syncCatalogueFromTexts, listCatalogueConflicts,
   approveCataloguePrice, dismissCatalogueRow,
 } from './catalogue/catalogue-store';
@@ -119,7 +120,8 @@ export type {
   CatalogueScanResult, GetCatalogueRowsOptions, CatalogueTextSource,
   CatalogueConflictGroup,
 } from './catalogue/catalogue-store';
-// Typed records (Phase 1 slice A jan1): five record kinds on the
+// Typed records (Phase 1 slice A jan1 + feature kind Phase 4):
+// six record kinds on the
 // catalogue table family; flag defaults off, chat path untouched.
 export {
   SOURCE_KINDS, POLICY_TOPICS, QUOTE_CONFIDENCE_FLOOR,
@@ -135,11 +137,12 @@ export type {
   PlanPeriod, PolicyTopic, PolicySale, BookingField,
   TypedRecordBase, ProductOption, ProductRecord, ServiceOption,
   ServiceRecord, PlanOption, PlanRecord, PolicyRecord,
-  BookingOptionRecord, TypedRecord, TypedRecordInput,
+  BookingOptionRecord, FeatureRecord, TypedRecord, TypedRecordInput,
   SourceShape, TypedRecordRow, TypedConflict,
 } from './catalogue/typed-records';
 export {
   writeTypedRecords, getTypedRows, getTypedRecords,
+  getTypedRowsAsync, getTypedRecordsAsync,
   listTypedConflicts, approveTypedRecord, dismissTypedRecord,
 } from './catalogue/typed-store';
 export type {
@@ -178,6 +181,7 @@ export type {
 export {
   PLAN_INTENTS, MAX_CANDIDATES, MAX_SUBREQUESTS,
   MAX_CANDIDATE_IDS_PER_SUBREQUEST, MAX_QUANTITY, FILLER_TOKENS,
+  LISTING_INTENTS, maxCandidateIdsForIntent,
   buildCandidateSupply, recordAllowedByCapability,
   intentAllowedByCapability, contentTokensOf,
   uncoveredContentTokens, quantityStatedInSpan, validateTypedPlan,
@@ -202,7 +206,8 @@ export type {
 export type {
   ExecutorCapabilities, ExecutorContext, ClaimOperand, Claim,
   QuotePart, QuoteResult, PricedOption, PriceResult, PolicyResult,
-  PlanPricingEntry, PlanPricingResult, NonAnswerKind,
+  PlanPricingEntry, PlanPricingResult, ListingOption,
+  ListingEntry, ListingResult, NonAnswerKind,
   NonAnswerResult, SubResult, BasketResult, DeclineEvent,
   ExecutorOutput,
 } from './catalogue/typed-executor';
@@ -316,3 +321,12 @@ export type {
   CapabilityOverrides, CapabilityConfigOptions, CapabilityProfileLike,
   StoredCapabilityConfig,
 } from '@conversation-engine/core-types';
+// Canonical widget allowed-domains (class fix jan1): one normalizer /
+// matcher / seeder / origin gate for auth middleware, widget routes,
+// repository writes and the backfill script mirror.
+export {
+  MAX_ALLOWED_DOMAINS, normalizeDomainEntry, normalizeAllowedDomains,
+  originHost, matchesAllowlist, domainsForWebsite, unionAllowedDomains,
+  evaluateWidgetOrigin, hasCustomerDomain,
+} from './widget/allowed-domains';
+export type { WidgetOriginConfig, WidgetOriginVerdict } from './widget/allowed-domains';

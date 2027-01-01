@@ -10,7 +10,7 @@
 // Tenant isolation: no RLS in this schema (house pattern) — every
 // query below binds tenant_id and assertTenantId guards entry.
 
-import type { SqlDatabase } from '../db/types';
+import type { AsyncSqlDatabase, SqlDatabase } from '../db/types';
 import { isPostgresDatabase } from '../db/types';
 import { assertTenantId } from '../db/repositories';
 import {
@@ -55,7 +55,7 @@ const CATALOGUE_TABLE_DDL = `
     title TEXT NOT NULL,
     form TEXT NOT NULL CHECK (
       form IN ('single', 'service', 'menu', 'monthly', 'annual',
-               'one-time', 'policy', 'booking-option')
+               'one-time', 'policy', 'booking-option', 'feature')
       OR (form LIKE 'pack%' AND CAST(substr(form, 5) AS INTEGER) >= 2)
     ),
     variant TEXT,
@@ -70,7 +70,7 @@ const CATALOGUE_TABLE_DDL = `
     status TEXT NOT NULL DEFAULT 'active'
       CHECK (status IN ('active', 'conflict', 'stale')),
     kind TEXT NOT NULL DEFAULT 'product'
-      CHECK (kind IN ('product', 'service', 'plan', 'policy', 'booking-option')),
+      CHECK (kind IN ('product', 'service', 'plan', 'policy', 'booking-option', 'feature')),
     confidence REAL CHECK (confidence IS NULL OR (confidence >= 0 AND confidence <= 1)),
     source_kind TEXT CHECK (
       source_kind IS NULL OR source_kind IN (
@@ -364,13 +364,10 @@ export interface GetCatalogueRowsOptions {
  * ranked KB chunks and dump budgets are not involved, so pack
  * forms cannot be evicted by retrieval.
  */
-export function getCatalogueRows(
-  db: SqlDatabase,
+function catalogueRowsQuery(
   tenantId: string,
-  opts: GetCatalogueRowsOptions = {},
-): CatalogueRow[] {
-  assertTenantId(tenantId);
-  ensureCatalogueSchema(db);
+  opts: GetCatalogueRowsOptions,
+): { sql: string; params: unknown[] } {
   const limit = Math.min(Math.max(opts.limit ?? 500, 1), 5000);
   // Legacy catalogue surface only: plan/policy/booking-option
   // rows share the table (Phase 1) but must never enter the
@@ -380,9 +377,46 @@ export function getCatalogueRows(
   if (opts.productId) { clauses.push('product_id = ?'); params.push(opts.productId); }
   if (opts.status) { clauses.push('status = ?'); params.push(opts.status); }
   params.push(limit);
-  const rows = db.prepare(
-    `SELECT * FROM tenant_catalogue WHERE ${clauses.join(' AND ')}
-      ORDER BY product_id, form, price_cents LIMIT ?`).all(...params) as any[];
+  return {
+    sql: `SELECT * FROM tenant_catalogue WHERE ${clauses.join(' AND ')}
+      ORDER BY product_id, form, price_cents LIMIT ?`,
+    params,
+  };
+}
+
+export function getCatalogueRows(
+  db: SqlDatabase,
+  tenantId: string,
+  opts: GetCatalogueRowsOptions = {},
+): CatalogueRow[] {
+  assertTenantId(tenantId);
+  ensureCatalogueSchema(db);
+  const { sql, params } = catalogueRowsQuery(tenantId, opts);
+  const rows = db.prepare(sql).all(...params) as any[];
+  return rows.map(mapRow);
+}
+
+/**
+ * Async-pool twin of getCatalogueRows (lag jan1): the chat
+ * catalogue gate runs this on EVERY turn, and the sync reader
+ * blocks the event loop on the Atomics.wait bridge for the whole
+ * Neon round-trip (up to the 3.5s op watchdog on a cold/stalled
+ * connection), freezing every other visitor. Same SQL/params/
+ * mapping via catalogueRowsQuery, so results cannot drift.
+ * Deliberately no ensureCatalogueSchema: DDL through the sync
+ * bridge would defeat the point, and production schema is
+ * migration/boot-gate owned (027/030). A missing table throws
+ * here and the chat gate's existing fail-open catch keeps the
+ * legacy answer.
+ */
+export async function getCatalogueRowsAsync(
+  asyncDb: AsyncSqlDatabase,
+  tenantId: string,
+  opts: GetCatalogueRowsOptions = {},
+): Promise<CatalogueRow[]> {
+  assertTenantId(tenantId);
+  const { sql, params } = catalogueRowsQuery(tenantId, opts);
+  const rows = await asyncDb.query(sql, params);
   return rows.map(mapRow);
 }
 
