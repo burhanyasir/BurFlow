@@ -707,9 +707,14 @@ export function cleanDisplayTitle(title: string): string {
   }
   const hit = cleanTitleCache.get(raw);
   if (hit !== undefined) return hit;
+  // Compound1153: a dash-first fragment title ("— Wet,
+  // Wring & Wear", the tail of a full title in a scanned
+  // duplicate record) never ships its leading dash in a
+  // basket/price label.
   const cleaned = decodeHtmlEntities(raw)
     .split(/\s*\|\s*/)[0]
-    .replace(/\s+/g, ' ').trim();
+    .replace(/\s+/g, ' ').trim()
+    .replace(/^[—–-]+\s*/, '').trim();
   cleanTitleCache.set(raw, cleaned);
   while (cleanTitleCache.size > CLEAN_TITLE_CACHE_MAX) {
     const oldest = cleanTitleCache.keys().next().value;
