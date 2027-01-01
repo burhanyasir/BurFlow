@@ -30,7 +30,7 @@ import {
   AnalyticsService,
   SessionHandoffService,
   WebsiteScanRepository, ScannedPageRepository, KbChunkRepository,
-  WebsiteScannerService, BrandExtractor, getCatalogueRows, getTypedRecords, syncCatalogueFromTexts, syncTypedRecordsFromTexts,
+  WebsiteScannerService, BrandExtractor, getCatalogueRows, getCatalogueRowsAsync, getTypedRecords, getTypedRecordsAsync, syncCatalogueFromTexts, syncTypedRecordsFromTexts,
   readTypedPlanModeOverride, readTypedPlanModeOverrideAsync,
   MailerService,
   SignupEventRepository, effectivePlanId, getPlanConfig, isUnlimited,
@@ -959,13 +959,21 @@ app.use('/api/chat', createChatMountBudget(), createChatMountIpLimiter(), create
     ? async (tenantId) => (await widgetConfigRepo.getAsync(asyncDb, tenantId))?.starterOptions
     : undefined,
   dataSourceStore,
-  catalogueRows: (tenantId: string) =>
-    getCatalogueRows(db, tenantId, { limit: 1000 }),
+  // Lag jan1: async pool when wired — the sync reader froze the
+  // event loop on the Atomics.wait bridge every turn (catalogue
+  // gate is awaited in-turn); sync is the exact fallback.
+  catalogueRows: (tenantId: string) => asyncDb
+    ? getCatalogueRowsAsync(asyncDb, tenantId, { limit: 1000 })
+    : getCatalogueRows(db, tenantId, { limit: 1000 }),
   // Typed-plan shadow supply: regrouped tenant records (legacy
   // catalogue product/service rows + typed plan/policy/booking).
   // Only read when BURFLOW_TYPED_PLAN_MODE != off (default off).
-  typedRecords: (tenantId: string) =>
-    getTypedRecords(db, tenantId, { limit: 2000 }),
+  // Lag jan1: async pool when wired (shadow is fire-and-forget
+  // for the answering visitor but the sync bridge read stalled
+  // every other visitor); sync is the exact fallback.
+  typedRecords: (tenantId: string) => asyncDb
+    ? getTypedRecordsAsync(asyncDb, tenantId, { limit: 2000 })
+    : getTypedRecords(db, tenantId, { limit: 2000 }),
   // Per-tenant mode override (migration 031): async pool when
   // wired, sync fallback otherwise; absent row/column = env mode.
   typedPlanModeOverride: (tenantId: string) => asyncDb
@@ -1029,6 +1037,7 @@ app.use('/api/knowledge', auth, tenantGuard, createWebsiteScannerRoutes({
   scanRepo,
   pageRepo: scannedPageRepo,
   chunkRepo: kbChunkRepo,
+  widgetConfigRepo,
 }));
 
 // Agency (sub-tenant) management routes

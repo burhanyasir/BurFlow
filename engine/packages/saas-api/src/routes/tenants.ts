@@ -13,7 +13,8 @@ import { isSafeImageUrl, isHexColor } from '../utils/branding-validation';
 import { isBoundedJsonObject } from '../utils/bounded-json';
 import { normalizeWebsiteUrl as normalizeWebsite } from '../utils/website-url';
 import { verifyDestructiveConfirmation, DESTRUCTIVE_CONFIRMATION_ERROR } from '../utils/reauth';
-import { initialAllowedDomains, allowedDomainsForWebsite, appOriginDomain, invalidateWidgetAuthCache } from '../middleware/auth';
+import { initialAllowedDomains, invalidateWidgetAuthCache } from '../middleware/auth';
+import { unionSeedAllowedDomains } from '../services/allowed-domains-seed';
 import { invalidateTenantCache } from '../middleware/tenant';
 import { reauthRateLimit } from '../middleware/rate-limit';
 import { sanitizeAutopilotConfig, isNewAutopilotPlant } from '../services/copilot-autopilot';
@@ -455,27 +456,28 @@ export function createTenantRoutes(tenantRepo: TenantRepository, userRepo: UserR
 
       const updated = tenantRepo.update(tenant.id, { name, settings: nextSettings, ...(currency !== undefined ? { currency: normalizedCurrency } : {}) });
       if (!updated) return res.status(500).json({ error: 'Failed to update tenant' });
-      // Onboarding saveWorkspace lands here with the website: seed its
-      // domains before the embed step shows the snippet. Only when the
-      // list is empty or still just the operator app host — an
-      // owner-curated list is never rewritten from here.
+      // Onboarding saveWorkspace lands here with the website, and
+      // Settings lands here on a domain change: UNION-seed its
+      // domains (apex+www) before the embed step shows the snippet.
+      // The old empty/app-host-only condition silently no-opped when
+      // the list already held an old domain, locking the tenant out
+      // of its new store origin (allowedDomains class fix). Union
+      // never removes owner entries.
+      let allowedDomainsSeed: ReturnType<typeof unionSeedAllowedDomains> | null = null;
       if (opts?.widgetConfigRepo && normalizedWebsite) {
         try {
-          const existing = opts.widgetConfigRepo.get(tenant.id);
-          const current = existing?.allowedDomains || [];
-          const app = appOriginDomain();
-          if (current.length === 0 || current.every((d) => d === app)) {
-            const seeded = allowedDomainsForWebsite(normalizedWebsite);
-            if (seeded.length > 0) {
-              opts.widgetConfigRepo.upsert(tenant.id, { allowedDomains: seeded });
-              invalidateWidgetAuthCache(tenant.id);
-            }
-          }
+          allowedDomainsSeed = unionSeedAllowedDomains(opts.widgetConfigRepo, tenant.id, normalizedWebsite);
         } catch { /* seeding is best-effort; owner editor can fix it */ }
       }
       applyExplicitIndustry(tenant.id, industry);
       if (currency !== undefined) invalidateTenantCache(tenant.id);
-      res.json({ tenant: { id: updated.id, name: updated.name, currency: updated.currency ?? null, settings: updated.settings, ...tenantBusiness(updated) } });
+      res.json({
+        tenant: { id: updated.id, name: updated.name, currency: updated.currency ?? null, settings: updated.settings, ...tenantBusiness(updated) },
+        ...(allowedDomainsSeed ? {
+          allowedDomains: allowedDomainsSeed.allowedDomains,
+          websiteDomainAllowed: allowedDomainsSeed.websiteDomainAllowed,
+        } : {}),
+      });
     } catch (err: any) {
       createContextLogger(baseLogger).error({ err }, 'Update tenant failed');
       res.status(500).json({ error: 'Failed to update tenant' });

@@ -79,6 +79,19 @@ export const PLAN_INTENTS: readonly PlanIntent[] = [
 export const MAX_CANDIDATES = 40;
 export const MAX_SUBREQUESTS = 6;
 export const MAX_CANDIDATE_IDS_PER_SUBREQUEST = 5;
+/**
+ * Listing/feature intents bind a whole kind set (services list,
+ * feature statements), so their cap is the candidate-supply cap;
+ * a 5-cap would present a truncated list as the whole list.
+ * Every other intent keeps the tight binding cap.
+ */
+export const LISTING_INTENTS: ReadonlySet<PlanIntent> = new Set([
+  'general-info', 'features', 'how-it-works',
+]);
+export function maxCandidateIdsForIntent(intent: PlanIntent): number {
+  return LISTING_INTENTS.has(intent)
+    ? MAX_CANDIDATES : MAX_CANDIDATE_IDS_PER_SUBREQUEST;
+}
 export const MAX_QUANTITY = 1000;
 
 export interface PlanSpan {
@@ -194,6 +207,9 @@ function optionLabelsOf(record: TypedRecord): string[] {
     case 'booking-option':
       labels = [record.bookingKind];
       break;
+    case 'feature':
+      labels = [];
+      break;
   }
   return [...new Set(labels.map((l) => l.slice(0, MAX_LABEL_CHARS)))]
     .slice(0, MAX_OPTION_LABELS);
@@ -223,6 +239,8 @@ export function recordAllowedByCapability(
       return policyTopicAllowed(record.topic, capability);
     case 'booking-option':
       return t.booking.includes(record.bookingKind);
+    case 'feature':
+      return true; // kind gate above is the feature permission
   }
 }
 
@@ -685,7 +703,9 @@ export function validateTypedPlan(
     const intent = sub.intent as PlanIntent;
 
     if (!Array.isArray(sub.candidateIds)
-      || sub.candidateIds.length > MAX_CANDIDATE_IDS_PER_SUBREQUEST
+      || sub.candidateIds.length > (intentOk
+        ? maxCandidateIdsForIntent(intent)
+        : MAX_CANDIDATE_IDS_PER_SUBREQUEST)
       || sub.candidateIds.some((id) => typeof id !== 'string' || id.length === 0)) {
       errors.push(`candidate-ids-invalid:${path}`);
     } else if (new Set(sub.candidateIds).size !== sub.candidateIds.length) {

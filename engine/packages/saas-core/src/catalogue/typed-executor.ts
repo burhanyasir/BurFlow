@@ -10,7 +10,9 @@
 // typed clarify / not-listed / handoff result, never a guess.
 //
 // Slice scope: price, quantity-total (incl. pack-cover and the
-// mixed-basket aggregate), policy and plan-pricing intents.
+// mixed-basket aggregate), policy, plan-pricing and the Phase 4
+// listing/feature intents (general-info / features /
+// how-it-works over service/product/feature/plan records).
 // Every other spec intent still yields a SubResult (typed
 // handoff / decline) so no subrequest is ever dropped; booking,
 // hours/contact, sizing etc. execute in Phase 4 slices.
@@ -33,6 +35,7 @@ import {
   quoteFromCatalogue,
 } from './catalogue';
 import {
+  FeatureRecord,
   PlanRecord,
   PolicyRecord,
   PolicyTopic,
@@ -219,9 +222,43 @@ export interface NonAnswerResult extends SubResultBase {
   spanText: string | null;
 }
 
+export interface ListingOption {
+  optionId: string;
+  /** Product form ('single'/'pack2') or service label. */
+  label: string;
+  variant: string | null;
+  units: number;
+  /** null = price not listed (named, never invented). */
+  priceCents: number | null;
+  currency: string | null;
+  compareAtCents: number | null;
+  availability: string;
+  priceBasis: string;
+}
+
+export interface ListingEntry {
+  recordId: string;
+  kind: 'product' | 'service' | 'plan' | 'feature';
+  title: string;
+  options: ListingOption[];
+  /** Feature statement / plan features, verbatim from records. */
+  statements: string[];
+  buyUrl: string | null;
+  imageUrl: string | null;
+}
+
+export interface ListingResult extends SubResultBase {
+  kind: 'listing';
+  entries: ListingEntry[];
+  /** True when a bound record was excluded (conflict / not
+   *  grounding / nothing listed to state) — renderer must say
+   *  the list may be incomplete, never present it as whole. */
+  partial: boolean;
+}
+
 export type SubResult =
   | QuoteResult | PriceResult | PolicyResult
-  | PlanPricingResult | NonAnswerResult;
+  | PlanPricingResult | ListingResult | NonAnswerResult;
 
 // ─── Basket aggregate ────────────────────────────────────────────
 // One quote per product line + a basket total only when every
@@ -1065,10 +1102,214 @@ function planPricingResult(
   };
 }
 
+
+// ─── Listing / features (Phase 4 slice) ──────────────────────────
+// general-info / features / how-it-works over bound records.
+// Every bound record that can ground a claim becomes one entry:
+// service/product options (unpriced options named without a
+// number), feature statements verbatim (qualifiers ride inside
+// the statement), plan features (plan prices stay with
+// plan-pricing — a feature ask never re-quotes the ladder).
+// A conflict / stale / low-confidence record is excluded whole
+// and the result is marked partial; it never silently vanishes
+// and its price is never picked from the conflicting pair.
+
+function listingResult(
+  sub: PlanSubrequest,
+  byId: Map<string, TypedRecord>,
+  now: string,
+  ledger: Ledger,
+): SubResult {
+  const { known, wanted } = resolveCandidates(
+    sub, byId, ['product', 'service', 'plan', 'feature']);
+  if (!known.length) {
+    return nonAnswer(sub, 'handoff-team', 'listing-no-records');
+  }
+  if (!wanted.length) {
+    return nonAnswer(sub, 'handoff-team', 'candidate-kind-mismatch');
+  }
+
+  // Group duplicates of one identity, candidate order preserved.
+  const groups = new Map<string, TypedRecord[]>();
+  for (const record of wanted) {
+    const identity = record.kind === 'product'
+      ? `product:${record.productId}`
+      : record.kind === 'service'
+        ? `service:${record.serviceId}`
+        : record.kind === 'plan'
+          ? `plan:${record.planId}`
+          : `feature:${(record as FeatureRecord).featureId}`;
+    groups.set(identity, [...(groups.get(identity) ?? []), record]);
+  }
+
+  const entries: ListingEntry[] = [];
+  const claimIds: string[] = [];
+  let excluded = 0;
+  let excludedConflict = false;
+
+  for (const group of groups.values()) {
+    const primary = group[0];
+    const block = groundingBlock(primary, now);
+    if (block || group.some((r) => r.status === 'conflict')) {
+      excluded += 1;
+      if (block?.kind === 'clarify-conflict'
+        || group.some((r) => r.status === 'conflict')) {
+        excludedConflict = true;
+      }
+      continue;
+    }
+
+    const entryClaims: string[] = [ledger.add({
+      subrequestId: sub.id, recordId: primary.id, field: 'title',
+      value: primary.title,
+    })];
+    const options: ListingOption[] = [];
+    const statements: string[] = [];
+    let buyUrl: string | null = null;
+    let imageUrl: string | null = null;
+    let conflict = false;
+
+    if (primary.kind === 'product') {
+      const merged = mergeProductDuplicates(group as ProductRecord[]);
+      if (merged === 'conflict') conflict = true;
+      else {
+        for (const o of [...merged.options].sort(
+          (a, b) => a.units - b.units || a.priceCents - b.priceCents)) {
+          if (!validMoney(o.priceCents, o.currency) || o.units < 1) continue;
+          entryClaims.push(ledger.add({
+            subrequestId: sub.id, recordId: primary.id,
+            field: `option.${o.form}.price`,
+            value: o.priceCents, priceCents: o.priceCents,
+            currency: o.currency,
+          }));
+          const compareAt = o.compareAtCents !== null
+            && o.compareAtCents > o.priceCents ? o.compareAtCents : null;
+          if (compareAt !== null) {
+            entryClaims.push(ledger.add({
+              subrequestId: sub.id, recordId: primary.id,
+              field: `option.${o.form}.compareAt`,
+              value: compareAt, priceCents: compareAt, currency: o.currency,
+            }));
+          }
+          options.push({
+            optionId: o.optionId, label: o.form, variant: o.variant,
+            units: o.units, priceCents: o.priceCents, currency: o.currency,
+            compareAtCents: compareAt, availability: o.availability,
+            priceBasis: 'fixed',
+          });
+        }
+        buyUrl = primary.buyUrl ?? primary.sourceUrl;
+        imageUrl = primary.imageUrl;
+      }
+    } else if (primary.kind === 'service') {
+      const byLabel = new Map<string, ListingOption>();
+      for (const record of group as ServiceRecord[]) {
+        for (const o of record.options) {
+          const priced = o.priceCents !== null
+            && validMoney(o.priceCents, o.currency);
+          const key = o.label.toLowerCase();
+          const existing = byLabel.get(key);
+          if (existing && (existing.priceCents !== (priced ? o.priceCents : null)
+            || existing.currency !== (priced ? o.currency : null))) {
+            conflict = true;
+            break;
+          }
+          if (!existing) {
+            byLabel.set(key, {
+              optionId: o.optionId, label: o.label, variant: null, units: 1,
+              priceCents: priced ? o.priceCents : null,
+              currency: priced ? o.currency : null,
+              compareAtCents: null, availability: 'unknown',
+              priceBasis: o.priceBasis,
+            });
+          }
+        }
+        if (conflict) break;
+      }
+      if (!conflict) {
+        for (const o of byLabel.values()) {
+          if (o.priceCents !== null && o.currency) {
+            entryClaims.push(ledger.add({
+              subrequestId: sub.id, recordId: primary.id,
+              field: 'option.price', value: o.priceCents,
+              priceCents: o.priceCents, currency: o.currency,
+            }));
+          }
+          options.push(o);
+        }
+      }
+    } else if (primary.kind === 'feature') {
+      const distinct = [...new Set(
+        (group as FeatureRecord[]).map((r) => r.statement.trim()))]
+        .filter(Boolean);
+      if (distinct.length > 1) conflict = true;
+      else if (distinct.length === 1) {
+        statements.push(distinct[0]);
+        entryClaims.push(ledger.add({
+          subrequestId: sub.id, recordId: primary.id,
+          field: 'statement', value: distinct[0],
+        }));
+      }
+    } else if (primary.kind === 'plan') {
+      const features = [...new Set(
+        (group as PlanRecord[]).flatMap((r) => r.features)
+          .map((f) => f.trim()).filter(Boolean))];
+      for (const feature of features) {
+        statements.push(feature);
+        entryClaims.push(ledger.add({
+          subrequestId: sub.id, recordId: primary.id,
+          field: 'feature', value: feature,
+        }));
+      }
+    }
+
+    if (conflict) {
+      excluded += 1;
+      excludedConflict = true;
+      // Roll back this entry's claims: an excluded record grounds
+      // nothing in the rendered list.
+      ledger.rollback(ledger.mark() - entryClaims.length);
+      continue;
+    }
+    if (!options.length && !statements.length
+      && primary.kind !== 'product' && primary.kind !== 'service') {
+      // Plan with no listed features / feature with no statement:
+      // nothing honest to state for this entry.
+      excluded += 1;
+      ledger.rollback(ledger.mark() - entryClaims.length);
+      continue;
+    }
+    if (buyUrl) {
+      entryClaims.push(ledger.add({
+        subrequestId: sub.id, recordId: primary.id,
+        field: 'buyUrl', value: buyUrl,
+      }));
+    }
+    claimIds.push(...entryClaims);
+    entries.push({
+      recordId: primary.id,
+      kind: primary.kind as ListingEntry['kind'],
+      title: primary.title, options, statements, buyUrl, imageUrl,
+    });
+  }
+
+  if (!entries.length) {
+    return excludedConflict
+      ? nonAnswer(sub, 'clarify-conflict', 'record-conflict',
+        wanted.slice(0, 1))
+      : nonAnswer(sub, 'not-listed', 'listing-not-listed');
+  }
+  return {
+    kind: 'listing', subrequestId: sub.id, intent: sub.intent,
+    entries, partial: excluded > 0, claimIds,
+  };
+}
+
 // ─── Executor entry point ────────────────────────────────────────
 
 const SLICE_INTENTS: ReadonlySet<string> = new Set([
   'price', 'quantity-total', 'policy', 'plan-pricing',
+  'general-info', 'features', 'how-it-works',
 ]);
 
 export function executePlan(
@@ -1114,6 +1355,7 @@ export function executePlan(
     .filter((r): r is NonAnswerResult => !(
       r.kind === 'quote' || r.kind === 'price'
       || r.kind === 'policy' || r.kind === 'plan-pricing'
+      || r.kind === 'listing'
     ))
     .map((r) => ({
       subrequestId: r.subrequestId, intent: r.intent, reason: r.reason,
@@ -1134,7 +1376,8 @@ function executeSubrequest(
   const mark = ledger.mark();
   const result = executeSubrequestInner(sub, byId, now, caps, ledger);
   if (result.kind !== 'quote' && result.kind !== 'price'
-    && result.kind !== 'policy' && result.kind !== 'plan-pricing') {
+    && result.kind !== 'policy' && result.kind !== 'plan-pricing'
+    && result.kind !== 'listing') {
     ledger.rollback(mark);
   }
   return result;
@@ -1185,6 +1428,10 @@ function executeSubrequestInner(
       }
       return planPricingResult(sub, byId, now, ledger);
     }
+    case 'general-info':
+    case 'features':
+    case 'how-it-works':
+      return listingResult(sub, byId, now, ledger);
     default:
       return nonAnswer(sub, 'handoff-team', 'unsupported-intent-phase2');
   }

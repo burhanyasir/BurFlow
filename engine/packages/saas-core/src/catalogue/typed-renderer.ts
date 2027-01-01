@@ -29,9 +29,10 @@
 //   clarify and unresolved results render honestly — never
 //   "temporarily unavailable", never a canned decline for an
 //   in-scope ask.
-// - Fields the executor does not put in the ledger (plan
-//   features / seatsIncluded / perSeat) are deliberately NOT
-//   rendered yet; printing them would break ledger-only claims.
+// - Plan features render only on a listing/features segment,
+//   where the executor ledgers each feature statement; the
+//   plan-pricing segment still does not print features /
+//   seatsIncluded / perSeat (not ledgered there).
 //
 // Freeze rules honoured: pure module, chat/answer path untouched,
 // nothing imports this yet, BURFLOW_TYPED_PLAN_MODE defaults off,
@@ -39,9 +40,9 @@
 
 import { formatCatalogueCents } from './catalogue';
 import type {
-  BasketResult, Claim, ExecutorOutput, NonAnswerResult,
-  PlanPricingResult, PolicyResult, PriceResult, QuoteResult,
-  SubResult,
+  BasketResult, Claim, ExecutorOutput, ListingResult,
+  NonAnswerResult, PlanPricingResult, PolicyResult, PriceResult,
+  QuoteResult, SubResult,
 } from './typed-executor';
 import type { CapabilityResponseFacet } from './typed-plan';
 import {
@@ -282,6 +283,8 @@ const STRINGS: Record<RendererLocale, T> = {
     capabilityBooking: 'Bookings or appointments are not offered here. I can help with what is listed instead.',
     capabilityPlans: 'Subscription plans are not offered here. I can help with what is listed instead.',
     capabilitySizing: 'Sizing help is not offered here. I can help with what is listed instead.',
+    listingPartial: 'Some listed items could not be confirmed here, so this list may be incomplete — the team can confirm the full list.',
+    priceNotListed: 'price not listed',
   },
   'roman-urdu': {
     orderHere: 'Yahan se order karein',
@@ -329,6 +332,8 @@ const STRINGS: Record<RendererLocale, T> = {
     capabilityBooking: 'Booking ya appointment yahan offer nahi hoti. Jo listed hai us mein madad kar sakta hoon.',
     capabilityPlans: 'Subscription plans yahan offer nahi hote. Jo listed hai us mein madad kar sakta hoon.',
     capabilitySizing: 'Sizing ki madad yahan offer nahi hoti. Jo listed hai us mein madad kar sakta hoon.',
+    listingPartial: 'Kuch listed cheezein yahan confirm nahi ho sakin, is liye ye list mukammal nahi ho sakti — team poori list confirm kar degi.',
+    priceNotListed: 'qeemat listed nahi hai',
   },
 };
 
@@ -617,6 +622,89 @@ function renderPlanPricing(
   };
 }
 
+
+function renderListing(ctx: Ctx, result: ListingResult): RenderSegment {
+  const lines: string[] = [];
+  const cards: RenderCard[] = [];
+  const ctas: RenderCta[] = [];
+  for (const entry of result.entries) {
+    if (entry.statements.length && !entry.options.length) {
+      for (const statement of entry.statements) {
+        // Statement verbatim from the ledger claim; title prefix
+        // only when the statement does not already carry it, so
+        // qualifiers inside the statement are never dropped.
+        lines.push(statement.toLowerCase()
+          .startsWith(entry.title.toLowerCase())
+          ? `- ${statement}`
+          : `- ${entry.title}: ${statement}`);
+      }
+    } else {
+      const optionTexts = entry.options.map((option) => {
+        const label = formLabel(option.label, ctx.locale)
+          + (option.variant ? ` (${option.variant})` : '');
+        if (option.priceCents === null || !option.currency) {
+          return option.label.toLowerCase() === entry.title.toLowerCase()
+            ? ctx.t.priceNotListed
+            : `${label}: ${ctx.t.priceNotListed}`;
+        }
+        const price = money(
+          ctx.view, result.claimIds, option.currency, option.priceCents);
+        const basis = option.priceBasis === 'from'
+          ? `${ctx.t.from} ${price}`
+          : option.priceBasis === 'per-hour'
+            ? `${price}${ctx.t.perHour}`
+            : option.priceBasis === 'per-session'
+              ? `${price}${ctx.t.perSession}`
+              : price;
+        let text = option.label === 'single'
+          || option.label.toLowerCase() === entry.title.toLowerCase()
+          ? basis : `${label}: ${basis}`;
+        if (option.compareAtCents !== null) {
+          text += ` (${ctx.t.was} ${money(
+            ctx.view, result.claimIds,
+            option.currency, option.compareAtCents)})`;
+        }
+        if (option.availability === 'out-of-stock') {
+          text += ` — ${ctx.t.outOfStock}`;
+        }
+        return text;
+      });
+      lines.push(optionTexts.length
+        ? `- ${entry.title}: ${optionTexts.join('; ')}.`
+        : `- ${entry.title}: ${ctx.t.priceNotListed}.`);
+      for (const statement of entry.statements) {
+        lines.push(`  ${statement}`);
+      }
+    }
+    const firstPriced = entry.options.find(
+      (o) => o.priceCents !== null && o.currency);
+    if (entry.buyUrl || entry.imageUrl) {
+      cards.push({
+        recordId: entry.recordId, title: entry.title,
+        imageUrl: entry.imageUrl, buyUrl: entry.buyUrl,
+        priceText: firstPriced
+          ? money(ctx.view, result.claimIds,
+            firstPriced.currency!, firstPriced.priceCents!)
+          : null,
+      });
+    }
+    if (entry.buyUrl) {
+      ctas.push({
+        kind: 'buy', label: ctx.t.orderHere,
+        url: entry.buyUrl, recordId: entry.recordId,
+      });
+    }
+  }
+  if (result.partial) lines.push(ctx.t.listingPartial);
+  return {
+    subrequestId: result.subrequestId, kind: result.kind,
+    text: lines.join('\n'), recordId: null,
+    claimIds: [...result.claimIds],
+    links: ctas.map((c) => c.url),
+    cards, ctas,
+  };
+}
+
 function capabilityText(
   ctx: Ctx, facet: CapabilityResponseFacet | null,
   result: NonAnswerResult,
@@ -761,6 +849,7 @@ export function renderExecution(
         case 'price': return renderPrice(ctx, result);
         case 'policy': return renderPolicy(ctx, result);
         case 'plan-pricing': return renderPlanPricing(ctx, result);
+        case 'listing': return renderListing(ctx, result);
         default: return renderNonAnswer(ctx, result, null);
       }
     });

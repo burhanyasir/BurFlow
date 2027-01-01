@@ -66,6 +66,7 @@ export function writeExtractedTypedRecords(
   assertTenantId(tenantId);
   const extracted = [
     ...result.plans, ...result.policies, ...result.bookingOptions,
+    ...(result.features ?? []),
   ];
   const skipped: TypedExtractWriteResult['skipped'] = [];
   const valid: TypedRecordInput[] = [];
@@ -157,7 +158,7 @@ const EMPTY: TypedExtractWriteResult = {
 };
 
 /**
- * Scan entry: extract Plan/Policy/BookingOption records from
+ * Scan entry: extract Plan/Policy/BookingOption/Feature records from
  * crawled page texts and write them as one batch. Mode resolves
  * tenant override > env > default(off) via the honoured reader
  * (tenant_id bound in the lookup; missing table/column, DB error,
@@ -193,7 +194,7 @@ export function syncTypedRecordsFromTexts(
   }
   assertTenantId(tenantId);
   const merged: ExtractTypedResult = {
-    plans: [], policies: [], bookingOptions: [],
+    plans: [], policies: [], bookingOptions: [], features: [],
     ownerReviewQueue: [], conflicts: [],
     fragments: { merged: 0, dropped: 0, byReason: {} },
     skipped: { count: 0, byReason: {} },
@@ -208,11 +209,12 @@ export function syncTypedRecordsFromTexts(
     merged.plans.push(...r.plans);
     merged.policies.push(...r.policies);
     merged.bookingOptions.push(...r.bookingOptions);
+    merged.features.push(...r.features);
     merged.ownerReviewQueue.push(...r.ownerReviewQueue);
     merged.conflicts.push(...r.conflicts);
   }
   const extracted = merged.plans.length + merged.policies.length
-    + merged.bookingOptions.length;
+    + merged.bookingOptions.length + merged.features.length;
   if (!extracted) {
     return {
       ...EMPTY, mode, modeSource: resolved.source, extracted: 0,
