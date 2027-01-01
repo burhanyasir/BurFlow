@@ -190,7 +190,13 @@ describe('owner config API surface', () => {
     it('GET /owner-config returns security fields to the owner only', async () => {
       const res = await call('GET', '/api/widget/owner-config', undefined, ownerHeaders());
       expect(res.status).toBe(200);
-      expect(res.body).toEqual({ allowedDomains: [], allowlistRequired: true, widgetPaused: false });
+      // Owner-config grew identity/editor fields (dash0153) and the
+      // own-origin mismatch fields (allowedDomains class fix); the
+      // security fields must still be exact.
+      expect(res.body).toMatchObject({
+        allowedDomains: [], allowlistRequired: true, widgetPaused: false,
+        allowedDomainsInvalid: false, websiteDomain: null, websiteDomainAllowed: null,
+      });
       const anon = await call('GET', '/api/widget/owner-config');
       expect(anon.status).toBe(401);
     });
