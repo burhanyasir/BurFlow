@@ -328,6 +328,13 @@ export interface WidgetConfig {
    * which keep working unchanged until backfilled.
    */
   allowlistRequired?: boolean;
+  /**
+   * Read-only flag (never persisted): stored allowed_domains was
+   * corrupt JSON or the wrong shape. The origin gate fails closed
+   * with a coded 503; the owner editor surfaces it so the list can
+   * be re-saved. Absent on every healthy row.
+   */
+  allowedDomainsInvalid?: boolean;
   /** Owner kill-switch: when true, widget mint/chat are refused. */
   widgetPaused?: boolean;
   autoOpen: boolean;

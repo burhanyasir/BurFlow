@@ -2,6 +2,7 @@ import type { AsyncSqlDatabase, SqlDatabase } from './types';
 import { User, Tenant, TenantApiKey, Conversation, Message, ConversationMessageSummary, UsageRecord, TenantSettings, KnowledgeBase, KbDocument, OnboardingProgress, OnboardingStatus, WidgetConfig, RefreshToken, AnalyticsEvent, Subscription, SubscriptionPlan, Invoice, Payment, BillingEvent, PaddleCustomer, UnansweredQuestion, UnansweredQuestionCluster, KnowledgeSuggestion, CitationAnalytics, ConversationInsights, UnansweredQuestionStats, UsageAlert, TeamMember, Invitation, ActivityEvent, AuditLogEntry, EnhancedApiKey, ApiKeyPermission, ApiKeyUsageStats, Webhook, WebhookDelivery, UptimeHistory, SecurityStatus, Incident, ComplianceDocument, DpaDocument, Subprocessor, TopicResponseTemplate, TeamRole, WebhookEvent, SecurityStatusType, IncidentSeverity, IncidentStatus, Lead, QualificationStatus, BuyingIntentLevel, LeadSource, SessionState, SessionNote, InboxPriority, ResolutionKind, INBOX_PRIORITIES, WebsiteScan, ScannedPage, ScanStatus, ScanCrawlMode, ScanSchedule, ScannedPageStatus } from '../types';
 import { generateId, hashPassword, generateApiKey, generateApiKeyAsync, isValidBcryptHash, slugify, hashToken, isApiKeyExpired, normalizeApiKeyExpiry } from '../auth';
 import { randomBytes } from 'crypto';
+import { normalizeAllowedDomains, normalizeDomainEntry } from '../widget/allowed-domains';
 
 const DEFAULT_SETTINGS: TenantSettings = {
   branding: { primaryColor: '#006248', companyName: 'My Company', welcomeMessage: 'Hello! How can I help you today?', offlineMessage: 'We are currently offline. Please leave a message.' },
@@ -2361,6 +2362,17 @@ export class WidgetConfigRepository {
 
   upsert(tenantId: string, data: Partial<Omit<WidgetConfig, 'id' | 'tenantId' | 'createdAt' | 'updatedAt'>>): WidgetConfig {
     assertTenantId(tenantId);
+    // Canonical allowed-domains write path: no caller can store an
+    // entry that can never match an origin (scheme/path/port/wildcard
+    // -port/unicode shapes normalize or drop here, whatever the
+    // caller passed). allowedDomainsInvalid is a read-only flag.
+    if (data.allowedDomains !== undefined) {
+      data = { ...data, allowedDomains: normalizeAllowedDomains(data.allowedDomains) };
+    }
+    if ((data as any).allowedDomainsInvalid !== undefined) {
+      const { allowedDomainsInvalid: _flag, ...rest } = data as any;
+      data = rest;
+    }
     const existing = this.get(tenantId);
     const now = new Date().toISOString();
     if (existing) {
@@ -2411,6 +2423,35 @@ export class WidgetConfigRepository {
   }
 
   private mapRow(row: any): WidgetConfig {
+    // Guarded allowed_domains parse: corrupt JSON used to throw here
+    // (503-or-stale in the gate, bare 500 in widget routes) and
+    // wrong-shape JSON (`"x"`, `[123]`) flowed into the gate as
+    // allow-all or never-match. Now it reads as an explicit invalid
+    // flag: gate fails closed coded, owner editor can re-save.
+    let allowedDomains: string[] = [];
+    let allowedDomainsInvalid = false;
+    const rawAllowed = row.allowed_domains;
+    if (Array.isArray(rawAllowed)) {
+      allowedDomains = normalizeAllowedDomains(rawAllowed);
+      allowedDomainsInvalid = rawAllowed.some((d: unknown) => normalizeDomainEntry(d) === null);
+    } else if (typeof rawAllowed === 'string' && rawAllowed.trim()) {
+      try {
+        const parsed = JSON.parse(rawAllowed);
+        if (Array.isArray(parsed)) {
+          allowedDomains = normalizeAllowedDomains(parsed);
+          allowedDomainsInvalid = parsed.some((d: unknown) => normalizeDomainEntry(d) === null);
+        } else {
+          allowedDomainsInvalid = true;
+        }
+      } catch {
+        allowedDomainsInvalid = true;
+      }
+    } else if (rawAllowed !== null && rawAllowed !== undefined && rawAllowed !== '') {
+      allowedDomainsInvalid = true;
+    }
+    if (allowedDomainsInvalid) {
+      console.error(`[widget-config] corrupt allowed_domains for tenant ${row.tenant_id}; origin gate fail-closed until owner re-saves domains`);
+    }
     return {
       id: row.id, tenantId: row.tenant_id,
       theme: row.theme, position: row.position,
@@ -2418,7 +2459,8 @@ export class WidgetConfigRepository {
       logoUrl: row.logo_url, avatarUrl: row.avatar_url || undefined,
       companyName: row.company_name, greeting: row.greeting,
       launcherText: row.launcher_text,
-      allowedDomains: JSON.parse(row.allowed_domains || '[]'),
+      allowedDomains,
+      ...(allowedDomainsInvalid ? { allowedDomainsInvalid: true } : {}),
       // Legacy rows (pre-migration-024 / column absent) read as false:
       // allow-all + not paused, exactly today's behaviour.
       allowlistRequired: row.allowlist_required === 1 || row.allowlist_required === true,
