@@ -9,11 +9,11 @@ interface WorkspaceEntry {
   id: string;
   name: string;
   slug: string;
-  kind: 'current' | 'parent' | 'child';
+  kind: 'current' | 'parent' | 'child' | 'owned';
 }
 
 export function WorkspaceSwitcher() {
-  const { user, tenant, switchWorkspace } = useAuth();
+  const { user, tenant, switchWorkspace, switchToWorkspace } = useAuth();
   const [entries, setEntries] = useState<WorkspaceEntry[] | null>(null);
   const [open, setOpen] = useState(false);
   const [switching, setSwitching] = useState(false);
@@ -28,14 +28,28 @@ export function WorkspaceSwitcher() {
   useEffect(() => {
     if (!user) return;
     let cancelled = false;
-    authClient.listAgencyWorkspaces()
-      .then((data) => {
+    // Owned/member workspaces (/auth/me) AND agency parent/children:
+    // the agency list alone hid a second owned business entirely, so
+    // an owner landed in the wrong workspace with no way to switch
+    // (WagBreeze vs Dantal, 2027-01-01). Either source failing still
+    // shows the other; current workspace always listed first.
+    Promise.allSettled([authClient.getMe(), authClient.listAgencyWorkspaces()])
+      .then(([me, agency]) => {
         if (cancelled) return;
         const list: WorkspaceEntry[] = [];
-        if (data.parent) list.push({ ...data.parent, kind: 'parent' });
-        if (tenant) list.push({ id: tenant.id, name: tenant.name, slug: tenant.slug, kind: 'current' });
-        for (const w of data.workspaces) {
-          if (!tenant || w.id !== tenant.id) list.push({ ...w, kind: 'child' });
+        const seen = new Set<string>();
+        const push = (e: WorkspaceEntry) => {
+          if (!e.id || seen.has(e.id)) return;
+          seen.add(e.id);
+          list.push(e);
+        };
+        if (tenant) push({ id: tenant.id, name: tenant.name, slug: tenant.slug, kind: 'current' });
+        if (me.status === 'fulfilled') {
+          for (const t of me.value.tenants || []) push({ id: t.id, name: t.name, slug: t.slug, kind: 'owned' });
+        }
+        if (agency.status === 'fulfilled') {
+          if (agency.value.parent) push({ ...agency.value.parent, kind: 'parent' });
+          for (const w of agency.value.workspaces) push({ ...w, kind: 'child' });
         }
         setEntries(list);
       })
@@ -70,7 +84,13 @@ export function WorkspaceSwitcher() {
     setSwitching(true);
     setError(null);
     try {
-      await switchWorkspace(id);
+      // Owned/member workspaces switch via rescope; agency children
+      // the caller is not a member of fall back to the agency switch.
+      try {
+        await switchToWorkspace(id);
+      } catch {
+        await switchWorkspace(id);
+      }
       window.location.reload();
     } catch {
       setError('Failed to switch workspace');
@@ -154,7 +174,7 @@ export function WorkspaceSwitcher() {
                     {entry.name}
                   </span>
                   <span className="text-xs text-muted-foreground/70">
-                    {entry.kind === 'parent' ? 'Agency workspace' : entry.kind === 'child' ? 'Client workspace' : entry.slug}
+                    {entry.kind === 'parent' ? 'Agency workspace' : entry.kind === 'child' ? 'Client workspace' : entry.kind === 'owned' ? 'Your workspace' : entry.slug}
                   </span>
                 </span>
                 {entry.kind === 'current' && <Check className="h-4 w-4 shrink-0 text-primary" />}

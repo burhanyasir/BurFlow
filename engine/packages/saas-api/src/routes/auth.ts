@@ -54,6 +54,37 @@ function verificationEnforced(): boolean {
   return process.env.REQUIRE_EMAIL_VERIFICATION === 'true';
 }
 
+/** Plan tier for primary-workspace selection. Legacy ids fold onto
+ * their modern equivalents (professional=pro, enterprise=advanced). */
+const PLAN_RANK: Record<string, number> = {
+  free: 0, starter: 1, professional: 2, pro: 2, enterprise: 3, advanced: 3,
+};
+
+/**
+ * Primary workspace for a fresh session when the user owns/belongs to
+ * several. Previously every login path took findByOwner(...)[0] from
+ * an unordered query, so a Google sign-in could land the owner in a
+ * newer free/test workspace (Dantal) while their paid, established
+ * business (WagBreeze, Advanced) sat unreachable — the only switcher
+ * listed agency children, never owned tenants. Rule: an actively
+ * subscribed paid workspace wins over free ones (that is the real
+ * business), then oldest first, then id — fully deterministic. No
+ * tenant is merged, moved or deleted; switching stays available.
+ */
+export function pickPrimaryTenant<T extends {
+  id: string; plan?: string; subscriptionStatus?: string; createdAt?: string;
+}>(tenants: readonly T[]): T | undefined {
+  const rank = (t: T): number => {
+    const status = String(t.subscriptionStatus || '').toLowerCase();
+    if (status && status !== 'active' && status !== 'trialing') return 0;
+    return PLAN_RANK[String(t.plan || 'free').toLowerCase()] ?? 0;
+  };
+  return [...tenants].sort((a, b) =>
+    rank(b) - rank(a)
+    || String(a.createdAt || '').localeCompare(String(b.createdAt || ''))
+    || a.id.localeCompare(b.id))[0];
+}
+
 function syncConfigToPipeline(tenantId: string): void {
   const config = {
     tenantId,
@@ -479,7 +510,7 @@ export function createAuthRoutes(userRepo: UserRepository, tenantRepo: TenantRep
       // Team-only members own no tenant; fall back to a tenant they belong
       // to so their JWT carries a claim (the tenant guard no longer accepts
       // client-selected tenants for regular tokens).
-      const primaryTenant = tenants[0] || tenantRepo.findByMember(user.id)[0];
+      const primaryTenant = pickPrimaryTenant(tenants) || pickPrimaryTenant(tenantRepo.findByMember(user.id));
 
       // One fresh DB role read feeds both the token and the body
       // (the two sync reads could never disagree; one async read
@@ -680,7 +711,7 @@ export function createAuthRoutes(userRepo: UserRepository, tenantRepo: TenantRep
       const tenant = (claimTenantId && await roleForUser(claimTenantId, user.id)
         ? tenantRepo.findById(claimTenantId)
         : null)
-        || tenantRepo.findByOwner(user.id)[0] || tenantRepo.findByMember(user.id)[0];
+        || pickPrimaryTenant(tenantRepo.findByOwner(user.id)) || pickPrimaryTenant(tenantRepo.findByMember(user.id));
       const session = await issueSession(rotated, tenant);
       logAuditEvent(createContextLogger(baseLogger), { event: 'password_change', success: true, userId: user.id, ip: req.ip });
       res.json({ message: 'Password updated', token: session.accessToken, refreshToken: session.refreshTokenValue });
@@ -754,7 +785,7 @@ export function createAuthRoutes(userRepo: UserRepository, tenantRepo: TenantRep
       const hintedTenant = hintTenantId && await roleForUser(hintTenantId, user.id)
         ? tenantRepo.findById(hintTenantId)
         : null;
-      const primaryTenant = hintedTenant || tenants[0] || tenantRepo.findByMember(user.id)[0];
+      const primaryTenant = hintedTenant || pickPrimaryTenant(tenants) || pickPrimaryTenant(tenantRepo.findByMember(user.id));
       const role = await roleForTenant(user.id, primaryTenant?.id);
 
       // Atomic single-use claim + replacement insert. The old
@@ -967,7 +998,7 @@ export function createAuthRoutes(userRepo: UserRepository, tenantRepo: TenantRep
             }
           }
         }
-        tenant = tenantRepo.findByOwner(user.id)[0] || tenantRepo.findByMember(user.id)[0];
+        tenant = pickPrimaryTenant(tenantRepo.findByOwner(user.id)) || pickPrimaryTenant(tenantRepo.findByMember(user.id));
         if (!tenant) tenant = provisionWorkspace(user);
       } else {
         // Shared global account-creation ceiling (security72): the
@@ -1000,7 +1031,7 @@ export function createAuthRoutes(userRepo: UserRepository, tenantRepo: TenantRep
           ...(user.googleSub ? {} : { googleSub }),
           ...(avatarUrl && !user.avatarUrl ? { avatarUrl } : {}),
         }) || user;
-        tenant = tenantRepo.findByOwner(user.id)[0] || tenantRepo.findByMember(user.id)[0];
+        tenant = pickPrimaryTenant(tenantRepo.findByOwner(user.id)) || pickPrimaryTenant(tenantRepo.findByMember(user.id));
         if (!tenant) tenant = provisionWorkspace(user);
       }
 

@@ -25,6 +25,7 @@ interface AuthContextValue extends AuthState {
   refreshUser: () => Promise<void>;
   updateProfile: (name?: string, avatarUrl?: string) => Promise<void>;
   switchWorkspace: (subTenantId: string) => Promise<AuthTenant | null>;
+  switchToWorkspace: (tenantId: string) => Promise<AuthTenant | null>;
   completeGoogleLogin: (token: string) => Promise<string>;
 }
 
@@ -219,6 +220,22 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return tenant;
   }, [state.user, setUser]);
 
+  // Switch to any workspace the user owns or belongs to (not just
+  // agency children): /auth/rescope role-checks membership server-side
+  // and mints the exact DB role. Without this a multi-workspace owner
+  // whose session landed in a secondary workspace (Dantal) had no way
+  // back to their main business (WagBreeze) short of a password login.
+  const switchToWorkspace = useCallback(async (tenantId: string) => {
+    const data = await authClient.rescope(tenantId);
+    const user = state.user ? { ...state.user, role: decodeTokenRole(data.token) } : null;
+    const tenant: AuthTenant | null = data.tenant
+      ? { id: data.tenant.id, name: data.tenant.name, slug: data.tenant.slug, plan: data.tenant.plan, subscriptionStatus: data.tenant.subscriptionStatus }
+      : null;
+    storage.setAuthSession(data.token, user, tenant);
+    setUser(user, tenant);
+    return tenant;
+  }, [state.user, setUser]);
+
   const completeGoogleLogin = useCallback(async (token: string) => {
     storage.setAuthSession(token);
     // Bounded one-shot (lat0632): a timeout rejects into the
@@ -247,7 +264,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [setUser]);
 
   return (
-    <AuthContext.Provider value={{ ...state, login, signup, logout, refreshUser, updateProfile, switchWorkspace, completeGoogleLogin }}>
+    <AuthContext.Provider value={{ ...state, login, signup, logout, refreshUser, updateProfile, switchWorkspace, switchToWorkspace, completeGoogleLogin }}>
       {children}
     </AuthContext.Provider>
   );

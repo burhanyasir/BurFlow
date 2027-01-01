@@ -29,6 +29,7 @@ import {
 } from 'lucide-react';
 import { Logo } from '../landing/primitives';
 import { useAuth } from '../../lib/auth-context';
+import { WorkspaceSwitcher } from '../dashboard/WorkspaceSwitcher';
 import { isAdmin } from '../../lib/rbac';
 import { fetchWithAuth } from '../../lib/api-client';
 import { fetchActionInbox, useBackoffPolling, type ActionInbox, type ActionKind } from '../../hooks/useConversationIntelligence';
@@ -857,6 +858,7 @@ export function DashShell({
           <p className="hidden min-w-0 truncate text-sm font-semibold tracking-tight text-foreground sm:block">
             {routeTitle(pathname, visibleNav)}
           </p>
+          <WorkspaceSwitcher />
           <div className="relative ml-auto hidden w-full min-w-0 max-w-sm shrink sm:block">
             <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
             <input
