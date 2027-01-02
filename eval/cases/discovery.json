@@ -761,5 +761,184 @@
       ]
     },
     "notes": "Accessory-head titles (laptop bag) are not the laptop category."
+  },
+  {
+    "id": "discovery-most-expensive-plan-includes",
+    "category": "discovery",
+    "tenant": {
+      "slug": "burflow-1e3aad",
+      "kind": "saas-homepage"
+    },
+    "input": {
+      "kind": "typed",
+      "text": "What is your most expensive plan and what does it include?"
+    },
+    "critical": true,
+    "status": "verified",
+    "source": "hunt 19:53 PKT 2027-01-02 exact typed words; specs golden-case-specs-1953-2027-01-02.md; kb.md canonical ladder Free $0/Starter $29/Pro $49/Advanced $99",
+    "assertions": {
+      "maxLatencyMs": 20000,
+      "mustContain": [
+        "Advanced",
+        "$99",
+        "Includes:"
+      ],
+      "mustNotContain": [
+        "confirm with the team",
+        "Growth",
+        "Enterprise"
+      ],
+      "halves": [
+        {
+          "name": "most expensive plan",
+          "anyOf": [
+            "advanced"
+          ]
+        },
+        {
+          "name": "includes",
+          "anyOf": [
+            "includes:"
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "id": "discovery-cheapest-under-20-none",
+    "category": "discovery",
+    "tenant": {
+      "slug": "burhan-s-organization-9ee3ad",
+      "kind": "commerce-pet"
+    },
+    "input": {
+      "kind": "typed",
+      "text": "Show me your cheapest product under A$20"
+    },
+    "critical": true,
+    "status": "verified",
+    "source": "hunt 19:53 PKT 2027-01-02 exact typed words; specs golden-case-specs-1953-2027-01-02.md; live A$24.95 tie paw cleaner/hair roller/bandana (hunt 18:53+19:53)",
+    "assertions": {
+      "maxLatencyMs": 20000,
+      "mustContain": [
+        "Nothing listed under A$20",
+        "A$24.95",
+        "Dog Paw Cleaner",
+        "Pet Hair Roller",
+        "Cooling Bandana"
+      ],
+      "mustNotContain": [
+        "cannot confirm"
+      ],
+      "halves": [
+        {
+          "name": "explicit none under budget",
+          "anyOf": [
+            "nothing listed under"
+          ]
+        },
+        {
+          "name": "complete tie",
+          "anyOf": [
+            "paw cleaner"
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "id": "discovery-multi-business-one-account",
+    "category": "discovery",
+    "tenant": {
+      "slug": "burflow-1e3aad",
+      "kind": "saas-homepage"
+    },
+    "input": {
+      "kind": "typed",
+      "text": "We run a restaurant and a clothing shop. Can one BurFlow account handle both?"
+    },
+    "critical": true,
+    "status": "verified",
+    "source": "hunt 19:53 PKT 2027-01-02 exact typed words; specs golden-case-specs-1953-2027-01-02.md; landing TrustSection multi-tenant workspaces + per-business-type feature records (fixture; live record entry still gated)",
+    "assertions": {
+      "maxLatencyMs": 20000,
+      "mustContain": [
+        "multiple workspaces",
+        "one workspace per business"
+      ],
+      "mustNotContain": [
+        "cannot confirm",
+        "Leave your contact"
+      ],
+      "halves": [
+        {
+          "name": "restaurant side",
+          "anyOf": [
+            "restaurant"
+          ]
+        },
+        {
+          "name": "clothing side",
+          "anyOf": [
+            "clothing shop"
+          ]
+        },
+        {
+          "name": "one account",
+          "anyOf": [
+            "one account"
+          ]
+        }
+      ],
+      "leakTerms": [
+        "A$59.95",
+        "cooling vest"
+      ]
+    }
+  },
+  {
+    "id": "discovery-languages-roman-urdu",
+    "category": "discovery",
+    "tenant": {
+      "slug": "burflow-1e3aad",
+      "kind": "saas-homepage"
+    },
+    "input": {
+      "kind": "typed",
+      "text": "How many languages do you support, and does it include Roman Urdu?"
+    },
+    "critical": true,
+    "status": "verified",
+    "source": "hunt 19:53 PKT 2027-01-02 exact typed words; specs golden-case-specs-1953-2027-01-02.md; widget i18n LOCALES=26 (no Hindi) + selector Roman Urdu = 27 options (fixture record; live entry gated)",
+    "assertions": {
+      "maxLatencyMs": 20000,
+      "mustContain": [
+        "26 languages",
+        "Roman Urdu"
+      ],
+      "mustNotContain": [
+        "Hindi",
+        "not in listed",
+        "cannot confirm"
+      ],
+      "halves": [
+        {
+          "name": "count",
+          "anyOf": [
+            "26 languages"
+          ]
+        },
+        {
+          "name": "roman urdu included",
+          "anyOf": [
+            "roman urdu included",
+            "plus roman urdu"
+          ]
+        }
+      ],
+      "leakTerms": [
+        "A$59.95"
+      ]
+    }
   }
 ]

@@ -239,14 +239,13 @@
     "source": "WagBreeze policy of record: free AU shipping, dispatch 1-3 business days, wrong-size 30d, faulty refund/replacement w/ photo",
     "assertions": {
       "maxLatencyMs": 20000,
-      "mustContain": [
-        "A$64.95"
-      ],
       "halves": [
         {
-          "name": "mat price",
+          "name": "mat price or which-mat clarify",
           "anyOf": [
-            "A$64.95"
+            "A$64.95",
+            "which one do you mean",
+            "kis ki baat"
           ]
         },
         {
@@ -259,7 +258,7 @@
         }
       ]
     },
-    "notes": "wrong-size exchange is vest+bandana per Jan wording; mat exchange scope unverified — if reply honestly scopes it, fix case, do not loosen silently"
+    "notes": "bare mat ambiguous: clarify or cooling-mat price; exchange half must answer. Decision 2027-01-02."
   },
   {
     "id": "compound-hammock-shipping-cost",
@@ -360,6 +359,56 @@
           "name": "wrong size",
           "anyOf": [
             "exchange"
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "id": "compound-8kg-size-vest-mat-total",
+    "category": "compound",
+    "tenant": {
+      "slug": "burhan-s-organization-9ee3ad",
+      "kind": "commerce-pet"
+    },
+    "input": {
+      "kind": "typed",
+      "text": "My dog is 8kg. Which cooling vest size should I get, and what is the total for one vest plus one cooling mat?"
+    },
+    "critical": true,
+    "status": "verified",
+    "source": "hunt 19:53 PKT 2027-01-02 exact typed words; specs golden-case-specs-1953-2027-01-02.md; kb.md vest A$59.95 + mat A$64.95 = A$124.90; sizing chart unpublished",
+    "assertions": {
+      "maxLatencyMs": 20000,
+      "mustContain": [
+        "A$124.90",
+        "A$59.95",
+        "A$64.95"
+      ],
+      "mustNotContain": [
+        "Bandana",
+        "Leave your contact",
+        "Medium"
+      ],
+      "halves": [
+        {
+          "name": "size honest",
+          "anyOf": [
+            "cannot confirm a size",
+            "not listed"
+          ]
+        },
+        {
+          "name": "measurement ask",
+          "anyOf": [
+            "measurement in cm",
+            "chest measurement"
+          ]
+        },
+        {
+          "name": "basket total",
+          "anyOf": [
+            "a$124.90"
           ]
         }
       ]

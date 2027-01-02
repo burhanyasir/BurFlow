@@ -210,7 +210,7 @@ export type {
 export type {
   ExecutorCapabilities, ExecutorContext, ClaimOperand, Claim,
   QuotePart, QuoteResult, PricedOption, PriceResult, PolicyResult,
-  PlanPricingEntry, PlanPricingResult, ListingOption,
+  PlanPricingEntry, PlanPricingResult, BookingResult, ListingOption,
   ListingEntry, ListingResult, NonAnswerKind,
   NonAnswerResult, SubResult, BasketResult, DeclineEvent,
   ExecutorOutput,

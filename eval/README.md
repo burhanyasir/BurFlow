@@ -18,9 +18,27 @@ node runner.mjs --mock --category basket --json out.json
 ```
 
 `--local` module contract: `export default async (evalCase) => string | {responseText, cards?}`.
-Adapter over `processConversationBrain`
-(`engine/packages/conversation-orchestrator`, needs built dist + KB fixture per
-tenant) is the Phase-0 wiring task; the harness itself is dependency-free.
+The harness itself is dependency-free.
+
+## Product adapter (typed path, 2027-01-02)
+
+```bash
+cd engine && ./node_modules/.bin/tsc -b packages/core-types packages/saas-core packages/saas-api
+cd ../eval && node runner.mjs --local ./adapter-typed.mjs
+```
+
+`adapter-typed.mjs` runs every case through the actual typed
+product path (same wiring as `typed-shadow.ts` runTypedTurn:
+candidate supply → deterministic planner → validator → executor →
+renderer → canonical verifier) and returns all rendered segment
+kinds, declines included — canary serve-gating would hide typed
+declines behind legacy. Records are the only fixture
+(`fixtures/product-records.mjs`, verified sources cited per
+group: kb.md, snapshot rows, named typed-test shapes). This is
+the critical-zero gate against product code; the fixture
+responder below only proves the harness + capability fixtures.
+First product run 2027-01-02: 73/96 gated pass, 16 critical
+fails, exit 2 — gate FAIL, canary stays blocked.
 Live mode uses the widget-token flow (same as the live probes): it fetches
 `GET $EVAL_BASE_URL/api/widget/public-token?tenantId=<slug>` with the tenant's
 `Origin` header, caches the token per tenant, and POSTs `{message, sessionId}`

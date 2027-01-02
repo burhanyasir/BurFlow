@@ -681,11 +681,13 @@ describe('zero dropped, capability, ledger integrity', () => {
     ], [vest], {
       unresolvedSpans: [{ start: 40, end: 55, text: 'aur kuch bhi' }],
     });
+    // Booking/sizing with nothing listed are honest not-listed
+    // (jan2 facet batch), no longer unsupported-intent handoffs.
     expect(out.results.map((r) => [r.subrequestId, r.kind])).toEqual([
       ['s1', 'quote'],
-      ['s2', 'handoff-team'],
+      ['s2', 'not-listed'],
       ['s3', 'decline-out-of-scope'],
-      ['s4', 'handoff-team'],
+      ['s4', 'not-listed'],
       ['unresolved-1', 'handoff-team'],
     ]);
     expect(out.results[4]).toMatchObject({

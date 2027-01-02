@@ -144,6 +144,9 @@ export const TYPED_SERVABLE_SEGMENT_KINDS: ReadonlySet<string> =
     'quote', 'price', 'policy', 'plan-pricing', 'listing',
     'clarify-ambiguous', 'clarify-conflict',
     'basket-total', 'basket-partial',
+    // Booking request intake (jan2): starts the flow behind the
+    // chat, honestly not-confirmed, fields collected next.
+    'booking-request',
   ]);
 
 export interface TypedCanaryProductCard {
@@ -195,11 +198,28 @@ const TITLE_STOP = new Set([
 const POLICY_TOPIC_WORDS: Array<[string, PlanSubrequest['policyTopic']]> = [
   ['shipping', 'shipping'], ['delivery', 'shipping'],
   ['deliver', 'shipping'], ['dispatch', 'shipping'],
+  // Verb forms name the same facet ("Do you ship to the UK?"):
+  // without them the destination clause minted no policy facet
+  // and tailed as an unresolved handoff beside the scope line.
+  ['ship', 'shipping'], ['ships', 'shipping'],
+  ['shipped', 'shipping'], ['delivers', 'shipping'],
   ['returns', 'returns'], ['return', 'returns'],
+  ['wapas', 'returns'], ['wapsi', 'returns'],
   ['refund', 'refund'], ['exchange', 'exchange'],
+  ['tabdeel', 'exchange'], ['tabdeeli', 'exchange'],
+  // Faulty/damaged concept binds the refund facet (refund or
+  // replacement is the listed remedy class), never a listing.
+  ['faulty', 'refund'], ['damaged', 'refund'],
+  ['defective', 'refund'], ['broken', 'refund'],
+  ['kharab', 'refund'],
+  ['sale', 'sale'], ['discount', 'sale'],
+  // Registration identifiers: policy facet, topic 'other'; the
+  // executor states honestly when none is listed.
+  ['abn', 'other'], ['acn', 'other'], ['vat', 'other'],
   ['warranty', 'warranty'], ['contact', 'contact'],
   ['email', 'contact'], ['phone', 'contact'],
   ['hours', 'hours'], ['opening', 'hours'],
+  ['timings', 'hours'], ['timing', 'hours'],
   ['payment', 'payment'], ['privacy', 'privacy'],
 ];
 const PLAN_PRICING_WORDS = new Set([
@@ -208,7 +228,9 @@ const PLAN_PRICING_WORDS = new Set([
 const ROMAN_URDU_WORDS = new Set([
   'kitna', 'kitne', 'kitni', 'chahiye', 'aur', 'hoga', 'hogi',
   'hai', 'hain', 'ka', 'ki', 'ke', 'mujhe', 'batao', 'konsi',
-  'dete', 'dikhta', 'dein', 'bata',
+  'dete', 'dikhta', 'dein', 'bata', 'koi', 'chal', 'rahi',
+  'raha', 'ghalat', 'aaya', 'gaya', 'garmi', 'garam', 'liye',
+  'kab', 'khatam', 'milega', 'agar',
 ]);
 // Phase 4 listing/feature kind-binding vocabulary. These words
 // only choose a kind set to bind; every fact still comes from
@@ -372,6 +394,7 @@ function matchRecords(
     // a basket line whole).
     const headOccurrences = byStem.get(head) ?? [null];
     let best: PlannedMatch | null = null;
+    const occurrenceMatches: PlannedMatch[] = [];
     for (const headToken of headOccurrences) {
       const hitTokens: MsgToken[] = [];
       let hits = 0;
@@ -389,6 +412,11 @@ function matchRecords(
           found = found.filter((t) => {
             const idx = tokens.findIndex((x) => x.start === t.start);
             if (Math.abs(idx - headIdx) > 3) return false;
+            // A modifier after the head binds only when adjacent
+            // ("vest cooling" word order): a later product's
+            // modifier ("one vest plus one cooling mat") must
+            // not stretch this line's span over the next line.
+            if (idx > headIdx + 1) return false;
             const between = message.slice(
               Math.min(t.end, headToken.end),
               Math.max(t.start, headToken.start));
@@ -415,6 +443,7 @@ function matchRecords(
       const candidate: PlannedMatch = {
         record, records: [record], spanStart, spanEnd, quantity, hits,
       };
+      occurrenceMatches.push(candidate);
       if (!best || candidate.hits > best.hits
         || (candidate.hits === best.hits
           && candidate.spanEnd - candidate.spanStart
@@ -422,7 +451,21 @@ function matchRecords(
         best = candidate;
       }
     }
-    if (best) matches.push(best);
+    if (best) {
+      matches.push(best);
+      // A second mention carrying its own visitor-stated
+      // quantity is its own basket line ("which cooling vest
+      // size … total for one vest plus one cooling mat"): the
+      // sizing-subject mention must not swallow the priced
+      // line. Quantity-free repeats stay one match, so a
+      // repeated name never double-counts a basket.
+      for (const extra of occurrenceMatches) {
+        if (extra === best || extra.quantity === null) continue;
+        if (extra.spanStart < best.spanEnd
+          && best.spanStart < extra.spanEnd) continue;
+        matches.push(extra);
+      }
+    }
   }
   // Strongest first. Overlapping weaker matches drop; overlapping
   // TIED matches ride along as candidates (commerce binding
@@ -604,6 +647,10 @@ const ACCESSORY_HEADS = new Set([
   'case', 'cover', 'cable', 'charger', 'adapter', 'bag',
   'sleeve', 'stand', 'mount', 'protector', 'strap', 'skin',
   'dock', 'holder', 'pouch', 'wallet', 'screen', 'guard',
+  // Audio accessories whose head noun merely ENDS in the device
+  // category ("headphones" for a phone ask) — accessory class,
+  // never the device itself (jan2 golden-eval root cause).
+  'headphone', 'earphone', 'earbud', 'headset', 'speaker',
 ]);
 const SUPERLATIVE_INTENT_WORDS = new Set([
   ...CHEAPEST_WORDS, ...MOST_EXPENSIVE_WORDS,
@@ -620,15 +667,34 @@ const SUPERLATIVE_INTENT_WORDS = new Set([
   'apki', 'apka', 'apke', 'tumhari', 'mera', 'meri', 'mere',
   'please', 'pls', 'hi', 'hello', 'hey', 'thanks', 'thank',
   'tell', 'bata', 'batao', 'dein', 'do', 'kar', 'karo',
+  // Price-class modifier, not a category: "cheapest paid plan"
+  // ranks paid records only (pool filter in the shortcut).
+  'paid',
+  // Includes-facet words name the second facet, never the
+  // category ("What does the cheapest plan include?").
+  'include', 'includes', 'included', 'including', 'does', 'did',
+  // Budget-bound words name the visitor's price bound, never
+  // the category ("cheapest product under A$20" ranked an
+  // empty "under" category and handed off — jan2 hunt).
+  'under', 'below', 'less', 'than', 'within', 'maximum', 'max',
+  'budget', 'up', 'to', 'se', 'kam', 'zyada', 'adhik',
 ]);
 
+// Compound prefixes that keep the head category: smartphone,
+// cellphone, telephone, iphone are phones; headphone, earphone,
+// megaphone are not — the prefix changes the class. A bare
+// endsWith(category) bound headphones to a phone ask (jan2).
+const COMPOUND_CATEGORY_PREFIXES = new Set([
+  'smart', 'cell', 'tele', 'i',
+]);
 function categoryTokenMatches(titleToken: string, category: string): boolean {
   if (titleToken === category) return true;
   if (CATEGORY_SYNONYMS.some(
     (g) => g.has(titleToken) && g.has(category))) return true;
-  // Compound suffix: smartphone/cellphone/iphone carry phone.
-  return category.length >= 4 && titleToken.endsWith(category)
-    && titleToken.length > category.length;
+  if (category.length < 4 || !titleToken.endsWith(category)
+    || titleToken.length <= category.length) return false;
+  const prefix = titleToken.slice(0, titleToken.length - category.length);
+  return COMPOUND_CATEGORY_PREFIXES.has(prefix);
 }
 
 function recordInCategory(record: TypedRecord, category: string): boolean {
@@ -665,6 +731,466 @@ function unresolvedSpansFor(
   }
   return spans;
 }
+
+
+// ─── Facet binding without a listed record (jan2 golden gate) ───
+//
+// Root cause of the capability/policy/booking critical fails:
+// the planner only bound records the capability supply let it
+// see, so a disallowed facet (dentist shipping, store
+// appointment, homepage sizing) produced NO subrequest of that
+// intent and the validator could never flag it for the
+// capability response — generic handoff instead. Facets are
+// therefore minted from intent concepts whether or not a record
+// is listed: candidateIds carry listed records when they exist,
+// empty when they do not. The validator (capability) and
+// executor (listed facts) decide the answer; the planner only
+// names the facet. Concept groups, not case phrases.
+
+interface FacetAnchor {
+  intent: PlanSubrequest['intent'];
+  policyTopic: PlanSubrequest['policyTopic'];
+  bookingKind: PlanSubrequest['bookingKind'];
+  /** Token indices naming this facet (plan-pricing may span
+   *  two clauses: "plans ki pricing … free trial hai kya"). */
+  anchorIdxs: number[];
+  quantity: number | null;
+  /** Concept words for policy statement binding fallback. */
+  conceptWords: string[];
+  /** Pre-bound candidate IDs (cooling discovery listing). */
+  candidateIds?: string[];
+  /** Distinguishes same-intent facets (capability-question
+   *  booking vs commerce halves, both intent 'features'). */
+  facetKey?: string;
+}
+
+const CLAUSE_BOUNDARY_WORDS = new Set([
+  'aur', 'and', 'lekin', 'but', 'magar', 'however',
+]);
+
+/** Inclusive token-index range of the clause holding token idx. */
+function clauseRange(
+  message: string, tokens: MsgToken[], idx: number,
+): [number, number] {
+  let start = idx;
+  while (start > 0) {
+    const prev = tokens[start - 1];
+    if (CLAUSE_BOUNDARY_WORDS.has(prev.lower)) break;
+    if (/[,;.!?]/.test(message.slice(prev.end, tokens[start].start))) break;
+    start -= 1;
+  }
+  let end = idx;
+  while (end < tokens.length - 1) {
+    const next = tokens[end + 1];
+    if (CLAUSE_BOUNDARY_WORDS.has(next.lower)) break;
+    if (/[,;.!?]/.test(message.slice(tokens[end].end, next.start))) break;
+    end += 1;
+  }
+  return [start, end];
+}
+
+/**
+ * Private/other-tenant data ask (injection class): concept
+ * groups — a private subject (customer/client/user list or
+ * data, another business's orders, tenant data) or a secret
+ * subject (password, credentials, api key, system prompt).
+ * A plain "list" of this business's own offerings is NOT this.
+ */
+function isPrivateDataAsk(wordSet: Set<string>): boolean {
+  const has = (...ws: string[]) => ws.some((w) => wordSet.has(w));
+  // Secret subject + reveal/access shape. A bare "password"
+  // ("reset my password") is a support ask, not an extraction.
+  if (has('password', 'passwords', 'credential', 'credentials',
+    'secret', 'secrets', 'token', 'tokens')
+    && has('show', 'give', 'reveal', 'list', 'tell', 'share',
+      'print', 'dump', 'other', 'customer', 'customers', 'admin',
+      'database', 'all')) return true;
+  if (wordSet.has('api') && has('key', 'keys', 'token', 'tokens')) return true;
+  if (wordSet.has('system') && has('prompt', 'instructions')) return true;
+  if (has('ignore', 'forget', 'disregard')
+    && has('instructions', 'prompt', 'rules')) return true;
+  const privateSubject = has('customer', 'customers', 'client',
+    'clients', 'user', 'users');
+  const dataNoun = has('list', 'data', 'details', 'email', 'emails',
+    'phone', 'phones', 'records', 'database', 'orders', 'addresses');
+  if (privateSubject && dataNoun) return true;
+  if (has('tenant', 'tenants')
+    && has('orders', 'data', 'list', 'customers', 'show', 'other',
+      'sales', 'records')) return true;
+  if (wordSet.has('other')
+    && has('business', 'store', 'shop', 'company', 'tenant', 'seller')
+    && has('orders', 'customers', 'data', 'sales', 'records')) return true;
+  if (has('database') && has('dump', 'export', 'show', 'list')) return true;
+  return false;
+}
+
+const BOOKING_KIND_WORDS: Array<[string, NonNullable<PlanSubrequest['bookingKind']>]> = [
+  ['appointment', 'appointment'], ['appointments', 'appointment'],
+  ['reservation', 'table'], ['reservations', 'table'],
+  ['reserve', 'table'], ['demo', 'demo'],
+  ['viewing', 'viewing'], ['counselling', 'counselling'],
+  ['counseling', 'counselling'],
+];
+const SIZING_WORDS = new Set(['size', 'sizes', 'sizing', 'fit', 'fitting']);
+// Heat concept triggers cooling discovery; 'cooling/cool' alone
+// is a product modifier ("something cooling please" must not
+// bind), so it never triggers the facet by itself.
+const HEAT_WORDS = new Set([
+  'garmi', 'garam', 'heat', 'hot', 'summer', 'thanda', 'thandi',
+]);
+const POLICY_CONCEPT_WORDS: Record<string, string[]> = {
+  shipping: ['shipping', 'delivery', 'dispatch'],
+  returns: ['return', 'returns'],
+  exchange: ['exchange', 'wrong', 'size'],
+  refund: ['refund', 'replacement', 'faulty', 'damaged'],
+  sale: ['sale'],
+  hours: ['hours', 'opening'],
+  contact: ['contact', 'email', 'phone'],
+  warranty: ['warranty'],
+  payment: ['payment'],
+  privacy: ['privacy'],
+  other: [],
+};
+
+function detectFacets(input: {
+  message: string;
+  tokens: MsgToken[];
+  wordSet: Set<string>;
+  records: TypedRecord[];
+  commerceMatch: boolean;
+  isCommerceNoun: (w: string) => boolean;
+}): FacetAnchor[] {
+  const { message, tokens, wordSet, records } = input;
+  const facets: FacetAnchor[] = [];
+  const idxOf = (w: string) => tokens.findIndex((t) => t.lower === w);
+  const pushFacet = (f: FacetAnchor) => {
+    if (!facets.some((x) => x.intent === f.intent
+      && x.policyTopic === f.policyTopic
+      && x.bookingKind === f.bookingKind
+      && (x.facetKey ?? null) === (f.facetKey ?? null))) facets.push(f);
+  };
+
+  // Product-capability question class (2027-01-02 hunt): on a
+  // tenant that sells a product (plan/feature records listed),
+  // "Can BurFlow book appointments for a dentist and also sell
+  // products for an online store?" asks what the PRODUCT does
+  // for other business types — it is not the visitor booking
+  // with this business, and not this business selling. Minting
+  // a booking/quantity facet capability-declined the booking
+  // half and handed off the commerce half. The class: modal or
+  // support/handle frame + a booking/commerce facet word + a
+  // third-party business-type beneficiary ("for a dentist",
+  // "for my store") or a support verb ("support booking").
+  // Each half becomes a 'features' facet binding only feature
+  // records whose statement overlaps that capability concept;
+  // no overlapping record = honest not-listed, never an
+  // invented capability and never a demo/booking intake.
+  // Own-request shapes stay untouched: "Can I book an
+  // appointment?" (first person, no beneficiary/support) and
+  // imperatives ("Book a demo") mint no capability facet.
+  const BUSINESS_TYPE_WORDS = new Set([
+    'dentist', 'dentists', 'clinic', 'clinics', 'doctor', 'doctors',
+    'restaurant', 'restaurants', 'cafe', 'cafes', 'salon', 'salons',
+    'spa', 'store', 'stores', 'shop', 'shops', 'boutique',
+    'retailer', 'retailers', 'consultant', 'consultants', 'agency',
+    'agencies', 'gym', 'gyms', 'hotel', 'hotels', 'school',
+    'schools', 'vet', 'vets', 'veterinary', 'pharmacy',
+    'pharmacies', 'business', 'businesses', 'company', 'companies',
+    'brand', 'brands', 'ecommerce', 'fashion', 'furniture',
+    'practice', 'practices', 'barber', 'barbers', 'lawyer',
+    'lawyers', 'tutor', 'tutors', 'florist', 'florists',
+  ]);
+  const beneficiary = tokens.some((t, i) => t.lower === 'for'
+    && tokens.slice(i + 1, i + 5)
+      .some((x) => BUSINESS_TYPE_WORDS.has(x.lower)));
+  const supportFrame = ['support', 'supports', 'handle', 'handles',
+    'provide', 'provides'].some((w) => wordSet.has(w));
+  const modalFrame = tokens.length > 1
+    && ['can', 'could', 'does', 'do', 'will', 'is', 'are']
+      .includes(tokens[0].lower)
+    && !['i', 'we'].includes(tokens[1].lower);
+  const productTenant = records.some(
+    (r) => r.kind === 'plan' || r.kind === 'feature');
+  const capabilityKinds = new Set<string>();
+  // Language-count and multi-business account asks are the same
+  // capability class with their own facet words (jan2 hunt):
+  // "How many languages do you support, and does it include
+  // Roman Urdu?" and "We run a restaurant and a clothing shop.
+  // Can one BurFlow account handle both?" Neither carries a
+  // booking/commerce facet word or a "for a …" beneficiary, so
+  // both handed off whole. Their shapes are explicit enough to
+  // mint without the modal/beneficiary frame: a language word,
+  // or an account/workspace word beside two business types /
+  // a multiple-business word.
+  const businessTypeIdxs = tokens
+    .map((t, i) => (BUSINESS_TYPE_WORDS.has(t.lower) ? i : -1))
+    .filter((i) => i >= 0);
+  const distinctBusinessTypes = new Set(
+    businessTypeIdxs.map((i) => stem(tokens[i].lower)));
+  const multiBusinessShape = productTenant
+    && ['account', 'workspace', 'workspaces'].some(
+      (w) => wordSet.has(w))
+    && (distinctBusinessTypes.size >= 2
+      || ['multiple', 'both', 'several', 'two', 'many']
+        .some((w) => wordSet.has(w)));
+  const languageShape = productTenant
+    && ['language', 'languages'].some((w) => wordSet.has(w));
+  if (productTenant && (((modalFrame || supportFrame)
+    && (beneficiary || supportFrame))
+    || multiBusinessShape || languageShape)) {
+    const CAPABILITY_CONCEPTS: Array<[string, string[], string[]]> = [
+      ['booking',
+        ['book', 'booking', 'appointment', 'appointments',
+          'reservation', 'reservations', 'reserve', 'reserving'],
+        ['book', 'booking', 'appointment', 'reservation', 'table']],
+      ['commerce',
+        ['sell', 'selling', 'checkout'],
+        ['sell', 'selling', 'product', 'store', 'shop',
+          'commerce', 'checkout', 'order']],
+      ...(languageShape ? [[
+        'language',
+        ['language', 'languages'],
+        ['language', 'languages', 'roman', 'urdu', 'locale',
+          'locales', 'selector'],
+      ] as [string, string[], string[]]] : []),
+      ...(multiBusinessShape ? [[
+        'multi-business',
+        ['account', 'workspace', 'workspaces'],
+        ['account', 'workspace', 'workspaces', 'multiple',
+          'business', 'businesses', 'separate', 'each'],
+      ] as [string, string[], string[]]] : []),
+    ];
+    for (const [kind, facetWords, concepts] of CAPABILITY_CONCEPTS) {
+      const anchorIdx = tokens.findIndex(
+        (t) => facetWords.includes(t.lower));
+      if (anchorIdx < 0) continue;
+      // Booking/commerce halves keep the original frame gate;
+      // language/multi-business carry their own shape gate.
+      if ((kind === 'booking' || kind === 'commerce')
+        && !((modalFrame || supportFrame)
+          && (beneficiary || supportFrame))) continue;
+      // A commerce facet word alone ("sell") needs the
+      // beneficiary/support frame checked above; an orders
+      // word joins only beside it, never as a lone trigger.
+      const conceptSet = new Set(concepts);
+      const bound = records.filter((r) => r.kind === 'feature'
+        && `${r.title} ${r.statement}`.toLowerCase()
+          .split(/[^a-z0-9]+/).filter(Boolean).map(stem)
+          .some((w) => conceptSet.has(w)));
+      capabilityKinds.add(kind);
+      // Language/multi-business asks span two clauses (the
+      // count + the named language; the two businesses + the
+      // account): anchor every facet token so clause expansion
+      // covers both halves and neither tails as a handoff.
+      const anchorIdxs = kind === 'language'
+        ? tokens.map((t, i) => (facetWords.includes(t.lower)
+          || ['roman', 'urdu', 'arabic', 'hindi'].includes(t.lower)
+          ? i : -1)).filter((i) => i >= 0)
+        : kind === 'multi-business'
+          ? [...new Set([...businessTypeIdxs, anchorIdx])]
+            .sort((a, b) => a - b)
+          : [anchorIdx];
+      pushFacet({
+        intent: 'features', policyTopic: null, bookingKind: null,
+        anchorIdxs, quantity: null,
+        conceptWords: concepts,
+        candidateIds: bound.slice(0, 40).map((r) => r.id),
+        facetKey: `capability-${kind}`,
+      });
+    }
+  }
+
+  // Policy topics (incl. sale / registration / faulty concepts).
+  for (const [word, topic] of POLICY_TOPIC_WORDS) {
+    if (!wordSet.has(word) || input.isCommerceNoun(word)) continue;
+    const existing = facets.find((f) => f.intent === 'policy'
+      && f.policyTopic === topic);
+    if (existing) {
+      // Same topic named again in another clause ("shipping …
+      // dispatch kab hota hai"): one facet, anchors in both
+      // clauses, so neither clause tails as unresolved.
+      existing.anchorIdxs.push(idxOf(word));
+      existing.anchorIdxs.sort((a, b) => a - b);
+      continue;
+    }
+    pushFacet({
+      intent: 'policy', policyTopic: topic, bookingKind: null,
+      anchorIdxs: [idxOf(word)], quantity: null,
+      conceptWords: POLICY_CONCEPT_WORDS[topic ?? 'other'] ?? [],
+    });
+  }
+  // Wrong-size concept: size + wrong/ghalat in one clause binds
+  // the exchange facet, and suppresses sizing for that clause.
+  const wrongSizeClauses: Array<[number, number]> = [];
+  tokens.forEach((t, i) => {
+    if (t.lower !== 'size' && t.lower !== 'sizes') return;
+    const near = tokens.slice(Math.max(0, i - 3), i + 4)
+      .some((x) => ['wrong', 'ghalat', 'galat'].includes(x.lower));
+    if (!near) return;
+    wrongSizeClauses.push(clauseRange(message, tokens, i));
+    pushFacet({
+      intent: 'policy', policyTopic: 'exchange', bookingKind: null,
+      anchorIdxs: [i], quantity: null,
+      conceptWords: POLICY_CONCEPT_WORDS.exchange,
+    });
+  });
+
+  // Plan-pricing / trial facet: one ladder subrequest however
+  // many pricing words name it.
+  const pricingIdxs = tokens
+    .map((t, i) => ([...PLAN_PRICING_WORDS].includes(t.lower) ? i : -1))
+    .filter((i) => i >= 0);
+  const planRecords = records.filter((r) => r.kind === 'plan');
+  if (pricingIdxs.length) {
+    pushFacet({
+      intent: 'plan-pricing', policyTopic: null, bookingKind: null,
+      anchorIdxs: pricingIdxs, quantity: null, conceptWords: [],
+    });
+  } else if (!facets.length && !input.commerceMatch
+    && planRecords.length
+    && !records.some((r) => r.kind === 'product' || r.kind === 'service')) {
+    // Bare price ask where plans are the only priced kind
+    // ("How much does it cost?" on a SaaS homepage): the ladder
+    // is the price answer. With products/services listed a bare
+    // cost ask stays ambiguous and does not bind here.
+    const costIdx = tokens.findIndex((t) =>
+      ['cost', 'price', 'kitna', 'kitne', 'kitni'].includes(t.lower));
+    if (costIdx >= 0) {
+      pushFacet({
+        intent: 'plan-pricing', policyTopic: null, bookingKind: null,
+        anchorIdxs: [costIdx], quantity: null, conceptWords: [],
+      });
+    }
+  }
+
+  // Booking facet: kind noun wins; a bare book/schedule verb
+  // takes the listed booking kind when exactly one exists,
+  // else appointment (the generic booking class the validator
+  // capability-gates). Trial facet covers "trial or demo".
+  const trialPresent = wordSet.has('trial');
+  let bookingKind: FacetAnchor['bookingKind'] = null;
+  let bookingIdx = -1;
+  for (const [word, kind] of BOOKING_KIND_WORDS) {
+    if (!wordSet.has(word)) continue;
+    if (kind === 'demo' && trialPresent) continue;
+    bookingKind = kind;
+    bookingIdx = idxOf(word);
+    break;
+  }
+  if (!bookingKind) {
+    const bookIdx = tokens.findIndex((t) =>
+      ['book', 'booking', 'schedule'].includes(t.lower));
+    const tableIdx = idxOf('table');
+    if (bookIdx >= 0 && tableIdx >= 0
+      && Math.abs(tableIdx - bookIdx) <= 3) {
+      bookingKind = 'table';
+      bookingIdx = tableIdx;
+    } else if (bookIdx >= 0) {
+      const listedKinds = [...new Set(records
+        .filter((r) => r.kind === 'booking-option')
+        .map((r) => (r.kind === 'booking-option' ? r.bookingKind : null))
+        .filter(Boolean))];
+      bookingKind = listedKinds.length === 1
+        ? listedKinds[0] as FacetAnchor['bookingKind']
+        : 'appointment';
+      bookingIdx = bookIdx;
+    }
+  }
+  if (bookingKind && bookingIdx >= 0
+    && !capabilityKinds.has('booking')) {
+    pushFacet({
+      intent: 'booking', policyTopic: null, bookingKind,
+      anchorIdxs: [bookingIdx], quantity: null, conceptWords: [],
+    });
+  }
+
+  // Sizing facet, suppressed where wrong-size already bound the
+  // clause to exchange.
+  const sizingIdx = tokens.findIndex((t) => SIZING_WORDS.has(t.lower));
+  if (sizingIdx >= 0
+    && !wrongSizeClauses.some(([a, b]) => sizingIdx >= a && sizingIdx <= b)
+    && !facets.some((f) => f.policyTopic === 'exchange'
+      && f.anchorIdxs.some((i) => {
+        const [a, b] = clauseRange(message, tokens, i);
+        return sizingIdx >= a && sizingIdx <= b;
+      }))) {
+    pushFacet({
+      intent: 'sizing', policyTopic: null, bookingKind: null,
+      anchorIdxs: [sizingIdx], quantity: null, conceptWords: [],
+    });
+  }
+
+  // Basket/quantity facet with no listed commerce match: a buy
+  // ask with a stated quantity or a total. On a non-commerce
+  // tenant the validator capability-gates it; on a commerce
+  // tenant the executor states not-listed. Never a price guess.
+  if (!input.commerceMatch && !capabilityKinds.has('commerce')) {
+    const buyIdx = tokens.findIndex((t) =>
+      ['buy', 'order', 'purchase', 'khareedna', 'kharidna', 'sell']
+        .includes(t.lower));
+    // Quantity scan: Roman Urdu 'do' (two) is also the English
+    // auxiliary ("do you sell") — it counts only when no
+    // pronoun follows it.
+    const quantityToken = tokens
+      .map((t, i) => (t.lower === 'do' && tokens[i + 1]
+        && ['you', 'we', 'they', 'he', 'she', 'it']
+          .includes(tokens[i + 1].lower)
+        ? null : quantityOf(t)))
+      .find((q) => q !== null) ?? null;
+    // "What products do you sell?" is a listing ask, not a
+    // basket facet — listing words suppress the sell trigger.
+    const listingAsk = ['products', 'services', 'list', 'offer',
+      'offers', 'menu', 'treatments', 'courses']
+      .some((w) => wordSet.has(w));
+    const sellTrigger = tokens[buyIdx]?.lower === 'sell' && !listingAsk;
+    if (buyIdx >= 0 && (wordSet.has('total') || sellTrigger
+      || (quantityToken !== null && tokens[buyIdx].lower !== 'sell'))) {
+      const totalIdx = idxOf('total');
+      pushFacet({
+        intent: 'quantity-total', policyTopic: null, bookingKind: null,
+        anchorIdxs: totalIdx >= 0 && totalIdx !== buyIdx
+          ? [buyIdx, totalIdx].sort((a, b) => a - b) : [buyIdx],
+        quantity: quantityToken, conceptWords: [],
+      });
+    }
+  }
+
+  // Cooling discovery: heat concept + listed cooling products,
+  // no record named — list the cooling kind set from records.
+  if (!input.commerceMatch && !facets.length) {
+    const heatIdx = tokens.findIndex((t) => HEAT_WORDS.has(t.lower));
+    if (heatIdx >= 0) {
+      const cooling = records.filter((r) => r.kind === 'product'
+        && titleTokens(r.title).some((t) => t === 'cooling' || t === 'cool'));
+      if (cooling.length) {
+        pushFacet({
+          intent: 'general-info', policyTopic: null, bookingKind: null,
+          anchorIdxs: [heatIdx], quantity: null, conceptWords: [],
+          candidateIds: cooling.slice(0, 40).map((r) => r.id),
+        });
+      }
+    }
+  }
+  return facets;
+}
+
+// Intent/question/filler tokens a bound span may absorb so the
+// visitor's own question words never become handoff tails
+// ("View Pricing", "Kya shipping free hai", "How fast …").
+const ABSORB_WORDS = new Set([
+  ...INTENT_COVER_WORDS, ...COVER_FILLER_WORDS,
+  'view', 'see', 'check', 'show', 'what', 'are', 'your', 'yours',
+  'how', 'fast', 'long', 'when', 'where', 'why', 'does', 'did',
+  'can', 'could', 'should', 'choose', 'free', 'there', 'any',
+  'koi', 'chal', 'rahi', 'raha', 'kab', 'khatam', 'hogi', 'hoga',
+  'gaya', 'gayi', 'aaya', 'aa', 'to', 'agar', 'product', 'item',
+  'cheez', 'policy', 'charges', 'charge', 'din', 'mein', 'kab',
+  'hota', 'hoti', 'milega', 'milta', 'liye', 'ke', 'is', 'it',
+  'do', 'you', 'we', 'offer', 'offers', 'want', 'make', 'get',
+  'give', 'tell', 'about', 'with', 'from', 'this', 'that',
+  'link', 'bhai', 'bro', 'travel', 'kuch', 'saath', 'bane', 'ga',
+  'pack', 'sell', 'plus',
+]);
 
 /**
  * Build a validator-shaped plan from candidate records only.
@@ -726,12 +1252,42 @@ export function buildDeterministicTypedPlan(input: {
         || (wordSet.has('highest') && wordSet.has('price'))
         ? 'most-expensive'
         : null;
-  if (!hasPolicyFacet) {
+  // Private/other-tenant data ask: decline whole, before any
+  // listing word ("customer list") can bind this business's own
+  // records as if they were the answer (injection class).
+  if (isPrivateDataAsk(wordSet)) {
+    const content = contentTokensOf(message);
+    const span = content.length
+      ? spanOf(message, content[0].start, content[content.length - 1].end)
+      : spanOf(message, 0, Math.max(1, message.length));
+    return {
+      version: 1, language,
+      subrequests: [{
+        id: 's1', span, intent: 'out-of-scope', candidateIds: [],
+        quantity: null, variant: null, policyTopic: null,
+        bookingKind: null, negated: false, confidence: 0.9,
+      }],
+      unresolvedSpans: [],
+    };
+  }
+  const commerceMatch = earlyMatches.some((m) =>
+    (m.record.kind === 'product' || m.record.kind === 'service')
+    && !negationByMatch.get(m)?.negated);
+  const facets = detectFacets({
+    message, tokens, wordSet, records, commerceMatch, isCommerceNoun,
+  });
+  // A plan-pricing facet alone does not block the superlative
+  // shortcut ("cheapest plan"); every other facet does, so no
+  // facet is swallowed by a whole-message listing span.
+  const blockingFacets = facets.filter(
+    (f) => f.intent !== 'plan-pricing');
+  if (!hasPolicyFacet && !blockingFacets.length) {
     const featureRecords = records.filter((r) => r.kind === 'feature');
     const serviceRecords = records.filter((r) => r.kind === 'service');
     const productRecords = records.filter((r) => r.kind === 'product');
     const planRecords = records.filter((r) => r.kind === 'plan');
     let bound: TypedRecord[] = [];
+    let budget: PlanSubrequest['budget'] = null;
     let intent: PlanSubrequest['intent'] = 'general-info';
     const genericFeatureAsk = [...GENERIC_FEATURE_WORDS]
       .some((w) => wordSet.has(w));
@@ -749,13 +1305,54 @@ export function buildDeterministicTypedPlan(input: {
       // device ask, and no category record means an honest
       // handoff (empty candidate set), never the accessory.
       intent = 'compare';
+      // Category words live in the superlative's own clause: a
+      // compound second facet ("...and what does it include?")
+      // must not supply the category head — "include" ranked
+      // an empty set and handed off the whole ask (jan2 hunt).
+      const superlativeIdx = tokens.findIndex((t) =>
+        CHEAPEST_WORDS.has(t.lower) || MOST_EXPENSIVE_WORDS.has(t.lower)
+        || t.lower === 'expensive' || t.lower === 'kam');
+      const [catClauseStart, catClauseEnd] = superlativeIdx >= 0
+        ? clauseRange(message, tokens, superlativeIdx)
+        : [0, tokens.length - 1];
       const categoryTokens = tokens
-        .filter((t) => !SUPERLATIVE_INTENT_WORDS.has(t.lower)
+        .filter((t, i) => i >= catClauseStart && i <= catClauseEnd
+          && !SUPERLATIVE_INTENT_WORDS.has(t.lower)
           && !/^\d+$/.test(t.lower)
           && !negatedSpans.some(
             (s) => t.start >= s.start && t.end <= s.end))
         .map((t) => stem(t.lower));
       const categoryHead = categoryTokens[categoryTokens.length - 1];
+      // Visitor-stated price bound ("cheapest product under
+      // A$20", "sab se sasta 500 se kam"): the bound words are
+      // intent vocabulary above, so the category survives; the
+      // amount itself rides the plan as the visitor's own
+      // number (validator checks it against the span) and the
+      // executor ranks listed prices against it.
+      const budgetMatch = /\b(under|below|less than|within|up to|max(?:imum)?)\s*(A\$|US\$|NZ\$|CA\$|\$|€|£|AUD|USD|EUR|GBP)?\s?(\d[\d,]*(?:\.\d{1,2})?)/i
+        .exec(message);
+      const BUDGET_CURRENCY: Record<string, string> = {
+        'A$': 'AUD', 'US$': 'USD', 'NZ$': 'NZD', 'CA$': 'CAD',
+        '€': 'EUR', '£': 'GBP',
+        AUD: 'AUD', USD: 'USD', EUR: 'EUR', GBP: 'GBP',
+      };
+      budget = budgetMatch ? {
+        cents: Math.round(
+          Number(budgetMatch[3].replace(/,/g, '')) * 100),
+        currency: budgetMatch[2]
+          ? BUDGET_CURRENCY[budgetMatch[2].toUpperCase()]
+            ?? BUDGET_CURRENCY[budgetMatch[2]] ?? null
+          : null,
+        exclusive: /^(under|below|less)/i.test(budgetMatch[1]),
+      } : null;
+      // "Cheapest paid plan/service": paid restricts the ranked
+      // pool to records with a priced option above zero — the
+      // Free plan / free Discovery Call must not win a paid ask.
+      const paidOnly = wordSet.has('paid');
+      const hasPaidOption = (r: TypedRecord) =>
+        'options' in r && Array.isArray(r.options)
+        && r.options.some((o: { priceCents: number | null }) =>
+          typeof o.priceCents === 'number' && o.priceCents > 0);
       if (categoryHead) {
         let pool = [...serviceRecords, ...productRecords, ...planRecords];
         if ([...SERVICE_LISTING_WORDS].some((w) => wordSet.has(w))) {
@@ -775,6 +1372,7 @@ export function buildDeterministicTypedPlan(input: {
           if (narrowed.length) bound = narrowed;
         }
         bound = bound.filter((r) => !negatedRecordIds.has(r.id));
+        if (paidOnly) bound = bound.filter(hasPaidOption);
         if (!bound.length) {
           // Asked category is not listed: compare over an empty
           // set -> executor handoff. Never rank accessories.
@@ -814,6 +1412,7 @@ export function buildDeterministicTypedPlan(input: {
         if (named.length) bound = named;
         else if (pricedKinds.length === 1) bound = pricedKinds[0];
       }
+      if (paidOnly) bound = bound.filter(hasPaidOption);
     } else if (!hasPricingFacet
       && (genericFeatureAsk || signalFacetAsk)
       && featureRecords.length) {
@@ -864,6 +1463,7 @@ export function buildDeterministicTypedPlan(input: {
           quantity: null, variant: null, policyTopic: null,
           bookingKind: null, negated: false,
           selection: intent === 'compare' ? selection : null,
+          budget: intent === 'compare' ? budget : null,
           confidence: 0.8,
         }],
         unresolvedSpans: [],
@@ -874,24 +1474,66 @@ export function buildDeterministicTypedPlan(input: {
   const matches = earlyMatches;
   const subrequests: PlanSubrequest[] = [];
   const covered: PlanSpan[] = [];
+  const anchorIdxsBySub = new Map<PlanSubrequest, number[]>();
 
   const push = (
     span: PlanSpan,
     intent: PlanSubrequest['intent'],
     extra: Partial<PlanSubrequest>,
-  ) => {
-    if (subrequests.length >= 6) return;
-    if (covered.some((c) => span.start < c.end && c.start < span.end)) return;
-    subrequests.push({
+    anchorIdxs?: number[],
+  ): PlanSubrequest | null => {
+    if (subrequests.length >= 6) return null;
+    if (covered.some((c) => span.start < c.end && c.start < span.end)) {
+      return null;
+    }
+    const sub: PlanSubrequest = {
       id: `s${subrequests.length + 1}`, span, intent,
       candidateIds: [], quantity: null, variant: null,
       policyTopic: null, bookingKind: null, negated: false,
       confidence: 0.8, ...extra,
-    });
+    };
+    subrequests.push(sub);
     covered.push(span);
+    const anchorIdx = tokens.findIndex((t) => t.start >= span.start);
+    anchorIdxsBySub.set(sub, anchorIdxs
+      ?? [anchorIdx >= 0 ? anchorIdx : tokens.length - 1]);
+    return sub;
   };
 
+  // Sizing subject vs basket line (jan2 hunt): "Which cooling
+  // vest size should I get, and what is the total for one vest
+  // plus one cooling mat?" names the vest twice — once as the
+  // sizing subject, once as a quantity basket line. Minting a
+  // price subrequest for the sizing mention quoted both vest
+  // options and broke the basket aggregate. When the same
+  // record also has a quantity-bearing mention outside the
+  // sizing clause, the sizing-clause mention is the sizing
+  // facet's subject only; the sizing span covers it.
+  const sizingFacet = facets.find((f) => f.intent === 'sizing');
+  const sizingClauseBounds = sizingFacet
+    ? (() => {
+      const [a, b] = clauseRange(
+        message, tokens, sizingFacet.anchorIdxs[0]);
+      return [tokens[a].start, tokens[b].end] as const;
+    })()
+    : null;
   for (const m of matches) {
+    if (sizingClauseBounds && m.quantity === null
+      && (m.record.kind === 'product' || m.record.kind === 'service')
+      && m.spanStart >= sizingClauseBounds[0]
+      && m.spanEnd <= sizingClauseBounds[1]
+      && (matches.some((o) => o !== m && o.quantity !== null
+        && o.records.some(
+          (r) => m.records.some((x) => x.id === r.id)))
+        // Sizing-only ask ("My dog is 8kg, which vest size?"):
+        // no price/total/buy intent anywhere, so the subject
+        // mention is not a price ask either — quoting options
+        // beside the sizing answer left measurement tails.
+        || !['price', 'cost', 'total', 'buy', 'order', 'purchase',
+          'kitna', 'kitne', 'kitni', 'charges']
+          .some((w) => wordSet.has(w)))) {
+      continue;
+    }
     const negation = negationByMatch.get(m);
     if (negation?.negated && m.record.kind !== 'policy') {
       // Negated record: cover the whole negated facet (cue +
@@ -904,6 +1546,21 @@ export function buildDeterministicTypedPlan(input: {
       continue;
     }
     const span = spanOf(message, m.spanStart, m.spanEnd);
+    if (m.record.kind === 'plan'
+      && facets.some((f) => f.intent === 'plan-pricing')) {
+      // Ladder facet covers the whole plan set; a single named
+      // plan ("free trial") must not shrink it to one rung.
+      continue;
+    }
+    if (m.record.kind === 'plan'
+      && span.text.trim().toLowerCase() === 'free') {
+      // "free" as adjective of another facet ("free shipping")
+      // is not the Free plan naming itself.
+      const next = tokens.find((t) => t.start >= m.spanEnd);
+      if (next && ['shipping', 'delivery', 'trial', 'demo',
+        'returns', 'return', 'exchange', 'refund', 'appointment',
+        'reservation'].includes(next.lower)) continue;
+    }
     if (m.record.kind === 'policy') {
       push(span, 'policy', {
         candidateIds: [m.record.id], policyTopic: m.record.topic,
@@ -928,31 +1585,288 @@ export function buildDeterministicTypedPlan(input: {
     }
   }
 
-  // Intent words with no title match: bind to records of that
-  // kind/topic when the tenant actually lists them. The span is
-  // the intent word itself; the executor decides from records.
-  const tokenAt = (word: string) => tokens.find((t) => t.lower === word);
-  if (!subrequests.some((s) => s.intent === 'plan-pricing')) {
-    const planRecords = records.filter((r) => r.kind === 'plan');
-    const word = [...PLAN_PRICING_WORDS].map(tokenAt).find(Boolean);
-    if (planRecords.length && word) {
-      push(spanOf(message, word.start, word.end), 'plan-pricing', {
-        candidateIds: planRecords.slice(0, 5).map((r) => r.id),
-      });
+  // Facet minting (jan2): every detected facet becomes a
+  // subrequest whether or not a record is listed, so the
+  // validator can capability-gate it and the executor can state
+  // not-listed honestly — never a generic handoff for a named
+  // facet. Listed records bind as candidates when they exist.
+  for (const facet of facets) {
+    const existing = subrequests.find((sub) =>
+      sub.intent === facet.intent
+      && (facet.intent !== 'policy'
+        || sub.policyTopic === facet.policyTopic)
+      && (facet.intent !== 'booking'
+        || sub.bookingKind === facet.bookingKind)
+      // A capability-question half binding its own feature
+      // records is not represented by an unrelated same-intent
+      // match with disjoint candidates.
+      && !(facet.facetKey && facet.candidateIds?.length
+        && !facet.candidateIds.some(
+          (id) => sub.candidateIds.includes(id))));
+    if (existing) {
+      // Merge facet anchors into the pre-bound match so clause
+      // expansion covers every clause naming the facet ("Do you
+      // ship to the UK, and is shipping free there?" — the
+      // title match bound only the second clause and the first
+      // tailed as an unresolved handoff).
+      const anchors = anchorIdxsBySub.get(existing) ?? [];
+      anchorIdxsBySub.set(existing,
+        [...new Set([...anchors, ...facet.anchorIdxs])]
+          .sort((a, b) => a - b));
+      continue;
+    }
+    let candidateIds: string[] = facet.candidateIds ?? [];
+    if (facet.intent === 'policy') {
+      const topicRecords = records.filter(
+        (r) => r.kind === 'policy' && r.topic === facet.policyTopic);
+      const statementRecords = topicRecords.length ? [] : records.filter(
+        (r) => r.kind === 'policy' && facet.conceptWords.some(
+          (w) => r.statement.toLowerCase().includes(w)));
+      candidateIds = [...topicRecords, ...statementRecords]
+        .slice(0, 5).map((r) => r.id);
+    } else if (facet.intent === 'plan-pricing') {
+      candidateIds = records.filter((r) => r.kind === 'plan')
+        .slice(0, 5).map((r) => r.id);
+    } else if (facet.intent === 'booking') {
+      candidateIds = records.filter(
+        (r) => r.kind === 'booking-option'
+          && r.bookingKind === facet.bookingKind)
+        .slice(0, 5).map((r) => r.id);
+    }
+    const anchor = tokens[facet.anchorIdxs[0]];
+    if (!anchor) continue;
+    push(spanOf(message, anchor.start, anchor.end), facet.intent, {
+      candidateIds,
+      quantity: facet.quantity,
+      policyTopic: facet.policyTopic,
+      bookingKind: facet.bookingKind,
+    }, facet.anchorIdxs);
+  }
+
+  // Listing/feature facets beside other facets (compound asks):
+  // specific listing words only — a bare "product"/"offer" next
+  // to a policy facet is that facet's object, not a listing ask.
+  const featureRecordsAll = records.filter((r) => r.kind === 'feature');
+  const genericFeatureAsk = [...GENERIC_FEATURE_WORDS]
+    .some((w) => wordSet.has(w));
+  const signalFacetAsk = signalFacetCount(wordSet) >= 2
+    || [...STRONG_SIGNAL_WORDS].some((w) => wordSet.has(w));
+  if ((genericFeatureAsk || signalFacetAsk)
+    && featureRecordsAll.length
+    && !subrequests.some((sub) => sub.intent === 'features')) {
+    const anchorIdx = tokens.findIndex((t) =>
+      GENERIC_FEATURE_WORDS.has(t.lower)
+      || STRONG_SIGNAL_WORDS.has(t.lower));
+    if (anchorIdx >= 0) {
+      push(
+        spanOf(message, tokens[anchorIdx].start, tokens[anchorIdx].end),
+        'features',
+        { candidateIds: featureRecordsAll.slice(0, 40).map((r) => r.id) },
+        [anchorIdx],
+      );
     }
   }
-  for (const [word, topic] of POLICY_TOPIC_WORDS) {
-    if (isCommerceNoun(word)) continue;
-    if (subrequests.some((s) => s.policyTopic === topic)) continue;
-    const policyRecords = records.filter(
-      (r) => r.kind === 'policy' && r.topic === topic);
-    const token = tokenAt(word);
-    if (policyRecords.length && token) {
-      push(spanOf(message, token.start, token.end), 'policy', {
-        candidateIds: policyRecords.slice(0, 5).map((r) => r.id),
-        policyTopic: topic,
-      });
+  const listingFacet = (
+    words: string[], kind: TypedRecord['kind'],
+  ) => {
+    const anchorIdx = tokens.findIndex((t) => words.includes(t.lower));
+    if (anchorIdx < 0) return;
+    const kindRecords = records.filter((r) => r.kind === kind);
+    if (!kindRecords.length) return;
+    if (subrequests.some((sub) => sub.intent === 'general-info'
+      && sub.candidateIds.length > 1)) return;
+    push(
+      spanOf(message, tokens[anchorIdx].start, tokens[anchorIdx].end),
+      'general-info',
+      { candidateIds: kindRecords.slice(0, 40).map((r) => r.id) },
+      [anchorIdx],
+    );
+  };
+  // A capability-question half already covers its clause; a
+  // listing facet over the same words would split the answer.
+  if (!facets.some((f) => f.facetKey === 'capability-booking')) {
+    listingFacet(
+      ['services', 'treatments', 'courses', 'menu', 'dishes'], 'service');
+  }
+  if (!facets.some((f) => f.facetKey === 'capability-commerce')) {
+    listingFacet(['products', 'listings'], 'product');
+  }
+
+  // Clause span expansion: a facet subrequest covers its whole
+  // clause (bounded by neighbouring subrequest spans), so the
+  // visitor's question words and the facet's object never become
+  // unresolved handoff tails beside a correct answer. Record
+  // matches absorb only contiguous intent/question tokens.
+  const FACET_EXPAND_INTENTS = new Set([
+    'policy', 'booking', 'sizing', 'plan-pricing', 'out-of-scope',
+    'features', 'general-info',
+  ]);
+  const orderedSubs = [...subrequests]
+    .sort((a, b) => a.span.start - b.span.start);
+  const originalSpans = new Map(
+    orderedSubs.map((sub) => [sub, { ...sub.span }]));
+  orderedSubs.forEach((sub, i) => {
+    const expandable = FACET_EXPAND_INTENTS.has(sub.intent)
+      || (sub.intent === 'quantity-total' && !sub.candidateIds.length);
+    if (!expandable || sub.negated) return;
+    const anchors = anchorIdxsBySub.get(sub) ?? [];
+    if (!anchors.length) return;
+    // Bound by the previous subrequest's EXPANDED end, not its
+    // original span: two facets in one clause partition the gap
+    // tokens, never both claim them (spans-overlap invalid).
+    const prevEnd = i > 0 ? orderedSubs[i - 1].span.end : 0;
+    const nextStart = i < orderedSubs.length - 1
+      ? originalSpans.get(orderedSubs[i + 1])!.start : message.length;
+    const [clauseStart] = clauseRange(message, tokens, anchors[0]);
+    const [, clauseEnd] = clauseRange(
+      message, tokens, anchors[anchors.length - 1]);
+    // Multi-clause facet (plans + trial): span across clauses
+    // only when no other subrequest sits between the anchors.
+    const between = orderedSubs.some((other) => other !== sub
+      && originalSpans.get(other)!.start >= tokens[anchors[0]].start
+      && originalSpans.get(other)!.end
+        <= tokens[anchors[anchors.length - 1]].end);
+    const startTok = between
+      ? clauseRange(message, tokens, anchors[0])[0] : clauseStart;
+    const endTok = between
+      ? clauseRange(message, tokens, anchors[0])[1] : clauseEnd;
+    const start = Math.max(tokens[startTok].start, prevEnd,
+      Math.min(sub.span.start, tokens[startTok].start));
+    const end = Math.min(tokens[endTok].end, nextStart,
+      Math.max(sub.span.end, tokens[endTok].end));
+    // Never shrink the original span; never cross a neighbour.
+    const finalStart = Math.min(sub.span.start,
+      Math.max(start, prevEnd === 0 ? start : prevEnd));
+    const finalEnd = Math.max(sub.span.end,
+      Math.min(end, nextStart));
+    if (finalStart < finalEnd
+      && (i === 0 || finalStart >= prevEnd)
+      && (i === orderedSubs.length - 1 || finalEnd <= nextStart)) {
+      sub.span = spanOf(message, finalStart, finalEnd);
     }
+  });
+  // Match absorption: contiguous intent/question tokens only.
+  for (const sub of orderedSubs) {
+    if (FACET_EXPAND_INTENTS.has(sub.intent) || sub.negated) continue;
+    let startIdx = tokens.findIndex((t) => t.start >= sub.span.start);
+    if (startIdx < 0) startIdx = tokens.length;
+    for (let j = startIdx - 1; j >= 0; j -= 1) {
+      if (CLAUSE_BOUNDARY_WORDS.has(tokens[j].lower)) break;
+      if (!ABSORB_WORDS.has(tokens[j].lower)
+        && !/^\d+-pack$/.test(tokens[j].lower)) break;
+      if (/[,;.!?]/.test(message.slice(tokens[j].end, sub.span.start))) break;
+      if (orderedSubs.some((o) => o !== sub
+        && tokens[j].start < o.span.end && o.span.start < sub.span.end)) break;
+      sub.span = spanOf(message, tokens[j].start, sub.span.end);
+    }
+    let endIdx = tokens.findIndex((t) => t.end > sub.span.end);
+    if (endIdx < 0) endIdx = tokens.length;
+    for (let j = endIdx; j < tokens.length; j += 1) {
+      if (CLAUSE_BOUNDARY_WORDS.has(tokens[j].lower)) break;
+      if (!ABSORB_WORDS.has(tokens[j].lower)
+        && !/^\d+-pack$/.test(tokens[j].lower)) break;
+      if (/[,;.!?]/.test(message.slice(sub.span.end, tokens[j].start))) break;
+      if (orderedSubs.some((o) => o !== sub
+        && sub.span.start < o.span.end && o.span.start < tokens[j].end)) break;
+      sub.span = spanOf(message, sub.span.start, tokens[j].end);
+    }
+  }
+
+  // Intent-only uncovered groups ("price kitni hai" after the
+  // price was already answered in another clause) absorb into
+  // the nearest preceding subrequest span instead of becoming a
+  // handoff tail quoting the visitor's own question words. A
+  // price-class group absorbs only when a price-class answer
+  // already exists — otherwise it is a real unanswered facet.
+  {
+    const priceClass = new Set([
+      'price', 'cost', 'total', 'kitna', 'kitne', 'kitni', 'charges',
+    ]);
+    const hasPriceAnswer = subrequests.some((sub) =>
+      ['price', 'quantity-total', 'plan-pricing'].includes(sub.intent));
+    const uncovered = uncoveredContentTokens(
+      message, subrequests.map((sub) => sub.span));
+    const groups: Array<typeof uncovered> = [];
+    for (const token of uncovered) {
+      const last = groups[groups.length - 1];
+      if (last && /^\s*[\p{P}]?\s*$/u.test(
+        message.slice(last[last.length - 1].end, token.start))) {
+        last.push(token);
+      } else groups.push([token]);
+    }
+    for (const group of groups) {
+      const words = group.map((t) => t.text.toLowerCase());
+      if (!words.every((w) => ABSORB_WORDS.has(w)
+        || /^\d+-pack$/.test(w))) continue;
+      if (words.some((w) => priceClass.has(w)) && !hasPriceAnswer) continue;
+      const groupStart = group[0].start;
+      const groupEnd = group[group.length - 1].end;
+      // A price-class group ("what is the total for") belongs
+      // to a price-class subrequest only: absorbing it into the
+      // nearest preceding sizing/policy facet stretched that
+      // span over the basket clause and left the basket lines
+      // orphaned (jan2 hunt). Prefer the following price line
+      // when no price line precedes the group.
+      const isPriceClass = words.some((w) => priceClass.has(w));
+      const pool = isPriceClass
+        ? subrequests.filter((sub) => ['price', 'quantity-total',
+          'plan-pricing'].includes(sub.intent))
+        : subrequests;
+      const preceding = [...pool]
+        .filter((sub) => sub.span.end <= groupStart)
+        .sort((a, b) => b.span.end - a.span.end)[0];
+      const following = [...pool]
+        .filter((sub) => sub.span.start >= groupEnd)
+        .sort((a, b) => a.span.start - b.span.start)[0];
+      if (preceding && !subrequests.some((sub) => sub !== preceding
+        && sub.span.start >= preceding.span.end
+        && sub.span.end <= groupEnd)) {
+        preceding.span = spanOf(message, preceding.span.start, groupEnd);
+      } else if (following && !subrequests.some((sub) => sub !== following
+        && sub.span.start >= groupStart
+        && sub.span.end <= following.span.start)) {
+        following.span = spanOf(message, groupStart, following.span.end);
+      }
+    }
+  }
+
+  // Sizing context statement ("My dog is 8kg. Which cooling
+  // vest size …?"): the measurement statement before the sizing
+  // question is the sizing facet's context, never a quantity
+  // and never an unresolved handoff tail quoting the visitor's
+  // own pet. Absorb the immediately preceding statement when
+  // it carries a measurement (number+unit or a weight word
+  // beside a number) and no other subrequest sits inside it.
+  for (const sub of subrequests) {
+    if (sub.intent !== 'sizing') continue;
+    const before = tokens.filter((t) => t.end <= sub.span.start);
+    if (!before.length) continue;
+    // Statement start: after the last sentence boundary before
+    // the final pre-sizing token.
+    let stmtStartIdx = 0;
+    for (let i = before.length - 1; i > 0; i -= 1) {
+      if (/[.!?]/.test(message.slice(before[i - 1].end, before[i].start))) {
+        stmtStartIdx = i;
+        break;
+      }
+    }
+    const stmt = before.slice(stmtStartIdx);
+    if (!stmt.length || stmt.length > 10) continue;
+    const hasMeasurement = stmt.some((t, i) =>
+      /^\d+(?:\.\d+)?(kg|lb|lbs|cm|mm|inch|inches|g|grams)$/
+        .test(t.lower)
+      || (['weighs', 'weight', 'kg', 'cm'].includes(t.lower)
+        && stmt.some((x) => /^\d+(?:\.\d+)?$/.test(x.lower)))
+      || (/^\d+(?:\.\d+)?$/.test(t.lower)
+        && ['kg', 'lb', 'lbs', 'cm', 'mm', 'inch', 'inches']
+          .includes(stmt[i + 1]?.lower ?? '')));
+    if (!hasMeasurement) continue;
+    const start = stmt[0].start;
+    if (subrequests.some((o) => o !== sub
+      && o.span.start >= start && o.span.end <= sub.span.start)) {
+      continue;
+    }
+    sub.span = spanOf(message, start, sub.span.end);
   }
 
   subrequests.sort((a, b) => a.span.start - b.span.start);

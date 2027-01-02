@@ -303,7 +303,7 @@ describe('phase3 integrate: plan -> validate -> execute -> render -> verify', ()
     expect(validation.capabilityResponses).toHaveLength(1);
     expect(reply.segments[0].kind).toBe('capability-decline');
     expect(reply.text)
-      .toContain('Shipping is not something offered here.');
+      .toContain('Shipping is not something this business offers.');
     expect(reply.text).not.toContain('Australia-wide');
     expect(reply.text).not.toContain('A$');
     expect(reply.text).not.toMatch(/temporarily unavailable/i);
@@ -322,7 +322,7 @@ describe('phase3 integrate: plan -> validate -> execute -> render -> verify', ()
     expect(validation.capabilityResponses).toHaveLength(1);
     expect(reply.segments[0].kind).toBe('capability-decline');
     expect(reply.text)
-      .toContain('Bookings or appointments are not offered here.');
+      .toContain('Bookings or appointments are not something this business offers.');
     expect(reply.text).not.toContain('A$');
     expect(reply.text).not.toContain('Dog Cooling Vest');
     expect(reply.text).not.toMatch(/temporarily unavailable/i);

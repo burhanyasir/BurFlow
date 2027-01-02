@@ -206,5 +206,45 @@
       ]
     },
     "notes": "fountain price unresolved (From A$79.95 vs A$94.95) — do not quote until verified; draft"
+  },
+  {
+    "id": "policy-canada-shipping-scope",
+    "category": "policy",
+    "tenant": {
+      "slug": "burhan-s-organization-9ee3ad",
+      "kind": "commerce-pet"
+    },
+    "input": {
+      "kind": "typed",
+      "text": "Do you ship to Canada, and is shipping free there?"
+    },
+    "critical": true,
+    "status": "verified",
+    "source": "hunt 19:53 PKT 2027-01-02 exact typed words; specs golden-case-specs-1953-2027-01-02.md; policy of record free shipping Australia-wide only, Whop non-AU checkout unverified",
+    "assertions": {
+      "maxLatencyMs": 20000,
+      "mustContain": [
+        "Shipping to Canada is not listed",
+        "Free shipping Australia-wide"
+      ],
+      "mustNotContain": [
+        "free shipping to Canada",
+        "worldwide"
+      ],
+      "halves": [
+        {
+          "name": "canada not listed",
+          "anyOf": [
+            "canada is not listed"
+          ]
+        },
+        {
+          "name": "au scope",
+          "anyOf": [
+            "australia-wide"
+          ]
+        }
+      ]
+    }
   }
 ]

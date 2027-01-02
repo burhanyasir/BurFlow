@@ -114,9 +114,12 @@ describe('deterministic planner kind-binding', () => {
       message: 'Services list aur shipping bata dein',
       records: consultantServices,
     });
-    // No whole-span listing shortcut when a policy facet is present.
-    expect(plan.subrequests.every(
-      (s) => s.candidateIds.length < 5)).toBe(true);
+    // Compound: services listing AND shipping policy facet both
+    // bind (jan2 facet batch) — neither half swallows the other.
+    expect(plan.subrequests.some((s) => s.intent === 'policy'
+      && s.policyTopic === 'shipping')).toBe(true);
+    expect(plan.subrequests.some(
+      (s) => s.intent === 'general-info')).toBe(true);
   });
 });
 

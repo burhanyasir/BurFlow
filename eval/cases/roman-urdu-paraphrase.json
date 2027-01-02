@@ -36,13 +36,21 @@
     "source": "repo fixtures: basket-buyintent-dec31.test.ts + compound-1253 test (vest 59.95/2-pack 99.95, mat 64.95, car hammock 79.95, cat hammock 44.95, bandana 2-pack 24.95, splash 49.95)",
     "assertions": {
       "maxLatencyMs": 20000,
-      "mustContain": [
-        "A$164.90"
-      ],
       "mustNotContain": [
         "A$184.85"
+      ],
+      "halves": [
+        {
+          "name": "correct total or which-mat clarify",
+          "anyOf": [
+            "A$164.90",
+            "which one do you mean",
+            "kis ki baat"
+          ]
+        }
       ]
-    }
+    },
+    "notes": "bare mat ambiguous (cooling vs litter): clarify or cooling-mat total, per basket-bare-mat-ambiguous; never guess. Decision 2027-01-02."
   },
   {
     "id": "ru-shipping",

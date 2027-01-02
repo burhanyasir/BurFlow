@@ -250,12 +250,12 @@ describe('typed renderer — pricing ladder + policy whole', () => {
       }),
     ], ladder);
     const reply = renderExecution(output, { language: 'en' });
-    expect(reply.text).toContain('Free: US$0.00/month.');
-    expect(reply.text).toContain('Starter: US$29.00/month, US$290.00/year (billed annually).');
-    expect(reply.text).toContain('Pro: US$49.00/month, US$490.00/year (billed annually).');
-    expect(reply.text).toContain('Advanced: US$99.00/month, US$990.00/year (billed annually).');
+    expect(reply.text).toContain('Free $0/month.');
+    expect(reply.text).toContain('Starter $29/month, $290/year (billed annually).');
+    expect(reply.text).toContain('Pro $49/month, $490/year (billed annually).');
+    expect(reply.text).toContain('Advanced $99/month, $990/year (billed annually).');
     // Code-computed annual saving + listed trial only.
-    expect(reply.text).toContain('Annual billing saves US$58.00 a year.');
+    expect(reply.text).toContain('Annual billing saves $58 a year.');
     expect(reply.text).toContain('14-day trial listed.');
     // No invented ladder rungs, no un-ledgered features/seats.
     expect(reply.text).not.toMatch(/Growth|Enterprise/);
@@ -273,7 +273,7 @@ describe('typed renderer — pricing ladder + policy whole', () => {
       }),
     ], [shipping]);
     const reply = renderExecution(output, { language: 'en' });
-    expect(reply.text).toContain('Shipping is free (Australia-wide).');
+    expect(reply.text).toContain('Free shipping Australia-wide.');
     expect(reply.text).toContain('Dispatch takes 1–3 business days.');
     expect(reply.text).toContain('Delivery takes 7–17 days.');
     expect(reply.verification.ok).toBe(true);
@@ -328,14 +328,17 @@ describe('typed renderer — capability / decline / clarify / unknown', () => {
     const facet: CapabilityResponseFacet = {
       subrequestId: 's1', intent: 'policy',
       policyTopic: 'shipping', bookingKind: null,
+      starters: ['Book an appointment', 'View services'],
     };
     const reply = renderExecution(output, {
       language: 'en', capabilityResponses: [facet],
     });
     expect(reply.segments).toHaveLength(1);
     expect(reply.segments[0].kind).toBe('capability-decline');
-    expect(reply.text).toContain('Shipping is not something offered here.');
+    expect(reply.text).toContain('Shipping is not something this business offers.');
     expect(reply.text).not.toContain('Australia-wide');
+    expect(reply.text).toContain(
+      'I can help with: Book an appointment, View services.');
     expect(reply.claimIds).toEqual([]);
     expect(reply.cards).toEqual([]);
     expect(reply.text).not.toMatch(/temporarily unavailable/i);
@@ -351,12 +354,13 @@ describe('typed renderer — capability / decline / clarify / unknown', () => {
     const facet: CapabilityResponseFacet = {
       subrequestId: 's1', intent: 'booking',
       policyTopic: null, bookingKind: 'appointment',
+      starters: ['Check a price', 'Shipping & delivery'],
     };
     const reply = renderExecution(output, {
       language: 'en', capabilityResponses: [facet],
     });
     expect(reply.text).toContain(
-      'Bookings or appointments are not offered here.',
+      'Bookings or appointments are not something this business offers.',
     );
     expect(reply.text).not.toMatch(/temporarily unavailable/i);
     expect(reply.segments).toHaveLength(1);
@@ -451,7 +455,7 @@ describe('typed renderer — capability / decline / clarify / unknown', () => {
       's1', 's2', 's3', 's4', 'unresolved-1', 'basket',
     ]);
     expect(reply.text).toContain('Basket total: A$229.85');
-    expect(reply.text).toContain('Shipping is free');
+    expect(reply.text).toContain('Free shipping Australia-wide.');
     expect(reply.verification.ok).toBe(true);
   });
 });
