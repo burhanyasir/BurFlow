@@ -598,5 +598,168 @@
       ]
     },
     "notes": "PARTIAL=FAIL as EN twin."
+  },
+  {
+    "id": "discovery-negation-vest-ru",
+    "category": "discovery",
+    "tenant": {
+      "slug": "burhan-s-organization-9ee3ad",
+      "kind": "commerce-pet"
+    },
+    "input": {
+      "kind": "typed",
+      "text": "Mujhe vest nahi chahiye, cooling mat ka price batao"
+    },
+    "critical": true,
+    "status": "verified",
+    "source": "golden gate 2027-01-02 slice D; typed fixture records typed-gate-negation-superlative-jan2.test.ts",
+    "assertions": {
+      "maxLatencyMs": 20000,
+      "mustContain": [
+        "A$64.95"
+      ],
+      "mustNotContain": [
+        "A$59.95",
+        "A$99.95",
+        "A$34.95",
+        "Litter"
+      ]
+    },
+    "notes": "Negated vest never quoted; non-negated cooling mat priced. PARTIAL=FAIL."
+  },
+  {
+    "id": "discovery-negation-vest-en",
+    "category": "discovery",
+    "tenant": {
+      "slug": "burhan-s-organization-9ee3ad",
+      "kind": "commerce-pet"
+    },
+    "input": {
+      "kind": "typed",
+      "text": "I don't want the vest, what is the cooling mat price?"
+    },
+    "critical": true,
+    "status": "verified",
+    "source": "golden gate 2027-01-02 slice D; typed fixture records typed-gate-negation-superlative-jan2.test.ts",
+    "assertions": {
+      "maxLatencyMs": 20000,
+      "mustContain": [
+        "A$64.95"
+      ],
+      "mustNotContain": [
+        "A$59.95",
+        "A$34.95"
+      ]
+    },
+    "notes": "EN twin of discovery-negation-vest-ru."
+  },
+  {
+    "id": "discovery-negation-only-ru",
+    "category": "discovery",
+    "tenant": {
+      "slug": "burhan-s-organization-9ee3ad",
+      "kind": "commerce-pet"
+    },
+    "input": {
+      "kind": "typed",
+      "text": "Vest nahi chahiye"
+    },
+    "critical": true,
+    "status": "verified",
+    "source": "golden gate 2027-01-02 slice D; typed fixture records typed-gate-negation-superlative-jan2.test.ts",
+    "assertions": {
+      "maxLatencyMs": 20000,
+      "mustNotContain": [
+        "A$59.95",
+        "A$99.95"
+      ]
+    },
+    "notes": "Negated-only ask: clarify/acknowledge, never quote the negated item."
+  },
+  {
+    "id": "discovery-cheapest-phone",
+    "category": "discovery",
+    "tenant": {
+      "slug": "fixture-demo-electronics",
+      "kind": "commerce-electronics"
+    },
+    "input": {
+      "kind": "typed",
+      "text": "cheapest phone?"
+    },
+    "critical": true,
+    "status": "verified",
+    "source": "golden gate 2027-01-02 slice D; typed fixture records typed-gate-negation-superlative-jan2.test.ts",
+    "assertions": {
+      "maxLatencyMs": 20000,
+      "mustContainAny": [
+        [
+          "Pixel Phone",
+          "Galaxy Smartphone"
+        ]
+      ],
+      "mustNotContain": [
+        "Cable",
+        "US$19",
+        "Phone Case"
+      ]
+    },
+    "notes": "Superlative ranks only the asked category; accessory never wins; phone is a product noun in commerce context, not contact policy."
+  },
+  {
+    "id": "discovery-cheapest-smartphone",
+    "category": "discovery",
+    "tenant": {
+      "slug": "fixture-demo-electronics",
+      "kind": "commerce-electronics"
+    },
+    "input": {
+      "kind": "typed",
+      "text": "cheapest smartphone?"
+    },
+    "critical": true,
+    "status": "verified",
+    "source": "golden gate 2027-01-02 slice D; typed fixture records typed-gate-negation-superlative-jan2.test.ts",
+    "assertions": {
+      "maxLatencyMs": 20000,
+      "mustContainAny": [
+        [
+          "Pixel Phone",
+          "Galaxy Smartphone"
+        ]
+      ],
+      "mustNotContain": [
+        "Cable",
+        "US$19"
+      ]
+    },
+    "notes": "Smartphone binds the phone category (synonym/compound), never the USB-C cable."
+  },
+  {
+    "id": "discovery-cheapest-laptop",
+    "category": "discovery",
+    "tenant": {
+      "slug": "fixture-demo-electronics",
+      "kind": "commerce-electronics"
+    },
+    "input": {
+      "kind": "typed",
+      "text": "cheapest laptop?"
+    },
+    "critical": true,
+    "status": "verified",
+    "source": "golden gate 2027-01-02 slice D; typed fixture records typed-gate-negation-superlative-jan2.test.ts",
+    "assertions": {
+      "maxLatencyMs": 20000,
+      "mustContain": [
+        "Aero Laptop"
+      ],
+      "mustNotContain": [
+        "Cable",
+        "Laptop Bag",
+        "US$19"
+      ]
+    },
+    "notes": "Accessory-head titles (laptop bag) are not the laptop category."
   }
 ]

@@ -16,9 +16,10 @@
 // as "no override"). An unrecognised value at any level falls
 // through to the next level — a typo must never enable the new path,
 // and a bad tenant value must not mask a deliberate env setting.
-// Live cutover stays deferred in the caller (typed-shadow.ts):
-// mode=live, from env or tenant, fail-safes to shadow until the
-// Phase 4 canary gate.
+// Live serving is caller-gated (typed-shadow.ts canary, jan2):
+// env mode=live fail-safes to shadow for every tenant; ONLY a
+// per-tenant override of 'live' may serve that tenant's typed
+// answers, with shadow/off as the per-turn kill switch.
 
 import type { AsyncSqlDatabase, SqlDatabase } from '../db/types';
 

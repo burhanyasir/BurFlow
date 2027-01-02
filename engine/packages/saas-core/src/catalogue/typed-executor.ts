@@ -1538,6 +1538,15 @@ function executeSubrequestInner(
   if (sub.intent === 'out-of-scope') {
     return nonAnswer(sub, 'decline-out-of-scope', 'out-of-scope');
   }
+  // Negated facet (gate D, 2027-01-02): the visitor said they do
+  // NOT want this item ("vest nahi chahiye", "don't want the
+  // vest"). Quoting its price/link/card is the critical failure;
+  // the honest segment acknowledges the exclusion and quotes
+  // nothing. Policy keeps its own negated semantics ("no
+  // shipping?" still answers from the policy record).
+  if (sub.negated && sub.intent !== 'policy') {
+    return nonAnswer(sub, 'clarify-ambiguous', 'negated-ask');
+  }
   if (!SLICE_INTENTS.has(sub.intent)) {
     // Booking/hours/sizing/... execute in later slices; until then
     // a typed handoff, never a canned decline or dropped facet.
@@ -1589,7 +1598,8 @@ function basketAggregate(
   ledger: Ledger,
 ): BasketResult | null {
   const lineIds = (plan.subrequests ?? [])
-    .filter((s) => s.intent === 'price' || s.intent === 'quantity-total')
+    .filter((s) => (s.intent === 'price' || s.intent === 'quantity-total')
+      && !s.negated)
     .map((s) => s.id);
   if (lineIds.length < 2) return null;
   const bySubrequest = new Map(results.map((r) => [r.subrequestId, r]));
