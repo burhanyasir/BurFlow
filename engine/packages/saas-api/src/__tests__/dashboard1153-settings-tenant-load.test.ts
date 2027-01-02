@@ -362,4 +362,29 @@ describe('dashboard1153 settings tenant load — production chain', () => {
       await new Promise<void>((resolve) => asyncServer.close(() => resolve()));
     }
   });
+
+  // groupE jan2: DELETE /:id + GET /:id/members kept the strict
+  // id shape after Settings GET/PUT moved to bounded — a slug
+  // workspace could load Settings but never delete itself from
+  // Danger zone (400 validation before the owner/reauth gates).
+  it('slug workspace: members loads, delete reaches owner+reauth gates', async () => {
+    const ownerToken = tokenFor(owner, slugTenant.id);
+    const members = await call('GET', `/api/tenants/${slugTenant.id}/members`, ownerToken);
+    expect(members.status).toBe(200);
+    expect(members.json.members[0].email).toBe('owner1153@test.com');
+
+    // No confirmation body: must fail at reauth, not id validation.
+    const del = await call('DELETE', `/api/tenants/${slugTenant.id}`, ownerToken, {});
+    expect(del.status).toBe(400);
+    expect(JSON.stringify(del.json)).not.toContain('valid tenant id');
+
+    // Non-owner still denied; garbage id still 400s pre-DB.
+    const stranger = await call('DELETE', `/api/tenants/${slugTenant.id}`, tokenFor(viewerUser, tenantA.id, 'viewer'), {});
+    expect([403, 404]).toContain(stranger.status);
+    const garbage = await call('GET', '/api/tenants/..%2Fetc/members', ownerToken);
+    expect([400, 404]).toContain(garbage.status);
+    // Workspace untouched by the failed deletes.
+    const still = await call('GET', `/api/tenants/${slugTenant.id}`, ownerToken);
+    expect(still.status).toBe(200);
+  });
 });

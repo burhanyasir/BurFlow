@@ -44,7 +44,10 @@ import {
   ServiceRecord,
   TypedRecord,
   canGroundClaim,
+  duplicateClusters,
   effectiveConfidence,
+  recordTrustCompare,
+  titleHasGarbleTokens,
   QUOTE_CONFIDENCE_FLOOR,
 } from './typed-records';
 import type {
@@ -254,6 +257,13 @@ export interface ListingResult extends SubResultBase {
    *  grounding / nothing listed to state) — renderer must say
    *  the list may be incomplete, never present it as whole. */
   partial: boolean;
+  /**
+   * Superlative selection applied over the bound set (intent
+   * 'compare'): entries are only the winning record(s) — ties
+   * all kept, free (0 cents) is a real price and wins cheapest,
+   * unpriced records never win. Null for a plain listing.
+   */
+  selection: 'cheapest' | 'most-expensive' | null;
 }
 
 export type SubResult =
@@ -318,6 +328,10 @@ class Ledger {
   /** Drop claims added since mark — a non-answer grounds nothing. */
   rollback(mark: number): void {
     this.claims.length = mark;
+  }
+  /** Drop specific claims (superlative losers ground nothing). */
+  removeIds(ids: ReadonlySet<string>): void {
+    this.claims = this.claims.filter((c) => !ids.has(c.claimId));
   }
 }
 
@@ -426,31 +440,65 @@ function resolveCandidates(
 interface MergedProduct {
   primary: ProductRecord;
   options: ProductOption[];
+  /** Best duplicate's buy link / image (trust order), never the
+   *  arbitrary first candidate's. */
+  buyUrl: string | null;
+  imageUrl: string | null;
 }
 
 /**
- * Duplicate records for one product identity merge their options;
- * the same form+variant+currency at two prices is a conflict
- * (never a silent winner, spec §2.7) — including a stale or
- * conflict-status duplicate disagreeing with the active price.
+ * A duplicate that must not block or price a quote: stale whole,
+ * or a sale-garble title observed before the clean primary (the
+ * stale AEDT-card shape). A clean, current duplicate disagreeing
+ * on price is still a conflict — quarantine is for superseded
+ * observations, never a silent winner among current facts.
+ */
+function isQuarantinedDuplicate(
+  record: TypedRecord, primary: TypedRecord,
+): boolean {
+  if (record.id === primary.id) return false;
+  if (record.status === 'stale') return true;
+  return titleHasGarbleTokens(record.title)
+    && record.observedAt < primary.observedAt;
+}
+
+/**
+ * Duplicate records for one product (identity or core-title
+ * cluster) merge their options in trust order, so a pack option
+ * or buy link carried by any duplicate survives. The same
+ * form+variant+currency at two current prices is a conflict
+ * (never a silent winner, spec §2.7); a quarantined stale/garble
+ * duplicate's disagreeing price is dropped, not quoted and not
+ * allowed to block the clean record.
  */
 function mergeProductDuplicates(
   records: ProductRecord[],
 ): MergedProduct | 'conflict' {
-  const byKey = new Map<string, ProductOption>();
-  for (const record of records) {
+  const ranked = [...records].sort(recordTrustCompare);
+  const primary = ranked[0];
+  const byKey = new Map<string, { option: ProductOption; from: ProductRecord }>();
+  for (const record of ranked) {
+    if (isQuarantinedDuplicate(record, primary)) continue;
     for (const option of record.options) {
       const key = [
         option.form, (option.variant ?? '').toLowerCase(), option.currency,
       ].join('|');
       const existing = byKey.get(key);
-      if (existing && existing.priceCents !== option.priceCents) {
+      if (existing && existing.option.priceCents !== option.priceCents) {
+        if (isQuarantinedDuplicate(record, existing.from)) continue;
         return 'conflict';
       }
-      if (!existing) byKey.set(key, option);
+      if (!existing) byKey.set(key, { option, from: record });
     }
   }
-  return { primary: records[0], options: [...byKey.values()] };
+  const live = ranked.filter((r) => !isQuarantinedDuplicate(r, primary));
+  return {
+    primary,
+    options: [...byKey.values()].map((v) => v.option),
+    buyUrl: live.map((r) => r.buyUrl).find((v) => v !== null)
+      ?? primary.sourceUrl,
+    imageUrl: live.map((r) => r.imageUrl).find((v) => v !== null) ?? null,
+  };
 }
 
 function productQuote(
@@ -573,7 +621,7 @@ function productQuote(
   // Link claim (Phase 3 integrate): the rendered buy CTA must
   // resolve to the ledger like every other printed fact, bound
   // to this record only — an unledgered link fails verification.
-  const buyUrl = primary.buyUrl ?? primary.sourceUrl;
+  const buyUrl = merged.buyUrl;
   if (buyUrl) {
     claimIds.push(ledger.add({
       subrequestId: sub.id, recordId: primary.id,
@@ -596,7 +644,7 @@ function productQuote(
     equation: best.equation,
     variant: sub.variant,
     buyUrl,
-    imageUrl: primary.imageUrl,
+    imageUrl: merged.imageUrl,
     claimIds,
   };
 }
@@ -653,7 +701,7 @@ function productPrice(
       priceBasis: 'fixed',
     };
   });
-  const buyUrl = primary.buyUrl ?? primary.sourceUrl;
+  const buyUrl = merged.buyUrl;
   if (buyUrl) {
     claimIds.push(ledger.add({
       subrequestId: sub.id, recordId: primary.id,
@@ -664,7 +712,7 @@ function productPrice(
     kind: 'price', subrequestId: sub.id, intent: sub.intent,
     recordId: primary.id, title: primary.title, options: priced,
     buyUrl,
-    imageUrl: primary.imageUrl, claimIds,
+    imageUrl: merged.imageUrl, claimIds,
   };
 }
 
@@ -788,37 +836,34 @@ function commerceResult(
     return nonAnswer(sub, 'handoff-team', 'candidate-kind-mismatch');
   }
 
-  // Group duplicates of one identity; distinct identities need a
-  // unique span binding or the visitor clarifies.
-  const identities = new Map<string, TypedRecord[]>();
-  for (const record of wanted) {
-    const identity = record.kind === 'product'
-      ? `product:${record.productId}`
-      : `service:${(record as ServiceRecord).serviceId}`;
-    identities.set(identity, [...(identities.get(identity) ?? []), record]);
-  }
+  // Group duplicates (identity or core-title cluster, jan2);
+  // distinct products need a unique span binding or the visitor
+  // clarifies — a bare head noun shared by two products is
+  // ambiguous, never a nearest-price/order bind.
+  const clusters = duplicateClusters(wanted)
+    .map((g) => [...g].sort(recordTrustCompare));
   let group: TypedRecord[];
-  if (identities.size === 1) {
-    group = [...identities.values()][0];
+  if (clusters.length === 1) {
+    group = clusters[0];
   } else {
-    const bound = bindBySpan(
-      [...identities.values()].map((g) => g[0]), sub.span?.text,
-    );
+    const bound = bindBySpan(clusters.map((g) => g[0]), sub.span?.text);
     if (!bound) {
       return nonAnswer(
         sub, 'clarify-ambiguous', 'ambiguous-binding',
-        [...identities.values()].map((g) => g[0]),
+        clusters.map((g) => g[0]),
       );
     }
-    group = [...identities.values()].find((g) => g[0].id === bound.id)!;
+    group = clusters.find((g) => g[0].id === bound.id)!;
   }
 
   const primary = group[0];
   const block = groundingBlock(primary, now);
   if (block) return nonAnswer(sub, block.kind, block.reason, [primary]);
-  // A conflict-status duplicate of the same identity blocks the
-  // quote even when the primary itself is active.
-  const conflicted = group.find((r) => r.status === 'conflict');
+  // A conflict-status duplicate blocks the quote even when the
+  // primary itself is active — unless it is a quarantined stale/
+  // garble duplicate superseded by the clean primary.
+  const conflicted = group.find((r) => r.status === 'conflict'
+    && !isQuarantinedDuplicate(r, primary));
   if (conflicted) {
     return nonAnswer(sub, 'clarify-conflict', 'record-conflict', [primary]);
   }
@@ -1129,31 +1174,25 @@ function listingResult(
     return nonAnswer(sub, 'handoff-team', 'candidate-kind-mismatch');
   }
 
-  // Group duplicates of one identity, candidate order preserved.
-  const groups = new Map<string, TypedRecord[]>();
-  for (const record of wanted) {
-    const identity = record.kind === 'product'
-      ? `product:${record.productId}`
-      : record.kind === 'service'
-        ? `service:${record.serviceId}`
-        : record.kind === 'plan'
-          ? `plan:${record.planId}`
-          : `feature:${(record as FeatureRecord).featureId}`;
-    groups.set(identity, [...(groups.get(identity) ?? []), record]);
-  }
+  // Group duplicates (identity or core-title cluster, jan2) so a
+  // stale garble duplicate never lists as a second product/card.
+  const groups = duplicateClusters(wanted)
+    .map((g) => [...g].sort(recordTrustCompare));
 
   const entries: ListingEntry[] = [];
+  const entryClaimIds: string[][] = [];
   const claimIds: string[] = [];
   let excluded = 0;
   let excludedConflict = false;
 
-  for (const group of groups.values()) {
+  for (const group of groups) {
     const primary = group[0];
     const block = groundingBlock(primary, now);
-    if (block || group.some((r) => r.status === 'conflict')) {
+    const blockingConflict = group.some((r) => r.status === 'conflict'
+      && !isQuarantinedDuplicate(r, primary));
+    if (block || blockingConflict) {
       excluded += 1;
-      if (block?.kind === 'clarify-conflict'
-        || group.some((r) => r.status === 'conflict')) {
+      if (block?.kind === 'clarify-conflict' || blockingConflict) {
         excludedConflict = true;
       }
       continue;
@@ -1198,8 +1237,8 @@ function listingResult(
             priceBasis: 'fixed',
           });
         }
-        buyUrl = primary.buyUrl ?? primary.sourceUrl;
-        imageUrl = primary.imageUrl;
+        buyUrl = merged.buyUrl;
+        imageUrl = merged.imageUrl;
       }
     } else if (primary.kind === 'service') {
       const byLabel = new Map<string, ListingOption>();
@@ -1261,6 +1300,32 @@ function listingResult(
           field: 'feature', value: feature,
         }));
       }
+      if (sub.intent === 'compare') {
+        // A superlative over plans selects on price; a plain
+        // feature listing never re-quotes the ladder.
+        const seen = new Set<string>();
+        for (const record of group as PlanRecord[]) {
+          for (const o of record.options) {
+            const key = `${o.period}:${o.currency}:${o.priceCents}`;
+            if (seen.has(key) || !validMoney(o.priceCents, o.currency)) {
+              continue;
+            }
+            seen.add(key);
+            entryClaims.push(ledger.add({
+              subrequestId: sub.id, recordId: primary.id,
+              field: 'option.price', value: o.priceCents,
+              priceCents: o.priceCents, currency: o.currency,
+            }));
+            options.push({
+              optionId: o.optionId, label: o.period, variant: null,
+              units: 1, priceCents: o.priceCents, currency: o.currency,
+              compareAtCents: null, availability: 'unknown',
+              priceBasis: o.period === 'monthly' ? 'per-month'
+                : o.period === 'annual' ? 'per-year' : 'fixed',
+            });
+          }
+        }
+      }
     }
 
     if (conflict) {
@@ -1286,6 +1351,7 @@ function listingResult(
       }));
     }
     claimIds.push(...entryClaims);
+    entryClaimIds.push(entryClaims);
     entries.push({
       recordId: primary.id,
       kind: primary.kind as ListingEntry['kind'],
@@ -1299,9 +1365,88 @@ function listingResult(
         wanted.slice(0, 1))
       : nonAnswer(sub, 'not-listed', 'listing-not-listed');
   }
+
+  if (sub.intent === 'compare') {
+    // Superlative selection over the bound set. Root class of
+    // the cheapest-service live fail: a free record (0 cents)
+    // is priced and wins; an unpriced record has no price to
+    // rank and never wins by absence. Selection is per
+    // currency — amounts in different currencies cannot rank
+    // against each other, so each currency keeps its winner
+    // and the result is partial.
+    const selection = sub.selection ?? 'cheapest';
+    interface Candidate {
+      entryIndex: number; option: ListingOption;
+    }
+    const candidates: Candidate[] = [];
+    entries.forEach((entry, entryIndex) => {
+      for (const option of entry.options) {
+        if (option.priceCents !== null && option.currency
+          && validMoney(option.priceCents, option.currency)) {
+          candidates.push({ entryIndex, option });
+        }
+      }
+    });
+    if (!candidates.length) {
+      return nonAnswer(sub, 'not-listed', 'compare-no-priced-records');
+    }
+    const currencies = [...new Set(
+      candidates.map((c) => c.option.currency as string))];
+    const winners: Candidate[] = [];
+    for (const currency of currencies) {
+      const inCurrency = candidates.filter(
+        (c) => c.option.currency === currency);
+      const extreme = selection === 'cheapest'
+        ? Math.min(...inCurrency.map((c) => c.option.priceCents as number))
+        : Math.max(...inCurrency.map((c) => c.option.priceCents as number));
+      winners.push(...inCurrency.filter(
+        (c) => c.option.priceCents === extreme));
+    }
+    const winnerIndexes = [...new Set(winners.map((w) => w.entryIndex))];
+    const unpricedEntries = entries.filter((entry) => !entry.options
+      .some((o) => o.priceCents !== null && o.currency)).length;
+    const keptClaimIds: string[] = [];
+    const dropClaimIds = new Set<string>();
+    const selectedEntries = winnerIndexes.map((entryIndex) => {
+      const entry = entries[entryIndex];
+      const winningOptions = winners
+        .filter((w) => w.entryIndex === entryIndex)
+        .map((w) => w.option);
+      const winningKeys = new Set(winningOptions.map(
+        (o) => `${o.currency}:${o.priceCents}`));
+      for (const claimId of entryClaimIds[entryIndex]) {
+        const claim = ledger.claims.find((c) => c.claimId === claimId);
+        const isWinningMoney = claim?.priceCents !== undefined
+          && claim.currency
+          && winningKeys.has(`${claim.currency}:${claim.priceCents}`)
+          && !claim.field.includes('compareAt');
+        if (!claim || claim.priceCents === undefined || isWinningMoney) {
+          keptClaimIds.push(claimId);
+        } else {
+          dropClaimIds.add(claimId);
+        }
+      }
+      return { ...entry, options: winningOptions };
+    });
+    entries.forEach((_, entryIndex) => {
+      if (!winnerIndexes.includes(entryIndex)) {
+        entryClaimIds[entryIndex].forEach((id) => dropClaimIds.add(id));
+      }
+    });
+    ledger.removeIds(dropClaimIds);
+    return {
+      kind: 'listing', subrequestId: sub.id, intent: sub.intent,
+      entries: selectedEntries,
+      partial: excluded > 0 || unpricedEntries > 0
+        || currencies.length > 1,
+      claimIds: keptClaimIds,
+      selection,
+    };
+  }
+
   return {
     kind: 'listing', subrequestId: sub.id, intent: sub.intent,
-    entries, partial: excluded > 0, claimIds,
+    entries, partial: excluded > 0, claimIds, selection: null,
   };
 }
 
@@ -1309,7 +1454,7 @@ function listingResult(
 
 const SLICE_INTENTS: ReadonlySet<string> = new Set([
   'price', 'quantity-total', 'policy', 'plan-pricing',
-  'general-info', 'features', 'how-it-works',
+  'general-info', 'features', 'how-it-works', 'compare',
 ]);
 
 export function executePlan(
@@ -1431,6 +1576,7 @@ function executeSubrequestInner(
     case 'general-info':
     case 'features':
     case 'how-it-works':
+    case 'compare':
       return listingResult(sub, byId, now, ledger);
     default:
       return nonAnswer(sub, 'handoff-team', 'unsupported-intent-phase2');

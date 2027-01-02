@@ -14,12 +14,17 @@ import {
   getCatalogueRows,
   listCatalogueConflicts,
   syncCatalogueFromTexts,
+  syncCatalogueFromTextsAsync,
+  type AsyncSqlDatabase,
   type CatalogueRow,
 } from '@conversation-engine/saas-core';
 import { adminOrOwner } from '../middleware/roles';
 
 export interface CatalogueRouteDeps {
   db: any;
+  /** Async pool (group D jan2): backfill writes batched/async
+   *  when wired instead of freezing chat on the sync bridge. */
+  asyncDb?: AsyncSqlDatabase | null;
   /** Stored typed-record chunks for the owner backfill. */
   listProductRecordChunks?: (tenantId: string, limit?: number) => string[];
 }
@@ -115,7 +120,7 @@ export function createCatalogueRoutes(deps: CatalogueRouteDeps): Router {
   // rows from the tenant's already-scanned typed records, so
   // existing tenants get quotes/conflicts without a rescan.
   // Owner-triggered; a rescan refreshes the same rows.
-  router.post('/catalogue/backfill', adminOrOwner(), (req: Request, res: Response) => {
+  router.post('/catalogue/backfill', adminOrOwner(), async (req: Request, res: Response) => {
     try {
       const tenantId = req.tenantId;
       if (!tenantId) return res.status(401).json({ error: 'Tenant context required' });
@@ -123,8 +128,10 @@ export function createCatalogueRoutes(deps: CatalogueRouteDeps): Router {
         return res.status(503).json({ error: 'Catalogue backfill is not available' });
       }
       const chunks = deps.listProductRecordChunks(tenantId, 1000);
-      const result = syncCatalogueFromTexts(
-        deps.db, tenantId, chunks.map((text) => ({ text })));
+      const sources = chunks.map((text) => ({ text }));
+      const result = deps.asyncDb
+        ? await syncCatalogueFromTextsAsync(deps.asyncDb, tenantId, sources)
+        : syncCatalogueFromTexts(deps.db, tenantId, sources);
       res.json({
         parsed: result.parsed,
         written: result.written,

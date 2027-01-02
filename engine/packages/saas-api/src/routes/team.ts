@@ -2,8 +2,10 @@ import { Router, Request, Response } from 'express';
 import {
   TeamMemberRepository, InvitationRepository, ActivityRepository,
   TenantRepository, UserRepository, SubscriptionRepository,
-  TeamRole, Invitation,
+  TeamRole, Invitation, LeadRepository, ConversationRepository,
+  SessionHandoffService,
 } from '@conversation-engine/saas-core';
+import { crmOf, applyCrmPatch } from '../services/lead-crm';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import type { AsyncSqlDatabase } from '@conversation-engine/saas-core';
 import { requireJsonObject, validateRequiredString, validateRequiredEnum, validateEmail, validationError, validateUUID, LABEL_MAX } from '../middleware/validate';
@@ -34,6 +36,12 @@ function escapeHtml(value: string): string {
     .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
 
+export interface MemberRemovalCleanup {
+  leadRepo: LeadRepository;
+  conversationRepo: ConversationRepository;
+  handoff?: SessionHandoffService;
+}
+
 export function createTeamRoutes(
   teamRepo: TeamMemberRepository,
   invitationRepo: InvitationRepository,
@@ -42,6 +50,7 @@ export function createTeamRoutes(
   userRepo: UserRepository,
   subRepo?: SubscriptionRepository,
   asyncDb?: AsyncSqlDatabase | null,
+  cleanup?: MemberRemovalCleanup,
 ): Router {
   const router = Router();
 
@@ -180,7 +189,9 @@ export function createTeamRoutes(
       if (refuseIfOverPlanLimit(res, subRepo, tenantId, 'teamMembers', () => seatsInUse(tenantId, true))) return;
 
       const token = require('crypto').randomBytes(32).toString('hex');
-      const expiresAt = new Date(Date.now() + 7 * 86400000).toISOString();
+      // Single-use, email-bound, 48-hour expiry (design p20): a leaked
+      // invite link is a short-lived credential, not a week-long one.
+      const expiresAt = new Date(Date.now() + 48 * 3600000).toISOString();
 
       const invitation = invitationRepo.create(
         tenantId, email, role as TeamRole,
@@ -210,8 +221,8 @@ export function createTeamRoutes(
       const emailSent = !tryConsumeInviteEmailGlobal() ? false : await getEmailService().send({
         to: email,
         subject: `You have been invited to ${workspaceName} on BurFlow`,
-        text: `${req.user!.name} invited you to join ${workspaceName} on BurFlow as ${role}.\n\nAccept the invitation:\n\n${acceptUrl}\n\nSign in (or sign up) with this email address and verify it first, then open the link. It expires in 7 days.\n\nIf you were not expecting this, you can ignore this email.`,
-        html: `<p>${escapeHtml(req.user!.name)} invited you to join <strong>${escapeHtml(workspaceName)}</strong> on BurFlow as ${escapeHtml(String(role))}.</p><p><a href="${acceptUrl}">Accept invitation</a></p><p>Sign in (or sign up) with this email address and verify it first, then open the link. It expires in 7 days.</p><p>If you were not expecting this, you can ignore this email.</p>`,
+        text: `${req.user!.name} invited you to join ${workspaceName} on BurFlow as ${role}.\n\nAccept the invitation:\n\n${acceptUrl}\n\nSign in (or sign up) with this email address and verify it first, then open the link. It works once and expires in 48 hours.\n\nIf you were not expecting this, you can ignore this email.`,
+        html: `<p>${escapeHtml(req.user!.name)} invited you to join <strong>${escapeHtml(workspaceName)}</strong> on BurFlow as ${escapeHtml(String(role))}.</p><p><a href="${acceptUrl}">Accept invitation</a></p><p>Sign in (or sign up) with this email address and verify it first, then open the link. It works once and expires in 48 hours.</p><p>If you were not expecting this, you can ignore this email.</p>`,
       }).catch((err: any) => {
         createContextLogger(logger).error({ err, to: email }, 'Invitation email failed');
         return false;
@@ -344,13 +355,55 @@ export function createTeamRoutes(
 
       teamRepo.remove(req.params.id, tenantId);
 
+      // Removal revokes access on the next request (role is re-read
+      // from the database per request, so the member's JWT stops
+      // working for this workspace immediately). Their work must not
+      // stay assigned to a ghost: chats return to the unassigned
+      // queue (live takeovers hand back to the AI) and leads are
+      // unassigned for the owner to reassign. Bounded scans, same
+      // ceilings as the dashboard list routes.
+      let unassignedChats = 0;
+      let unassignedLeads = 0;
+      if (cleanup) {
+        for (let page = 1; page <= 25; page += 1) {
+          const { conversations, total } = cleanup.conversationRepo
+            .listByTenant(tenantId, page, 200, undefined, undefined, { includeLastMessage: false });
+          for (const conv of conversations) {
+            if (conv.assignedAgentId !== member.userId) continue;
+            if (conv.sessionState === 'human_takeover') {
+              cleanup.handoff?.releaseTakeover(tenantId, conv.sessionId);
+            }
+            cleanup.conversationRepo.updateSessionMeta(
+              conv.id, { assignedAgentId: null }, tenantId);
+            unassignedChats += 1;
+          }
+          if (!conversations.length || page * 200 >= total) break;
+        }
+        for (let page = 1; page <= 50; page += 1) {
+          const { leads, total } = cleanup.leadRepo
+            .searchLeads(tenantId, { page, limit: 1000, maxLimit: 1000 });
+          for (const lead of leads) {
+            if (crmOf(lead).assignedToUserId !== member.userId) continue;
+            cleanup.leadRepo.updateLead(lead.id, tenantId, {
+              metadata: applyCrmPatch(lead, { assignedToUserId: null },
+                'system:member-removed'),
+            });
+            unassignedLeads += 1;
+          }
+          if (!leads.length || page * 1000 >= total) break;
+        }
+      }
+
       activityRepo.record(
         tenantId, req.user!.sub, req.user!.name,
         'remove_member', 'team_member', req.params.id,
-        { removedUserId: member.userId, removedEmail: member.email },
+        {
+          removedUserId: member.userId, removedEmail: member.email,
+          unassignedChats, unassignedLeads,
+        },
       );
 
-      res.json({ success: true });
+      res.json({ success: true, unassigned: { chats: unassignedChats, leads: unassignedLeads } });
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'Remove member failed');
       res.status(500).json({ error: 'Failed to remove member' });
@@ -463,8 +516,9 @@ export function createInvitationAcceptRoutes(
   userRepo: UserRepository,
   subRepo?: SubscriptionRepository,
   asyncDb?: AsyncSqlDatabase | null,
+  cleanup?: MemberRemovalCleanup,
 ): Router {
-  const full = createTeamRoutes(teamRepo, invitationRepo, activityRepo, tenantRepo, userRepo, subRepo, asyncDb);
+  const full = createTeamRoutes(teamRepo, invitationRepo, activityRepo, tenantRepo, userRepo, subRepo, asyncDb, cleanup);
   const router = Router();
   router.use((req: Request, res: Response, next: Function) => {
     if (/^\/invitations\/accept\/[^/]+$/.test(req.path)

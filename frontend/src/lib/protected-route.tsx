@@ -14,7 +14,7 @@ function RouteSpinner() {
 }
 
 export function ProtectedRoute({ children }: { children: React.ReactNode }) {
-  const { isAuthenticated, loading } = useAuth();
+  const { isAuthenticated, loading, user } = useAuth();
   const location = useLocation();
 
   if (loading) {
@@ -25,18 +25,25 @@ export function ProtectedRoute({ children }: { children: React.ReactNode }) {
     return <Navigate to="/login" state={{ from: location.pathname }} replace />;
   }
 
+  // Sales agents have their own workspace; the owner dashboard
+  // (billing, settings, every lead) is not theirs to open. The API
+  // enforces assigned-only regardless — this just lands them right.
+  if (user?.role === 'support_agent' && location.pathname.startsWith('/dashboard')) {
+    return <Navigate to="/agent" replace />;
+  }
+
   return <>{children}</>;
 }
 
 export function PublicOnlyRoute({ children }: { children: React.ReactNode }) {
-  const { isAuthenticated, loading } = useAuth();
+  const { isAuthenticated, loading, user } = useAuth();
 
   if (loading) {
     return <RouteSpinner />;
   }
 
   if (isAuthenticated) {
-    return <Navigate to="/dashboard" replace />;
+    return <Navigate to={user?.role === 'support_agent' ? '/agent' : '/dashboard'} replace />;
   }
 
   return <>{children}</>;

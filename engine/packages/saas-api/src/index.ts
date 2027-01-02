@@ -30,7 +30,7 @@ import {
   AnalyticsService,
   SessionHandoffService,
   WebsiteScanRepository, ScannedPageRepository, KbChunkRepository,
-  WebsiteScannerService, BrandExtractor, getCatalogueRows, getCatalogueRowsAsync, getTypedRecords, getTypedRecordsAsync, syncCatalogueFromTexts, syncTypedRecordsFromTexts,
+  WebsiteScannerService, BrandExtractor, getCatalogueRows, getCatalogueRowsAsync, getTypedRecords, getTypedRecordsAsync, syncCatalogueFromTexts, syncCatalogueFromTextsAsync, syncTypedRecordsFromTexts, syncTypedRecordsFromTextsAsync, ensureCatalogueSchema,
   readTypedPlanModeOverride, readTypedPlanModeOverrideAsync,
   MailerService,
   SignupEventRepository, effectivePlanId, getPlanConfig, isUnlimited,
@@ -39,7 +39,7 @@ import { createLogger, createContextLogger, metrics } from '@conversation-engine
 import { authMiddleware, publicChatAuth, serverToServerAuth, requireAllowedOrigin, guardPublicWidgetRoutes, isDemoSeedAllowed, isQuotaExemptDemoTenant } from './middleware/auth';
 import { createRateLimit, isGlobalRateLimitExempt, loginIpEmailKey, loginEmailKey, hasEmailBody, signupGlobalRateLimit, loginGlobalRateLimit } from './middleware/rate-limit';
 import { requireTenant, enforceTenantAccess } from './middleware/tenant';
-import { staffOrAbove, adminOrOwner } from './middleware/roles';
+import { staffOrAbove, agentCanAccess, adminOrOwner } from './middleware/roles';
 import { requireVerifiedForPersistence } from './middleware/verified-persistence';
 import type { PrehijackPurgeDeps } from './services/prehijack-purge';
 import { createAuthRoutes } from './routes/auth';
@@ -451,6 +451,10 @@ try {
     'Data source store unavailable at boot — DB connector disabled this run',
   );
 }
+// Async catalogue writers do no DDL (migration/boot-gate owned);
+// ensure once at boot so SQLite/local scans land too. Best-effort:
+// a failure here surfaces as the scanner's best-effort catch.
+try { ensureCatalogueSchema(db); } catch { /* scan path retries sync */ }
 const websiteScanner = new WebsiteScannerService({
   scanRepo,
   pageRepo: scannedPageRepo,
@@ -463,14 +467,22 @@ const websiteScanner = new WebsiteScannerService({
   // Typed catalogue rows from every scan (fasttrack dec30):
   // chat quotes + owner conflict queue read these, never chunk
   // text. Best-effort inside the scanner; failure keeps KB.
-  onCatalogueScan: (tenantId: string, pages: Array<{ url: string; text: string }>) => {
+  onCatalogueScan: async (tenantId: string, pages: Array<{ url: string; text: string }>) => {
     const sources = pages.map((pg) => ({ text: pg.text, sourceUrl: pg.url }));
-    syncCatalogueFromTexts(db, tenantId, sources);
-    // Phase 1 typed records (plan/policy/booking-option), scan-time
-    // only. Mode resolves tenant override > env
-    // BURFLOW_TYPED_PLAN_MODE > default off = strict no-op;
-    // shadow/live write records.
-    syncTypedRecordsFromTexts(db, tenantId, sources);
+    // Group D jan2: async-pool batched writers when wired — the
+    // sync per-row writers froze chat for the whole scan write.
+    // Sync remains the exact fallback (no pool / SQLite-only).
+    if (asyncDb) {
+      await syncCatalogueFromTextsAsync(asyncDb, tenantId, sources);
+      await syncTypedRecordsFromTextsAsync(asyncDb, tenantId, sources);
+    } else {
+      syncCatalogueFromTexts(db, tenantId, sources);
+      // Phase 1 typed records (plan/policy/booking-option), scan-time
+      // only. Mode resolves tenant override > env
+      // BURFLOW_TYPED_PLAN_MODE > default off = strict no-op;
+      // shadow/live write records.
+      syncTypedRecordsFromTexts(db, tenantId, sources);
+    }
   },
 });
 
@@ -809,7 +821,7 @@ app.get('/api/conversations/:id/handoff', auth, tenantGuard, staffOrAbove(), (re
   try {
     const tenantId = req.tenantId!;
     const conv = conversationRepo.findById(req.params.id, tenantId);
-    if (!conv || conv.tenantId !== tenantId) {
+    if (!conv || conv.tenantId !== tenantId || !agentCanAccess(req, conv.assignedAgentId)) {
       return res.status(404).json({ error: 'Conversation not found' });
     }
     const handoff = handoffRepo.findBySession(tenantId, conv.sessionId);
@@ -826,7 +838,7 @@ app.patch('/api/conversations/:id/resolve', auth, tenantGuard, staffOrAbove(), (
   try {
     const tenantId = req.tenantId!;
     const conv = conversationRepo.findById(req.params.id, tenantId);
-    if (!conv || conv.tenantId !== tenantId) {
+    if (!conv || conv.tenantId !== tenantId || !agentCanAccess(req, conv.assignedAgentId)) {
       return res.status(404).json({ error: 'Conversation not found' });
     }
     conversationRepo.updateStatus(conv.id, 'ended', tenantId);
@@ -980,6 +992,11 @@ app.use('/api/chat', createChatMountBudget(), createChatMountIpLimiter(), create
     ? readTypedPlanModeOverrideAsync(asyncDb, tenantId)
     : readTypedPlanModeOverride(db, tenantId),
   featureDb: db,
+  // Group D jan2: recommend/quiz catalogue read on the async
+  // pool (was sync featureDb getCatalogueRows per such turn).
+  featureCatalogueRows: asyncDb
+    ? (tenantId: string) => getCatalogueRowsAsync(asyncDb, tenantId, { status: 'active', limit: 500 })
+    : undefined,
 }, sessionHandoff, unansweredRepo, widgetConfigRepo, subRepo, asyncDb));
 // Whop is the sole billing provider.
 app.use('/api/webhooks/whop', createWhopWebhookRoutes({ subRepo, tenantRepo, userRepo, invoiceRepo, paymentRepo, eventRepo, customerRepo }));
@@ -1028,6 +1045,7 @@ app.use('/api/knowledge', createRescanTriggerRoutes({
 // Owner catalogue conflict queue (approve/dismiss/backfill).
 app.use('/api/knowledge', auth, tenantGuard, createCatalogueRoutes({
   db,
+  asyncDb,
   listProductRecordChunks: (tenantId: string, limit?: number) =>
     kbChunkRepo.listProductRecordChunks(tenantId, limit),
 }));
@@ -1104,7 +1122,7 @@ app.use('/api/onboarding', auth, tenantGuard, createOnboardingRoutes(onboardingR
 // a team-only invitee has no tenant claim for the guard to verify yet
 // (the handler still requires the signed-in account to be the invitee).
 app.use('/api/team', auth, createInvitationAcceptRoutes(teamMemberRepo, invitationRepo, activityRepo, tenantRepo, userRepo, subRepo, asyncDb));
-app.use('/api/team', auth, tenantGuard, requireVerifiedForPersistence(userRepo), createTeamRoutes(teamMemberRepo, invitationRepo, activityRepo, tenantRepo, userRepo, subRepo, asyncDb));
+app.use('/api/team', auth, tenantGuard, requireVerifiedForPersistence(userRepo), createTeamRoutes(teamMemberRepo, invitationRepo, activityRepo, tenantRepo, userRepo, subRepo, asyncDb, { leadRepo, conversationRepo, handoff: sessionHandoff }));
 
 // Audit Log
 app.use('/api/audit', auth, tenantGuard, createAuditRoutes(auditLogRepo));

@@ -141,10 +141,53 @@ const ROMAN_URDU_WORDS = new Set([
 // Phase 4 listing/feature kind-binding vocabulary. These words
 // only choose a kind set to bind; every fact still comes from
 // records through executor + ledger.
-const FEATURE_WORDS = new Set([
-  'features', 'feature', 'analytics', 'tracking', 'visitor',
-  'visitors', 'journey', 'journeys', 'dwell', 'bought', 'purchases',
-  'dashboard',
+//
+// Feature asks split in two classes (Group A root cause,
+// 2027-01-02): a GENERIC feature ask ("what features?") may be
+// answered from plan features when no feature records exist
+// yet, but a SPECIFIC visitor-signal facet (page journey,
+// dwell, add-to-cart, bought) is only stated by feature
+// records — substituting plan features presented a partial
+// as the answer, and a facet phrasing without one of the old
+// closed words ("kis page se kis page gaya aur kitni dair
+// ruka") declined while the cart/bought phrasing passed.
+// Signal facets are therefore concept groups: two distinct
+// groups in one message are a feature ask whatever language
+// carries them; one group alone ("buy a vest") is commerce.
+const GENERIC_FEATURE_WORDS = new Set(['features', 'feature']);
+const SIGNAL_FACET_GROUPS: Array<ReadonlySet<string>> = [
+  // visitor / tracking subject
+  new Set(['visitor', 'visitors', 'tracking', 'track', 'tracks',
+    'analytics', 'dashboard', 'journey', 'journeys']),
+  // page movement
+  new Set(['page', 'pages']),
+  // dwell / time on page (EN + Roman Urdu)
+  new Set(['dwell', 'dair', 'ruka', 'rukta', 'rukti', 'thehra']),
+  // cart action
+  new Set(['cart', 'add-to-cart']),
+  // purchase outcome
+  new Set(['bought', 'buy', 'purchase', 'purchases', 'khareeda',
+    'kharida']),
+];
+function signalFacetCount(wordSet: Set<string>): number {
+  return SIGNAL_FACET_GROUPS.filter(
+    (group) => [...group].some((w) => wordSet.has(w))).length;
+}
+// Words that name the signal facet on their own, with no second
+// group needed ("visitor journey dikhta hai?").
+const STRONG_SIGNAL_WORDS = new Set([
+  'visitor', 'visitors', 'tracking', 'analytics', 'journey',
+  'journeys', 'dwell', 'dashboard',
+]);
+// Superlative selection vocabulary (intent 'compare'): the
+// executor selects over record prices, free included. Closed
+// EN + Roman Urdu direction words only — no fact is stated
+// from them.
+const CHEAPEST_WORDS = new Set([
+  'cheapest', 'lowest', 'sasta', 'sasti', 'saste',
+]);
+const MOST_EXPENSIVE_WORDS = new Set([
+  'costliest', 'priciest', 'mehnga', 'mehngi', 'mehnge',
 ]);
 const SERVICE_LISTING_WORDS = new Set([
   'services', 'service', 'treatments', 'treatment', 'courses',
@@ -201,12 +244,33 @@ function quantityOf(token: MsgToken | undefined): number | null {
 }
 
 interface PlannedMatch {
+  /** Strongest record first; tied records ride along (jan2). */
   record: TypedRecord;
+  records: TypedRecord[];
   spanStart: number;
   spanEnd: number;
   quantity: number | null;
   hits: number;
 }
+
+// Closed commerce-intent vocabulary: these words choose/cover an
+// intent, they state no fact. A buy/total/price ask must cover
+// its intent words in the bound span, or the executor appends a
+// handoff segment for the visitor's own "order kaise karoon".
+const INTENT_COVER_WORDS = new Set([
+  'buy', 'order', 'purchase', 'checkout', 'khareedna', 'kharidna',
+  'khareed', 'kharid', 'mangwana', 'lena', 'want', 'chahiye',
+  'chahiyein', 'total', 'price', 'kitna', 'kitne', 'kitni',
+  'hoga', 'hogi', 'batao', 'bata', 'kya', 'how', 'much', 'what',
+  'kaise', 'karoon', 'karun', 'karna', 'mujhe', 'please', 'pls',
+]);
+// Filler may sit between an intent word and the bound span
+// ("mat ka total", "buy the vest") but is never absorbed alone,
+// so a conjunction between basket lines stays outside both spans.
+const COVER_FILLER_WORDS = new Set([
+  'the', 'a', 'an', 'and', 'aur', 'ka', 'ki', 'ke', 'hai',
+  'hain', 'to', 'for', 'i', 'me', 'do', 'is', 'it', 'of',
+]);
 
 /**
  * Bind candidate records named in the message. Binding rule is
@@ -258,7 +322,7 @@ function matchRecords(
       const quantity = quantityOf(tokens[idx - 1]);
       if (quantity !== null) spanStart = tokens[idx - 1].start;
       const candidate: PlannedMatch = {
-        record, spanStart, spanEnd, quantity, hits,
+        record, records: [record], spanStart, spanEnd, quantity, hits,
       };
       if (!best || candidate.hits > best.hits
         || (candidate.hits === best.hits
@@ -269,17 +333,64 @@ function matchRecords(
     }
     if (best) matches.push(best);
   }
-  // Strongest first, drop overlaps, then visitor order.
+  // Strongest first. Overlapping weaker matches drop; overlapping
+  // TIED matches ride along as candidates (commerce binding
+  // jan2): duplicates of one product merge in the executor, and
+  // distinct products sharing a bare head noun ("mat") clarify
+  // there — record order never silently picks a winner, a price
+  // or a link. Cross-kind ties keep the strongest only, since
+  // overlapping spans cannot both be planned.
   const kept: PlannedMatch[] = [];
   for (const m of matches.sort((a, b) =>
     b.hits - a.hits
     || (b.spanEnd - b.spanStart) - (a.spanEnd - a.spanStart))) {
-    if (kept.some((k) => m.spanStart < k.spanEnd && k.spanStart < m.spanEnd)) {
+    const overlap = kept.find(
+      (k) => m.spanStart < k.spanEnd && k.spanStart < m.spanEnd);
+    if (!overlap) {
+      kept.push(m);
       continue;
     }
-    kept.push(m);
+    const commerce = (r: TypedRecord) =>
+      r.kind === 'product' || r.kind === 'service';
+    if (m.hits === overlap.hits
+      && commerce(m.record) && commerce(overlap.record)
+      && !overlap.records.some((r) => r.id === m.record.id)) {
+      overlap.records.push(m.record);
+    }
   }
-  return kept.sort((a, b) => a.spanStart - b.spanStart).slice(0, 6);
+  const ordered = kept
+    .sort((a, b) => a.spanStart - b.spanStart).slice(0, 6);
+  // Cover adjacent intent/filler words in each span ("buy …",
+  // "… total kitna hoga", "… order kaise karoon") without
+  // swallowing a neighbouring bound span or facet word.
+  const overlapsOther = (m: PlannedMatch, start: number, end: number) =>
+    ordered.some((k) => k !== m && start < k.spanEnd && k.spanStart < end);
+  for (const m of ordered) {
+    let startIdx = tokens.findIndex((t) => t.start >= m.spanStart);
+    if (startIdx < 0) startIdx = tokens.length;
+    for (;;) {
+      let j = startIdx - 1;
+      while (j >= 0 && COVER_FILLER_WORDS.has(tokens[j].lower)) j -= 1;
+      if (j < 0 || !INTENT_COVER_WORDS.has(tokens[j].lower)) break;
+      if (overlapsOther(m, tokens[j].start, m.spanEnd)) break;
+      m.spanStart = tokens[j].start;
+      startIdx = j;
+    }
+    let endIdx = tokens.findIndex((t) => t.end > m.spanEnd);
+    if (endIdx < 0) endIdx = tokens.length;
+    for (;;) {
+      let j = endIdx;
+      while (j < tokens.length
+        && (tokens[j].start < m.spanEnd
+          || COVER_FILLER_WORDS.has(tokens[j].lower))) j += 1;
+      if (j >= tokens.length
+        || !INTENT_COVER_WORDS.has(tokens[j].lower)) break;
+      if (overlapsOther(m, m.spanStart, tokens[j].end)) break;
+      m.spanEnd = tokens[j].end;
+      endIdx = j + 1;
+    }
+  }
+  return ordered;
 }
 
 function spanOf(message: string, start: number, end: number): PlanSpan {
@@ -323,38 +434,92 @@ export function buildDeterministicTypedPlan(input: {
   // or plan-pricing facet in the same message disables the
   // shortcut so no facet is silently swallowed by the span.
   const wordSet = new Set(tokens.map((t) => t.lower));
-  const hasCompoundFacet = [...PLAN_PRICING_WORDS].some((w) => wordSet.has(w))
-    || POLICY_TOPIC_WORDS.some(([w]) => wordSet.has(w))
+  const hasPolicyFacet = POLICY_TOPIC_WORDS.some(([w]) => wordSet.has(w));
+  const hasPricingFacet = [...PLAN_PRICING_WORDS].some((w) => wordSet.has(w))
     || wordSet.has('price');
-  if (!hasCompoundFacet) {
+  // Superlative direction, if any. "most expensive" and
+  // "sab se kam" are two-token shapes; the rest are single
+  // closed direction words.
+  const selection: PlanSubrequest['selection'] =
+    [...CHEAPEST_WORDS].some((w) => wordSet.has(w))
+      || (wordSet.has('kam') && wordSet.has('sab'))
+      ? 'cheapest'
+      : [...MOST_EXPENSIVE_WORDS].some((w) => wordSet.has(w))
+        || (wordSet.has('expensive') && wordSet.has('most'))
+        || (wordSet.has('highest') && wordSet.has('price'))
+        ? 'most-expensive'
+        : null;
+  if (!hasPolicyFacet) {
     const featureRecords = records.filter((r) => r.kind === 'feature');
     const serviceRecords = records.filter((r) => r.kind === 'service');
     const productRecords = records.filter((r) => r.kind === 'product');
     const planRecords = records.filter((r) => r.kind === 'plan');
     let bound: TypedRecord[] = [];
     let intent: PlanSubrequest['intent'] = 'general-info';
-    if ([...FEATURE_WORDS].some((w) => wordSet.has(w))
+    const genericFeatureAsk = [...GENERIC_FEATURE_WORDS]
+      .some((w) => wordSet.has(w));
+    const signalFacetAsk = signalFacetCount(wordSet) >= 2
+      || [...STRONG_SIGNAL_WORDS].some((w) => wordSet.has(w));
+    if (selection) {
+      // Superlative ask: bind the named kind set (or the only
+      // priced kind present, or the named records) and let the
+      // executor select. A pricing word here is part of the
+      // ask ("cheapest plan", "lowest price"), not a compound
+      // facet; a policy facet still disables the shortcut.
+      intent = 'compare';
+      if ([...SERVICE_LISTING_WORDS].some((w) => wordSet.has(w))
+        && serviceRecords.length) {
+        bound = serviceRecords;
+      } else if ([...PRODUCT_LISTING_WORDS].some((w) => wordSet.has(w))
+        && productRecords.length) {
+        bound = productRecords;
+      } else if ((wordSet.has('plan') || wordSet.has('plans'))
+        && planRecords.length) {
+        bound = planRecords;
+      } else {
+        const pricedKinds = [serviceRecords, productRecords, planRecords]
+          .filter((set) => set.length);
+        const named = matchRecords(message, tokens, records)
+          .map((m) => m.record)
+          .filter((r) => r.kind === 'service'
+            || r.kind === 'product' || r.kind === 'plan');
+        if (named.length) bound = named;
+        else if (pricedKinds.length === 1) bound = pricedKinds[0];
+      }
+    } else if (!hasPricingFacet
+      && (genericFeatureAsk || signalFacetAsk)
       && featureRecords.length) {
       bound = featureRecords;
       intent = 'features';
-    } else if ([...SERVICE_LISTING_WORDS].some((w) => wordSet.has(w))
+    } else if (!hasPricingFacet
+      && [...SERVICE_LISTING_WORDS].some((w) => wordSet.has(w))
       && serviceRecords.length) {
       bound = serviceRecords;
-    } else if ([...PRODUCT_LISTING_WORDS].some((w) => wordSet.has(w))
+    } else if (!hasPricingFacet
+      && [...PRODUCT_LISTING_WORDS].some((w) => wordSet.has(w))
       && productRecords.length) {
       bound = productRecords;
-    } else if ([...GENERIC_LISTING_WORDS].some((w) => wordSet.has(w))) {
+    } else if (!hasPricingFacet && genericFeatureAsk
+      && planRecords.length) {
+      // Generic feature ask, no feature records yet: plan
+      // features are the only typed feature home (executor
+      // states features, never prices). A specific signal
+      // facet never substitutes plan records — plan features
+      // do not state page journeys/dwell/cart/bought, so the
+      // honest typed outcome is a handoff until feature
+      // records are entered, not a partial dressed as answer.
+      // This branch precedes the generic listing branch:
+      // "what features do you offer?" is a feature ask, not a
+      // general-info listing of plans.
+      bound = planRecords;
+      intent = 'features';
+    } else if (!hasPricingFacet
+      && [...GENERIC_LISTING_WORDS].some((w) => wordSet.has(w))) {
       bound = serviceRecords.length ? serviceRecords
         : productRecords.length ? productRecords
           : featureRecords.length ? featureRecords : planRecords;
       intent = featureRecords.length && bound === featureRecords
         ? 'features' : 'general-info';
-    } else if ([...FEATURE_WORDS].some((w) => wordSet.has(w))
-      && planRecords.length) {
-      // No feature records yet: plan features are the only typed
-      // feature home (executor states features, never prices).
-      bound = planRecords;
-      intent = 'features';
     }
     if (bound.length) {
       const content = contentTokensOf(message);
@@ -368,7 +533,9 @@ export function buildDeterministicTypedPlan(input: {
           id: 's1', span, intent,
           candidateIds: bound.slice(0, 40).map((r) => r.id),
           quantity: null, variant: null, policyTopic: null,
-          bookingKind: null, negated: false, confidence: 0.8,
+          bookingKind: null, negated: false,
+          selection: intent === 'compare' ? selection : null,
+          confidence: 0.8,
         }],
         unresolvedSpans: [],
       };
@@ -411,10 +578,13 @@ export function buildDeterministicTypedPlan(input: {
       });
     } else if (m.quantity !== null) {
       push(span, 'quantity-total', {
-        candidateIds: [m.record.id], quantity: m.quantity,
+        candidateIds: m.records.slice(0, 5).map((r) => r.id),
+        quantity: m.quantity,
       });
     } else {
-      push(span, 'price', { candidateIds: [m.record.id] });
+      push(span, 'price', {
+        candidateIds: m.records.slice(0, 5).map((r) => r.id),
+      });
     }
   }
 
@@ -508,6 +678,10 @@ function classify(input: {
   typedHasListing?: boolean;
   typedAmounts?: MoneyAmount[];
   legacyIsDecline?: boolean;
+  /** Legacy states a listed item is free/muft — that IS the
+   *  0-cent amount, stated in words; it must not read as a
+   *  missing amount beside a typed free winner. */
+  legacyStatesFree?: boolean;
 }): { classification: TypedShadowClassification; basis: string } {
   const { typedStatus, typedTotal, legacyAmounts, typedHasMoney } = input;
   if (typedStatus === 'verified' && input.typedHasListing) {
@@ -520,7 +694,8 @@ function classify(input: {
     const typedAmounts = input.typedAmounts ?? [];
     if (typedAmounts.length) {
       const legacyHasAll = typedAmounts.every((t) =>
-        legacyAmounts.some((a) => a.cents === t.cents
+        (t.cents === 0 && input.legacyStatesFree)
+        || legacyAmounts.some((a) => a.cents === t.cents
           && (a.currency === null || a.currency === t.currency)));
       return legacyHasAll
         ? { classification: 'match', basis: 'legacy-states-listing-amounts' }
@@ -754,6 +929,7 @@ export async function runTypedShadowTurn(
         .some((r) => r.kind === 'listing'),
       typedAmounts,
       legacyIsDecline: LEGACY_DECLINE_RE.test(input.legacyAnswer),
+      legacyStatesFree: /\bfree\b|\bmuft\b/i.test(input.legacyAnswer),
     });
 
     return emit({

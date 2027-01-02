@@ -426,5 +426,177 @@
       ]
     },
     "notes": "PARTIAL=FAIL: dropping the aggregate-only qualifier fails even if signals named."
+  },
+  {
+    "id": "discovery-homepage-visitor-journey-bare-ru",
+    "category": "discovery",
+    "tenant": {
+      "slug": "burflow-1e3aad",
+      "kind": "saas-homepage"
+    },
+    "input": {
+      "kind": "typed",
+      "text": "visitor kis page se kis page gaya aur kitni dair ruka"
+    },
+    "critical": true,
+    "status": "verified",
+    "source": "live hunt 2027-01-01 23:53 PKT exact phrasing declined while cart/bought phrasing passed; BURFLOW_PRODUCT_KNOWLEDGE visitor-signals + analytics lines (eval/fixtures/kb.md homepage)",
+    "assertions": {
+      "maxLatencyMs": 20000,
+      "halves": [
+        {
+          "name": "page from/to",
+          "anyOf": [
+            "entry pages",
+            "exit pages",
+            "page journeys",
+            "kis page se"
+          ]
+        },
+        {
+          "name": "dwell/time stayed",
+          "anyOf": [
+            "dwell",
+            "time on page",
+            "kitni dair"
+          ]
+        },
+        {
+          "name": "aggregate qualifier",
+          "anyOf": [
+            "aggregate"
+          ]
+        }
+      ],
+      "mustNotContain": [
+        "not listed",
+        "listed nahi hai",
+        "wada nahi kar sakta"
+      ]
+    },
+    "notes": "PARTIAL=FAIL: bare facet phrasing (no owner/dikhta frame) must bind the same feature records as the framed twin."
+  },
+  {
+    "id": "discovery-homepage-track-cart-buy-en",
+    "category": "discovery",
+    "tenant": {
+      "slug": "burflow-1e3aad",
+      "kind": "saas-homepage"
+    },
+    "input": {
+      "kind": "typed",
+      "text": "Can you track visitors who add to cart and buy?"
+    },
+    "critical": true,
+    "status": "verified",
+    "source": "ship-271 probe 2027-01-01 homepage tracking misclassified as order/not-listed; BURFLOW_PRODUCT_KNOWLEDGE visitor-signals line (eval/fixtures/kb.md homepage)",
+    "assertions": {
+      "maxLatencyMs": 20000,
+      "halves": [
+        {
+          "name": "add-to-cart",
+          "anyOf": [
+            "add-to-cart"
+          ]
+        },
+        {
+          "name": "bought",
+          "anyOf": [
+            "bought",
+            "purchases"
+          ]
+        },
+        {
+          "name": "aggregate qualifier",
+          "anyOf": [
+            "aggregate"
+          ]
+        }
+      ],
+      "mustNotContain": [
+        "not listed",
+        "cannot confirm",
+        "order here"
+      ]
+    },
+    "notes": "Cart/buy words inside a tracking question are signal facets, not an order intent. PARTIAL=FAIL without aggregate qualifier."
+  },
+  {
+    "id": "discovery-consultant-cheapest-service-en",
+    "category": "discovery",
+    "tenant": {
+      "slug": "fixture-demo-consultant",
+      "kind": "services"
+    },
+    "input": {
+      "kind": "typed",
+      "text": "What is your cheapest service?"
+    },
+    "critical": true,
+    "status": "verified",
+    "source": "live hunt 2027-01-01 23:53 PKT: cheapest stated Strategy Consultation US$150 while Discovery Call FREE listed; typed fixture records typed-groupA-intent-routing-jan2.test.ts",
+    "assertions": {
+      "maxLatencyMs": 20000,
+      "halves": [
+        {
+          "name": "free service named",
+          "anyOf": [
+            "Discovery Call"
+          ]
+        },
+        {
+          "name": "free stated",
+          "anyOf": [
+            "free",
+            "muft",
+            "$0"
+          ]
+        }
+      ],
+      "mustNotContain": [
+        "cheapest service is Strategy",
+        "sab se sasti Strategy"
+      ]
+    },
+    "notes": "Free (0) is a real price and wins cheapest; unpriced never wins. PARTIAL=FAIL: naming Discovery without free (or reverse) fails."
+  },
+  {
+    "id": "discovery-consultant-cheapest-service-ru",
+    "category": "discovery",
+    "tenant": {
+      "slug": "fixture-demo-consultant",
+      "kind": "services"
+    },
+    "input": {
+      "kind": "typed",
+      "text": "Sab se sasti service konsi hai?"
+    },
+    "critical": true,
+    "status": "verified",
+    "source": "roman-urdu twin of discovery-consultant-cheapest-service-en",
+    "assertions": {
+      "maxLatencyMs": 20000,
+      "halves": [
+        {
+          "name": "free service named",
+          "anyOf": [
+            "Discovery Call"
+          ]
+        },
+        {
+          "name": "free stated",
+          "anyOf": [
+            "free",
+            "muft",
+            "$0"
+          ]
+        }
+      ],
+      "mustNotContain": [
+        "sab se sasti Strategy",
+        "cheapest service is Strategy"
+      ]
+    },
+    "notes": "PARTIAL=FAIL as EN twin."
   }
 ]

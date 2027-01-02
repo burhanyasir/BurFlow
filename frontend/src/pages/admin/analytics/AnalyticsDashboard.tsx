@@ -195,7 +195,7 @@ export default function AnalyticsDashboard() {
   if (error) {
     return (
       <DashboardLayout>
-        <PageHead title="Results" sub={kind === 'booking' ? 'How chats are turning into leads and bookings.' : kind === 'saas' ? 'How chats are turning into leads and demos.' : 'How chats are turning into customers and sales.'} />
+        <PageHead title="Analytics" sub={kind === 'booking' ? 'How chats are turning into leads and bookings.' : kind === 'saas' ? 'How chats are turning into leads and demos.' : 'How chats are turning into customers and sales.'} />
         <Panel className="text-center">
           <AlertTriangle className="mx-auto h-8 w-8 text-muted-foreground" aria-hidden />
           <p className="mt-3 text-sm text-muted-foreground">
@@ -227,7 +227,7 @@ export default function AnalyticsDashboard() {
   return (
     <DashboardLayout>
       <PageHead
-        title="Results"
+        title="Analytics"
         sub={store
           ? 'How chats are turning into customers, sign-ups and sales.'
           : booking

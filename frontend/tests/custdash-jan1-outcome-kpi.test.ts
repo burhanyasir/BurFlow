@@ -101,10 +101,10 @@ test('intent wording follows kind (no buying intent for clinic/SaaS)', () => {
   assert.equal(commandCentreView({ kind: 'unknown' }).intentLabel, 'Buying intent');
 });
 
-test('CommandCentre renders outcomeCount + intentLabel, not orders/Buying intent literals', () => {
+test('CommandCentre renders outcomeCount + per-kind outcome label, not orders/Buying intent literals', () => {
   const src = read('../src/components/dash/CommandCentre.tsx');
   assert.match(src, /view\.outcomeCount/);
   assert.doesNotMatch(src, /view\.orders === null/);
-  assert.match(src, /view\.intentLabel/);
+  assert.match(src, /view\.outcomeCardLabel/);
   assert.doesNotMatch(src, />Buying intent</);
 });

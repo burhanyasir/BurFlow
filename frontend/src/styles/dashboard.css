@@ -73,6 +73,14 @@
   --sidebar-accent-foreground: oklch(0.36 0.08 167);
   --sidebar-border: oklch(0.9 0.018 168);
   --sidebar-ring: oklch(0.44 0.09 167);
+
+  /* Owner design slice (BurFlow_dashboards.pdf p.1): dark-green
+     sidebar + banner, cream content ground, lime needs-you accent.
+     Same green family as --primary; dark mode deepens, never inverts. */
+  --dash-sidebar: oklch(0.34 0.075 167);
+  --dash-banner: oklch(0.27 0.06 167);
+  --dash-cream: oklch(0.968 0.014 125);
+  --dash-lime: oklch(0.88 0.16 125);
 }
 
 .dark {
@@ -137,6 +145,11 @@
   --sidebar-accent-foreground: oklch(0.92 0.03 165);
   --sidebar-border: oklch(1 0 0 / 10%);
   --sidebar-ring: oklch(0.72 0.12 167);
+
+  --dash-sidebar: oklch(0.24 0.05 167);
+  --dash-banner: oklch(0.21 0.045 167);
+  --dash-cream: oklch(0.155 0.028 167);
+  --dash-lime: oklch(0.85 0.15 125);
 }
 
 body {
@@ -443,4 +456,29 @@ h1, h2, h3, h4 {
   .owner-home > * { margin-top: 0 !important; min-width: 0; }
   .owner-home > :nth-child(1), .owner-home > .owner-kpis, .owner-home > .owner-split { grid-column: 1 / -1; }
   .owner-kpis > * { padding: 1rem; }
+}
+
+/* ── Auth mobile (≤767px, groupE jan2) ─────────────────────────
+   Login/signup/forgot/reset/verify/accept-invite all render in
+   AuthLayout (.auth-shell), outside .dash-main, so the dashboard
+   mobile layer never covered them: 14px inputs auto-zoomed iOS
+   Safari on focus and 40px fields / bare icon buttons were under
+   the 44px tap target. Same rules as .dash-main, auth scope. */
+@media (max-width: 767px) {
+  .auth-shell input:not([type='checkbox']):not([type='radio']),
+  .auth-shell select,
+  .auth-shell textarea {
+    max-width: 100%;
+    min-height: 2.75rem;
+    font-size: 16px;
+  }
+  .auth-shell button {
+    min-height: 2.75rem;
+    min-width: 2.75rem;
+  }
+  .auth-shell a {
+    display: inline-flex;
+    align-items: center;
+    min-height: 2.75rem;
+  }
 }

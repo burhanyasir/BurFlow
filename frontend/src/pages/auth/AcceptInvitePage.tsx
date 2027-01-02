@@ -1,19 +1,18 @@
 import { useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { AuthLayout } from './AuthLayout';
 import { apiClient } from '../../lib/api-client';
 import { useAuth } from '../../lib/auth-context';
 import { useToast } from '../../components/ui/Toast';
 
 /**
- * Landing page for team invite links (/invite/:token) created in
- * Settings -> Team Members and emailed to the invitee. The API requires
- * the signed-in account's email to match the invited address AND to be
- * verified (an unverified account could be someone squatting the
- * invitee's email); this route sits behind ProtectedRoute, so a
- * signed-out invitee is sent to login and returned here afterwards.
- * A brand-new invitee should sign up with the invited email, verify it,
- * then open the link again.
+ * Landing page for team invite links (/invite/:token), design p20.
+ * The link works once, expires in 48 hours, and is bound to the
+ * invited email: the API requires the signed-in account to be that
+ * exact, verified address (an unverified account could be someone
+ * squatting the invitee's email). This route sits behind
+ * ProtectedRoute, so a signed-out invitee is sent to login/signup
+ * and returned here afterwards. A sales agent lands in /agent and
+ * sees only their own leads, chats, tasks and results.
  */
 export default function AcceptInvitePage() {
   const { token } = useParams<{ token: string }>();
@@ -28,10 +27,12 @@ export default function AcceptInvitePage() {
     setAccepting(true);
     setError(null);
     try {
-      await apiClient.post(`/team/invitations/accept/${encodeURIComponent(token)}`);
+      const res = await apiClient.post<{ member?: { role?: string } }>(
+        `/team/invitations/accept/${encodeURIComponent(token)}`,
+      );
       addToast('Invitation accepted — welcome to the workspace', 'success');
-      try { await refreshUser(); } catch { /* dashboard reload will refresh */ }
-      navigate('/dashboard', { replace: true });
+      try { await refreshUser(); } catch { /* workspace reload will refresh */ }
+      navigate(res.member?.role === 'support_agent' ? '/agent' : '/dashboard', { replace: true });
     } catch (err: any) {
       setError(err?.message || 'This invitation could not be accepted. It may have expired, you may be signed in with a different email than the one invited, or your email may not be verified yet.');
     } finally {
@@ -40,35 +41,46 @@ export default function AcceptInvitePage() {
   };
 
   return (
-    <AuthLayout title="Accept workspace invitation">
-      <div className="space-y-4">
-        <p className="text-sm text-muted-foreground">
-          You are signed in as <span className="font-medium text-foreground">{user?.email || 'your account'}</span>.
-          The invitation only works for the exact email address it was issued to. If that is not
-          this account, sign out, sign in (or sign up) with the invited email, then open the
-          invite link again. Your email must also be verified before you can accept — check
-          your inbox for the verification link if you have not verified yet.
+    <div className="auth-shell flex min-h-dvh items-center justify-center bg-[#edf3ee] px-4 py-12">
+      <div className="w-full max-w-lg rounded-3xl bg-white p-6 shadow-sm sm:p-8">
+        <p className="text-xl font-extrabold tracking-tight text-[#005c46]">BurFlow</p>
+        <h1 className="mt-3 text-2xl font-extrabold tracking-tight text-[#12211a]">
+          Join the workspace
+        </h1>
+        <p className="mt-2 text-sm leading-relaxed text-[#68766d]">
+          This link works once and expires in 48 hours. You are signed in as{' '}
+          <span className="font-semibold text-[#12211a]">{user?.email || 'your account'}</span> —
+          the invitation only works for the exact email address it was issued to.
+          If that is not this account, sign out, sign in (or sign up) with the
+          invited email, verify it, then open the invite link again.
         </p>
         {user && user.emailVerified === false && (
-          <p role="alert" className="rounded-xl border border-error-300/40 bg-error-300/10 px-4 py-3 text-sm">
-            This account's email is not verified yet. Verify it from the link in your inbox,
-            then open the invite link again.
+          <p role="alert" className="mt-4 rounded-xl bg-[#fdeed3] px-4 py-3 text-sm text-[#8a5a00]">
+            This account's email is not verified yet. Verify it from the link in
+            your inbox, then open the invite link again.
           </p>
         )}
         {error && (
-          <p role="alert" className="rounded-xl border border-error-300/40 bg-error-300/10 px-4 py-3 text-sm">{error}</p>
+          <p role="alert" className="mt-4 rounded-xl bg-[#fdecec] px-4 py-3 text-sm text-[#8a1f1f]">{error}</p>
         )}
+        <p className="mt-5 text-sm font-semibold text-[#005c46]">
+          As a sales agent you will see only your own leads, chats, tasks and results.
+        </p>
         <button
+          type="button"
           onClick={handleAccept}
           disabled={!token || accepting}
-          className="inline-flex h-11 w-full items-center justify-center rounded-full bg-primary px-5 text-sm font-semibold text-primary-foreground transition disabled:cursor-not-allowed disabled:opacity-50"
+          className="mt-3 min-h-12 w-full rounded-xl bg-[#005c46] px-5 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
         >
-          {accepting ? 'Accepting…' : 'Accept invitation'}
+          {accepting ? 'Accepting…' : 'Accept invite'}
         </button>
-        <p className="text-center text-sm text-muted-foreground">
-          Not ready? <Link to="/dashboard" className="font-medium text-foreground underline">Go to your dashboard</Link>
+        <p className="mt-4 text-center text-sm text-[#68766d]">
+          Not ready?{' '}
+          <Link to="/agent" className="font-semibold text-[#005c46] underline">
+            Go to your workspace
+          </Link>
         </p>
       </div>
-    </AuthLayout>
+    </div>
   );
 }

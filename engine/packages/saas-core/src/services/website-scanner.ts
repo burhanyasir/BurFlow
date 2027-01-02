@@ -138,7 +138,7 @@ export interface ScannerDeps {
   onCatalogueScan?: (
     tenantId: string,
     pages: Array<{ url: string; text: string }>,
-  ) => void;
+  ) => void | Promise<void>;
 }
 
 const NON_HTML_EXTENSIONS = /\.(pdf|png|jpe?g|gif|svg|webp|ico|zip|tar|gz|7z|mp3|mp4|mov|avi|wav|css|js|json|xml|woff2?|ttf|eot|xlsx?|docx?|pptx?|exe|dmg|apk|deb|rpm)$/i;
@@ -756,7 +756,10 @@ export class WebsiteScannerService {
       // read; writeCatalogueScan stales only touched products,
       // so a partial crawl cannot wipe the rest.
       try {
-        this.deps.onCatalogueScan?.(
+        // Awaited (group D jan2): the async-pool writer must land
+        // before the scan reports complete, and its rejection
+        // stays best-effort here instead of an unhandled promise.
+        await this.deps.onCatalogueScan?.(
           scan.tenantId,
           crawled.map((pg) => ({ url: pg.url, text: pg.text })));
       } catch { /* catalogue is best-effort; KB sync already landed */ }

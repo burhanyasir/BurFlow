@@ -111,9 +111,10 @@ export type {
   CatalogueQuote, CatalogueQuotePart, QuoteOptions,
 } from './catalogue/catalogue';
 export {
-  ensureCatalogueSchema, writeCatalogueScan, getCatalogueRows,
-  getCatalogueRowsAsync,
-  quoteTenantProduct, syncCatalogueFromTexts, listCatalogueConflicts,
+  ensureCatalogueSchema, writeCatalogueScan, writeCatalogueScanAsync,
+  getCatalogueRows, getCatalogueRowsAsync,
+  quoteTenantProduct, syncCatalogueFromTexts, syncCatalogueFromTextsAsync,
+  listCatalogueConflicts,
   approveCataloguePrice, dismissCatalogueRow,
 } from './catalogue/catalogue-store';
 export type {
@@ -131,6 +132,8 @@ export {
   typedRecordId, typedRecordRowId, typedOptionId,
   validateTypedRecord, flattenTypedRecord, regroupTypedRows,
   typedRowValueSignature, markTypedConflicts,
+  coreTitleTokens, titleHasGarbleTokens, recordsAreDuplicates,
+  duplicateClusters, recordTrustCompare,
 } from './catalogue/typed-records';
 export type {
   RecordStatus, SourceKind, Availability, PriceBasis,
@@ -141,7 +144,7 @@ export type {
   SourceShape, TypedRecordRow, TypedConflict,
 } from './catalogue/typed-records';
 export {
-  writeTypedRecords, getTypedRows, getTypedRecords,
+  writeTypedRecords, writeTypedRecordsAsync, getTypedRows, getTypedRecords,
   getTypedRowsAsync, getTypedRecordsAsync,
   listTypedConflicts, approveTypedRecord, dismissTypedRecord,
 } from './catalogue/typed-store';
@@ -169,7 +172,8 @@ export type {
   ExtractTypedOptions, OwnerReviewItem, FragmentReason,
 } from './catalogue/typed-extractors';
 export {
-  writeExtractedTypedRecords, syncTypedRecordsFromTexts,
+  writeExtractedTypedRecords, writeExtractedTypedRecordsAsync,
+  syncTypedRecordsFromTexts, syncTypedRecordsFromTextsAsync,
 } from './catalogue/typed-extract-store';
 export type {
   TypedExtractWriteResult, TypedSyncResult,

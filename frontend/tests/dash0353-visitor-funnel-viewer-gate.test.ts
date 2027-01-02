@@ -39,7 +39,7 @@ test('parent pages pass the same gate so visitor.error cannot stick', () => {
   ]) {
     const src = read(p);
     assert.match(src, /canViewVisitorFunnel\(user\?\.role\)/, p);
-    assert.match(src, /useVisitorFunnel\((?:30|visitorDays), true, canViewVisitor\)/, p);
+    assert.match(src, /useVisitorFunnel\((?:7|30|visitorDays), true, canViewVisitor\)/, p);
   }
 });
 

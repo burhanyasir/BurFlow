@@ -87,6 +87,10 @@ export const MAX_CANDIDATE_IDS_PER_SUBREQUEST = 5;
  */
 export const LISTING_INTENTS: ReadonlySet<PlanIntent> = new Set([
   'general-info', 'features', 'how-it-works',
+  // A superlative ask ("cheapest service") binds the whole kind
+  // set and the executor selects; a 5-cap would select over a
+  // truncated set and could miss the free item entirely.
+  'compare',
 ]);
 export function maxCandidateIdsForIntent(intent: PlanIntent): number {
   return LISTING_INTENTS.has(intent)
@@ -117,6 +121,14 @@ export interface PlanSubrequest {
   bookingKind: BookingKind | null;
   /** Visitor negated this facet ("no shipping?"). */
   negated: boolean;
+  /**
+   * Superlative direction for intent 'compare' ("cheapest
+   * service", "sab se mehngi"). Optional for back-compat with
+   * plans emitted before selection existed; the executor treats
+   * a compare without selection as cheapest. Never a price: the
+   * executor selects over record prices, free (0) included.
+   */
+  selection?: 'cheapest' | 'most-expensive' | null;
   /** Planner confidence in the binding, 0..1. */
   confidence: number;
 }
@@ -532,6 +544,7 @@ const SUBREQUEST_KEYS = [
   'id', 'span', 'intent', 'candidateIds', 'quantity', 'variant',
   'policyTopic', 'bookingKind', 'negated', 'confidence',
 ];
+const OPTIONAL_SUBREQUEST_KEYS = ['selection'];
 const SPAN_KEYS = ['start', 'end', 'text'];
 
 // Money-shaped strings (rule 1). Applied to every planner-emitted
@@ -563,9 +576,12 @@ function keyErrors(
   allowed: readonly string[],
   path: string,
   errors: string[],
+  optional: readonly string[] = [],
 ): void {
   for (const key of Object.keys(value)) {
-    if (!allowed.includes(key)) errors.push(`unknown-key:${path}.${key}`);
+    if (!allowed.includes(key) && !optional.includes(key)) {
+      errors.push(`unknown-key:${path}.${key}`);
+    }
   }
   for (const key of allowed) {
     if (!(key in value)) errors.push(`missing-key:${path}.${key}`);
@@ -684,7 +700,7 @@ export function validateTypedPlan(
       errors.push(`subrequest-not-object:${path}`);
       continue;
     }
-    keyErrors(sub, SUBREQUEST_KEYS, path, errors);
+    keyErrors(sub, SUBREQUEST_KEYS, path, errors, OPTIONAL_SUBREQUEST_KEYS);
 
     if (typeof sub.id !== 'string' || sub.id.length === 0
       || sub.id.length > 32 || isMoneyShaped(sub.id)) {
@@ -746,6 +762,14 @@ export function validateTypedPlan(
     if (typeof sub.negated !== 'boolean') {
       errors.push(`negated-not-boolean:${path}`);
     }
+    const selectionOk = sub.selection === undefined
+      || sub.selection === null
+      || sub.selection === 'cheapest'
+      || sub.selection === 'most-expensive';
+    if (!selectionOk) errors.push(`selection-invalid:${path}`);
+    if (intentOk && sub.selection != null && intent !== 'compare') {
+      errors.push(`selection-requires-compare:${path}`);
+    }
     if (typeof sub.confidence !== 'number'
       || !Number.isFinite(sub.confidence)
       || sub.confidence < 0 || sub.confidence > 1) {
@@ -763,6 +787,8 @@ export function validateTypedPlan(
         policyTopic: sub.policyTopic as PolicyTopic | null,
         bookingKind: sub.bookingKind as BookingKind | null,
         negated: sub.negated as boolean,
+        selection: (sub.selection ?? null) as
+          PlanSubrequest['selection'],
         confidence: sub.confidence as number,
       });
     }

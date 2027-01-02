@@ -52,15 +52,12 @@ test('floor counts read as floors, exact counts stay plain', () => {
 
 const read = (p: string) => readFileSync(new URL(p, import.meta.url), 'utf8');
 
-test('Home status sentence floors the capped weekly count', () => {
+test('Home Chats card floors the capped weekly count', () => {
   const src = read('../src/pages/admin/dashboard/DashboardPage.tsx');
   assert.match(src, /loadedWindowCoversSince\(/);
-  assert.match(src, /floorCountLabel\(chatsThisWeek, thisWeekComplete\)/);
+  assert.match(src, /chatsThisWeekIsFloor=\{!thisWeekComplete\}/);
   // The old exact claim from the capped list is gone.
   assert.doesNotMatch(src, /handled \$\{chatsThisWeek\}/);
-});
-
-test('Chats today fallback names its cap instead of bare exactness', () => {
-  const src = read('../src/pages/admin/dashboard/DashboardPage.tsx');
-  assert.match(src, /chatsTodayIsFloor/);
+  const centre = read('../src/components/dash/CommandCentre.tsx');
+  assert.match(centre, /chatsThisWeekIsFloor \? '\+' : ''/);
 });

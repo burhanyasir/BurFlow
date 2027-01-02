@@ -11,7 +11,7 @@ import { dispatchLeadWebhook, dispatchLeadWebhookAsync } from '../services/webho
 import { toCsv } from '../utils/csv-formatter';
 import { stripSessionIds } from '../utils/strip-session-ids';
 import { isBoundedJsonObject } from '../utils/bounded-json';
-import { adminOrOwner, staffOrAbove } from '../middleware/roles';
+import { adminOrOwner, staffOrAbove, isAgentScoped, agentCanAccess } from '../middleware/roles';
 import {
   crmOf, validateCrmPatch, hasCrmPatch, applyCrmPatch,
   parseCrmFilter, hasCrmFilter, matchesCrmFilter, scanAllLeadsPagedAsync, CRM_STAGES,
@@ -174,6 +174,11 @@ export function createLeadRoutes(
     ? resolveTenantBusinessKindAsync(asyncDb as any, tenantId)
     : db ? resolveTenantBusinessKind(db, tenantId) : 'unknown');
   const serialize = (lead: Lead, kind: BusinessKind) => serializeLead(lead, kind);
+  // Assigned-only: a sales agent sees their leads plus the unassigned
+  // pickup queue; a teammate's lead is a 404 / absent from lists,
+  // exactly like another tenant's. Owner/admin unscoped.
+  const leadVisible = (req: Request, lead: Lead) =>
+    agentCanAccess(req, crmOf(lead).assignedToUserId);
   // Staff lead reads/writes (sup1032, sup0832 residual): plain list,
   // email lookup, export (up to 10,000 rows), GET/PATCH/DELETE /:id
   // still ran sync on the bridge even though prod wires asyncDb and
@@ -271,12 +276,13 @@ export function createLeadRoutes(
       const { filter: crmFilter, error: crmError } = parseCrmFilter(req.query as Record<string, any>);
       if (crmError) return res.status(400).json({ error: crmError });
 
+      const agentScoped = isAgentScoped(req);
       let result: { leads: Lead[]; total: number };
       // CRM-filtered totals cover the bounded scan only; past the
       // bound truncated/scannedLeads/totalLeads say so instead of
       // `total` posing as the exact filtered count (hunt0553).
       let scanCoverage = { truncated: false, scannedLeads: 0, totalLeads: 0 };
-      if (hasCrmFilter(crmFilter)) {
+      if (hasCrmFilter(crmFilter) || agentScoped) {
         // CRM fields live in metadata, so filter before paginating —
         // over every lead, paged (dash0153): a newest-1000 scan dropped
         // older stage/overdue matches from both list and total.
@@ -287,6 +293,7 @@ export function createLeadRoutes(
           status, search, minScore, startDate, endDate,
         });
         const matched = scan.leads
+          .filter(l => leadVisible(req, l))
           .filter(l => matchesCrmFilter(l, crmFilter, (req.user as any)?.sub));
         result = { leads: matched.slice((page - 1) * limit, page * limit), total: matched.length };
         scanCoverage = {
@@ -334,7 +341,9 @@ export function createLeadRoutes(
       // past 1000 leads — its truncated flag reached no dashboard
       // surface. Past the bound, truncated still says so honestly.
       if (!claimHeavyScan(req, res)) return;
-      const { leads, total } = await scanLeads(req.tenantId!);
+      const scan = await scanLeads(req.tenantId!);
+      const leads = scan.leads.filter(l => leadVisible(req, l));
+      const total = isAgentScoped(req) ? leads.length : scan.total;
       const stages: Record<string, number> = Object.fromEntries(CRM_STAGES.map(s => [s, 0]));
       let overdue = 0;
       let unassignedOpen = 0;
@@ -361,7 +370,7 @@ export function createLeadRoutes(
       }
       res.json({
         stages, overdue, unassignedOpen, scanned: leads.length, total,
-        truncated: total > leads.length,
+        truncated: scan.total > scan.leads.length,
         // Value is only what was recorded or team-entered, per currency;
         // currencies are never summed together and scores never imply money.
         value: {
@@ -427,17 +436,17 @@ export function createLeadRoutes(
     };
   }
 
-  async function collectBookings(tenantId: string) {
-    return (await collectBookingsWithScan(tenantId)).bookings;
+  async function collectBookings(tenantId: string, req?: Request) {
+    return (await collectBookingsWithScan(tenantId, req)).bookings;
   }
 
   // Bookings live on leads, scanned paged to the shared 50k bound.
   // Past the bound the oldest requests are absent — scannedLeads /
   // totalLeads / truncated say so instead of `total` posing as the
   // whole queue (hunt0453; the list/reminders had no flag at all).
-  async function collectBookingsWithScan(tenantId: string) {
+  async function collectBookingsWithScan(tenantId: string, req?: Request) {
     const scan = await scanLeads(tenantId);
-    const leads = scan.leads;
+    const leads = req ? scan.leads.filter(l => leadVisible(req, l)) : scan.leads;
     const bookings: ReturnType<typeof serializeBooking>[] = [];
     for (const lead of leads) {
       for (const booking of bookingCopies(lead)) {
@@ -525,7 +534,7 @@ export function createLeadRoutes(
       // calendar .ics pays the security80 export budget for; claimed
       // after validation so junk status consumes nothing.
       if (!claimHeavyScan(req, res)) return;
-      const scan = await collectBookingsWithScan(req.tenantId!);
+      const scan = await collectBookingsWithScan(req.tenantId!, req);
       const bookings = scan.bookings
         .filter(b => (!kind || b.kind === kind) && (!status || b.status === status));
       res.json({
@@ -566,7 +575,7 @@ export function createLeadRoutes(
       // Bulk export budget (security80): claimed after validation,
       // before the 50k-lead scan; junk status consumes nothing.
       if (!claimBulkExport(req, res)) return;
-      const scan = await collectBookingsWithScan(req.tenantId!);
+      const scan = await collectBookingsWithScan(req.tenantId!, req);
       const bookings = scan.bookings
         .filter(b => status === 'all' || b.status === status);
       res.setHeader('X-Scan-Truncated', String(scan.truncated));
@@ -583,7 +592,8 @@ export function createLeadRoutes(
       const bookingCopy = bookingLead
         ? bookingCopies(bookingLead).find((b: any) => b && (b.id || bookingLead.id) === String(req.params.id))
         : null;
-      const booking = bookingLead && bookingCopy ? serializeBooking(bookingLead, bookingCopy) : null;
+      const booking = bookingLead && bookingCopy && leadVisible(req, bookingLead)
+        ? serializeBooking(bookingLead, bookingCopy) : null;
       if (!booking) return res.status(404).json({ error: 'Booking request not found' });
       if (!booking.date || !booking.time) {
         return res.status(422).json({ error: 'Booking has no preferred date/time to put on a calendar' });
@@ -601,7 +611,7 @@ export function createLeadRoutes(
   router.get('/bookings/reminders', staffOrAbove(), async (req: Request, res: Response) => {
     try {
       if (!claimHeavyScan(req, res)) return;
-      const scan = await collectBookingsWithScan(req.tenantId!);
+      const scan = await collectBookingsWithScan(req.tenantId!, req);
       const reminders = scan.bookings
         .flatMap(b => (Array.isArray(b.reminders) ? b.reminders : []))
         .filter((r: any) => r && r.status !== 'cancelled')
@@ -621,7 +631,9 @@ export function createLeadRoutes(
   // record sent/failed per entry. Staff-triggered manual run of the
   // same dispatch the startup scheduler ticks (consent/STOP gate,
   // claim-before-send idempotency, email-not-configured skip).
-  router.post('/bookings/reminders/run', staffOrAbove(), async (req: Request, res: Response) => {
+  // Manual dispatch sends reminders tenant-wide, so it is an
+  // admin/owner action; the scheduler tick is unaffected.
+  router.post('/bookings/reminders/run', adminOrOwner(), async (req: Request, res: Response) => {
     try {
       // Heavy-scan budget (security82): manual run only — the
       // scheduler tick calls dispatch directly and is untouched, so
@@ -674,8 +686,10 @@ export function createLeadRoutes(
       // Heavy-scan budget (security82): 10k read + 50k booking scan.
       if (!claimHeavyScan(req, res)) return;
       const CAP = 10000;
-      const { leads, total } = await searchLeads(req.tenantId!, { page: 1, limit: CAP, maxLimit: CAP });
-      res.json(buildRevenueAttribution(leads, await collectBookings(req.tenantId!), {
+      const found = await searchLeads(req.tenantId!, { page: 1, limit: CAP, maxLimit: CAP });
+      const leads = found.leads.filter(l => leadVisible(req, l));
+      const total = isAgentScoped(req) ? leads.length : found.total;
+      res.json(buildRevenueAttribution(leads, await collectBookings(req.tenantId!, req), {
         startDate, endDate, truncated: total > leads.length,
         scannedLeads: leads.length, totalLeads: total,
         // Known store: no booking/demo counts in the ROI funnel.
@@ -702,7 +716,7 @@ export function createLeadRoutes(
       // Exact lookup (hunt0553): a 50k-bounded scan 404'd the oldest
       // recorded booking past the bound.
       const lead = findLeadWithBooking(req.tenantId!, bookingId);
-      if (!lead) return res.status(404).json({ error: 'Booking request not found' });
+      if (!lead || !leadVisible(req, lead)) return res.status(404).json({ error: 'Booking request not found' });
       const current = bookingCopies(lead).find((b: any) => b && (b.id || lead.id) === bookingId);
 
       const timezoneInput = (req.body || {}).timezone;
@@ -962,7 +976,7 @@ export function createLeadRoutes(
       if (err) return res.status(400).json({ error: err.message, field: err.field });
 
       const lead = await findLeadById(req.params.id, req.tenantId!);
-      if (!lead || lead.tenantId !== req.tenantId) {
+      if (!lead || lead.tenantId !== req.tenantId || !leadVisible(req, lead)) {
         return res.status(404).json({ error: 'Lead not found' });
       }
       const body = (req.body || {}) as Record<string, any>;
@@ -1036,6 +1050,13 @@ export function createLeadRoutes(
       if (hasCrmPatch(body)) {
         const { patch, errors: crmErrors } = validateCrmPatch(body);
         errors.push(...crmErrors);
+        if (patch.assignedToUserId && isAgentScoped(req)
+          && patch.assignedToUserId !== 'me'
+          && patch.assignedToUserId !== (req.user as any)?.sub) {
+          // Agents claim leads for themselves; assigning work to a
+          // teammate is an admin/owner decision.
+          errors.push('Sales agents can only assign leads to themselves');
+        }
         if (patch.assignedToUserId) {
           // Assignee must be a real member/owner of THIS workspace;
           // assigning to a foreign user id would leak the lead's
@@ -1074,7 +1095,7 @@ export function createLeadRoutes(
       if (err) return res.status(400).json({ error: err.message, field: err.field });
 
       const lead = await findLeadById(req.params.id, req.tenantId!);
-      if (!lead || lead.tenantId !== req.tenantId) {
+      if (!lead || lead.tenantId !== req.tenantId || !leadVisible(req, lead)) {
         return res.status(404).json({ error: 'Lead not found' });
       }
       res.json({ lead: serialize(lead, await resolveKind(req.tenantId!)) });
@@ -1110,7 +1131,7 @@ export function createLeadRoutes(
 
       if (body.leadId) {
         lead = await findLeadById(String(body.leadId), tenantId);
-        if (!lead || lead.tenantId !== tenantId) {
+        if (!lead || lead.tenantId !== tenantId || !leadVisible(req, lead)) {
           return res.status(404).json({ error: 'Lead not found' });
         }
         isNew = false;
@@ -1218,6 +1239,14 @@ export function createLeadRoutes(
           }
         }
 
+        // An agent reposting a teammate's sessionId must not mutate
+        // or read that lead through the upsert.
+        if (isAgentScoped(req) && data.sessionId) {
+          const existing = leadRepo.findBySession(tenantId, String(data.sessionId));
+          if (existing && !leadVisible(req, existing)) {
+            return res.status(404).json({ error: 'Lead not found' });
+          }
+        }
         const result = await upsertLeadViaService({
           tenantId,
           sessionId: String(sessionId),
@@ -1242,6 +1271,16 @@ export function createLeadRoutes(
       // Non-null here: both branches either set lead or returned
       // (404 unknown leadId / 400 no contact). Captured as a const
       // because the awaited dispatches below reset let-narrowing.
+      // A sales agent adding a lead owns it: without this the new
+      // lead landed unassigned and vanished from their My leads.
+      if (isAgentScoped(req) && !crmOf(lead!).assignedToUserId) {
+        const actor = (req.user as any)?.email || (req.user as any)?.sub || null;
+        const metadata = applyCrmPatch(lead!, {
+          assignedToUserId: (req.user as any).sub,
+          assignedToEmail: (req.user as any)?.email || null,
+        }, actor);
+        lead = (await updateLead(lead!.id, tenantId, { metadata })) || lead;
+      }
       const savedLead = lead!;
       const kind = await resolveKind(tenantId);
       let deliveries = 0;

@@ -28,7 +28,7 @@
 // never written as records; they are counted for the owner
 // surface (Phase 4).
 
-import type { SqlDatabase } from '../db/types';
+import type { AsyncSqlDatabase, SqlDatabase } from '../db/types';
 import { assertTenantId } from '../db/repositories';
 import {
   flattenTypedRecord,
@@ -41,9 +41,14 @@ import {
   type ExtractTypedOptions,
   type ExtractTypedResult,
 } from './typed-extractors';
-import { writeTypedRecords, type TypedWriteResult } from './typed-store';
+import {
+  writeTypedRecords,
+  writeTypedRecordsAsync,
+  type TypedWriteResult,
+} from './typed-store';
 import {
   readTypedPlanModeOverride,
+  readTypedPlanModeOverrideAsync,
   resolveTypedPlanModeWithSource,
   type TypedPlanMode,
   type TypedPlanModeSource,
@@ -58,11 +63,13 @@ export interface TypedExtractWriteResult extends TypedWriteResult {
   extractConflicts: number;
 }
 
-export function writeExtractedTypedRecords(
-  db: SqlDatabase,
+function prepareExtractedTypedRecords(
   tenantId: string,
   result: ExtractTypedResult,
-): TypedExtractWriteResult {
+): {
+  records: TypedRecordInput[];
+  skipped: TypedExtractWriteResult['skipped'];
+} {
   assertTenantId(tenantId);
   const extracted = [
     ...result.plans, ...result.policies, ...result.bookingOptions,
@@ -132,9 +139,36 @@ export function writeExtractedTypedRecords(
     }
   }
 
-  const records = valid.filter((r) => kept.has(r));
+  return { records: valid.filter((r) => kept.has(r)), skipped };
+}
+
+export function writeExtractedTypedRecords(
+  db: SqlDatabase,
+  tenantId: string,
+  result: ExtractTypedResult,
+): TypedExtractWriteResult {
+  const { records, skipped } = prepareExtractedTypedRecords(tenantId, result);
   const written = records.length
     ? writeTypedRecords(db, tenantId, records)
+    : { written: 0, records: 0, staleMarked: 0, conflicts: [] };
+  return {
+    ...written,
+    skipped,
+    ownerReview: result.ownerReviewQueue.length,
+    extractConflicts: result.conflicts.length,
+  };
+}
+
+/** Async-pool twin (group D jan2): same skip/collision discipline,
+ *  batched async writer so a scan never freezes chat. */
+export async function writeExtractedTypedRecordsAsync(
+  asyncDb: AsyncSqlDatabase,
+  tenantId: string,
+  result: ExtractTypedResult,
+): Promise<TypedExtractWriteResult> {
+  const { records, skipped } = prepareExtractedTypedRecords(tenantId, result);
+  const written = records.length
+    ? await writeTypedRecordsAsync(asyncDb, tenantId, records)
     : { written: 0, records: 0, staleMarked: 0, conflicts: [] };
   return {
     ...written,
@@ -193,6 +227,29 @@ export function syncTypedRecordsFromTexts(
     return { ...EMPTY, mode, modeSource: resolved.source, extracted: 0 };
   }
   assertTenantId(tenantId);
+  const merged = extractFromSources(tenantId, sources, opts);
+  const extracted = merged.plans.length + merged.policies.length
+    + merged.bookingOptions.length + merged.features.length;
+  if (!extracted) {
+    return {
+      ...EMPTY, mode, modeSource: resolved.source, extracted: 0,
+      ownerReview: merged.ownerReviewQueue.length,
+      extractConflicts: merged.conflicts.length,
+    };
+  }
+  return {
+    ...writeExtractedTypedRecords(db, tenantId, merged),
+    mode,
+    modeSource: resolved.source,
+    extracted,
+  };
+}
+
+function extractFromSources(
+  tenantId: string,
+  sources: Array<{ text: string; sourceUrl?: string | null }>,
+  opts: Omit<ExtractTypedOptions, 'tenantId' | 'sourceUrl'>,
+): ExtractTypedResult {
   const merged: ExtractTypedResult = {
     plans: [], policies: [], bookingOptions: [], features: [],
     ownerReviewQueue: [], conflicts: [],
@@ -213,6 +270,36 @@ export function syncTypedRecordsFromTexts(
     merged.ownerReviewQueue.push(...r.ownerReviewQueue);
     merged.conflicts.push(...r.conflicts);
   }
+  return merged;
+}
+
+/**
+ * Async-pool twin of syncTypedRecordsFromTexts (group D jan2):
+ * mode override read + record writes on the pool, same
+ * tenant-override > env > off precedence and strict off no-op
+ * (extractor not run). Preferred wherever the pool is wired.
+ */
+export async function syncTypedRecordsFromTextsAsync(
+  asyncDb: AsyncSqlDatabase,
+  tenantId: string,
+  sources: Array<{ text: string; sourceUrl?: string | null }>,
+  opts: Omit<ExtractTypedOptions, 'tenantId' | 'sourceUrl'> & {
+    mode?: TypedPlanMode;
+    env?: Record<string, string | undefined>;
+  } = {},
+): Promise<TypedSyncResult> {
+  const resolved = opts.mode
+    ? { mode: opts.mode, source: 'explicit' as const }
+    : resolveTypedPlanModeWithSource({
+      env: opts.env,
+      tenantOverride: await readTypedPlanModeOverrideAsync(asyncDb, tenantId),
+    });
+  const { mode } = resolved;
+  if (mode === 'off') {
+    return { ...EMPTY, mode, modeSource: resolved.source, extracted: 0 };
+  }
+  assertTenantId(tenantId);
+  const merged = extractFromSources(tenantId, sources, opts);
   const extracted = merged.plans.length + merged.policies.length
     + merged.bookingOptions.length + merged.features.length;
   if (!extracted) {
@@ -223,7 +310,7 @@ export function syncTypedRecordsFromTexts(
     };
   }
   return {
-    ...writeExtractedTypedRecords(db, tenantId, merged),
+    ...(await writeExtractedTypedRecordsAsync(asyncDb, tenantId, merged)),
     mode,
     modeSource: resolved.source,
     extracted,

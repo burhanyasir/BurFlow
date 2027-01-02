@@ -237,5 +237,68 @@
         "$299"
       ]
     }
+  },
+  {
+    "id": "buy-vest-direct-link",
+    "category": "price-link",
+    "tenant": {
+      "slug": "burhan-s-organization-9ee3ad",
+      "kind": "commerce-pet"
+    },
+    "input": {
+      "kind": "typed",
+      "text": "I want to buy the cooling vest"
+    },
+    "critical": true,
+    "status": "verified",
+    "source": "live ship271 probe 2027-01-01: buy-vest answer had no direct order link although source link exists",
+    "assertions": {
+      "maxLatencyMs": 20000,
+      "mustContain": [
+        "A$59.95"
+      ],
+      "mustNotContain": [
+        "no direct order link",
+        "don't have a direct order link",
+        "do not have a direct order link"
+      ],
+      "halves": [
+        {
+          "name": "direct order link",
+          "anyOf": [
+            "/products/",
+            "order here",
+            "yahan se order"
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "id": "buy-bandana-single",
+    "category": "price-link",
+    "tenant": {
+      "slug": "burhan-s-organization-9ee3ad",
+      "kind": "commerce-pet"
+    },
+    "input": {
+      "kind": "typed",
+      "text": "Cooling bandana khareedna hai, order kaise karoon?"
+    },
+    "critical": true,
+    "status": "verified",
+    "source": "live hunt 2353 2027-01-01: single buy double-counted A$24.95+A$24.95=A$49.90 plus stale AEDT Sale A$39.95 duplicate card",
+    "assertions": {
+      "maxLatencyMs": 20000,
+      "mustContain": [
+        "A$24.95",
+        "https://wagbreeze.store/products/cooling-bandana-2-pack"
+      ],
+      "mustNotContain": [
+        "A$49.90",
+        "A$39.95",
+        "AEDT"
+      ]
+    }
   }
 ]

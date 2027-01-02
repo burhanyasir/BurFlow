@@ -1,8 +1,9 @@
 import { useState, useEffect, useCallback, Fragment } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { Badge } from '../../../components/ui/Badge';
-import { Pagination } from '../../../components/ui/Pagination';
 import { DashboardLayout } from '../../../components/dashboard';
+import { LeadDetailPanel, MobilePipeline, PipelineBoard, type LeadPatch, type TeamMemberOption } from './crm-board';
+import { assigneeLabel, filterBoardLeads, followUpLabel, followUpState, formatMoney, groupByColumn, stageLabel, type FollowUpFilter } from './crm-board-core';
 import { DashButton, EmptyState, PageHead, Panel } from '../../../components/dash/ui';
 import { AlertTriangle, CalendarClock, Users } from 'lucide-react';
 import { fetchLeads, updateLeadCrm } from '../../../hooks/useConversationIntelligence';
@@ -253,6 +254,20 @@ export default function LeadInboxPage() {
   const [bookingActionId, setBookingActionId] = useState<string | null>(null);
   const [stageFilter, setStageFilter] = useState('');
   const [overdueOnly, setOverdueOnly] = useState(false);
+  // CRM board filters (design/crm-jan1). Tag / assigned / overdue are
+  // server-side (exact across the tenant); search / stage column /
+  // today-upcoming-none follow-up views filter the loaded leads and
+  // the page says so whenever the loaded set is partial.
+  const [search, setSearch] = useState('');
+  const [tagFilter, setTagFilter] = useState('');
+  const [assignedFilter, setAssignedFilter] = useState('');
+  const [followUpFilter, setFollowUpFilter] = useState<FollowUpFilter>('any');
+  const [seenTags, setSeenTags] = useState<string[]>([]);
+  const [members, setMembers] = useState<TeamMemberOption[]>([]);
+  const [membersError, setMembersError] = useState(false);
+  const [selectedSessionId, setSelectedSessionId] = useState<string | null>(null);
+  const [contactsExpanded, setContactsExpanded] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [reminders, setReminders] = useState<BookingReminder[]>([]);
   // Reminder queue past the bounded lead scan: the count covers the
   // newest leads only, older reminders are absent (sup0632).
@@ -271,7 +286,10 @@ export default function LeadInboxPage() {
   const [rescheduleDate, setRescheduleDate] = useState('');
   const [rescheduleTime, setRescheduleTime] = useState('');
   const [rescheduleError, setRescheduleError] = useState<string | null>(null);
-  const pageSize = 20;
+  // Board page size: the admin leads route caps limit at 200. Older
+  // leads stay reachable through "Load more" (appended pages), and
+  // tag/assigned/overdue filters scan the whole tenant server-side.
+  const pageSize = 200;
   // Recorded requests are real work: an unknown-kind owner (onboarding
   // skipped / "Other") with bookings must be able to confirm/decline
   // them; a store never sees the panel. A failed load for unknown kind
@@ -279,21 +297,77 @@ export default function LeadInboxPage() {
   const bookingVisible = shouldShowBookingRow(kind, bookings.length)
     || (kind === 'unknown' && bookingsError !== null);
 
+  const overdueServer = followUpFilter === 'overdue';
+  const serverFilter = useCallback(() => ({
+    tag: tagFilter || undefined,
+    assignedTo: assignedFilter || undefined,
+    overdue: overdueServer,
+  }), [tagFilter, assignedFilter, overdueServer]);
+
+  const rememberTags = useCallback((rows: LeadSummary[]) => {
+    setSeenTags(prev => {
+      const next = new Set(prev);
+      for (const lead of rows) for (const tag of lead.crm?.tags || []) next.add(tag);
+      return [...next].sort();
+    });
+  }, []);
+
   const loadLeads = useCallback(async () => {
     setLeadsLoading(true);
     setLeadsError(null);
     try {
-      const res = await fetchLeads(pageSize, page * pageSize, { stage: stageFilter || undefined, overdue: overdueOnly });
+      const res = await fetchLeads(pageSize, 0, serverFilter());
       setLeads(res.leads);
+      setPage(0);
       setTotal(res.total);
       setQualifiedTotal(typeof res.qualifiedTotal === 'number' ? res.qualifiedTotal : null);
       setLeadsTruncated(res.truncated === true);
+      rememberTags(res.leads);
     } catch (err: any) {
       setLeadsError(err?.message || 'Failed to load leads');
     } finally {
       setLeadsLoading(false);
     }
-  }, [page, stageFilter, overdueOnly]);
+  }, [pageSize, serverFilter, rememberTags]);
+
+  const loadMoreLeads = useCallback(async () => {
+    setLoadingMore(true);
+    setActionError(null);
+    try {
+      const nextPage = page + 1;
+      const res = await fetchLeads(pageSize, nextPage * pageSize, serverFilter());
+      setLeads(prev => {
+        const seen = new Set(prev.map(l => l.sessionId));
+        return [...prev, ...res.leads.filter(l => !seen.has(l.sessionId))];
+      });
+      setPage(nextPage);
+      setTotal(res.total);
+      setLeadsTruncated(res.truncated === true);
+      rememberTags(res.leads);
+    } catch (err: any) {
+      setActionError(err?.message || 'Failed to load more leads');
+    } finally {
+      setLoadingMore(false);
+    }
+  }, [page, pageSize, serverFilter, rememberTags]);
+
+  // Team list for assignee names/initials and the assign select. A
+  // failure only narrows assignment to me/unassigned — the board
+  // itself still loads.
+  useEffect(() => {
+    let cancelled = false;
+    apiClient.get<Array<{ userId?: string; id?: string; name?: string | null; email: string; role: string }> | { members: Array<{ userId?: string; id?: string; name?: string | null; email: string; role: string }> }>('/team/members')
+      .then(res => {
+        if (cancelled) return;
+        const rows = Array.isArray(res) ? res : res.members || [];
+        setMembers(rows
+          .map(m => ({ userId: m.userId || m.id || '', name: m.name || null, email: m.email, role: m.role }))
+          .filter(m => m.userId));
+        setMembersError(false);
+      })
+      .catch(() => { if (!cancelled) setMembersError(true); });
+    return () => { cancelled = true; };
+  }, []);
 
   const loadBookings = useCallback(async () => {
     setBookingsLoading(true);
@@ -332,6 +406,33 @@ export default function LeadInboxPage() {
       loadLeads();
     } catch (err: any) {
       setActionError(err?.message || 'Failed to update lead stage');
+    }
+  };
+
+  // Detail-panel writes (stage/tags/assign/follow-up/note) go through
+  // the same PATCH /leads/:id CRM fields; reload so the board, table
+  // and open panel all show the saved state, never an optimistic guess.
+  const handleLeadPatch = async (lead: LeadSummary, patch: LeadPatch) => {
+    if (!lead.leadId) return;
+    setActionError(null);
+    try {
+      await updateLeadCrm(lead.leadId, patch);
+      // Reload every loaded page so a lead opened from Load-more
+      // stays on the board (and its panel stays open) after saving.
+      const rows: LeadSummary[] = [];
+      for (let p = 0; p <= page; p++) {
+        const res = await fetchLeads(pageSize, p * pageSize, serverFilter());
+        rows.push(...res.leads);
+        if (p === 0) {
+          setTotal(res.total);
+          setLeadsTruncated(res.truncated === true);
+        }
+      }
+      setLeads(rows);
+      rememberTags(rows);
+    } catch (err: any) {
+      setActionError(err?.message || 'Failed to update lead');
+      throw err;
     }
   };
 
@@ -467,24 +568,49 @@ export default function LeadInboxPage() {
     }
   };
 
-  const totalPages = Math.ceil(total / pageSize);
   // A filter that matches nothing is not "no leads yet": the owner may
   // have plenty of leads outside this stage/overdue view.
   const leadsFiltered = stageFilter !== '' || overdueOnly;
+  const boardFiltered = leadsFiltered || search.trim() !== '' || tagFilter !== ''
+    || assignedFilter !== '' || followUpFilter !== 'any';
+  const now = new Date();
+  const visibleLeads = filterBoardLeads(leads, {
+    search, stage: stageFilter, followUp: followUpFilter,
+  }, now);
+  const pipelineGroups = groupByColumn(visibleLeads);
+  const selectedLead = selectedSessionId
+    ? leads.find(l => l.sessionId === selectedSessionId) || null
+    : null;
+  const contactsShown = contactsExpanded ? visibleLeads : visibleLeads.slice(0, 50);
+  const clearBoardFilters = () => {
+    setSearch(''); setStageFilter(''); setTagFilter(''); setAssignedFilter('');
+    setFollowUpFilter('any'); setOverdueOnly(false);
+  };
 
   return (
     <DashboardLayout>
       <div className="space-y-6">
         <PageHead
           title={customersLabel(kind, bookingVisible)}
-          sub={isStore
-            ? `${total} customer${total === 1 ? '' : 's'} left their details${qualifiedTotal !== null ? ` · ${qualifiedTotal} ready to contact` : ''} — use these for offers and follow-ups.`
-            : `${total} lead${total === 1 ? '' : 's'}${qualifiedTotal !== null ? ` · ${qualifiedTotal} ready to contact` : ''}${bookingVisible ? ` — ${bookingRequestsLabel(kind).toLowerCase()} and follow-ups in one place.` : ''}`}
-          actions={canExportDashboardData(user?.role) ? (
-            <DashButton variant="ghost" disabled={exporting} onClick={handleExportLeads}>
-              {exporting ? 'Exporting…' : 'Export CSV'}
-            </DashButton>
-          ) : undefined}
+          sub={`${total} ${isStore ? `customer${total === 1 ? '' : 's'}` : `lead${total === 1 ? '' : 's'}`} across 5 stages${qualifiedTotal !== null ? ` · ${qualifiedTotal} ready to contact` : ''}${bookingVisible ? ` — ${bookingRequestsLabel(kind).toLowerCase()} and follow-ups in one place.` : ''}`}
+          actions={(
+            <span className="flex flex-wrap items-center gap-2">
+              {/* No staff create-contact endpoint exists yet (POST /leads
+                  is the public capture route) — honest disabled state
+                  instead of a button that invents a contact. */}
+              <DashButton
+                disabled
+                title="Adding contacts manually is not connected yet — contacts appear here when someone leaves their details in chat."
+              >
+                Add contact
+              </DashButton>
+              {canExportDashboardData(user?.role) && (
+                <DashButton variant="ghost" disabled={exporting} onClick={handleExportLeads}>
+                  {exporting ? 'Exporting…' : 'Export CSV'}
+                </DashButton>
+              )}
+            </span>
+          )}
         />
 
 
@@ -502,6 +628,381 @@ export default function LeadInboxPage() {
           <div role="status" className="rounded-2xl border border-hairline bg-ember-soft px-4 py-3 text-sm text-foreground">
             {bookingMessage}
           </div>
+        )}
+
+        <Panel>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-lg font-bold tracking-tight">CRM</h2>
+            <span className="text-xs tabular-nums text-muted-foreground">
+              {visibleLeads.length} shown{boardFiltered ? ' with these filters' : ''}
+            </span>
+          </div>
+
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            <label className="min-w-52 flex-1">
+              <span className="sr-only">Search name, email or tag</span>
+              <input
+                type="search"
+                placeholder="Search name, email or tag"
+                className="min-h-11 w-full rounded-full border border-hairline bg-surface px-4 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary"
+                value={search}
+                onChange={e => setSearch(e.target.value)}
+              />
+            </label>
+            <label className="flex items-center gap-2 text-sm text-muted-foreground">
+              Stage
+              <select
+                aria-label="Stage filter"
+                className="min-h-11 rounded-full border border-hairline bg-surface px-3 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary"
+                value={stageFilter}
+                onChange={e => setStageFilter(e.target.value)}
+              >
+                <option value="">Stage: all</option>
+                <option value="new">New</option>
+                <option value="contacted">Contacted</option>
+                <option value="qualified">Qualified</option>
+                <option value="proposal">Proposal sent</option>
+                <option value="won">Won</option>
+                <option value="lost">Lost</option>
+              </select>
+            </label>
+            <label className="flex items-center gap-2 text-sm text-muted-foreground">
+              Tag
+              <select
+                aria-label="Tag filter"
+                className="min-h-11 rounded-full border border-hairline bg-surface px-3 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary"
+                value={tagFilter}
+                onChange={e => setTagFilter(e.target.value)}
+              >
+                <option value="">Tag: all</option>
+                {seenTags.map(tag => (
+                  <option key={tag} value={tag} dir="auto">{tag}</option>
+                ))}
+              </select>
+            </label>
+            <label className="flex items-center gap-2 text-sm text-muted-foreground">
+              Assigned to
+              <select
+                aria-label="Assigned to filter"
+                className="min-h-11 rounded-full border border-hairline bg-surface px-3 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary"
+                value={assignedFilter}
+                onChange={e => setAssignedFilter(e.target.value)}
+              >
+                <option value="">Assigned to: anyone</option>
+                <option value="me">Assigned to me</option>
+                <option value="unassigned">Unassigned</option>
+                {members.map(m => (
+                  <option key={m.userId} value={m.userId} dir="auto">{m.name || m.email}</option>
+                ))}
+              </select>
+            </label>
+            <label className="flex items-center gap-2 text-sm text-muted-foreground">
+              Follow-up
+              <select
+                aria-label="Follow-up filter"
+                className="min-h-11 rounded-full border border-hairline bg-surface px-3 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary"
+                value={followUpFilter}
+                onChange={e => {
+                  const value = e.target.value as FollowUpFilter;
+                  setFollowUpFilter(value);
+                  setOverdueOnly(value === 'overdue');
+                }}
+              >
+                <option value="any">Follow-up: any</option>
+                <option value="overdue">Overdue follow-ups only</option>
+                <option value="today">Due today</option>
+                <option value="upcoming">Upcoming</option>
+                <option value="none">No follow-up set</option>
+              </select>
+            </label>
+            {boardFiltered && (
+              <DashButton variant="ghost" size="sm" onClick={clearBoardFilters}>Clear filters</DashButton>
+            )}
+          </div>
+
+          {total > leads.length && !leadsLoading && !leadsError && (
+            <p role="status" className="mt-3 rounded-2xl border border-hairline bg-ember-soft px-3 py-2 text-xs text-foreground">
+              Showing the newest {leads.length} of {total} {isStore ? 'customers' : 'leads'}.
+              Search, stage and due-today/upcoming filters apply to these;
+              tag, assigned and overdue filters search everyone. Use Load more below to bring in older {isStore ? 'customers' : 'leads'}.
+            </p>
+          )}
+
+          <div className="mt-4">
+            {leadsLoading ? (
+              <div className="space-y-3" aria-label="Loading leads">
+                {Array.from({ length: 5 }).map((_, i) => (
+                  <div key={i} className="h-16 animate-pulse rounded-2xl border border-hairline bg-surface-2/60" />
+                ))}
+              </div>
+            ) : leadsError ? (
+              <div role="alert" className="flex flex-col items-center gap-3 py-10 text-center">
+                <AlertTriangle className="size-8 text-error-500" />
+                <p className="text-sm text-muted-foreground">Could not load leads: {leadsError}</p>
+                <DashButton variant="ghost" onClick={loadLeads}>Retry</DashButton>
+              </div>
+            ) : visibleLeads.length === 0 ? (
+              <EmptyState
+                icon={<Users className="size-6" />}
+                title={boardFiltered
+                  ? `No ${isStore ? 'customers' : 'leads'} match these filters`
+                  : 'No leads yet'}
+                body={boardFiltered
+                  ? 'Nobody matches this search, stage, tag, assignment or follow-up view right now. Clear the filters to see everyone who has left their details.'
+                  : 'People who share their details in chat will appear here, with how interested they seem and when to follow up. If you expected someone, check chat is live on your website.'}
+                actions={boardFiltered ? (
+                  <>
+                    <DashButton onClick={clearBoardFilters}>
+                      Clear filters
+                    </DashButton>
+                    <DashButton variant="ghost" onClick={() => navigate('/dashboard/widget')}>Check website chat</DashButton>
+                  </>
+                ) : (
+                  <>
+                    <DashButton onClick={() => navigate('/dashboard/widget')}>Check website chat</DashButton>
+                    <DashButton variant="ghost" onClick={() => navigate('/dashboard/onboarding')}>Continue setup</DashButton>
+                  </>
+                )}
+              />
+            ) : (
+              <>
+                <PipelineBoard
+                  groups={pipelineGroups}
+                  members={members}
+                  now={now}
+                  onOpen={lead => setSelectedSessionId(lead.sessionId)}
+                />
+                <MobilePipeline
+                  groups={pipelineGroups}
+                  members={members}
+                  now={now}
+                  stage={stageFilter}
+                  onStage={setStageFilter}
+                  onOpen={lead => setSelectedSessionId(lead.sessionId)}
+                />
+
+                <div className="mt-6 flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-base font-bold tracking-tight">Contacts</h3>
+                  {visibleLeads.length > 50 && (
+                    <button
+                      type="button"
+                      onClick={() => setContactsExpanded(v => !v)}
+                      className="inline-flex min-h-11 items-center rounded-full px-3 text-sm font-semibold text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                    >
+                      {contactsExpanded ? 'Show fewer' : `View all ${visibleLeads.length}`}
+                    </button>
+                  )}
+                </div>
+
+                {/* Mobile contact cards */}
+                <div className="mt-3 space-y-3 md:hidden">
+                  {contactsShown.map(lead => (
+                    <div key={lead.sessionId} className="rounded-2xl border border-hairline bg-surface-2/60 p-4">
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <Link
+                            to={`/dashboard/conversations/${lead.sessionId}`}
+                            className="rounded text-sm font-semibold text-foreground hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                          >
+                            <bdi>{lead.name || lead.company || 'Unnamed lead'}</bdi>
+                          </Link>
+                          <p className="font-mono text-xs text-muted-foreground">{lead.turnCount} messages</p>
+                        </div>
+                        <Badge variant={statusVariant(lead.status || 'new')} size="sm">{plainStatus(lead.status || 'new')}</Badge>
+                      </div>
+                      <div className="mt-2 text-xs">
+                        {lead.email ? (
+                          <a href={safeMailtoHref(lead.email)} className="block break-all rounded py-0.5 text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">{lead.email}</a>
+                        ) : (
+                          <span className="block text-muted-foreground">No email</span>
+                        )}
+                        {lead.phone ? (
+                          <a href={safeTelHref(lead.phone)} className="block rounded py-0.5 text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">{lead.phone}</a>
+                        ) : (
+                          <span className="block text-muted-foreground">No phone</span>
+                        )}
+                      </div>
+                      <div className="mt-3 flex flex-wrap items-center gap-1.5">
+                        <Badge variant="info" size="sm">{plainWords(lead.persona)}</Badge>
+                        <Badge variant={qualificationVariant(lead.qualificationStatus)} size="sm">{plainQualification(lead.qualificationStatus)}</Badge>
+                        {lead.buyingIntentDetected && <span className="text-xs font-semibold text-success-500">{intentLabel(kind)}</span>}
+                      </div>
+                      <dl className="mt-3 grid grid-cols-2 gap-2 text-xs">
+                        <div>
+                          <dt className="font-medium text-muted-foreground">Stage</dt>
+                          <dd className="mt-0.5 text-foreground">{stageLabel(lead.crm?.stage)} · {plainStage(lead.funnelStage, kind)}</dd>
+                        </div>
+                        <div>
+                          <dt className="font-medium text-muted-foreground">Interest / value</dt>
+                          <dd className="mt-0.5 text-foreground">
+                            AI {lead.scoring ? lead.scoring.decayedScore : lead.leadScore}
+                            {lead.scoring?.value ? ` · ${formatMoney(lead.scoring.value.amount, lead.scoring.value.currency)} ${lead.scoring.value.basis === 'recorded_revenue' ? 'recorded' : 'expected'}` : ' · No value recorded'}
+                          </dd>
+                        </div>
+                        <div>
+                          <dt className="font-medium text-muted-foreground">Assigned to</dt>
+                          <dd className="mt-0.5 break-all text-foreground">{assigneeLabel(lead, members) || lead.owner || 'Unassigned'}</dd>
+                        </div>
+                        <div>
+                          <dt className="font-medium text-muted-foreground">Follow-up</dt>
+                          <dd className={`mt-0.5 ${followUpState(lead, now) === 'overdue' ? 'font-semibold text-error-500' : 'text-foreground'}`}>
+                            {followUpLabel(lead.crm?.nextFollowUpAt, now) || 'None'}
+                          </dd>
+                        </div>
+                      </dl>
+                      <ScoreReasons reasons={lead.scoring?.reasons} className="mt-2 text-xs text-muted-foreground" />
+                      <div className="mt-3 flex gap-2">
+                        <label className="sr-only" htmlFor={`stage-mobile-${lead.sessionId}`}>Stage for {lead.name || lead.company || 'lead'}</label>
+                        <select
+                          id={`stage-mobile-${lead.sessionId}`}
+                          className="min-h-11 flex-1 rounded-full border border-hairline bg-surface px-3 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary"
+                          value={lead.crm?.stage || 'new'}
+                          onChange={e => handleStage(lead.leadId, e.target.value)}
+                        >
+                          <option value="new">New</option>
+                          <option value="contacted">Contacted</option>
+                          <option value="qualified">Qualified</option>
+                          <option value="proposal">Proposal sent</option>
+                          <option value="won">Won</option>
+                          <option value="lost">Lost</option>
+                        </select>
+                        <DashButton variant="ghost" onClick={() => setSelectedSessionId(lead.sessionId)}>Details</DashButton>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="mt-3 hidden overflow-x-auto md:block">
+                  <table className="w-full text-sm">
+                    <thead>
+                      <tr className="border-b border-hairline">
+                        <th className="text-left py-2 font-medium text-muted-foreground">Name</th>
+                        <th className="text-left py-2 font-medium text-muted-foreground">Email</th>
+                        <th className="text-left py-2 font-medium text-muted-foreground">Stage</th>
+                        <th className="text-left py-2 font-medium text-muted-foreground">Tag</th>
+                        <th className="text-left py-2 font-medium text-muted-foreground">Follow-up</th>
+                        <th className="text-left py-2 font-medium text-muted-foreground">Owner</th>
+                        <th className="text-left py-2 font-medium text-muted-foreground">Interest / value</th>
+                        <th className="text-right py-2 font-medium text-muted-foreground">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {contactsShown.map(lead => (
+                        <tr
+                          key={lead.sessionId}
+                          className="cursor-pointer border-b border-hairline hover:bg-surface-2/60"
+                          onClick={() => setSelectedSessionId(lead.sessionId)}
+                        >
+                          <td className="py-3 text-foreground">
+                            <Link
+                              to={`/dashboard/conversations/${lead.sessionId}`}
+                              onClick={e => e.stopPropagation()}
+                              className="rounded font-medium hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                            >
+                              <bdi>{lead.name || lead.company || 'Unnamed lead'}</bdi>
+                            </Link>
+                            <div className="text-xs text-muted-foreground">
+                              {plainWords(lead.persona)} · {plainStage(lead.funnelStage, kind)} · {lead.turnCount} messages
+                              {lead.buyingIntentDetected ? ` · ${intentLabel(kind)}` : ''}
+                            </div>
+                            <ScoreReasons reasons={lead.scoring?.reasons} className="max-w-[240px] text-xs text-muted-foreground" />
+                          </td>
+                          <td className="py-3 text-foreground/80">
+                            {lead.email ? (
+                              <a href={safeMailtoHref(lead.email)} className="block break-all hover:underline" onClick={e => e.stopPropagation()}>{lead.email}</a>
+                            ) : (
+                              <span className="block text-muted-foreground">No email</span>
+                            )}
+                            {lead.phone ? (
+                              <a href={safeTelHref(lead.phone)} className="flex min-h-6 items-center text-xs text-muted-foreground hover:underline" onClick={e => e.stopPropagation()}>{lead.phone}</a>
+                            ) : (
+                              <span className="block text-xs text-muted-foreground">No phone</span>
+                            )}
+                          </td>
+                          <td className="py-3">
+                            <Badge variant={statusVariant(lead.status || 'new')} size="sm">{stageLabel(lead.crm?.stage)}</Badge>
+                            <div className="mt-1">
+                              <Badge variant={qualificationVariant(lead.qualificationStatus)} size="sm">{plainQualification(lead.qualificationStatus)}</Badge>
+                            </div>
+                          </td>
+                          <td className="py-3 text-foreground/80">
+                            {lead.crm?.tags?.length ? lead.crm.tags.map((tag, i) => (
+                              <span key={i} className="mb-1 me-1 inline-flex rounded-full bg-ember-soft px-2 py-0.5 text-[11px] font-semibold text-foreground/80">
+                                <bdi>{tag}</bdi>
+                              </span>
+                            )) : <span className="text-muted-foreground">—</span>}
+                          </td>
+                          <td className={`py-3 ${followUpState(lead, now) === 'overdue' ? 'font-semibold text-error-500' : 'text-foreground/80'}`}>
+                            {followUpLabel(lead.crm?.nextFollowUpAt, now) || 'None'}
+                          </td>
+                          <td className="py-3 text-foreground/80">
+                            {assigneeLabel(lead, members) || lead.owner || 'Unassigned'}
+                          </td>
+                          <td
+                            className="py-3 text-foreground/80"
+                            title={lead.scoring ? lead.scoring.reasons.map((reason) => `\u2068${reason}\u2069`).join(' · ') : undefined}
+                          >
+                            <div className="font-medium">
+                              AI {lead.scoring ? lead.scoring.decayedScore : lead.leadScore}
+                              {lead.scoring && lead.scoring.decayedScore !== lead.scoring.score
+                                ? <span className="text-xs text-muted-foreground"> (was {lead.scoring.score}, quiet for {lead.scoring.daysSinceActivity} days)</span>
+                                : null}
+                            </div>
+                            <div className="text-xs text-muted-foreground">
+                              {lead.scoring?.value
+                                ? `${formatMoney(lead.scoring.value.amount, lead.scoring.value.currency)} ${lead.scoring.value.basis === 'recorded_revenue' ? 'recorded' : 'expected'}`
+                                : 'No value recorded'}
+                            </div>
+                          </td>
+                          <td className="py-3 text-right">
+                            <div className="flex justify-end gap-1" onClick={e => e.stopPropagation()}>
+                              <select
+                                aria-label={`Stage for \u2068${lead.name || lead.company || 'lead'}\u2069`}
+                                className="min-h-11 rounded-full border border-hairline bg-surface px-3 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary"
+                                value={lead.crm?.stage || 'new'}
+                                onChange={e => handleStage(lead.leadId, e.target.value)}
+                              >
+                                <option value="new">New</option>
+                                <option value="contacted">Contacted</option>
+                                <option value="qualified">Qualified</option>
+                                <option value="proposal">Proposal sent</option>
+                                <option value="won">Won</option>
+                                <option value="lost">Lost</option>
+                              </select>
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                {!contactsExpanded && visibleLeads.length > 50 && (
+                  <p className="mt-2 text-xs text-muted-foreground">
+                    Showing 50 of {visibleLeads.length} contacts — View all above for the rest.
+                  </p>
+                )}
+              </>
+            )}
+
+            {leads.length < total && !leadsLoading && !leadsError && (
+              <div className="mt-4 flex justify-center">
+                <DashButton variant="ghost" disabled={loadingMore} onClick={loadMoreLeads}>
+                  {loadingMore ? 'Loading…' : `Load more (${leads.length} of ${total} loaded)`}
+                </DashButton>
+              </div>
+            )}
+          </div>
+        </Panel>
+
+        {selectedLead && (
+          <LeadDetailPanel
+            lead={selectedLead}
+            members={members}
+            membersError={membersError}
+            now={now}
+            onClose={() => setSelectedSessionId(null)}
+            onPatch={handleLeadPatch}
+          />
         )}
 
         {bookingVisible && (
@@ -749,266 +1250,6 @@ export default function LeadInboxPage() {
           </div>
         </Panel>
 
-        <Panel>
-          <h2 className="text-lg font-bold tracking-tight">{isStore ? 'Customers who left their details' : 'Leads'}</h2>
-          <div className="mt-3 flex flex-wrap items-center gap-3">
-            <label className="flex items-center gap-2 text-sm text-muted-foreground">
-              Stage
-              <select
-                className="min-h-11 rounded-full border border-hairline bg-surface px-3 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary"
-                value={stageFilter}
-                onChange={e => { setStageFilter(e.target.value); setPage(0); }}
-              >
-                <option value="">All stages</option>
-                <option value="new">New</option>
-                <option value="contacted">Contacted</option>
-                <option value="qualified">Ready to contact</option>
-                <option value="proposal">Proposal sent</option>
-                <option value="won">Won</option>
-                <option value="lost">Lost</option>
-              </select>
-            </label>
-            <label className="flex min-h-11 cursor-pointer items-center gap-2 text-sm text-muted-foreground">
-              <input
-                type="checkbox"
-                className="size-5 accent-primary"
-                checked={overdueOnly}
-                onChange={e => { setOverdueOnly(e.target.checked); setPage(0); }}
-              />
-              Overdue follow-ups only
-            </label>
-          </div>
-          <div className="mt-4">
-            {leadsLoading ? (
-              <div className="space-y-3" aria-label="Loading leads">
-                {Array.from({ length: 5 }).map((_, i) => (
-                  <div key={i} className="h-16 animate-pulse rounded-2xl border border-hairline bg-surface-2/60" />
-                ))}
-              </div>
-            ) : leadsError ? (
-              <div role="alert" className="flex flex-col items-center gap-3 py-10 text-center">
-                <AlertTriangle className="size-8 text-error-500" />
-                <p className="text-sm text-muted-foreground">Could not load leads: {leadsError}</p>
-                <DashButton variant="ghost" onClick={loadLeads}>Retry</DashButton>
-              </div>
-            ) : leads.length === 0 ? (
-              <EmptyState
-                icon={<Users className="size-6" />}
-                title={leadsFiltered
-                  ? `No ${isStore ? 'customers' : 'leads'} match these filters`
-                  : 'No leads yet'}
-                body={leadsFiltered
-                  ? 'Nobody is in this stage or overdue view right now. Clear the filters to see everyone who has left their details.'
-                  : 'People who share their details in chat will appear here, with how interested they seem and when to follow up. If you expected someone, check chat is live on your website.'}
-                actions={leadsFiltered ? (
-                  <>
-                    <DashButton onClick={() => { setStageFilter(''); setOverdueOnly(false); setPage(0); }}>
-                      Clear filters
-                    </DashButton>
-                    <DashButton variant="ghost" onClick={() => navigate('/dashboard/widget')}>Check website chat</DashButton>
-                  </>
-                ) : (
-                  <>
-                    <DashButton onClick={() => navigate('/dashboard/widget')}>Check website chat</DashButton>
-                    <DashButton variant="ghost" onClick={() => navigate('/dashboard/onboarding')}>Continue setup</DashButton>
-                  </>
-                )}
-              />
-            ) : (
-              <>
-              {/* Mobile lead cards */}
-              <div className="space-y-3 md:hidden">
-                {leads.map(lead => (
-                  <div key={lead.sessionId} className="rounded-2xl border border-hairline bg-surface-2/60 p-4">
-                    <div className="flex flex-wrap items-start justify-between gap-2">
-                      <div className="min-w-0">
-                        <Link
-                          to={`/dashboard/conversations/${lead.sessionId}`}
-                          className="rounded text-sm font-semibold text-foreground hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-                        >
-                          <bdi>{lead.name || lead.company || 'Unnamed lead'}</bdi>
-                        </Link>
-                        <p className="font-mono text-xs text-muted-foreground">{lead.turnCount} messages</p>
-                      </div>
-                      <Badge variant={statusVariant(lead.status || 'new')} size="sm">{plainStatus(lead.status || 'new')}</Badge>
-                    </div>
-                    <div className="mt-2 text-xs">
-                      {lead.email ? (
-                        <a href={safeMailtoHref(lead.email)} className="block break-all rounded py-0.5 text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">{lead.email}</a>
-                      ) : (
-                        <span className="block text-muted-foreground">No email</span>
-                      )}
-                      {lead.phone ? (
-                        <a href={safeTelHref(lead.phone)} className="block rounded py-0.5 text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">{lead.phone}</a>
-                      ) : (
-                        <span className="block text-muted-foreground">No phone</span>
-                      )}
-                    </div>
-                    <div className="mt-3 flex flex-wrap items-center gap-1.5">
-                      <Badge variant="info" size="sm">{plainWords(lead.persona)}</Badge>
-                      <Badge variant={qualificationVariant(lead.qualificationStatus)} size="sm">{plainQualification(lead.qualificationStatus)}</Badge>
-                      {lead.buyingIntentDetected && <span className="text-xs font-semibold text-success-500">{intentLabel(kind)}</span>}
-                    </div>
-                    <dl className="mt-3 grid grid-cols-2 gap-2 text-xs">
-                      <div>
-                        <dt className="font-medium text-muted-foreground">Stage</dt>
-                        <dd className="mt-0.5 text-foreground">{plainStage(lead.funnelStage, kind)}</dd>
-                      </div>
-                      <div>
-                        <dt className="font-medium text-muted-foreground">Interest / value</dt>
-                        <dd className="mt-0.5 text-foreground">
-                          {lead.scoring ? lead.scoring.decayedScore : lead.leadScore}
-                          {lead.scoring?.value ? ` · ${lead.scoring.value.currency} ${lead.scoring.value.amount} ${lead.scoring.value.basis === 'recorded_revenue' ? 'recorded' : 'expected'}` : ' · No value recorded'}
-                        </dd>
-                      </div>
-                      <div>
-                        <dt className="font-medium text-muted-foreground">Assigned to</dt>
-                        <dd className="mt-0.5 break-all text-foreground">{lead.crm?.assignedToEmail || lead.owner || 'Unassigned'}</dd>
-                      </div>
-                      <div>
-                        <dt className="font-medium text-muted-foreground">Follow-up</dt>
-                        <dd className={`mt-0.5 ${lead.crm?.nextFollowUpAt && new Date(lead.crm.nextFollowUpAt) < new Date() ? 'font-semibold text-error-500' : 'text-foreground'}`}>
-                          {lead.crm?.nextFollowUpAt ? new Date(lead.crm.nextFollowUpAt).toLocaleDateString() : '—'}
-                        </dd>
-                      </div>
-                    </dl>
-                    <ScoreReasons reasons={lead.scoring?.reasons} className="mt-2 text-xs text-muted-foreground" />
-                    <div className="mt-3">
-                      <label className="sr-only" htmlFor={`stage-mobile-${lead.sessionId}`}>Stage for {lead.name || lead.company || 'lead'}</label>
-                      <select
-                        id={`stage-mobile-${lead.sessionId}`}
-                        className="min-h-11 w-full rounded-full border border-hairline bg-surface px-3 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary"
-                        value={lead.crm?.stage || 'new'}
-                        onChange={e => handleStage(lead.leadId, e.target.value)}
-                      >
-                        <option value="new">New</option>
-                        <option value="contacted">Contacted</option>
-                        <option value="qualified">Ready to contact</option>
-                        <option value="proposal">Proposal sent</option>
-                        <option value="won">Won</option>
-                        <option value="lost">Lost</option>
-                      </select>
-                    </div>
-                  </div>
-                ))}
-              </div>
-              <div className="hidden overflow-x-auto md:block">
-                <table className="w-full text-sm">
-                  <thead>
-                    <tr className="border-b border-hairline">
-                      <th className="text-left py-2 font-medium text-muted-foreground">Lead</th>
-                      <th className="text-left py-2 font-medium text-muted-foreground">Contact</th>
-                      <th className="text-left py-2 font-medium text-muted-foreground">Visitor type</th>
-                      <th className="text-left py-2 font-medium text-muted-foreground">Stage</th>
-                      <th className="text-center py-2 font-medium text-muted-foreground">{readyToActLabel(kind)}</th>
-                      <th className="text-left py-2 font-medium text-muted-foreground">Interest / value</th>
-                      <th className="text-left py-2 font-medium text-muted-foreground">Assigned to / follow-up</th>
-                      <th className="text-left py-2 font-medium text-muted-foreground">Status</th>
-                      <th className="text-right py-2 font-medium text-muted-foreground">Messages</th>
-                      <th className="text-right py-2 font-medium text-muted-foreground">Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {leads.map(lead => (
-                      <tr key={lead.sessionId} className="border-b border-hairline hover:bg-surface-2/60 cursor-pointer" onClick={() => navigate(`/dashboard/conversations/${lead.sessionId}`)}>
-                        <td className="py-3 text-foreground">
-                          <Link
-                            to={`/dashboard/conversations/${lead.sessionId}`}
-                            onClick={e => e.stopPropagation()}
-                            className="rounded font-medium hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-                          >
-                            <bdi>{lead.name || lead.company || 'Unnamed lead'}</bdi>
-                          </Link>
-                          <div className="font-mono text-xs text-muted-foreground">{lead.sessionId.slice(0, 8)}…</div>
-                        </td>
-                        <td className="py-3 text-foreground/80">
-                          {lead.email ? (
-                            <a href={safeMailtoHref(lead.email)} className="block hover:underline" onClick={e => e.stopPropagation()}>{lead.email}</a>
-                          ) : (
-                            <span className="block text-muted-foreground">No email</span>
-                          )}
-                          {lead.phone ? (
-                            <a href={safeTelHref(lead.phone)} className="flex min-h-6 items-center text-xs text-muted-foreground hover:underline" onClick={e => e.stopPropagation()}>{lead.phone}</a>
-                          ) : (
-                            <span className="block text-xs text-muted-foreground">No phone</span>
-                          )}
-                        </td>
-                        <td className="py-3"><Badge variant="info" size="sm">{plainWords(lead.persona)}</Badge></td>
-                        <td className="py-3 text-foreground/80">{plainStage(lead.funnelStage, kind)}</td>
-                        <td className="py-3 text-center">
-                          {lead.buyingIntentDetected ? (
-                            <Badge variant="success" size="sm">Yes</Badge>
-                          ) : (
-                            <span className="text-muted-foreground">—</span>
-                          )}
-                        </td>
-                        <td className="py-3 text-foreground/80"
-                          title={lead.scoring ? lead.scoring.reasons.map((reason) => `\u2068${reason}\u2069`).join(' · ') : undefined}>
-                          <div className="font-medium">
-                            {lead.scoring ? lead.scoring.decayedScore : lead.leadScore}
-                            {lead.scoring && lead.scoring.decayedScore !== lead.scoring.score
-                              ? <span className="text-xs text-muted-foreground"> (was {lead.scoring.score}, quiet for {lead.scoring.daysSinceActivity} days)</span>
-                              : null}
-                          </div>
-                          <div className="text-xs text-muted-foreground">
-                            {lead.scoring?.value
-                              ? `${lead.scoring.value.currency} ${lead.scoring.value.amount} ${lead.scoring.value.basis === 'recorded_revenue' ? 'recorded' : 'expected'}`
-                              : 'No value recorded'}
-                          </div>
-                          <ScoreReasons reasons={lead.scoring?.reasons} className="text-xs text-muted-foreground max-w-[220px]" />
-                        </td>
-                        <td className="py-3 text-foreground/80">
-                          <div>{lead.crm?.assignedToEmail || lead.owner || 'Unassigned'}</div>
-                          {lead.crm?.nextFollowUpAt && (
-                            <div className={`text-xs ${new Date(lead.crm.nextFollowUpAt) < new Date() ? 'text-error-500' : 'text-muted-foreground'}`}>
-                              Follow up {new Date(lead.crm.nextFollowUpAt).toLocaleDateString()}
-                            </div>
-                          )}
-                          {lead.crm?.tags?.length ? (
-                            <div className="text-xs text-muted-foreground">{lead.crm.tags.map((tag, i) => (
-                              <span key={i}>{i > 0 ? ', ' : ''}<bdi>{tag}</bdi></span>
-                            ))}</div>
-                          ) : null}
-                        </td>
-                        <td className="py-3">
-                          <Badge variant={statusVariant(lead.status || 'new')} size="sm">{plainStatus(lead.status || 'new')}</Badge>
-                          <div className="mt-1">
-                            <Badge variant={qualificationVariant(lead.qualificationStatus)} size="sm">{plainQualification(lead.qualificationStatus)}</Badge>
-                          </div>
-                        </td>
-                        <td className="py-3 text-right text-muted-foreground">{lead.turnCount}</td>
-                        <td className="py-3 text-right">
-                          <div className="flex gap-1 justify-end" onClick={e => e.stopPropagation()}>
-                            <select
-                              aria-label={`Stage for \u2068${lead.name || lead.company || 'lead'}\u2069`}
-                              className="min-h-11 rounded-full border border-hairline bg-surface px-3 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary"
-                              value={lead.crm?.stage || 'new'}
-                              onChange={e => handleStage(lead.leadId, e.target.value)}
-                            >
-                              <option value="new">New</option>
-                              <option value="contacted">Contacted</option>
-                              <option value="qualified">Ready to contact</option>
-                              <option value="proposal">Proposal sent</option>
-                              <option value="won">Won</option>
-                              <option value="lost">Lost</option>
-                            </select>
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-              </>
-            )}
-
-            {totalPages > 1 && (
-              <div className="mt-4">
-                <Pagination currentPage={page + 1} totalPages={totalPages} onPageChange={p => setPage(p - 1)} />
-              </div>
-            )}
-          </div>
-        </Panel>
       </div>
     </DashboardLayout>
   );

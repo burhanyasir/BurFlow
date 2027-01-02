@@ -78,5 +78,8 @@ test('dashboard home passes sessions state into Command Centre', () => {
   const home = read('../src/pages/admin/dashboard/DashboardPage.tsx');
   assert.match(home, /sessionsState=\{sessionsLoading/);
   const centre = read('../src/components/dash/CommandCentre.tsx');
-  assert.match(centre, /busyHoursState === 'unavailable'/);
+  // Design home: a failed/loading chats read renders — / could-not-load,
+  // never a bare zero (busy-hours panel moved off Home; core state above).
+  assert.match(centre, /chatsValue === null/);
+  assert.match(centre, /liveChatsState === 'error'/);
 });

@@ -1,7 +1,7 @@
 import { Router, Request, Response } from 'express';
 import { ConversationRepository, MessageRepository } from '@conversation-engine/saas-core';
 import { validateUUID, validationError, parsePagination } from '../middleware/validate';
-import { adminOrOwner, staffOrAbove } from '../middleware/roles';
+import { adminOrOwner, staffOrAbove, isAgentScoped, agentCanAccess } from '../middleware/roles';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { stripSessionIds } from '../utils/strip-session-ids';
 import { claimBulkExport } from '../services/export-budget';
@@ -29,6 +29,20 @@ export function createConversationRoutes(conversationRepo: ConversationRepositor
     const validStatuses = ['active', 'ended', 'escalated'];
     if (status && !validStatuses.includes(status)) {
       return res.status(400).json({ error: `Invalid status. Must be one of: ${validStatuses.join(', ')}` });
+    }
+    if (isAgentScoped(req)) {
+      // Assigned-only: an agent's conversation history is their chats
+      // plus the unassigned queue. Filter before paginating over a
+      // bounded newest-500 scan so total never counts a teammate's
+      // chats (and their existence never leaks through pagination).
+      const scan = conversationRepo.listByTenant(req.user.tenantId, 1, 500, status, q || undefined);
+      const mine = scan.conversations.filter((c) => agentCanAccess(req, c.assignedAgentId));
+      return res.json({
+        conversations: mine.slice((page - 1) * limit, page * limit),
+        total: mine.length,
+        page,
+        limit,
+      });
     }
     const result = conversationRepo.listByTenant(req.user.tenantId, page, limit, status, q || undefined);
     res.json(result);
@@ -107,7 +121,7 @@ export function createConversationRoutes(conversationRepo: ConversationRepositor
     if (idErr) return validationError(res, [idErr]);
 
     const conversation = findConversation(conversationRepo, req.user.tenantId, req.params.id);
-    if (!conversation) {
+    if (!conversation || !agentCanAccess(req, conversation.assignedAgentId)) {
       return res.status(404).json({ error: 'Conversation not found' });
     }
     res.json({ conversation });
@@ -120,7 +134,7 @@ export function createConversationRoutes(conversationRepo: ConversationRepositor
     if (idErr) return validationError(res, [idErr]);
 
     const conversation = findConversation(conversationRepo, req.user.tenantId, req.params.id);
-    if (!conversation) {
+    if (!conversation || !agentCanAccess(req, conversation.assignedAgentId)) {
       return res.status(404).json({ error: 'Conversation not found' });
     }
     const { page, limit } = parsePagination(req.query, { page: 1, limit: 50, maxLimit: 200 });

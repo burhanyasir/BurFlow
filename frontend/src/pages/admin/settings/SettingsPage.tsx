@@ -615,7 +615,7 @@ function TeamMembersSection() {
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <Input placeholder="colleague@company.com" value={inviteEmail} onChange={e => setInviteEmail(e.target.value)} label="Email" />
               <Select label="Role" options={[
-                { value: 'admin', label: 'Admin' }, { value: 'support_agent', label: 'Member' }, { value: 'viewer', label: 'Viewer' },
+                { value: 'admin', label: 'Admin' }, { value: 'support_agent', label: 'Sales agent (own leads & chats only)' }, { value: 'viewer', label: 'Viewer' },
               ]} value={inviteRole} onChange={e => setInviteRole(e.target.value)} />
               <div className="flex items-end">
                 <Button onClick={handleInvite} loading={inviting} disabled={!inviteEmail}>Create invite link</Button>
@@ -661,7 +661,7 @@ function TeamMembersSection() {
                     <td className="py-3 pr-4 text-foreground font-medium">{m.name}</td>
                     <td className="py-3 pr-4 text-muted-foreground">{m.email}</td>
                     <td className="py-3 pr-4">
-                      <Badge variant={m.role === 'admin' ? 'premium' : m.role === 'viewer' ? 'neutral' : 'info'}>{m.role}</Badge>
+                      <Badge variant={m.role === 'admin' ? 'premium' : m.role === 'viewer' ? 'neutral' : 'info'}>{m.role === 'support_agent' ? 'Sales agent' : m.role}</Badge>
                     </td>
                     <td className="py-3 pr-4">
                       <Badge variant={m.status === 'active' ? 'success' : 'warning'} dot>{m.status}</Badge>
@@ -1637,7 +1637,7 @@ function DangerZoneSection() {
     if (!tenant?.id) return;
     setDeleting(true);
     try {
-      await apiClient.delete(`/tenants/${tenant.id}`, confirmationBody(workspaceConfirm));
+      await apiClient.delete(`/tenants/${encodeURIComponent(tenant.id)}`, confirmationBody(workspaceConfirm));
       addToast('Workspace deleted', 'success');
       logout();
       navigate('/login', { replace: true });

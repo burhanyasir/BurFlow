@@ -27,8 +27,10 @@ import type { AsyncSqlDatabase, SqlDatabase } from '../db/types';
 import { isPostgresDatabase } from '../db/types';
 import { assertTenantId } from '../db/repositories';
 import {
+  chunked,
   ensureCatalogueSchema,
   mapTypedCatalogueRow,
+  updateCatalogueStatusesAsync,
 } from './catalogue-store';
 import {
   RecordKind,
@@ -156,6 +158,107 @@ export function writeTypedRecords(
     }
   });
   run();
+  return { written: fresh.length, records: records.length, staleMarked, conflicts };
+}
+
+/**
+ * Async-pool twin of writeTypedRecords (speed/ops group D jan2):
+ * identical validation/stale/conflict semantics, but multi-row
+ * VALUES upserts + batched status UPDATEs on one pinned pool
+ * connection instead of per-row sync-bridge ops freezing the API
+ * process during a scan. No DDL (migration/boot-gate owned).
+ */
+export async function writeTypedRecordsAsync(
+  asyncDb: AsyncSqlDatabase,
+  tenantId: string,
+  records: TypedRecordInput[],
+): Promise<TypedWriteResult> {
+  assertTenantId(tenantId);
+  for (const record of records) {
+    if (record.tenantId !== tenantId) {
+      throw new Error('typed record tenant mismatch — refusing cross-tenant write');
+    }
+    const errors = validateTypedRecord(record);
+    if (errors.length) {
+      throw new Error(
+        `invalid typed record (${record.kind} "${record.title}"): ${errors.join('; ')}`);
+    }
+  }
+  if (!records.length) {
+    return { written: 0, records: 0, staleMarked: 0, conflicts: [] };
+  }
+  const rows = records.flatMap(flattenTypedRecord);
+  const byId = new Map(rows.map((r) => [r.id, r]));
+  const fresh = [...byId.values()];
+  const touched = new Map<string, { kind: RecordKind; identityId: string }>();
+  for (const record of records) {
+    const identityId = recordIdentityId(record);
+    touched.set(`${record.kind}|${identityId}`,
+      { kind: record.kind, identityId });
+  }
+  const now = new Date().toISOString();
+  const bool = (v: boolean) => (asyncDb.dialect === 'postgres' ? v : v ? 1 : 0);
+  let staleMarked = 0;
+  let conflicts: TypedConflict[] = [];
+
+  await asyncDb.withTransaction(async (tx) => {
+    for (const part of chunked(fresh)) {
+      const values = part.map(() =>
+        `(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?)`)
+        .join(', ');
+      const params: unknown[] = [];
+      for (const r of part) {
+        params.push(
+          r.id, r.tenantId, r.identityId, r.title, r.form, r.variant,
+          r.priceCents, r.currency, r.compareAtCents, r.sourceUrl,
+          r.sourceHash, r.observedAt, r.validUntil,
+          bool(r.ownerApproved), r.kind, r.confidence, r.sourceKind,
+          r.payload ? JSON.stringify(r.payload) : null, now, now);
+      }
+      const result = await tx.run(`
+        INSERT INTO tenant_catalogue (
+          id, tenant_id, product_id, title, form, variant, price_cents,
+          currency, compare_at_cents, source_url, source_hash,
+          observed_at, valid_until, approved_by_owner, status,
+          kind, confidence, source_kind, payload,
+          created_at, updated_at)
+        VALUES ${values}
+        ON CONFLICT(id) DO UPDATE SET
+          title = excluded.title,
+          compare_at_cents = excluded.compare_at_cents,
+          source_url = excluded.source_url,
+          source_hash = excluded.source_hash,
+          observed_at = excluded.observed_at,
+          valid_until = excluded.valid_until,
+          confidence = excluded.confidence,
+          source_kind = excluded.source_kind,
+          payload = excluded.payload,
+          updated_at = excluded.updated_at
+        WHERE tenant_catalogue.tenant_id = excluded.tenant_id`, params);
+      if (!result || result.changes !== part.length) {
+        throw new Error('typed record row id belongs to another tenant — refusing cross-tenant write');
+      }
+    }
+
+    const freshIds = new Set(fresh.map((r) => r.id));
+    for (const { kind, identityId } of touched.values()) {
+      const existing = (await getTypedRowsAsync(tx, tenantId, {
+        kind, identityId, limit: 5000,
+      })).filter((r) => r.status !== 'stale');
+      const staleIds: string[] = [];
+      const live: TypedRecordRow[] = [];
+      for (const row of existing) {
+        if (!freshIds.has(row.id) && !row.ownerApproved) staleIds.push(row.id);
+        else live.push(row);
+      }
+      staleMarked += staleIds.length;
+      await updateCatalogueStatusesAsync(
+        tx, tenantId, staleIds.map((id) => ({ id, status: 'stale' })), now);
+      const marked = markTypedConflicts(live);
+      conflicts = [...conflicts, ...marked.conflicts];
+      await updateCatalogueStatusesAsync(tx, tenantId, marked.rows, now);
+    }
+  });
   return { written: fresh.length, records: records.length, staleMarked, conflicts };
 }
 

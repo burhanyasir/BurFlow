@@ -1,6 +1,13 @@
 import { WidgetConfig, ChatMessage, ConversationUIState, SmartButton } from './types';
 import { streamChat, CHAT_BUSY_MESSAGE, CONVERSATION_QUOTA_MESSAGE, MONTHLY_SPEND_LIMIT_MESSAGE, WIDGET_GATE_MESSAGE, RATE_LIMITED_MESSAGE, CHAT_FALLBACK_RESPONSE, UNAVAILABLE_WARMING_UP_MESSAGE, UNAVAILABLE_TIMEOUT_MESSAGE, UNAVAILABLE_GENERIC_MESSAGE } from './stream-client';
-import { t, detectLocale, dirForLocale, dirForText, langForText, formLocaleForVisitorMessage, LOCALES } from './i18n';
+import { t, detectLocale, dirForLocale, dirForText, langForText, formLocaleForVisitorMessage, localizeStarterLabel, LOCALES } from './i18n';
+
+/** Widget font stack (groupC jan2 tofu): the old stack named no
+ *  Arabic-capable family, so on hosts without a system Arabic
+ *  fallback (Linux Chromium VM visual) Arabic/Urdu chips rendered
+ *  as tofu boxes. Named system families only — no webfont fetch
+ *  (fonts stay self-hosted/none, privacy decision). */
+const WIDGET_FONT_STACK = "-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Noto Naskh Arabic','Noto Sans Arabic',Tahoma,'Geeza Pro',sans-serif";
 import { BehaviorTracker, ProactivePrompt, browserOptedOut } from './behavior';
 import { ConsentChoice, ConsentPromptInputs, consentFeatureActive, shouldShowConsentPrompt, readStoredConsentChoice, storeConsentChoice } from './consent';
 import { nextHistoryPollDelayMs, nextConfigPollDelayMs, nextSseReconnectDelayMs } from './poll-schedule';
@@ -994,6 +1001,13 @@ export class ChatWidget {
    *  reopened from the footer privacy link, and the watch that hides
    *  the card if the site's own banner decides first. */
   private consentChoice: ConsentChoice | null = null;
+  /** Tenant identity for consent storage only (groupC jan2):
+   *  data-token embeds mount with no tenantId, so the stored
+   *  choice fell back to the shared 'site' key — one business's
+   *  decision silently deciding for another tenant on the same
+   *  origin. Remote config now names the tenant; adopt it here
+   *  without touching session/transport identity. */
+  private consentTenantId: string | undefined = undefined;
   private consentCardEl: HTMLDivElement | null = null;
   private consentPanelEl: HTMLDivElement | null = null;
   private consentRowEl: HTMLDivElement | null = null;
@@ -1716,7 +1730,8 @@ export class ChatWidget {
    *  tracking after a decline (or silence a grant). Skipped when the
    *  owner runs their own banner — their flag is then authoritative. */
   private applyStoredConsentChoice(): void {
-    this.consentChoice = readStoredConsentChoice(this.config.tenantId);
+    this.consentTenantId = this.config.tenantId;
+    this.consentChoice = readStoredConsentChoice(this.consentTenantId);
     if (this.consentChoice && this.config.consentPromptEnabled !== false
       && typeof window !== 'undefined') {
       (window as any).BurFlowConsent = this.consentChoice;
@@ -1730,7 +1745,7 @@ export class ChatWidget {
       this.consentCardEl = this.buildConsentSurface('cw-consent-card');
       const side = this.config.position === 'bottom-left' ? 'left:20px;' : 'right:20px;';
       this.consentCardEl.style.cssText =
-        `position:fixed;bottom:76px;${side}z-index:999991;width:calc(100vw - 32px);max-width:320px;box-sizing:border-box;background:#fff;border:1px solid #E5E7EB;border-radius:14px;box-shadow:0 20px 60px rgba(15,23,42,0.12),0 8px 32px rgba(0,0,0,0.06);padding:14px;animation:cw-slide-in 0.3s cubic-bezier(0.16,1,0.3,1);font-family:inherit;text-align:start;`;
+        `position:fixed;bottom:76px;${side}z-index:999991;width:calc(100vw - 32px);max-width:320px;box-sizing:border-box;background:#fff;border:1px solid #E5E7EB;border-radius:14px;box-shadow:0 20px 60px rgba(15,23,42,0.12),0 8px 32px rgba(0,0,0,0.06);padding:14px;animation:cw-slide-in 0.3s cubic-bezier(0.16,1,0.3,1);font-family:${WIDGET_FONT_STACK};text-align:start;`;
       document.body.appendChild(this.consentCardEl);
     }
     this.renderConsentSurface(this.consentCardEl);
@@ -1851,7 +1866,7 @@ export class ChatWidget {
    */
   private decideConsent(choice: ConsentChoice): void {
     this.consentChoice = choice;
-    storeConsentChoice(this.config.tenantId, choice);
+    storeConsentChoice(this.consentTenantId ?? this.config.tenantId, choice);
     if (typeof window !== 'undefined') {
       (window as any).BurFlowConsent = choice;
     }
@@ -2246,7 +2261,7 @@ export class ChatWidget {
    *  no controls, so they must never swallow a tap/click meant for
    *  the input or the host page. */
   private placeNotice(el: HTMLDivElement, background: string): void {
-    const base = `padding:10px 14px;border-radius:12px;background:${background};color:#fff;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;font-size:13px;line-height:1.4;pointer-events:none;`;
+    const base = `padding:10px 14px;border-radius:12px;background:${background};color:#fff;font-family:${WIDGET_FONT_STACK};font-size:13px;line-height:1.4;pointer-events:none;`;
     if (this.isOpen && this.container && this.inputAreaEl && this.inputAreaEl.parentNode === this.container) {
       el.style.cssText = `${base}margin:8px 16px 0;flex-shrink:0;box-shadow:0 4px 16px rgba(0,0,0,0.18);`;
       // Connection error above busy notice when both are up.
@@ -2996,7 +3011,7 @@ export class ChatWidget {
       pill.className = 'cw-preopen-pill';
       const pc = this.config.primaryColor || '#006248';
       pill.style.cssText = `display:inline-flex;align-items:center;padding:6px 12px;border-radius:9px;background:${this.hexToRgba(pc, 0.1)};color:${pc};font-size:12.5px;font-weight:500;white-space:normal;overflow-wrap:anywhere;min-width:0;border:1px solid ${this.hexToRgba(pc, 0.2)};transition:all 0.18s ease;line-height:1.3;flex:1;`;
-      pill.textContent = text;
+      pill.textContent = localizeStarterLabel(text, this.config.locale);
       row.appendChild(pill);
 
       const chevron = document.createElement('span');
@@ -5303,7 +5318,9 @@ export class ChatWidget {
         && /^\s*(start free|watch demo|book a demo|book demo|get started free)\s*$/i.test(text);
       return {
         id: `starter-${i}`,
-        label: text,
+        // GroupC jan2: config starters are English labels; display
+        // localizes for ar/ur, payload below stays English routing.
+        label: localizeStarterLabel(text, this.config.locale),
         action: funnel ? 'navigate' as const : 'send_text' as const,
         payload: funnel ? '/signup' : text,
         variant: i === 0 ? 'primary' as const : 'secondary' as const,
@@ -6727,16 +6744,16 @@ export class ChatWidget {
     const c = this.config.primaryColor || '#006248';
     const dark = this.darkenHex(c, 0.2);
     const vis = this.isOpen ? 'none' : 'flex';
-    return `position:fixed;bottom:calc(20px + env(safe-area-inset-bottom,0px));${pos}height:48px;padding:0 18px;border-radius:24px;background:linear-gradient(135deg,${c} 0%,${dark} 100%);color:#fff;cursor:pointer;display:${vis};align-items:center;gap:9px;box-shadow:0 8px 32px ${this.hexToRgba(c, 0.45)},0 2px 8px rgba(0,0,0,0.1);z-index:999999;transition:transform 0.2s cubic-bezier(0.34,1.56,0.64,1), box-shadow 0.2s ease;border:2px solid rgba(255,255,255,0.2);font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;font-size:13.5px;font-weight:600;letter-spacing:0.01em;white-space:nowrap;animation:cw-bubble-pulse 3s ease-in-out infinite;`;
+    return `position:fixed;bottom:calc(20px + env(safe-area-inset-bottom,0px));${pos}height:48px;padding:0 18px;border-radius:24px;background:linear-gradient(135deg,${c} 0%,${dark} 100%);color:#fff;cursor:pointer;display:${vis};align-items:center;gap:9px;box-shadow:0 8px 32px ${this.hexToRgba(c, 0.45)},0 2px 8px rgba(0,0,0,0.1);z-index:999999;transition:transform 0.2s cubic-bezier(0.34,1.56,0.64,1), box-shadow 0.2s ease;border:2px solid rgba(255,255,255,0.2);font-family:${WIDGET_FONT_STACK};font-size:13.5px;font-weight:600;letter-spacing:0.01em;white-space:nowrap;animation:cw-bubble-pulse 3s ease-in-out infinite;`;
   }
 
   private getContainerStyles(): string {
     const pos = this.config.position === 'bottom-left' ? 'left:20px;' : 'right:20px;';
     this.mobileLayout = typeof window !== 'undefined' && window.innerWidth < 640;
     if (this.mobileLayout) {
-      return `position:fixed;left:10px;right:10px;bottom:10px;width:auto;height:min(70dvh, 600px);background:var(--cw-bg-color,#FAFBFC);z-index:999998;flex-direction:column;overflow:hidden;border-radius:20px;box-shadow:0 24px 80px rgba(15, 23, 42, 0.25),0 0 0 1px rgba(0,0,0,0.04);font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;padding-bottom:env(safe-area-inset-bottom,0px);`;
+      return `position:fixed;left:10px;right:10px;bottom:10px;width:auto;height:min(70dvh, 600px);background:var(--cw-bg-color,#FAFBFC);z-index:999998;flex-direction:column;overflow:hidden;border-radius:20px;box-shadow:0 24px 80px rgba(15, 23, 42, 0.25),0 0 0 1px rgba(0,0,0,0.04);font-family:${WIDGET_FONT_STACK};padding-bottom:env(safe-area-inset-bottom,0px);`;
     }
-    return `position:fixed;bottom:20px;${pos}width:380px;max-width:min(calc(100vw - 24px), 380px);height:min(640px, calc(100dvh - 80px));background:var(--cw-bg-color,#FAFBFC);border-radius:18px;box-shadow:0 24px 80px rgba(15, 23, 42, 0.22),0 0 0 1px rgba(0,0,0,0.04);z-index:999998;flex-direction:column;overflow:hidden;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;padding-bottom:env(safe-area-inset-bottom,0px);`;
+    return `position:fixed;bottom:20px;${pos}width:380px;max-width:min(calc(100vw - 24px), 380px);height:min(640px, calc(100dvh - 80px));background:var(--cw-bg-color,#FAFBFC);border-radius:18px;box-shadow:0 24px 80px rgba(15, 23, 42, 0.22),0 0 0 1px rgba(0,0,0,0.04);z-index:999998;flex-direction:column;overflow:hidden;font-family:${WIDGET_FONT_STACK};padding-bottom:env(safe-area-inset-bottom,0px);`;
   }
 
   private getChatIconSvg(): string {
@@ -7293,6 +7310,30 @@ export class ChatWidget {
     // fresh config destroyed conversation UI state (see below).
     for (const key of Object.keys(merged) as (keyof WidgetConfig)[]) {
       if (merged[key] === undefined || merged[key] === null) delete merged[key];
+    }
+    // GroupC jan2 consent re-key: a data-token embed mounted
+    // tenant-less; the config payload names its tenant. Adopt it
+    // for consent storage only (identity/transport keys below are
+    // still never overwritten by a poll): a choice already stored
+    // for THIS tenant applies and hides the prompt; a decision
+    // made this page load under the 'site' fallback migrates to
+    // the tenant key (it was this tenant's prompt); otherwise the
+    // prompt stays and the eventual decision stores per tenant.
+    const remoteTenantId = typeof (merged as any).tenantId === 'string'
+      && (merged as any).tenantId ? (merged as any).tenantId as string : undefined;
+    if (remoteTenantId && remoteTenantId !== this.consentTenantId) {
+      const stored = readStoredConsentChoice(remoteTenantId);
+      this.consentTenantId = remoteTenantId;
+      if (stored) {
+        this.consentChoice = stored;
+        if (this.config.consentPromptEnabled !== false
+          && typeof window !== 'undefined') {
+          (window as any).BurFlowConsent = stored;
+        }
+        this.hideConsentCard();
+      } else if (this.consentChoice) {
+        storeConsentChoice(remoteTenantId, this.consentChoice);
+      }
     }
     for (const key of ['sessionId', 'tenantId', 'apiUrl', 'apiKey', 'widgetToken'] as const) {
       delete (merged as Record<string, unknown>)[key];

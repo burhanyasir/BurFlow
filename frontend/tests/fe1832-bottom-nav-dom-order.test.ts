@@ -19,7 +19,7 @@ import { fileURLToPath } from 'node:url';
 const here = dirname(fileURLToPath(import.meta.url));
 const shell = readFileSync(join(here, '..', 'src/components/dash/shell.tsx'), 'utf8');
 
-const bottomNavAt = shell.indexOf('sticky bottom-0 z-30 grid grid-cols-5');
+const bottomNavAt = shell.indexOf('sticky bottom-0 z-30 grid grid-cols-4');
 const mainAt = shell.indexOf('id="main-content"');
 const headerAt = shell.indexOf('<header className="sticky top-0');
 

@@ -116,7 +116,7 @@ const InsightsDashboard = lazy(() => import('./pages/admin/insights/InsightsDash
 const KnowledgeDashboard = lazy(() => import('./pages/admin/knowledge/KnowledgeDashboard'));
 const DataSourcesPage = lazy(() => import('./pages/admin/data-sources/DataSourcesPage'));
 const LeadInboxPage = lazy(() => import('./pages/admin/leads/LeadInboxPage'));
-const AgentInboxPage = lazy(() => import('./pages/admin/agent/AgentInboxPage'));
+const AgentWorkspacePage = lazy(() => import('./pages/admin/agent/workspace/AgentWorkspacePage'));
 const UnansweredDashboard = lazy(() => import('./pages/admin/unanswered/UnansweredDashboard'));
 const WidgetDashboard = lazy(() => import('./pages/admin/widget/WidgetDashboard'));
 const FollowUpQueuePage = lazy(() => import('./pages/admin/followups/FollowUpQueuePage'));
@@ -280,7 +280,7 @@ function RoutesWithAnimation() {
         {/* Admin Dashboard Routes */}
         <Route path="/invite/:token" element={<ProtectedRoute><AcceptInvitePage /></ProtectedRoute>} />
         <Route path="/dashboard" element={<ProtectedRoute><DashboardPage /></ProtectedRoute>} />
-        <Route path="/agent" element={<ProtectedRoute><AgentInboxPage /></ProtectedRoute>} />
+        <Route path="/agent" element={<ProtectedRoute><AgentWorkspacePage /></ProtectedRoute>} />
         <Route path="/dashboard/executive" element={<ProtectedRoute><ExecutiveDashboard /></ProtectedRoute>} />
         <Route path="/dashboard/conversations" element={<ProtectedRoute><ConversationDashboard /></ProtectedRoute>} />
         <Route path="/dashboard/conversations/:sessionId" element={<ProtectedRoute><ConversationDetailPage /></ProtectedRoute>} />

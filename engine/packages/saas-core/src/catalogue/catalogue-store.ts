@@ -156,6 +156,17 @@ export function ensureCatalogueSchema(db: SqlDatabase): void {
 
 function mapRow(r: any): CatalogueRow {
   const form = (isCatalogueForm(r.form) ? r.form : 'single') as CatalogueForm;
+  // GroupC jan2: the scanned photo rides the payload column (the
+  // same slot typed-records regroup reads), so one stored shape
+  // serves legacy catalogue rows and typed product records.
+  let payloadImage: string | null = null;
+  try {
+    const payload = typeof r.payload === 'string' && r.payload
+      ? JSON.parse(r.payload) : r.payload;
+    if (payload && typeof payload.imageUrl === 'string' && payload.imageUrl) {
+      payloadImage = payload.imageUrl;
+    }
+  } catch { payloadImage = null; }
   // PG BOOLEAN or SQLite INTEGER.
   const approved = r.approved_by_owner === true || Number(r.approved_by_owner) === 1;
   return {
@@ -171,6 +182,7 @@ function mapRow(r: any): CatalogueRow {
     compareAtCents: r.compare_at_cents === null || r.compare_at_cents === undefined
       ? null : Number(r.compare_at_cents),
     sourceUrl: r.source_url ?? null,
+    imageUrl: payloadImage,
     sourceHash: r.source_hash,
     observedAt: r.observed_at,
     validUntil: r.valid_until ?? null,
@@ -281,13 +293,15 @@ export function writeCatalogueScan(
         id, tenant_id, product_id, title, form, variant, price_cents,
         currency, compare_at_cents, source_url, source_hash,
         observed_at, valid_until, approved_by_owner, status,
-        kind, confidence, source_kind,
+        kind, confidence, source_kind, payload,
         created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
         title = excluded.title,
         compare_at_cents = excluded.compare_at_cents,
         source_url = excluded.source_url,
+        payload = CASE WHEN excluded.payload IS NOT NULL
+          THEN excluded.payload ELSE tenant_catalogue.payload END,
         source_hash = excluded.source_hash,
         observed_at = excluded.observed_at,
         valid_until = excluded.valid_until,
@@ -311,6 +325,7 @@ export function writeCatalogueScan(
           ? 'service' : 'product'),
         r.confidence ?? LEGACY_CATALOGUE_CONFIDENCE,
         r.sourceKind ?? 'page-text',
+        r.imageUrl ? JSON.stringify({ imageUrl: r.imageUrl }) : null,
         now, now);
       if (!result || result.changes === 0) {
         throw new Error('catalogue row id belongs to another tenant — refusing cross-tenant write');
@@ -349,6 +364,147 @@ export function writeCatalogueScan(
     }
   });
   run();
+  return { written: parsed.length, staleMarked, conflicts };
+}
+
+/** Chunk size for batched IN (...) / multi-row VALUES writes:
+ *  40 rows x 20 params stays under SQLite's 999-variable floor. */
+export const CATALOGUE_WRITE_CHUNK = 40;
+
+export function chunked<T>(items: T[], size = CATALOGUE_WRITE_CHUNK): T[][] {
+  const out: T[][] = [];
+  for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
+  return out;
+}
+
+/** Batched status write shared by the async writers: one UPDATE
+ *  per (status, chunk) instead of one sync-bridge op per row. */
+export async function updateCatalogueStatusesAsync(
+  tx: AsyncSqlDatabase,
+  tenantId: string,
+  rows: Array<{ id: string; status: string }>,
+  now: string,
+): Promise<void> {
+  const byStatus = new Map<string, string[]>();
+  for (const row of rows) {
+    byStatus.set(row.status, [...(byStatus.get(row.status) || []), row.id]);
+  }
+  for (const [status, ids] of byStatus) {
+    for (const part of chunked(ids, 400)) {
+      await tx.run(
+        `UPDATE tenant_catalogue SET status = ?, updated_at = ?
+          WHERE tenant_id = ? AND id IN (${part.map(() => '?').join(', ')})`,
+        [status, now, tenantId, ...part]);
+    }
+  }
+}
+
+/**
+ * Async-pool twin of writeCatalogueScan (speed/ops group D jan2).
+ * The sync writer ran per-row upsert + per-row status UPDATE on
+ * the Atomics.wait bridge inside the API process: a rescan during
+ * traffic froze every visitor for 100s of bridge ops (lag spike
+ * class, recentMax 5.8s live 1 Jan). Same semantics — upsert by
+ * id, owner approval never reset, stale/conflict recompute over
+ * touched products, cross-tenant id is an error rolling the whole
+ * batch back — but multi-row VALUES upserts + batched status
+ * UPDATEs on one pinned pool connection, so the event loop never
+ * blocks and a scan is a handful of round-trips. No DDL (see
+ * getCatalogueRowsAsync): schema is migration/boot-gate owned,
+ * callers ensure it once at boot for SQLite.
+ */
+export async function writeCatalogueScanAsync(
+  asyncDb: AsyncSqlDatabase,
+  tenantId: string,
+  parsed: ParsedCatalogueRow[],
+): Promise<CatalogueScanResult> {
+  assertTenantId(tenantId);
+  for (const r of parsed) {
+    if (r.tenantId !== tenantId) {
+      throw new Error('catalogue row tenant mismatch — refusing cross-tenant write');
+    }
+  }
+  // Same fact twice in one batch: last wins (sync per-row order),
+  // and multi-row ON CONFLICT cannot touch one id twice.
+  const fresh = [...new Map(parsed.map((r) => [r.id, r])).values()];
+  const now = new Date().toISOString();
+  const bool = (v: boolean) => (asyncDb.dialect === 'postgres' ? v : v ? 1 : 0);
+  const productIds = [...new Set(fresh.map((r) => r.productId))];
+  let staleMarked = 0;
+  let conflicts: CatalogueConflict[] = [];
+
+  await asyncDb.withTransaction(async (tx) => {
+    for (const part of chunked(fresh)) {
+      const values = part.map(() =>
+        `(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?)`)
+        .join(', ');
+      const params: unknown[] = [];
+      for (const r of part) {
+        params.push(
+          r.id, r.tenantId, r.productId, r.title, r.form, r.variant,
+          r.priceCents, r.currency, r.compareAtCents, r.sourceUrl,
+          r.sourceHash, r.observedAt, r.validUntil,
+          bool(r.approvedByOwner),
+          r.kind ?? (r.form === 'service' || r.form === 'menu'
+            ? 'service' : 'product'),
+          r.confidence ?? LEGACY_CATALOGUE_CONFIDENCE,
+          r.sourceKind ?? 'page-text',
+          now, now);
+      }
+      const result = await tx.run(`
+        INSERT INTO tenant_catalogue (
+          id, tenant_id, product_id, title, form, variant, price_cents,
+          currency, compare_at_cents, source_url, source_hash,
+          observed_at, valid_until, approved_by_owner, status,
+          kind, confidence, source_kind,
+          created_at, updated_at)
+        VALUES ${values}
+        ON CONFLICT(id) DO UPDATE SET
+          title = excluded.title,
+          compare_at_cents = excluded.compare_at_cents,
+          source_url = excluded.source_url,
+          source_hash = excluded.source_hash,
+          observed_at = excluded.observed_at,
+          valid_until = excluded.valid_until,
+          kind = excluded.kind,
+          confidence = excluded.confidence,
+          source_kind = excluded.source_kind,
+          updated_at = excluded.updated_at
+        WHERE tenant_catalogue.tenant_id = excluded.tenant_id`, params);
+      // Tenant predicate on conflict (hunt1953 M1, same as sync):
+      // a foreign row id updates zero rows, so changes < batch
+      // size means cross-tenant reuse — error, whole batch rolls
+      // back, never a silent partial write.
+      if (!result || result.changes !== part.length) {
+        throw new Error('catalogue row id belongs to another tenant — refusing cross-tenant write');
+      }
+    }
+
+    if (productIds.length) {
+      const freshIds = new Set(fresh.map((r) => r.id));
+      const existing: CatalogueRow[] = [];
+      for (const part of chunked(productIds, 400)) {
+        const rows = await tx.query(
+          `SELECT * FROM tenant_catalogue
+            WHERE tenant_id = ? AND product_id IN (${part.map(() => '?').join(', ')})
+              AND kind IN ('product', 'service')
+              AND status != 'stale'`, [tenantId, ...part]);
+        existing.push(...rows.map(mapRow));
+      }
+      const staleIds: string[] = [];
+      const live: CatalogueRow[] = [];
+      for (const row of existing) {
+        if (!freshIds.has(row.id) && !row.approvedByOwner) staleIds.push(row.id);
+        else live.push(row);
+      }
+      staleMarked = staleIds.length;
+      await updateCatalogueStatusesAsync(
+        tx, tenantId, staleIds.map((id) => ({ id, status: 'stale' })), now);
+      const marked = markCatalogueConflicts(live);
+      conflicts = marked.conflicts;
+      await updateCatalogueStatusesAsync(tx, tenantId, marked.rows, now);
+    }
+  });
   return { written: parsed.length, staleMarked, conflicts };
 }
 
@@ -449,13 +605,11 @@ export interface CatalogueTextSource {
  * one scan batch. An empty parse writes NOTHING — a partial or
  * failed crawl must never stale the existing catalogue.
  */
-export function syncCatalogueFromTexts(
-  db: SqlDatabase,
+function parseCatalogueSources(
   tenantId: string,
   sources: CatalogueTextSource[],
-  opts: { currencyHint?: string; sourceKind?: string; confidence?: number } = {},
-): CatalogueScanResult & { parsed: number; skipped: number } {
-  assertTenantId(tenantId);
+  opts: { currencyHint?: string; sourceKind?: string; confidence?: number },
+): { rows: ParsedCatalogueRow[]; skipped: number } {
   const byId = new Map<string, ParsedCatalogueRow>();
   let skipped = 0;
   for (const source of sources) {
@@ -468,13 +622,48 @@ export function syncCatalogueFromTexts(
       confidence: opts.confidence,
     });
     skipped += parsed.skipped;
-    for (const row of parsed.rows) byId.set(row.id, row);
+    for (const row of parsed.rows) {
+      // Same record seen from two sources (feed + page): the copy
+      // carrying the scanned photo must not lose to a photo-less
+      // twin parsed later (groupC jan2 placeholder cards).
+      const prev = byId.get(row.id);
+      byId.set(row.id, prev && !row.imageUrl && prev.imageUrl
+        ? { ...row, imageUrl: prev.imageUrl } : row);
+    }
   }
-  const rows = [...byId.values()];
+  return { rows: [...byId.values()], skipped };
+}
+
+export function syncCatalogueFromTexts(
+  db: SqlDatabase,
+  tenantId: string,
+  sources: CatalogueTextSource[],
+  opts: { currencyHint?: string; sourceKind?: string; confidence?: number } = {},
+): CatalogueScanResult & { parsed: number; skipped: number } {
+  assertTenantId(tenantId);
+  const { rows, skipped } = parseCatalogueSources(tenantId, sources, opts);
   if (!rows.length) {
     return { written: 0, staleMarked: 0, conflicts: [], parsed: 0, skipped };
   }
   const result = writeCatalogueScan(db, tenantId, rows);
+  return { ...result, parsed: rows.length, skipped };
+}
+
+/** Async-pool twin (group D jan2): same parse + empty-writes-
+ *  nothing discipline, batched async writer. Preferred wherever
+ *  the pool is wired so a scan never freezes chat. */
+export async function syncCatalogueFromTextsAsync(
+  asyncDb: AsyncSqlDatabase,
+  tenantId: string,
+  sources: CatalogueTextSource[],
+  opts: { currencyHint?: string; sourceKind?: string; confidence?: number } = {},
+): Promise<CatalogueScanResult & { parsed: number; skipped: number }> {
+  assertTenantId(tenantId);
+  const { rows, skipped } = parseCatalogueSources(tenantId, sources, opts);
+  if (!rows.length) {
+    return { written: 0, staleMarked: 0, conflicts: [], parsed: 0, skipped };
+  }
+  const result = await writeCatalogueScanAsync(asyncDb, tenantId, rows);
   return { ...result, parsed: rows.length, skipped };
 }
 

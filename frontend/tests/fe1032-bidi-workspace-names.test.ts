@@ -29,10 +29,10 @@ const PDI = '\\\\u2069';
 const isolated = (head: string, expr: string, tail = '') =>
   new RegExp(head + FSI + '\\$\\{' + expr + '\\}' + PDI + tail);
 
-test('statusSentence: workspace name isolated, English frame outside', () => {
+test('Command centre sub: workspace name isolated, English frame outside', () => {
   const s = read('src/pages/admin/dashboard/DashboardPage.tsx');
-  assert.doesNotMatch(s, /Here's how \$\{workspaceName\} is doing/);
-  assert.match(s, isolated("Here's how ", 'workspaceName', ' is doing this week\\.'));
+  assert.doesNotMatch(s, /sub=\{`\$\{workspaceName\}, last 7 days`\}/);
+  assert.match(s, isolated('sub=\{`', 'workspaceName', ', last 7 days`\}'));
 });
 
 test('billing sub: workspace name isolated', () => {

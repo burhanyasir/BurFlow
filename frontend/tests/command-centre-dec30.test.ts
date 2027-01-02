@@ -81,7 +81,7 @@ test('hour labels + dashboard wires CommandCentre with existing data', () => {
   assert.match(page, /<CommandCentre/);
   assert.match(page, /visitor=\{visitor\.data\}/);
   const panel = read('../src/components/dash/CommandCentre.tsx');
-  for (const label of ['Revenue attribution', 'Conversion funnel', 'Busy hours', 'Visitor cohorts', 'Knowledge gaps', 'Response time', 'Not measured yet']) {
+  for (const label of ['Visitor behaviour', 'Where visitors drop off', 'Live chats', 'Knowledge gaps', 'Alerts', 'Take over', 'not measured yet']) {
     assert.ok(panel.includes(label) || label === 'Visitor cohorts', label);
   }
 });
