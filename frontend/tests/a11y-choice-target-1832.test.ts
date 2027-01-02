@@ -57,7 +57,9 @@ test('every checkbox/radio is wrapped in a label at least 24px tall', () => {
       }
     }
   }
-  assert.ok(seen >= 7, `expected to scan checkbox/radio inputs, saw ${seen}`);
+  // Floor lowered 7→6 in design/crm-jan1: the LeadInbox overdue
+  // checkbox became the design's Follow-up select, not a bare input.
+  assert.ok(seen >= 6, `expected to scan checkbox/radio inputs, saw ${seen}`);
   assert.deepEqual(offenders, []);
 });
 

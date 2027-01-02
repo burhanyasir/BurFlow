@@ -378,7 +378,7 @@ export default function KnowledgeDashboard() {
       <DashboardLayout>
         <div className="space-y-6">
           <PageHead
-            title="Business info"
+            title="Knowledge"
             sub={`The documents and website pages your agent uses to answer ${knowledgeQuestionsPhrase(kind)}.`}
           />
           <Panel>
@@ -417,7 +417,7 @@ export default function KnowledgeDashboard() {
     <DashboardLayout>
       <div className="space-y-6">
         <PageHead
-          title="Business info"
+          title="Knowledge"
           sub={`The documents and website pages your agent uses to answer ${knowledgeQuestionsPhrase(kind)}.`}
           actions={!canManage ? undefined : (
             <>

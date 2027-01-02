@@ -95,10 +95,10 @@ test('toast: file name + fetched/invalid URL isolated', () => {
   assert.match(faq, isolated('Could not fetch ', 'url', ' \\(cross-origin blocked\\)'));
 });
 
-test('title props: welcome name + search query isolated', () => {
+test('title props: workspace name + search query isolated', () => {
   const dash = read('src/pages/admin/dashboard/DashboardPage.tsx');
-  assert.doesNotMatch(dash, /`Welcome back, \$\{welcomeName\}`/);
-  assert.match(dash, isolated('Welcome back, ', 'welcomeName'));
+  assert.doesNotMatch(dash, /sub=\{`\$\{workspaceName\}, last 7 days`\}/);
+  assert.match(dash, isolated('sub=\{`', 'workspaceName', ', last 7 days`\}'));
   const conv = read('src/pages/admin/conversations/ConversationDashboard.tsx');
   assert.doesNotMatch(conv, /No conversations match “\$\{query\}”/);
   assert.match(conv, isolated('No conversations match “', 'query', '”'));

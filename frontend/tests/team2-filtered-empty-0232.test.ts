@@ -22,10 +22,12 @@ test('Leads filtered-empty does not claim "No leads yet"', () => {
   // Filter state must drive the empty state, not just the body copy.
   assert.match(leads, /const leadsFiltered = stageFilter !== '' \|\| overdueOnly;/);
   assert.match(leads, /match these filters/);
-  // Working clear action resets both filters and pagination.
+  // Working clear action resets every board filter (design/crm-jan1:
+  // search/stage/tag/assigned/follow-up share one clearBoardFilters).
+  assert.match(leads, /onClick=\{clearBoardFilters\}/);
   assert.match(
     leads,
-    /onClick=\{\(\) => \{ setStageFilter\(''\); setOverdueOnly\(false\); setPage\(0\); \}\}/,
+    /const clearBoardFilters = \(\) => \{\s*setSearch\(''\); setStageFilter\(''\); setTagFilter\(''\); setAssignedFilter\(''\);\s*setFollowUpFilter\('any'\); setOverdueOnly\(false\);\s*\};/,
   );
   assert.match(leads, />\s*Clear filters\s*</);
   // Truly-empty title is still there for the unfiltered case.

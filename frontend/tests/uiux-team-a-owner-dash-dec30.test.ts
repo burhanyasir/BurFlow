@@ -32,9 +32,11 @@ const charts = read('src/components/dash/charts.tsx');
 const ui = read('src/components/dash/ui.tsx');
 const visitor = read('src/components/dash/VisitorInsights.tsx');
 
-test('visitor panel precedes KPI cards on Home, Executive and Results', () => {
-  assert.ok(home.indexOf('<VisitorInsights') < home.indexOf('label="Chats this week"'),
-    'Home: visitors (main product) before chat numbers');
+test('visitor behaviour is a first-row panel on Home; visitor panel precedes KPI cards on Executive and Results', () => {
+  const centre = readFileSync(new URL('../src/components/dash/CommandCentre.tsx', import.meta.url), 'utf8');
+  assert.ok(home.indexOf('<CommandCentre') !== -1, 'Home renders the Command centre');
+  assert.ok(centre.indexOf('title="Visitor behaviour"') < centre.indexOf('title={recentTitle}'),
+    'visitor behaviour panel precedes recent outcomes on Home');
   assert.ok(exec.indexOf('<VisitorInsights key={visitorRefresh} kind={kind} compact />\n            </DashboardSection>\n\n            {/* Section 1') !== -1
     || exec.lastIndexOf('<VisitorInsights') < exec.indexOf('<DashboardKpiSection'),
     'Executive: visitors before KPI section');

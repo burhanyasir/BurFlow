@@ -72,7 +72,7 @@ test('More-sheet scroll region leaves top room for the first link outline', () =
 });
 
 test('mobile bottom nav leaves edge room for the strong-focus outline', () => {
-  const nav = tagFrom('sticky bottom-0 z-30 grid grid-cols-5', 300);
+  const nav = tagFrom('sticky bottom-0 z-30 grid grid-cols-4', 300);
   assert.match(nav, /px-1\.5/, 'bottom nav pads 6px at the edges (was px-1 = 4px, strong-focus needs 5px)');
   assert.doesNotMatch(nav, /\bpx-1\b(?!\\?\.)/, 'old 4px edge padding gone');
 });

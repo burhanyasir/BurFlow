@@ -48,7 +48,7 @@ test('clear-search buttons are as large as their 44px input allows', () => {
 test('sidebar icon targets and logo links are 44px', () => {
   assert.doesNotMatch(shell, /grid size-9 (shrink-0 )?place-items-center rounded-(lg|full)/,
     'no 36px icon-button targets left in the chrome');
-  assert.match(shell, /grid size-11 shrink-0 place-items-center rounded-lg border border-hairline/,
+  assert.match(shell, /grid size-11 shrink-0 place-items-center rounded-lg border border-white\/20/,
     'collapse toggle is 44px');
   assert.match(shell, /collapsed \? 'absolute -right-\[22px\] top-4/,
     'collapsed collapse toggle keeps half-overlap at 44px (was -right-[18px] for 36px)');
@@ -71,7 +71,7 @@ test('nav rows and standalone text links meet 44px (text links were ~16px, under
     'sidebar Help & guides is 44px, matching the More-sheet copy');
   assert.match(shell, /to="\/contact" className="inline-flex min-h-11 items-center /,
     'sidebar Contact us is 44px, matching the More-sheet copy');
-  assert.match(shell, /className="mt-1 inline-flex min-h-11 items-center text-xs font-semibold text-primary/,
+  assert.match(shell, /className="mt-1 inline-flex min-h-11 items-center text-xs font-semibold text-\[var\(--dash-lime\)\]/,
     'billing link is 44px (was ~16px standalone text link)');
   assert.match(shell, /role="menuitem" tabIndex=\{-1\} onClick=\{load\} className="[^"]*min-h-11 min-w-11/,
     'bell Retry is 44px (was min-h-6/24)');
