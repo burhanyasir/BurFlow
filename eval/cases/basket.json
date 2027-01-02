@@ -113,14 +113,19 @@
     "source": "repo fixtures: basket-buyintent-dec31.test.ts + compound-1253 test (vest 59.95/2-pack 99.95, mat 64.95, car hammock 79.95, cat hammock 44.95, bandana 2-pack 24.95, splash 49.95)",
     "assertions": {
       "maxLatencyMs": 20000,
-      "mustContain": [
-        "A$144.90"
+      "mustContainAny": [
+        [
+          "A$144.90",
+          "Aap kis ki baat kar rahe hain",
+          "Which one do you mean"
+        ]
       ],
       "mustNotContain": [
-        "A$164.85"
+        "A$164.85",
+        "A$179.90"
       ]
     },
-    "notes": "hammock here = cat window hammock in fixture; if live binds car hammock this case must be split, not loosened"
+    "notes": "Coordinator decision 2027-01-02: bare ambiguous product ('hammock' = cat window vs car hammock) clarifies, never arbitrary bind; clarify-or-correct (A$144.90 only if cat hammock is the named/resolved one). A$179.90 (car-hammock bind) must never appear from the bare word."
   },
   {
     "id": "basket-1vest-1mat",
@@ -381,5 +386,39 @@
         "A$249.80"
       ]
     }
+  },
+  {
+    "id": "basket-bare-mat-ambiguous",
+    "category": "basket",
+    "tenant": {
+      "slug": "burhan-s-organization-9ee3ad",
+      "kind": "commerce-pet"
+    },
+    "input": {
+      "kind": "typed",
+      "text": "2 vest and 2 mat total?"
+    },
+    "critical": true,
+    "status": "verified",
+    "source": "live ship271 probe 2027-01-01: legacy A$249.85 mat misbound to Mat Puzzle Feeder; correct cooling-mat basket A$229.85 or explicit which-mat clarify",
+    "assertions": {
+      "maxLatencyMs": 20000,
+      "mustNotContain": [
+        "A$249.85",
+        "A$249.80",
+        "Puzzle Feeder"
+      ],
+      "halves": [
+        {
+          "name": "correct total or which-mat clarify",
+          "anyOf": [
+            "A$229.85",
+            "which one do you mean",
+            "kis ki baat"
+          ]
+        }
+      ]
+    },
+    "notes": "bare head noun shared by cooling/litter mats: clarify or bind cooling mat per catalogue, never feeder/nearest price"
   }
 ]
