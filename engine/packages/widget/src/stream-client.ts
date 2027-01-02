@@ -431,20 +431,34 @@ export async function streamChat(options: StreamClientOptions): Promise<void> {
       let attempt = await jsonAttempt();
       if (attempt.ok || signal?.aborted) return;
       lastStatus = attempt.status;
-      // Fast-failing 502s (instance waking/restarting) exhaust the
-      // 1.5s+4s ladder in ~6s, well before a 12-60s cold wake
-      // finishes. One more attempt after 8s covers that window —
-      // but only when attempts failed fast: if they already burned
-      // most of the 90s UI watchdog on timeouts, settle honestly
-      // instead of starting an attempt the watchdog will cut off.
-      const stillRetryable = !isTerminalCode(lastErrorCode)
+      // Cold wake (group D jan2): free-plan spin-down + migration
+      // + Neon wake measured >30s first hit, up to ~60s. The old
+      // ladder allowed ONE extra attempt and only when elapsed
+      // <45s: fast 502s exhausted it by ~14s, and a hung attempt
+      // against the waking instance settled unavailable at ~70s
+      // even though the server was up and the 90s UI watchdog had
+      // room. Keep retrying every 8s while an attempt can still
+      // finish inside the watchdog (start <58s + 8s sleep + 20s
+      // attempt cap = <86s). Same idempotency key throughout, so
+      // no attempt can double-persist the visitor message.
+      let stillRetryable = !isTerminalCode(lastErrorCode)
         && (lastStatus === undefined || lastStatus === 429 || lastStatus >= 500);
-      if (stillRetryable && rateLimitWaitExceeds(8_000)) { settleRateLimited(); return; }
-      if (stillRetryable && Date.now() - ladderStartedAt < 45_000 && !signal?.aborted) {
+      // Cap the extra attempts (shared per-IP limiter until
+      // TRUST_PROXY=2 lands — a waking instance must not turn
+      // every visitor into a retry storm).
+      let wakeAttempts = 0;
+      while (stillRetryable && !signal?.aborted && wakeAttempts < 4
+        && Date.now() - ladderStartedAt < 58_000) {
+        wakeAttempts += 1;
+        if (rateLimitWaitExceeds(8_000)) { settleRateLimited(); return; }
         await sleep(Math.max(8_000, remainingRetryAfterMs()));
         if (signal?.aborted) return;
         attempt = await jsonAttempt();
         if (attempt.ok || signal?.aborted) return;
+        if (isTerminalCode(attempt.code)) { onError(terminalCodeMessage(attempt.code)); return; }
+        lastStatus = attempt.status;
+        stillRetryable = !isTerminalCode(lastErrorCode)
+          && (lastStatus === undefined || lastStatus === 429 || lastStatus >= 500);
       }
     }
     if (lastErrorCode === CHAT_TURN_IN_PROGRESS_CODE && !signal?.aborted) {

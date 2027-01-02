@@ -5317,3 +5317,50 @@ export function formLocaleForVisitorMessage(
   if (FORM_DE.test(folded)) return 'de';
   return undefined;
 }
+
+/**
+ * Starter-chip labels (groupC jan2): remote config starterOptions
+ * are server-derived ENGLISH labels and rendered verbatim, so an
+ * Arabic/Urdu locale showed English chips beside localized chrome
+ * (partial translation). Known platform starter labels localize
+ * here; unknown labels are the tenant's own words and pass through
+ * unchanged. Display only — the click payload stays the original
+ * English routing text.
+ */
+const STARTER_LABELS: Record<string, { ar: string; ur: string }> = {
+  'View Pricing': { ar: 'خطط الأسعار', ur: 'قیمت کے پلان' },
+  'See Pricing': { ar: 'خطط الأسعار', ur: 'قیمت کے پلان' },
+  'Check Pricing': { ar: 'الأسعار', ur: 'قیمتیں' },
+  'Check pricing': { ar: 'الأسعار', ur: 'قیمتیں' },
+  'Check a price': { ar: 'ما السعر؟', ur: 'قیمت بتائیں' },
+  'See Features': { ar: 'المزايا', ur: 'فیچرز دیکھیں' },
+  'View Features': { ar: 'المزايا', ur: 'فیچرز دیکھیں' },
+  'Book a Demo': { ar: 'احجز عرضًا', ur: 'ڈیمو بک کریں' },
+  'Book a demo': { ar: 'احجز عرضًا', ur: 'ڈیمو بک کریں' },
+  'Watch Demo': { ar: 'شاهد العرض', ur: 'ڈیمو دیکھیں' },
+  'Start Free': { ar: 'ابدأ مجانًا', ur: 'مفت شروع کریں' },
+  'Start free': { ar: 'ابدأ مجانًا', ur: 'مفت شروع کریں' },
+  'How It Works': { ar: 'كيف يعمل؟', ur: 'یہ کیسے کام کرتا ہے؟' },
+  'How does it work?': { ar: 'كيف يعمل؟', ur: 'یہ کیسے کام کرتا ہے؟' },
+  'What does it do?': { ar: 'ماذا يفعل؟', ur: 'یہ کیا کرتا ہے؟' },
+  'What do you offer?': { ar: 'ماذا تقدمون؟', ur: 'آپ کیا پیش کرتے ہیں؟' },
+  'Best sellers': { ar: 'الأكثر مبيعاً؟', ur: 'سب سے بہترین کیا ہے؟' },
+  'Best sellers?': { ar: 'الأكثر مبيعاً؟', ur: 'سب سے بہترین کیا ہے؟' },
+  'Size help': { ar: 'مساعدة المقاس', ur: 'سائز کی مدد' },
+  'Shipping & delivery': { ar: 'الشحن والتوصيل', ur: 'شپنگ اور ڈیلیوری' },
+  'Returns & exchange': { ar: 'الإرجاع والاستبدال', ur: 'واپسی اور تبدیلی' },
+  'Book an appointment': { ar: 'احجز موعدًا', ur: 'اپائنٹمنٹ بک کریں' },
+  'View services': { ar: 'الخدمات', ur: 'سروسز دیکھیں' },
+  'Opening hours': { ar: 'ساعات العمل', ur: 'کھلنے کے اوقات' },
+  'Opening Hours': { ar: 'ساعات العمل', ur: 'کھلنے کے اوقات' },
+  'View the menu': { ar: 'عرض القائمة', ur: 'مینیو دیکھیں' },
+  'Make a reservation': { ar: 'احجز طاولة', ur: 'ٹیبل بک کریں' },
+  'Talk to the team': { ar: 'تحدث إلى الفريق', ur: 'ٹیم سے بات کریں' },
+};
+
+export function localizeStarterLabel(label: string, locale?: string): string {
+  const lang = detectLocale(locale);
+  if (lang !== 'ar' && lang !== 'ur') return label;
+  const clean = String(label || '').replace(/^[^\p{L}\p{N}]+/u, '').trim();
+  return STARTER_LABELS[clean]?.[lang] || label;
+}
