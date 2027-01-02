@@ -280,6 +280,7 @@ const STRINGS: Record<RendererLocale, T> = {
     declineOos: 'I can\'t help with that here — I don\'t have access to other businesses\' or customers\' private information. Ask me about what is listed here and I will help.',
     notListed: 'That is not listed here.',
     notListedTitle: '{title} is listed, but that detail is not.',
+    availabilityNotListed: 'I don\'t have that option listed here, so I cannot confirm it from the listed information — the team can confirm.',
     capability: 'That is not something this business offers.',
     capabilityShipping: 'Shipping is not something this business offers.',
     capabilityBooking: 'Bookings or appointments are not something this business offers.',
@@ -350,6 +351,7 @@ const STRINGS: Record<RendererLocale, T> = {
     declineOos: 'Is mein yahan madad nahi kar sakta — doosre businesses ya customers ki private maloomat tak meri rasai nahi hai. Jo yahan listed hai us ke baare mein poochein, madad kar dunga.',
     notListed: 'Yeh yahan listed nahi hai.',
     notListedTitle: '{title} listed hai, lekin yeh tafseel listed nahi hai.',
+    availabilityNotListed: 'Yeh option yahan listed nahi hai, is liye listed maloomat se confirm nahi kar sakta — team confirm kar degi.',
     capability: 'Yeh is business ki offer nahi hai.',
     capabilityShipping: 'Shipping is business ki offer nahi hai.',
     capabilityBooking: 'Booking ya appointment is business ki offer nahi hai.',
@@ -987,6 +989,8 @@ function renderNonAnswer(
         });
       } else if (result.reason === 'sizing-not-listed') {
         text = ctx.t.sizingNotListed;
+      } else if (result.reason === 'availability-not-listed') {
+        text = ctx.t.availabilityNotListed;
       } else {
         text = title
           ? fill(ctx.t.notListedTitle, { title })

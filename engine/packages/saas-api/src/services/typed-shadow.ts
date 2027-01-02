@@ -1161,6 +1161,123 @@ function detectFacets(input: {
     }
   }
 
+  // Compound second-facet class (2027-01-02 21:53 PKT hunt):
+  // "book a table for 4 Friday 8pm, and do you have vegan
+  // options?" captured the booking and ignored the vegan half.
+  // The planner minted facets only for policy/plan/booking/
+  // sizing/quantity concepts, so a dietary/menu attribute
+  // question — and a price question naming a service by a
+  // non-head title token ("how much is a checkup?" beside an
+  // appointment booking) — tailed as an unresolved handoff,
+  // which blocks the canary serve gate and leaves the legacy
+  // partial standing. Both halves are facets now: each binds
+  // listed records when they state it, and an empty binding
+  // renders honest not-listed, never silence. Capability-
+  // question frames are excluded — there the facet words ask
+  // what the product does for other businesses, not this one.
+  if (!capabilityKinds.size) {
+    // Dietary / menu-attribute facet (intent 'availability').
+    // Positive attributes match the attribute word itself;
+    // free-from attributes match only a free-from statement in
+    // the record ("contains gluten" must never answer a
+    // gluten-free ask, "vegetarian" never a vegan ask).
+    const DIETARY_CONCEPTS: Array<{
+      key: string; triggers: string[]; recordRe: RegExp;
+    }> = [
+      { key: 'vegan', triggers: ['vegan'], recordRe: /\bvegan\b/i },
+      { key: 'vegetarian', triggers: ['vegetarian'],
+        recordRe: /\bvegetarian\b/i },
+      { key: 'halal', triggers: ['halal'], recordRe: /\bhalal\b/i },
+      { key: 'kosher', triggers: ['kosher'], recordRe: /\bkosher\b/i },
+      { key: 'gluten-free', triggers: ['gluten', 'gluten-free'],
+        recordRe: /\bgluten[-\s]free\b/i },
+      { key: 'dairy-free',
+        triggers: ['dairy', 'dairy-free', 'lactose', 'lactose-free'],
+        recordRe: /\b(?:dairy|lactose)[-\s]free\b/i },
+      { key: 'nut-free', triggers: ['nut-free', 'peanut-free'],
+        recordRe: /\b(?:nut|peanut)[-\s]free\b/i },
+      { key: 'allergy',
+        triggers: ['allergy', 'allergies', 'allergic', 'allergen'],
+        recordRe: /\ballerg(?:y|ies|en|ens)\b/i },
+    ];
+    const recordText = (r: TypedRecord): string => {
+      if (r.kind === 'product' || r.kind === 'service') {
+        return `${r.title} ${r.description ?? ''}`;
+      }
+      if (r.kind === 'feature') return `${r.title} ${r.statement}`;
+      return r.title;
+    };
+    for (const concept of DIETARY_CONCEPTS) {
+      const anchorIdxs = tokens
+        .map((t, i) => (concept.triggers.includes(t.lower) ? i : -1))
+        .filter((i) => i >= 0);
+      if (!anchorIdxs.length) continue;
+      const bound = records.filter((r) =>
+        (r.kind === 'product' || r.kind === 'service'
+          || r.kind === 'feature')
+        && concept.recordRe.test(recordText(r)));
+      pushFacet({
+        intent: 'availability', policyTopic: null, bookingKind: null,
+        anchorIdxs, quantity: null, conceptWords: [concept.key],
+        candidateIds: bound.slice(0, 40).map((r) => r.id),
+        facetKey: `dietary-${concept.key}`,
+      });
+    }
+
+    // Price-question facet: a price ask in its own clause that
+    // names a listed service/product by any distinctive title
+    // token, where title binding found no commerce match
+    // (head-noun rule) and no plan/policy facet owns the
+    // clause. Superlative asks keep the selection shortcut.
+    const hasSelection = [...CHEAPEST_WORDS, ...MOST_EXPENSIVE_WORDS]
+      .some((w) => wordSet.has(w))
+      || (wordSet.has('expensive') && wordSet.has('most'));
+    const priceIdx = tokens.findIndex((t) =>
+      ['price', 'cost', 'charges', 'kitna', 'kitne', 'kitni', 'much']
+        .includes(t.lower));
+    if (!input.commerceMatch && !hasSelection && priceIdx >= 0
+      && !facets.some((f) => f.intent === 'plan-pricing')) {
+      const [clauseStart, clauseEnd] = clauseRange(
+        message, tokens, priceIdx);
+      const clauseTokens = tokens.slice(clauseStart, clauseEnd + 1);
+      const clauseOwned = clauseTokens.some((t) =>
+        POLICY_TOPIC_WORDS.some(([w]) => w === t.lower)
+        || BOOKING_KIND_WORDS.some(([w]) => w === t.lower)
+        || ['book', 'booking', 'schedule'].includes(t.lower));
+      if (!clauseOwned) {
+        const clauseStems = new Map(
+          clauseTokens.map((t) => [stem(t.lower), t]));
+        const generic = new Set([
+          'service', 'product', 'menu', 'dish', 'item', 'option',
+          'price', 'cost', 'charge', 'much', 'many',
+        ]);
+        const bound: TypedRecord[] = [];
+        const overlapIdxs: number[] = [];
+        for (const record of records) {
+          if (record.kind !== 'service' && record.kind !== 'product') {
+            continue;
+          }
+          const hit = titleTokens(record.title).find((w) =>
+            w.length >= 3 && !generic.has(w) && clauseStems.has(w));
+          if (!hit) continue;
+          bound.push(record);
+          overlapIdxs.push(
+            tokens.findIndex((t) => t === clauseStems.get(hit)));
+        }
+        if (bound.length) {
+          pushFacet({
+            intent: 'price', policyTopic: null, bookingKind: null,
+            anchorIdxs: [...new Set([priceIdx, ...overlapIdxs])]
+              .sort((a, b) => a - b),
+            quantity: null, conceptWords: [],
+            candidateIds: bound.slice(0, 5).map((r) => r.id),
+            facetKey: 'compound-price',
+          });
+        }
+      }
+    }
+  }
+
   // Cooling discovery: heat concept + listed cooling products,
   // no record named — list the cooling kind set from records.
   if (!input.commerceMatch && !facets.length) {
@@ -1538,6 +1655,7 @@ export function buildDeterministicTypedPlan(input: {
   const subrequests: PlanSubrequest[] = [];
   const covered: PlanSpan[] = [];
   const anchorIdxsBySub = new Map<PlanSubrequest, number[]>();
+  const facetKeyBySub = new Map<PlanSubrequest, string>();
 
   const push = (
     span: PlanSpan,
@@ -1748,7 +1866,12 @@ export function buildDeterministicTypedPlan(input: {
       // match with disjoint candidates.
       && !(facet.facetKey && facet.candidateIds?.length
         && !facet.candidateIds.some(
-          (id) => sub.candidateIds.includes(id))));
+          (id) => sub.candidateIds.includes(id)))
+      // Distinct keyed facets (vegan vs gluten-free halves of
+      // one compound ask) never merge into one subrequest —
+      // merging would silently drop the unbound half.
+      && !(facet.facetKey && facetKeyBySub.has(sub)
+        && facetKeyBySub.get(sub) !== facet.facetKey));
     if (existing) {
       // Merge facet anchors into the pre-bound match so clause
       // expansion covers every clause naming the facet ("Do you
@@ -1781,12 +1904,16 @@ export function buildDeterministicTypedPlan(input: {
     }
     const anchor = tokens[facet.anchorIdxs[0]];
     if (!anchor) continue;
-    push(spanOf(message, anchor.start, anchor.end), facet.intent, {
-      candidateIds,
-      quantity: facet.quantity,
-      policyTopic: facet.policyTopic,
-      bookingKind: facet.bookingKind,
-    }, facet.anchorIdxs);
+    const minted = push(
+      spanOf(message, anchor.start, anchor.end), facet.intent, {
+        candidateIds,
+        quantity: facet.quantity,
+        policyTopic: facet.policyTopic,
+        bookingKind: facet.bookingKind,
+      }, facet.anchorIdxs);
+    if (minted && facet.facetKey) {
+      facetKeyBySub.set(minted, facet.facetKey);
+    }
   }
 
   // Listing/feature facets beside other facets (compound asks):
@@ -1830,7 +1957,11 @@ export function buildDeterministicTypedPlan(input: {
   };
   // A capability-question half already covers its clause; a
   // listing facet over the same words would split the answer.
-  if (!facets.some((f) => f.facetKey === 'capability-booking')) {
+  if (!facets.some((f) => f.facetKey === 'capability-booking')
+    // A dietary facet already answers the menu-attribute half;
+    // a whole-menu listing beside it would present non-matching
+    // dishes as part of that answer.
+    && !facets.some((f) => f.intent === 'availability')) {
     listingFacet(
       ['services', 'treatments', 'courses', 'menu', 'dishes'], 'service');
   }
@@ -1845,7 +1976,7 @@ export function buildDeterministicTypedPlan(input: {
   // matches absorb only contiguous intent/question tokens.
   const FACET_EXPAND_INTENTS = new Set([
     'policy', 'booking', 'sizing', 'plan-pricing', 'out-of-scope',
-    'features', 'general-info', 'attribute',
+    'features', 'general-info', 'attribute', 'availability',
   ]);
   const orderedSubs = [...subrequests]
     .sort((a, b) => a.span.start - b.span.start);
@@ -1853,7 +1984,10 @@ export function buildDeterministicTypedPlan(input: {
     orderedSubs.map((sub) => [sub, { ...sub.span }]));
   orderedSubs.forEach((sub, i) => {
     const expandable = FACET_EXPAND_INTENTS.has(sub.intent)
-      || (sub.intent === 'quantity-total' && !sub.candidateIds.length);
+      || (sub.intent === 'quantity-total' && !sub.candidateIds.length)
+      // Facet-minted price question covers its whole clause;
+      // title-matched price spans keep match absorption.
+      || facetKeyBySub.get(sub) === 'compound-price';
     if (!expandable || sub.negated) return;
     const anchors = anchorIdxsBySub.get(sub) ?? [];
     if (!anchors.length) return;
