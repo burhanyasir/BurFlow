@@ -51,7 +51,7 @@ test('confirm: owner admin tenant name x3 + request label x2 isolated', () => {
   assert.doesNotMatch(s, /confirm\(`Move \$\{tenant\?\.name/);
   assert.match(s, isolated('Move ', "tenant\\?\\.name \\|\\| 'this business'", ' to the '));
   assert.match(s, isolated('Set ', "tenant\\?\\.name \\|\\| 'this business'", ' to '));
-  assert.match(s, isolated('Restart the plan for ', "tenant\\?\\.name \\|\\| 'this business'", ' for 30 days'));
+  assert.match(s, isolated('Restart ', "tenant\\?\\.name \\|\\| 'this business'", ' on the '));
   const labels = s.match(/` \(\\u2068\$\{label\}\\u2069\)`/g) || [];
   assert.equal(labels.length, 2, 'approve + reject request label isolated');
 });

@@ -238,7 +238,9 @@ function snapshotRows(data: unknown, prefix = '', depth = 0, out: [string, strin
   return out;
 }
 
-export default function AdminCommandCentre({ notify, initialTenants, onChanged }: {
+export default function AdminCommandCentre({ notify, initialTenants, onChanged, section = 'all' }: {
+  /** Owner page split: businesses+powers / announcement+flags / audit. */
+  section?: 'all' | 'tenants' | 'flags' | 'audit';
   notify: (msg: string, kind: 'success' | 'error') => void;
   /** Parent's unfiltered newest-100 list, so first paint needs no
    *  duplicate fetch. Null when that load failed. */
@@ -857,8 +859,8 @@ export default function AdminCommandCentre({ notify, initialTenants, onChanged }
     <section aria-label="Admin command centre" className="rounded-3xl border border-hairline bg-surface p-5 shadow-soft sm:p-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="flex items-center gap-2 font-display text-lg font-bold tracking-tight">
-            <ShieldAlert className="size-5 text-primary" /> Admin Command Centre
+          <h2 className="flex items-center gap-2 font-display text-[15px] font-bold tracking-tight">
+            <ShieldAlert className="size-5 text-primary" /> {section === 'flags' ? 'Announcements & feature flags' : section === 'audit' ? 'Audit log' : 'Admin Command Centre'}
           </h2>
           <p className="mt-0.5 text-xs text-muted-foreground">
             Har business owner ek jagah — usage, knowledge, leads, bought, health aur saari powers.
@@ -876,6 +878,7 @@ export default function AdminCommandCentre({ notify, initialTenants, onChanged }
         </div>
       </div>
 
+      {(section === 'all' || section === 'tenants') && (<>
       {/* A+B view toggle */}
       <div className="mt-5 flex flex-wrap items-center gap-3">
         <div role="group" aria-label="View" className="flex rounded-full border border-hairline bg-surface-2 p-1">
@@ -896,11 +899,11 @@ export default function AdminCommandCentre({ notify, initialTenants, onChanged }
       {/* Search + filters + sort */}
       <div className="mt-4 grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
         <label className="relative block sm:col-span-2 lg:col-span-1">
-          <Search className="pointer-events-none absolute left-4 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
+          <Search className="pointer-events-none absolute start-4 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
           <span className="sr-only">Search businesses</span>
           <input type="search" dir="auto" value={search} onChange={(e) => setSearch(e.target.value)}
             placeholder="Business name ya ID search karen…"
-            className="min-h-11 w-full rounded-full border border-hairline bg-surface py-2 pl-11 pr-4 text-sm" />
+            className="min-h-11 w-full rounded-full border border-hairline bg-surface py-2 ps-11 pe-4 text-sm" />
         </label>
         <select aria-label="Filter by plan" value={planFilter} onChange={(e) => setPlanFilter(e.target.value)} className={inputCls}>
           <option value="">Sab plans</option>
@@ -928,7 +931,7 @@ export default function AdminCommandCentre({ notify, initialTenants, onChanged }
       <div className="mt-5">
         {emptyState ?? (view === 'table' ? (
           <div className="overflow-x-auto rounded-2xl border border-hairline">
-            <table className="w-full min-w-[1020px] border-collapse text-left text-sm">
+            <table className="w-full min-w-[1020px] border-collapse text-start text-sm">
               <thead>
                 <tr className="border-b border-hairline bg-surface-2 text-xs uppercase tracking-wide text-muted-foreground">
                   <th scope="col" className="px-4 py-3 font-bold">Business</th>
@@ -1029,8 +1032,9 @@ export default function AdminCommandCentre({ notify, initialTenants, onChanged }
         ))}
       </div>
 
+      </>)}
       {/* Announcement composer */}
-      <div id="owner-announcement" className="mt-8 scroll-mt-24 rounded-2xl bg-surface-2 p-4 sm:p-5">
+      {(section === 'all' || section === 'flags') && (<div id="owner-announcement" className="mt-8 scroll-mt-24 rounded-2xl bg-surface-2 p-4 sm:p-5">
         <h3 className="flex items-center gap-2 text-sm font-bold">
           <Megaphone className="size-4 text-primary" /> Announcement
         </h3>
@@ -1068,17 +1072,16 @@ export default function AdminCommandCentre({ notify, initialTenants, onChanged }
         </div>
         <textarea value={announceMessage} onChange={(e) => setAnnounceMessage(e.target.value)}
           placeholder="Announcement ka message likhen…" dir="auto" rows={3}
-          className="mt-2 w-full rounded-2xl border border-hairline bg-surface px-4 py-3 text-sm" />
+          className="mt-2 w-full rounded-3xl border border-hairline bg-surface shadow-soft px-4 py-3 text-sm" />
         <button type="button" disabled={Boolean(busy.announcement)} onClick={sendAnnouncement}
           className={`${primaryBtn} mt-3`}>
           {busy.announcement ? <Loader2 className="size-4 animate-spin" /> : <Megaphone className="size-4" />}
           {busy.announcement ? 'Bhej raha hai…' : 'Announcement bhejo'}
         </button>
-      </div>
-
-      <div className="mt-4 grid gap-4 lg:grid-cols-2">
+      </div>)}
+      <div className={`mt-4 grid gap-4 ${section === 'all' ? 'lg:grid-cols-2' : ''}`}>
         {/* Feature flags */}
-        <div className="rounded-2xl bg-surface-2 p-4 sm:p-5">
+        {(section === 'all' || section === 'flags') && (<div className="rounded-2xl bg-surface-2 p-4 sm:p-5">
           <h3 className="flex items-center gap-2 text-sm font-bold">
             <Flag className="size-4 text-primary" /> Feature flags
           </h3>
@@ -1163,10 +1166,10 @@ export default function AdminCommandCentre({ notify, initialTenants, onChanged }
               </div>
             </>
           )}
-        </div>
+        </div>)}
 
         {/* Audit log */}
-        <div className="rounded-2xl bg-surface-2 p-4 sm:p-5">
+        {(section === 'all' || section === 'audit') && (<div className="rounded-2xl bg-surface-2 p-4 sm:p-5">
           <div className="flex items-center justify-between gap-3">
             <h3 className="flex items-center gap-2 text-sm font-bold">
               <ListChecks className="size-4 text-primary" /> Audit log
@@ -1186,7 +1189,7 @@ export default function AdminCommandCentre({ notify, initialTenants, onChanged }
           ) : audit.length === 0 ? (
             <p className="mt-3 text-sm text-muted-foreground">Abhi koi audit record nahi hai.</p>
           ) : (
-            <ul className="mt-3 max-h-80 space-y-1 overflow-y-auto pr-1">
+            <ul className="mt-3 max-h-80 space-y-1 overflow-y-auto pe-1">
               {audit.map((item) => (
                 <li key={item.id} className="flex min-h-11 items-center justify-between gap-3 rounded-xl bg-surface px-3 py-2 text-sm">
                   <span className="min-w-0 truncate">
@@ -1201,7 +1204,7 @@ export default function AdminCommandCentre({ notify, initialTenants, onChanged }
               ))}
             </ul>
           )}
-        </div>
+        </div>)}
       </div>
 
       {/* Confirm dialog (destructive actions) */}
@@ -1236,7 +1239,7 @@ export default function AdminCommandCentre({ notify, initialTenants, onChanged }
       {snapshot && (
         <div className="fixed inset-0 z-50 bg-black/50" role="presentation" onClick={() => setSnapshot(null)}>
           <aside role="dialog" aria-modal="true" aria-label={`Read-only snapshot of ${snapshot.name}`}
-            className="absolute right-0 top-0 flex h-full w-full max-w-lg flex-col border-l border-hairline bg-surface shadow-lift"
+            className="absolute end-0 top-0 flex h-full w-full max-w-lg flex-col border-l border-hairline bg-surface shadow-lift"
             onClick={(e) => e.stopPropagation()}>
             <div className="flex items-start justify-between gap-3 border-b border-hairline p-5">
               <div className="min-w-0">

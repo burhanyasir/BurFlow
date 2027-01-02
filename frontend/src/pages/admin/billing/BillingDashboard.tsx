@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { DashboardLayout } from '../../../components/dashboard';
-import { PageHead, DashButton, Panel, StatCard, EmptyState } from '../../../components/dash/ui';
+import { PageHead, DashButton, Panel, StatCard, EmptyState, ErrorBanner } from '../../../components/dash/ui';
 import { useAuth } from '../../../lib/auth-context';
 import { apiClient } from '../../../lib/api-client';
 import { useToast } from '../../../components/ui/Toast';
@@ -45,15 +45,6 @@ function normalizePeriod(value: string | undefined): BillingPeriod {
 type BillingSection = 'current' | 'plans' | 'usage' | 'pending' | 'tickets' | 'history';
 interface PaymentHistory { invoices: Array<{ id: string; status: string; amount: number; currency: string; paidAt: string | null; periodStart?: string }>; payments: Array<{ id: string; status: string; amount: number; currency: string; method?: string; paidAt: string | null; createdAt?: string }>; invoicesTotal?: number; paymentsTotal?: number; }
 
-function SectionError({ title, message, onRetry }: { title: string; message: string; onRetry: () => void }) {
-  return (
-    <div className="flex flex-wrap items-center gap-3 rounded-2xl border border-error-500/20 bg-error-300/25 px-4 py-3" role="alert">
-      <AlertTriangle className="size-5 shrink-0 text-error-500" />
-      <p className="flex-1 text-sm"><span className="font-semibold">{title}</span> — {message}</p>
-      <DashButton variant="ghost" onClick={onRetry}><RefreshCw className="size-4" /> Retry</DashButton>
-    </div>
-  );
-}
 
 export default function BillingDashboard() {
   const navigate = useNavigate(); const { user, tenant } = useAuth(); const { addToast } = useToast();
@@ -289,9 +280,9 @@ export default function BillingDashboard() {
   if (loading) {
     return (
       <DashboardLayout>
-        <div className="animate-pulse space-y-6">
+        <div className="animate-pulse space-y-4">
           <div className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-3">
-            {[0, 1, 2].map(i => <div key={i} className="h-36 rounded-2xl border border-hairline bg-surface" />)}
+            {[0, 1, 2].map(i => <div key={i} className="h-36 rounded-3xl border border-hairline bg-surface shadow-soft" />)}
           </div>
           <div className="h-48 rounded-3xl border border-hairline bg-surface" />
           <div className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
@@ -304,7 +295,7 @@ export default function BillingDashboard() {
 
   return (
     <DashboardLayout>
-      <div className="space-y-6">
+      <div className="space-y-4">
         <PageHead
           title="Billing"
           sub={`Your plan, usage and payments for \u2068${workspaceName}\u2069.`}
@@ -316,7 +307,7 @@ export default function BillingDashboard() {
         />
 
         {sectionErrors.pending && (
-          <SectionError title="Couldn't check for a pending plan request" message={sectionErrors.pending} onRetry={loadData} />
+          <ErrorBanner title="Couldn't check for a pending plan request" message={sectionErrors.pending} onRetry={loadData} />
         )}
 
         {pendingRequest && (
@@ -338,7 +329,7 @@ export default function BillingDashboard() {
         {currentSub ? (
           <>
             {sectionErrors.current && (
-              <SectionError title="Couldn't refresh your current plan" message={sectionErrors.current} onRetry={loadData} />
+              <ErrorBanner title="Couldn't refresh your current plan" message={sectionErrors.current} onRetry={loadData} />
             )}
             <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
               <StatCard icon={<CreditCard className="size-4" />} label="Current plan" value={currentSub.planName} hint={statusLabel(currentSub)} />
@@ -348,7 +339,7 @@ export default function BillingDashboard() {
 
             <Panel>
               <div className="flex flex-wrap items-center justify-between gap-3">
-                <h2 className="text-lg font-bold tracking-tight">Usage this month</h2>
+                <h2 className="text-[15px] font-bold tracking-tight">Usage this month</h2>
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="inline-flex items-center gap-1 rounded-full bg-ember-soft px-3 py-1 text-xs font-semibold"><Zap className="size-3.5 text-primary" /> {currentSub.planName} plan</span>
                   <span className="inline-flex items-center gap-1 rounded-full bg-ember-soft px-3 py-1 text-xs font-semibold">{statusLabel(currentSub)}</span>
@@ -362,7 +353,7 @@ export default function BillingDashboard() {
             </Panel>
 
             <Panel>
-              <h2 className="text-lg font-bold tracking-tight">Your plan</h2>
+              <h2 className="text-[15px] font-bold tracking-tight">Your plan</h2>
               <dl className="mt-4 space-y-2 text-sm text-muted-foreground">
                 <div className="flex flex-wrap gap-x-2"><dt className="font-semibold text-foreground">Status:</dt><dd>{statusLabel(currentSub)}</dd></div>
                 {fmtDate(currentSub.trialEnd) && currentSub.onTrial && (
@@ -442,7 +433,7 @@ export default function BillingDashboard() {
             <Panel>
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
-                  <h2 className="text-lg font-bold tracking-tight">Plans</h2>
+                  <h2 className="text-[15px] font-bold tracking-tight">Plans</h2>
                   <p className="mt-1 text-sm text-muted-foreground">
                     Choose the plan that fits how many conversations you expect.
                     {checkoutConfigured
@@ -478,7 +469,7 @@ export default function BillingDashboard() {
               </div>
               {sectionErrors.plans && (
                 <div className="mt-4">
-                  <SectionError title="Couldn't load plans" message={sectionErrors.plans} onRetry={loadData} />
+                  <ErrorBanner title="Couldn't load plans" message={sectionErrors.plans} onRetry={loadData} />
                 </div>
               )}
               {!sectionErrors.plans && displayPlans.length === 0 && (
@@ -547,10 +538,10 @@ export default function BillingDashboard() {
             </Panel>
 
             <Panel>
-                <h2 className="text-lg font-bold tracking-tight">Usage history</h2>
+                <h2 className="text-[15px] font-bold tracking-tight">Usage history</h2>
                 {sectionErrors.usage ? (
                   <div className="mt-4">
-                    <SectionError title="Couldn't load usage history" message={sectionErrors.usage} onRetry={loadData} />
+                    <ErrorBanner title="Couldn't load usage history" message={sectionErrors.usage} onRetry={loadData} />
                   </div>
                 ) : usage.length === 0 ? (
                   <p className="mt-4 rounded-2xl border border-dashed border-hairline bg-surface-2/50 p-4 text-center text-sm text-muted-foreground">No usage history yet.</p>
@@ -559,7 +550,7 @@ export default function BillingDashboard() {
                   <table className="w-full min-w-[480px] text-sm">
                     <thead>
                       <tr className="border-b border-hairline">
-                        <th scope="col" className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider text-muted-foreground">Date</th>
+                        <th scope="col" className="px-4 py-3 text-start text-xs font-semibold uppercase tracking-wider text-muted-foreground">Date</th>
                         <th scope="col" className="px-4 py-3 text-right text-xs font-semibold uppercase tracking-wider text-muted-foreground">Conversations</th>
                         <th scope="col" className="hidden px-4 py-3 text-right text-xs font-semibold uppercase tracking-wider text-muted-foreground sm:table-cell">Messages</th>
                         <th scope="col" className="hidden px-4 py-3 text-right text-xs font-semibold uppercase tracking-wider text-muted-foreground md:table-cell">Uploads</th>
@@ -584,17 +575,17 @@ export default function BillingDashboard() {
             </Panel>
 
             <Panel>
-              <h2 className="text-lg font-bold tracking-tight">Payment history</h2>
+              <h2 className="text-[15px] font-bold tracking-tight">Payment history</h2>
               {sectionErrors.history ? (
-                <div className="mt-4"><SectionError title="Couldn't load payment history" message={sectionErrors.history} onRetry={loadData} /></div>
+                <div className="mt-4"><ErrorBanner title="Couldn't load payment history" message={sectionErrors.history} onRetry={loadData} /></div>
               ) : !history || (history.invoices.length === 0 && history.payments.length === 0) ? (
                 <p className="mt-4 rounded-2xl border border-dashed border-hairline bg-surface-2/50 p-4 text-center text-sm text-muted-foreground">No payments or invoices yet. Paid Whop purchases will appear here after checkout.</p>
               ) : (
                 <div className="mt-4 overflow-x-auto rounded-2xl border border-hairline">
                   <table className="w-full min-w-[480px] text-sm">
                     <thead><tr className="border-b border-hairline">
-                      <th scope="col" className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider text-muted-foreground">Date</th>
-                      <th scope="col" className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider text-muted-foreground">Type</th>
+                      <th scope="col" className="px-4 py-3 text-start text-xs font-semibold uppercase tracking-wider text-muted-foreground">Date</th>
+                      <th scope="col" className="px-4 py-3 text-start text-xs font-semibold uppercase tracking-wider text-muted-foreground">Type</th>
                       <th scope="col" className="px-4 py-3 text-right text-xs font-semibold uppercase tracking-wider text-muted-foreground">Amount</th>
                       <th scope="col" className="px-4 py-3 text-right text-xs font-semibold uppercase tracking-wider text-muted-foreground">Status</th>
                     </tr></thead>
@@ -628,7 +619,7 @@ export default function BillingDashboard() {
               <div className="flex items-center gap-3 mb-4">
                 <div className="flex size-8 items-center justify-center rounded-lg bg-primary/10"><Inbox className="size-4 text-primary" /></div>
                 <div>
-                  <h2 className="text-lg font-bold tracking-tight">Contact support</h2>
+                  <h2 className="text-[15px] font-bold tracking-tight">Contact support</h2>
                   <p className="text-sm text-muted-foreground">Need help? Send us a message and we'll get back to you.</p>
                 </div>
               </div>
@@ -659,7 +650,7 @@ export default function BillingDashboard() {
 
               {sectionErrors.tickets && (
                 <div className="mt-6">
-                  <SectionError title="Couldn't load your messages" message={sectionErrors.tickets} onRetry={loadData} />
+                  <ErrorBanner title="Couldn't load your messages" message={sectionErrors.tickets} onRetry={loadData} />
                 </div>
               )}
               {!sectionErrors.tickets && supportTickets.length === 0 && (

@@ -38,14 +38,14 @@ test('visitor behaviour is a first-row panel on Home; visitor panel precedes KPI
   assert.ok(centre.indexOf('title="Visitor behaviour"') < centre.indexOf('title={recentTitle}'),
     'visitor behaviour panel precedes recent outcomes on Home');
   assert.ok(exec.indexOf('<VisitorInsights key={visitorRefresh} kind={kind} compact />\n            </DashboardSection>\n\n            {/* Section 1') !== -1
-    || exec.lastIndexOf('<VisitorInsights') < exec.indexOf('<DashboardKpiSection'),
+    || exec.lastIndexOf('<VisitorInsights') < exec.indexOf('{kpiMetrics.map'),
     'Executive: visitors before KPI section');
   assert.ok(results.indexOf('<VisitorInsights') < results.indexOf('label="Chats"'),
     'Results: visitors before the four numbers');
 });
 
 test('clickable number cards announce label AND value', () => {
-  assert.match(charts, /aria-label=\{`\$\{label\}: \$\{value\}`\}/, 'BigNumber name carries the value');
+  assert.match(charts, /<StatCard label=\{label\} value=\{value\} onClick=\{onClick\}>/, 'BigNumber delegates to StatCard, whose name carries the value');
   assert.match(ui, /aria-label=\{ariaLabel \|\| `\$\{label\}: \$\{value\}`\}/, 'StatCard name carries the value');
 });
 

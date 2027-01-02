@@ -218,7 +218,7 @@ function AllowedDomainsPanel({ initial }: { initial?: WidgetSecurityFields | nul
   if (loadError) {
     return (
       <Panel>
-        <h2 className="text-lg font-bold tracking-tight">Allowed domains</h2>
+        <h2 className="text-[15px] font-bold tracking-tight">Allowed domains</h2>
         <p className="mt-1 text-sm text-muted-foreground">Couldn&apos;t load your domain settings. Nothing was changed.</p>
         <div className="mt-4"><DashButton variant="ghost" onClick={load}>Retry</DashButton></div>
       </Panel>
@@ -232,7 +232,7 @@ function AllowedDomainsPanel({ initial }: { initial?: WidgetSecurityFields | nul
     <Panel>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-lg font-bold tracking-tight">Allowed domains</h2>
+          <h2 className="text-[15px] font-bold tracking-tight">Allowed domains</h2>
           <p className="mt-1 text-sm text-muted-foreground">Your chat only works on these websites. Your website domain (and its www version) is added automatically when you save your website, scan it, or verify the install.</p>
         </div>
         <span className="inline-flex items-center gap-1 rounded-full bg-ember-soft px-3 py-1 text-xs font-semibold"><Globe className="size-3" /> {domains.length} domain{domains.length === 1 ? '' : 's'}</span>
@@ -526,13 +526,13 @@ export default function WidgetDashboard() {
   if (!authLoading && !canManage) {
     return (
       <DashboardLayout>
-        <div className="space-y-6">
+        <div className="space-y-4">
           <PageHead
             title="Chat on your website"
             sub="Put BurFlow on your website first, then make the chat look and sound like your business."
           />
           <Panel>
-            <h2 className="text-lg font-bold tracking-tight">Owners and admins only</h2>
+            <h2 className="text-[15px] font-bold tracking-tight">Owners and admins only</h2>
             <p className="mt-1 text-sm text-muted-foreground">
               Chat setup — the install code, appearance, allowed domains and
               pausing the chat — is managed by workspace owners and admins,
@@ -548,7 +548,7 @@ export default function WidgetDashboard() {
   return (
     <DashboardLayout>
       {loadFailed && configLoaded ? (
-        <div className="space-y-6">
+        <div className="space-y-4">
         <AllowedDomainsPanel />
         <EmptyState
           icon={<Palette className="size-6" />}
@@ -565,9 +565,9 @@ export default function WidgetDashboard() {
           actions={<DashButton onClick={() => navigate('/dashboard/onboarding')}>Go to setup guide</DashButton>}
         />
       ) : !configLoaded ? (
-        <div className="space-y-6">
+        <div className="space-y-4">
           <div className="h-28 animate-pulse rounded-3xl border border-hairline bg-surface" />
-          <div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
+          <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
             <div className="h-[420px] animate-pulse rounded-3xl border border-hairline bg-surface" />
             <div className="h-[420px] animate-pulse rounded-3xl border border-hairline bg-surface" />
           </div>
@@ -575,7 +575,7 @@ export default function WidgetDashboard() {
           <div className="h-80 animate-pulse rounded-3xl border border-hairline bg-surface" />
         </div>
       ) : (
-        <div className="space-y-6">
+        <div className="space-y-4">
           <PageHead
             title="Chat on your website"
             sub="Put BurFlow on your website first, then make the chat look and sound like your business."
@@ -592,7 +592,7 @@ export default function WidgetDashboard() {
           <Panel>
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
-                <h2 className="text-lg font-bold tracking-tight">Put BurFlow on your website</h2>
+                <h2 className="text-[15px] font-bold tracking-tight">Put BurFlow on your website</h2>
                 <p className="mt-1 text-sm text-muted-foreground">Add this install code to your website once and the chat appears for every visitor. First pick how your website is built:</p>
               </div>
               <span className="inline-flex items-center gap-1 rounded-full bg-ember-soft px-3 py-1 text-xs font-semibold"><Code className="size-3" /> {TABS.find(t => t.id === activeTab)?.label || 'HTML'}</span>
@@ -637,7 +637,7 @@ export default function WidgetDashboard() {
             <div className="mt-5 grid grid-cols-1 gap-4 md:grid-cols-2">
               <div className="rounded-2xl border border-hairline bg-surface-2/60 p-4">
                 <h3 className="text-sm font-semibold">{installSteps.title}</h3>
-                <ol className="mt-2 list-decimal space-y-1.5 pl-5 text-sm text-muted-foreground">
+                <ol className="mt-2 list-decimal space-y-1.5 ps-5 text-sm text-muted-foreground">
                   {installSteps.steps.map(step => <li key={step}>{step}</li>)}
                 </ol>
               </div>
@@ -656,9 +656,9 @@ export default function WidgetDashboard() {
 
           <AllowedDomainsPanel initial={securityInitial} />
 
-          <div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
+          <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
             <Panel>
-              <h2 className="text-lg font-bold tracking-tight">Appearance</h2>
+              <h2 className="text-[15px] font-bold tracking-tight">Appearance</h2>
               <p className="mt-1 text-sm text-muted-foreground">Chat language first — Arabic and Urdu switch the chat to a right-to-left (RTL) layout — then brand colour and where the chat button sits.</p>
               <div className="mt-6 space-y-5">
                 <div>
@@ -752,7 +752,7 @@ export default function WidgetDashboard() {
             </Panel>
 
             <Panel>
-              <h2 className="text-lg font-bold tracking-tight">Colours and branding</h2>
+              <h2 className="text-[15px] font-bold tracking-tight">Colours and branding</h2>
               <p className="mt-1 text-sm text-muted-foreground">Control how the chat matches your website's brand colours.</p>
               <div className="mt-6 space-y-5">
                 <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-hairline bg-surface-2/60 p-4">
@@ -842,11 +842,11 @@ export default function WidgetDashboard() {
             </Panel>
 
             <Panel>
-              <h2 className="text-lg font-bold tracking-tight">Preview</h2>
+              <h2 className="text-[15px] font-bold tracking-tight">Preview</h2>
               <p className="mt-1 text-sm text-muted-foreground">Preview only — this picture reflects your colour, position, greeting and starter questions, but it is not the live chat and cannot send messages. Try the real chat on your site after adding the install code.</p>
               <div dir={isRtlWidgetLocale(locale) ? 'rtl' : 'ltr'} className="relative mt-6 h-[380px] overflow-hidden rounded-2xl border border-hairline bg-surface-2/60">
                 <div className={cn('absolute bottom-4 transition-all z-10', position === 'right' ? 'right-4' : 'left-4')}>
-                  <div className="w-full max-w-[260px] overflow-hidden rounded-2xl border border-hairline bg-surface shadow-soft">
+                  <div className="w-full max-w-[260px] overflow-hidden rounded-3xl border border-hairline bg-surface shadow-soft">
                     <div className="flex items-center gap-3 p-3" style={{ backgroundColor: primaryColor }}>
                       <div className="flex h-8 w-8 items-center justify-center rounded-full bg-white/20 text-sm font-bold text-white">{(workspaceName || 'B').charAt(0).toUpperCase()}</div>
                       <div>
@@ -873,12 +873,12 @@ export default function WidgetDashboard() {
           </div>
 
           <Panel>
-            <h2 className="text-lg font-bold tracking-tight">Greeting and starter questions</h2>
+            <h2 className="text-[15px] font-bold tracking-tight">Greeting and starter questions</h2>
             <p className="mt-1 text-sm text-muted-foreground">Tune the greeting, launcher text, and starter questions shown to visitors.</p>
             <div className="mt-6 space-y-5">
               <div>
                 <label htmlFor="widget-greeting" className="mb-2 block text-xs font-semibold uppercase tracking-wider text-muted-foreground">Greeting message</label>
-                <textarea id="widget-greeting" dir="auto" rows={2} value={welcomeMessage} onChange={e => setWelcomeMessage(e.target.value)} className="w-full rounded-2xl border border-hairline bg-surface px-4 py-3 text-sm text-foreground outline-none transition placeholder:text-muted-foreground focus:border-primary/40" />
+                <textarea id="widget-greeting" dir="auto" rows={2} value={welcomeMessage} onChange={e => setWelcomeMessage(e.target.value)} className="w-full rounded-3xl border border-hairline bg-surface shadow-soft px-4 py-3 text-sm text-foreground outline-none transition placeholder:text-muted-foreground focus:border-primary/40" />
               </div>
               <div>
                 <label htmlFor="widget-launcher-text" className="mb-2 block text-xs font-semibold uppercase tracking-wider text-muted-foreground">Launcher text</label>

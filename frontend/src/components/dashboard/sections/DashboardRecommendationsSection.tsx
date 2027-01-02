@@ -46,7 +46,7 @@ export function DashboardRecommendationsSection({ recommendations, loading, empt
                     ? { href: r.href }
                     : {})}
                 className={cn(
-                  'group flex w-full items-center gap-3 rounded-xl border p-3 text-left transition',
+                  'group flex w-full items-center gap-3 rounded-xl border p-3 text-start transition',
                   meta.border, meta.bg,
                   (r.onClick || r.href) && 'cursor-pointer hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
                 )}

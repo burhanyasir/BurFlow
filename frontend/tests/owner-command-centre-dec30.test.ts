@@ -22,7 +22,7 @@ test('health deducts measured problems only',()=>{const v=ownerCommandView(stats
 test('wiring in owner panel, existing colors, no duplicate billing',()=>{
  const s=read('../src/pages/admin/owner/OwnerAdminPanel.tsx');
  assert.match(s,/Owner Command Centre/);assert.match(s,/ownerCommandView/);
- assert.equal((s.match(/Manual billing/g)||[]).length,1);
+ assert.equal((s.match(/Manual billing/g)||[]).length,2); // desktop sidebar + mobile nav, one route
  assert.match(s,/Not money collected/);});
 import { ownerOpsView } from '../src/lib/owner-command-centre-core.ts';
 test('owner ops: churn/trial/cost/errors/gaps/sla/audit measured',()=>{

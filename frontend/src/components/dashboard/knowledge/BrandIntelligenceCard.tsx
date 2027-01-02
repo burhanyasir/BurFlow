@@ -15,7 +15,7 @@ export function BrandIntelligenceCard({ scan, className }: BrandIntelligenceCard
   const bar = progressAttrs(confidence, 100, 'Brand confidence');
 
   return (
-    <div className={cn('glass rounded-2xl p-5', className)}>
+    <div className={cn('rounded-3xl border border-hairline bg-surface shadow-soft p-5', className)}>
       <div className="flex items-center gap-3">
         <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-success/[0.12] shrink-0">
           <Sparkles className="h-4 w-4 text-success" />

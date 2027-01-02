@@ -2,7 +2,7 @@ import { useState, useEffect } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { Badge } from '../../../components/ui/Badge';
 import { DashboardLayout } from '../../../components/dashboard';
-import { DashButton, EmptyState, Panel } from '../../../components/dash/ui';
+import { DashButton, EmptyState, Panel, PanelHead } from '../../../components/dash/ui';
 import { useSessionDetail, updateSessionStatus, assignSessionOwner, toggleSessionFlag, toggleSessionArchive, createSessionNote, updateSessionTags } from '../../../hooks/useConversationIntelligence';
 import { personaLabel, funnelLabel, sentimentLabel, statusLabel, statusVariant, eventTypeLabel, PREDEFINED_TAG_SET } from '../../../types/conversation-intelligence';
 import type { Note, TimelineEvent } from '../../../types/conversation-intelligence';
@@ -24,9 +24,9 @@ const OWNER_OPTIONS = [
 ];
 
 const selectClass =
-  'min-h-11 w-full rounded-xl border border-hairline bg-surface px-3 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary';
+  'min-h-11 w-full rounded-full border border-hairline bg-surface px-4 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary';
 const inputClass =
-  'min-h-11 min-w-0 flex-1 rounded-xl border border-hairline bg-surface px-3 text-sm text-foreground placeholder:text-muted-foreground/60 focus:outline-none focus:ring-2 focus:ring-primary';
+  'min-h-11 min-w-0 flex-1 rounded-full border border-hairline bg-surface px-4 text-sm text-foreground placeholder:text-muted-foreground/60 focus:outline-none focus:ring-2 focus:ring-primary';
 
 /** "sales_qualified" -> "Sales qualified"; already-human labels pass through. */
 function humanise(value: string): string {
@@ -37,9 +37,9 @@ function humanise(value: string): string {
 
 function SectionPanel({ title, children }: { title: string; children: React.ReactNode }) {
   return (
-    <Panel>
-      <h2 className="text-base font-bold tracking-tight">{title}</h2>
-      <div className="mt-3">{children}</div>
+    <Panel padding="sm">
+      <PanelHead title={title} />
+      {children}
     </Panel>
   );
 }
@@ -197,7 +197,7 @@ export default function ConversationDetailPage() {
           <div className="min-w-0 space-y-5">
             <Panel>
               <div className="flex items-center justify-between gap-2">
-                <h2 className="text-lg font-bold tracking-tight">Messages</h2>
+                <h2 className="text-[15px] font-bold tracking-tight">Messages</h2>
                 <span className="rounded-full bg-ember-soft px-3 py-1 text-xs font-semibold tabular-nums">{turns.length} messages</span>
               </div>
               {turns.length === 0 ? (

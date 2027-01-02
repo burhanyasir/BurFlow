@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { AlertTriangle, Gauge, Lightbulb, MessageSquare, RefreshCw } from 'lucide-react';
 import { DashboardLayout } from '../../../components/dashboard';
-import { PageHead, DashButton, Panel, StatCard } from '../../../components/dash/ui';
+import { PageHead, DashButton, Panel, StatCard, ErrorBanner } from '../../../components/dash/ui';
 import { fetchWithAuth } from '../../../lib/api-client';
 import { progressAttrs } from '../../../hooks/progressCore';
 import { conversationScanCoverageNote, usageHistoryCoverageNote, usageHistoryQuotaView, insightTrendPeriodLabel, insightTrendValueLabel, insightTrendChangeTone, type ConversationScanCoverage } from '../../../lib/visitor-insights-core';
@@ -49,17 +49,6 @@ interface TrendItem {
 
 type Section = 'usage' | 'history' | 'insights' | 'trends';
 
-function SectionError({ message, onRetry }: { message: string; onRetry: () => void }) {
-  return (
-    <div role="alert" className="flex flex-col items-center gap-3 rounded-2xl border border-error-300/40 bg-error-300/10 px-4 py-6 text-center">
-      <AlertTriangle className="size-5 text-error-500" aria-hidden />
-      <p className="text-sm text-foreground">{message}</p>
-      <DashButton variant="ghost" onClick={onRetry}>
-        <RefreshCw className="size-4" /> Retry
-      </DashButton>
-    </div>
-  );
-}
 
 function Chip({ label, tone }: { label: string; tone: 'success' | 'warning' | 'error' | 'info' | 'neutral' }) {
   const styles = {
@@ -278,11 +267,11 @@ export default function InsightsDashboard() {
       {loading ? (
         <div className="grid grid-cols-1 gap-3 sm:gap-4 md:grid-cols-2 lg:grid-cols-3" aria-label="Loading usage">
           {[0, 1, 2, 3, 4, 5].map((i) => (
-            <div key={i} className="h-36 animate-pulse rounded-2xl border border-hairline bg-surface" />
+            <div key={i} className="h-36 animate-pulse rounded-3xl border border-hairline bg-surface shadow-soft" />
           ))}
         </div>
       ) : (
-        <div className="space-y-6">
+        <div className="space-y-4">
           {conversationScanCoverageNote(scanCoverage, 'Notes and trends below') && (
             <div role="alert" className="rounded-2xl border border-warning/50 bg-warning/10 px-4 py-3 text-sm font-medium text-warning-600">
               {conversationScanCoverageNote(scanCoverage, 'Notes and trends below')}
@@ -290,12 +279,12 @@ export default function InsightsDashboard() {
           )}
           <Panel>
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <h2 className="text-lg font-bold tracking-tight">This month</h2>
+              <h2 className="text-[15px] font-bold tracking-tight">This month</h2>
               {usage && <Chip label={getUsageLabel(usagePct)} tone={usageTone(usagePct)} />}
             </div>
             <div className="mt-5">
               {errors.usage ? (
-                <SectionError message={errors.usage} onRetry={loadData} />
+                <ErrorBanner message={errors.usage} onRetry={loadData} />
               ) : (
                 <>
                   <div className="grid grid-cols-1 gap-3 tabular-nums sm:gap-4 md:grid-cols-3">
@@ -352,10 +341,10 @@ export default function InsightsDashboard() {
           </Panel>
 
           <Panel>
-            <h2 className="text-lg font-bold tracking-tight">Usage history</h2>
+            <h2 className="text-[15px] font-bold tracking-tight">Usage history</h2>
             <div className="mt-5">
               {errors.history ? (
-                <SectionError message={errors.history} onRetry={loadData} />
+                <ErrorBanner message={errors.history} onRetry={loadData} />
               ) : history.length === 0 ? (
                 <p className="py-6 text-center text-sm text-muted-foreground">
                   No usage history yet — it will appear as visitors chat with your agent.
@@ -387,7 +376,7 @@ export default function InsightsDashboard() {
                       <caption className="sr-only">Monthly conversations used against your monthly limit</caption>
                       <thead>
                         <tr className="border-b border-hairline">
-                          <th scope="col" className="px-3 py-2 text-left text-xs font-medium uppercase tracking-wider text-muted-foreground">Month</th>
+                          <th scope="col" className="px-3 py-2 text-start text-xs font-medium uppercase tracking-wider text-muted-foreground">Month</th>
                           <th scope="col" className="px-3 py-2 text-right text-xs font-medium uppercase tracking-wider text-muted-foreground">Conversations</th>
                           <th scope="col" className="px-3 py-2 text-right text-xs font-medium uppercase tracking-wider text-muted-foreground">Monthly limit</th>
                           <th scope="col" className="px-3 py-2 text-right text-xs font-medium uppercase tracking-wider text-muted-foreground">% of limit</th>
@@ -428,10 +417,10 @@ export default function InsightsDashboard() {
           </Panel>
 
           <Panel>
-            <h2 className="text-lg font-bold tracking-tight">Notes from your chats</h2>
+            <h2 className="text-[15px] font-bold tracking-tight">Notes from your chats</h2>
             <div className="mt-5">
               {errors.insights ? (
-                <SectionError message={errors.insights} onRetry={loadData} />
+                <ErrorBanner message={errors.insights} onRetry={loadData} />
               ) : insights.length === 0 ? (
                 <p className="py-6 text-center text-sm text-muted-foreground">
                   No notes yet — they appear as visitors chat with your agent.
@@ -458,13 +447,13 @@ export default function InsightsDashboard() {
           </Panel>
 
           <Panel>
-            <h2 className="text-lg font-bold tracking-tight">How things are changing</h2>
+            <h2 className="text-[15px] font-bold tracking-tight">How things are changing</h2>
             {trendPeriod && !errors.trends && trends.length > 0 && (
               <p className="mt-0.5 text-sm text-muted-foreground">{trendPeriod}</p>
             )}
             <div className="mt-5">
               {errors.trends ? (
-                <SectionError message={errors.trends} onRetry={loadData} />
+                <ErrorBanner message={errors.trends} onRetry={loadData} />
               ) : trends.length === 0 ? (
                 <p className="py-6 text-center text-sm text-muted-foreground">
                   Nothing to compare yet — this appears once there are earlier periods to compare with.
@@ -489,7 +478,7 @@ export default function InsightsDashboard() {
                       <caption className="sr-only">Measures compared with the previous period</caption>
                       <thead>
                         <tr className="border-b border-hairline">
-                          <th scope="col" className="px-3 py-2 text-left text-xs font-medium uppercase tracking-wider text-muted-foreground">Measure</th>
+                          <th scope="col" className="px-3 py-2 text-start text-xs font-medium uppercase tracking-wider text-muted-foreground">Measure</th>
                           <th scope="col" className="px-3 py-2 text-right text-xs font-medium uppercase tracking-wider text-muted-foreground">Current period</th>
                           <th scope="col" className="px-3 py-2 text-right text-xs font-medium uppercase tracking-wider text-muted-foreground">Previous period</th>
                           <th scope="col" className="px-3 py-2 text-right text-xs font-medium uppercase tracking-wider text-muted-foreground">Change</th>

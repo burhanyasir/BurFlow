@@ -3,7 +3,7 @@ import type { ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { DashboardLayout } from '../../../components/dashboard';
 import { useAnalytics, useSessions, useVisitorFunnel } from '../../../hooks/useConversationIntelligence';
-import { PageHead, DashButton, Panel, EmptyState } from '../../../components/dash/ui';
+import { PageHead, DashButton, Panel, EmptyState, PanelHead } from '../../../components/dash/ui';
 import { BigNumber, DayBars, HBar, Donut, UsageBar, TrendChip } from '../../../components/dash/charts';
 import { useBusinessKind, shouldShowBookingRow, readyToActLabel, bookingRequestsLabel, customerStageShortLabel, recordedRevenueLabel, recordedDealNoun, recordDealActionLabel, type BusinessKind } from '../../../lib/business-kind';
 import { rateOrNull } from '../dashboard/dashboardMetrics';
@@ -64,10 +64,9 @@ function minutesLabel(mins: number | null): string {
 
 function Section({ title, sub, children }: { title: string; sub?: string; children: ReactNode }) {
   return (
-    <Panel>
-      <h2 className="text-lg font-bold tracking-tight">{title}</h2>
-      {sub ? <p className="mt-0.5 text-sm text-muted-foreground">{sub}</p> : null}
-      <div className="mt-5">{children}</div>
+    <Panel padding="sm">
+      <PanelHead title={title} sub={sub} />
+      {children}
     </Panel>
   );
 }
@@ -180,7 +179,7 @@ export default function AnalyticsDashboard() {
   if (loading) {
     return (
       <DashboardLayout>
-        <div className="space-y-6" aria-label="Loading results">
+        <div className="space-y-4" aria-label="Loading results">
           <div className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
             {[0, 1, 2, 3].map((i) => (
               <div key={i} className="h-32 animate-pulse rounded-3xl border border-hairline bg-surface" />
@@ -257,7 +256,7 @@ export default function AnalyticsDashboard() {
           }
         />
       ) : (
-        <div className="space-y-6">
+        <div className="space-y-4">
           {conversationScanCoverageNote(data, 'Chat-quality numbers below') && (
             <div role="alert" className="rounded-2xl border border-warning/50 bg-warning/10 px-4 py-3 text-sm font-medium text-warning-600">
               {conversationScanCoverageNote(data, 'Chat-quality numbers below')}
@@ -389,7 +388,7 @@ export default function AnalyticsDashboard() {
             </div>
           </Section>
 
-          <div className="grid gap-6 lg:grid-cols-2">
+          <div className="grid gap-4 lg:grid-cols-2">
             {/* Where chats ended up */}
             <Section
               title={stages.length > 0 ? `Most chats end at “${plainStage(stages[0].stage, kind).toLowerCase()}”` : 'Where chats ended up'}

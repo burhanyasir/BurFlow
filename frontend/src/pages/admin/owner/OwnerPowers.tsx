@@ -54,7 +54,9 @@ interface Unmatched {
 
 const num = (v: number | null | undefined) => (v == null ? '—' : v.toLocaleString());
 
-export default function OwnerPowers({ notify, initialTenants, onShowPastDue }: {
+export default function OwnerPowers({ notify, initialTenants, onShowPastDue, section = 'all' }: {
+  /** Owner page split: health tiles / visitor+usage / unmatched payments. */
+  section?: 'all' | 'health' | 'usage' | 'plans';
   notify: (msg: string, kind: 'success' | 'error') => void;
   /** Jump to the business list filtered to payment-overdue. */
   onShowPastDue?: () => void;
@@ -249,8 +251,8 @@ export default function OwnerPowers({ notify, initialTenants, onShowPastDue }: {
   return (
     <section aria-label="Owner powers" className="rounded-3xl border border-hairline bg-surface p-5 shadow-soft sm:p-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h2 className="flex items-center gap-2 font-display text-lg font-bold tracking-tight">
-          <Activity className="size-5 text-primary" /> Platform health & powers
+        <h2 className="flex items-center gap-2 font-display text-[15px] font-bold tracking-tight">
+          <Activity className="size-5 text-primary" /> {section === 'usage' ? 'Visitor activity & usage' : section === 'plans' ? 'Payments that need matching' : 'Platform health & powers'}
         </h2>
         <button type="button" onClick={load}
           className="inline-flex min-h-11 items-center gap-2 rounded-full border border-hairline px-4 text-sm font-semibold">
@@ -258,7 +260,7 @@ export default function OwnerPowers({ notify, initialTenants, onShowPastDue }: {
         </button>
       </div>
 
-      {healthError ? (
+      {(section === 'all' || section === 'health') && (healthError ? (
         <p className="mt-4 text-sm text-muted-foreground">Health could not be loaded — not shown as zero.</p>
       ) : health ? (
         <div className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-4">
@@ -280,7 +282,7 @@ export default function OwnerPowers({ notify, initialTenants, onShowPastDue }: {
             </>);
             return onClick ? (
               <button key={label} type="button" onClick={onClick} aria-label={`${label}: ${value}. Open.`}
-                className="min-h-11 rounded-2xl bg-surface-2 p-4 text-left transition hover:bg-surface-2/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+                className="min-h-11 rounded-2xl bg-surface-2 p-4 text-start transition hover:bg-surface-2/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
                 {body}
               </button>
             ) : (
@@ -290,10 +292,10 @@ export default function OwnerPowers({ notify, initialTenants, onShowPastDue }: {
         </div>
       ) : (
         <div className="mt-5 h-24 animate-pulse rounded-2xl bg-surface-2" aria-label="Loading platform health" />
-      )}
+      ))}
 
       {/* Any business's visitors */}
-      <div className="mt-8">
+      {(section === 'all' || section === 'usage') && (<div className="mt-8">
         <h3 className="flex items-center gap-2 text-sm font-bold">
           <Eye className="size-4 text-primary" /> See any business's visitors
         </h3>
@@ -347,7 +349,7 @@ export default function OwnerPowers({ notify, initialTenants, onShowPastDue }: {
           <div className="mt-5 h-24 animate-pulse rounded-2xl bg-surface-2" aria-label="Loading visitor activity" />
         )}
         {visitors && (
-          <div className="mt-5 space-y-6">
+          <div className="mt-5 space-y-4">
             <p className="text-sm text-muted-foreground">
               {(visitors.totalSessions ?? 0).toLocaleString()} visits in 30 days
               {visitors.comparison ? ` · ${visitors.comparison.previous.totalSessions.toLocaleString()} before` : ''}
@@ -420,10 +422,10 @@ export default function OwnerPowers({ notify, initialTenants, onShowPastDue }: {
             )}
           </div>
         )}
-      </div>
+      </div>)}
 
       {/* Usage — closest to their chat limit first, with plan override */}
-      <div id="owner-usage" className="mt-8 scroll-mt-24">
+      {(section === 'all' || section === 'usage') && (<div id="owner-usage" className="mt-8 scroll-mt-24">
         <h3 className="text-sm font-bold">Usage — closest to their limit</h3>
         {usageError ? (
           <p className="mt-3 text-sm text-muted-foreground">
@@ -467,9 +469,17 @@ export default function OwnerPowers({ notify, initialTenants, onShowPastDue }: {
             {ownerUsageCoverageNote(usage.length, usageMeta?.total, usageMeta?.nearLimit, usageMeta?.overLimit)}
           </p>
         )}
-      </div>
+      </div>)}
 
       {/* Unmatched billing */}
+      {(section === 'all' || section === 'plans') && (<>
+      {section === 'plans' && (
+        <div className="mt-4 flex max-w-sm items-center gap-2">
+          <Search className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+          <label htmlFor="owner-powers-payment-search" className="sr-only">Search businesses by name, email, or ID</label>
+          <input id="owner-powers-payment-search" dir="auto" type="search" value={pickerSearch} onChange={(e) => setPickerSearch(e.target.value)} placeholder="Search businesses for matching…" className="min-h-11 w-full rounded-full border border-hairline bg-surface px-4 text-sm" />
+        </div>
+      )}
       {unmatchedError && (
         <p className="mt-8 text-sm text-muted-foreground">
           Payments needing matching could not be loaded — that does not mean none are waiting.{' '}
@@ -510,6 +520,7 @@ export default function OwnerPowers({ notify, initialTenants, onShowPastDue }: {
           </div>
         </div>
       )}
+      </>)}
     </section>
   );
 }

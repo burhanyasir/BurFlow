@@ -3,6 +3,7 @@ import { ArrowDownRight, ArrowUpRight, Minus } from 'lucide-react';
 import { cn } from '../../utils/cn';
 import { progressAttrs } from '../../hooks/progressCore';
 import { pathLabelSegments } from '../../lib/visitor-labels-core';
+import { StatCard } from './ui';
 
 /**
  * Lightweight visual primitives for the owner dashboard.
@@ -30,7 +31,9 @@ export function TrendChip({ current, previous, suffix = '' }: { current: number;
   );
 }
 
-/** Big number an owner reads in one glance: value, plain label, trend. */
+/** Big number an owner reads in one glance. One KPI card only:
+ *  this delegates to StatCard (Command Centre KPI) so Analytics,
+ *  Owner and every other section share the exact card. */
 export function BigNumber({
   label, value, trend, onClick, children,
 }: {
@@ -40,24 +43,12 @@ export function BigNumber({
   onClick?: () => void;
   children?: ReactNode;
 }) {
-  const body = (
-    <>
-      <p className="text-[13px] font-medium text-muted-foreground">{label}</p>
-      <p className="mt-1 font-display text-4xl font-bold tabular-nums tracking-tight">{value}</p>
+  return (
+    <StatCard label={label} value={value} onClick={onClick}>
       {trend ? <p className="mt-1.5">{trend}</p> : null}
       {children}
-    </>
+    </StatCard>
   );
-  const base = 'min-w-0 rounded-3xl border border-hairline bg-surface p-5 shadow-soft sm:p-6';
-  if (onClick) {
-    return (
-      <button type="button" onClick={onClick} aria-label={`${label}: ${value}`}
-        className={cn(base, 'w-full text-left transition hover:-translate-y-0.5 hover:shadow-lift focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring')}>
-        {body}
-      </button>
-    );
-  }
-  return <div className={base}>{body}</div>;
 }
 
 /** Vertical bars with day labels and values on top. */

@@ -90,6 +90,6 @@ test('dashboard icon-only buttons meet WCAG 2.5.8 target size minimum 24x24', ()
   assert.ok(read('components/landing/ExitIntentPopup.tsx').includes('grid size-6 place-items-center'),
     'exit-intent close button is not 24px (size-6)');
   const owner = read('pages/admin/owner/OwnerAdminPanel.tsx');
-  assert.ok(owner.includes('grid size-6 shrink-0 place-items-center'),
-    'owner toast dismiss button is not 24px (size-6)');
+  assert.ok(owner.includes('grid size-11 shrink-0 place-items-center'),
+    'owner toast dismiss button is not 44px (size-11)');
 });

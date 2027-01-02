@@ -3,9 +3,8 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import { DashboardLayout } from '../../../components/dashboard';
 import { Badge } from '../../../components/premium/Badge';
 import { Skeleton } from '../../../components/premium/Skeleton';
-import { PageHead } from '../../../components/dash/ui';
+import { PageHead, Panel, DashButton } from '../../../components/dash/ui';
 import { AlertTriangle, ClipboardList, KeyRound, Link2, Users } from 'lucide-react';
-import { Button } from '../../../components/ui/Button';
 import { Input } from '../../../components/ui/Input';
 import { Select } from '../../../components/ui/Select';
 import { Switch } from '../../../components/ui/Switch';
@@ -39,17 +38,14 @@ const TABS = SETTINGS_TABS_IN_DISPLAY_ORDER;
 // Semantic-token card (bg-surface / text-foreground / border-hairline) used
 // across every settings section instead of the old hard-coded dark glass.
 function SettingsCard({ children, className = '' }: { children: ReactNode; padding?: string; className?: string }) {
-  return (
-    <section className={cn('min-w-0 rounded-3xl border border-hairline bg-surface p-4 text-foreground shadow-soft sm:p-6 md:p-7', className)}>
-      {children}
-    </section>
-  );
+  // Command Centre Panel, same as every other section.
+  return <Panel className={className}>{children}</Panel>;
 }
 function SettingsCardHeader({ children }: { children: ReactNode }) {
   return <div className="mb-4 flex flex-wrap items-center justify-between gap-3">{children}</div>;
 }
 function SettingsCardTitle({ children, className = '' }: { children: ReactNode; className?: string }) {
-  return <h2 className={cn('text-lg font-bold tracking-tight text-foreground', className)}>{children}</h2>;
+  return <h2 className={cn('text-[15px] font-bold tracking-tight text-foreground', className)}>{children}</h2>;
 }
 function SettingsCardContent({ children }: { children: ReactNode }) {
   return <div className="min-w-0">{children}</div>;
@@ -59,12 +55,12 @@ function SettingsEmpty({ icon, title, description, primaryAction }: {
   primaryAction?: { label: string; onClick: () => void };
 }) {
   return (
-    <div className="rounded-2xl border border-dashed border-hairline bg-surface-2/50 px-4 py-8 text-center">
+    <div className="rounded-3xl border border-dashed border-hairline bg-surface-2/50 px-5 py-8 text-center">
       <span className="mx-auto grid size-12 place-items-center rounded-2xl bg-ember-soft text-primary">{icon}</span>
       <h3 className="mt-4 text-base font-semibold text-foreground">{title}</h3>
       <p className="mx-auto mt-1 max-w-md text-sm text-muted-foreground">{description}</p>
       {primaryAction && (
-        <div className="mt-4"><Button size="sm" onClick={primaryAction.onClick}>{primaryAction.label}</Button></div>
+        <div className="mt-4"><DashButton size="sm" onClick={primaryAction.onClick}>{primaryAction.label}</DashButton></div>
       )}
     </div>
   );
@@ -281,7 +277,7 @@ export default function SettingsPage() {
             {SETTINGS_TAB_GROUPS.map((group) => (
               <div key={group.label ?? 'everyday'} className="flex flex-wrap items-end gap-x-1 gap-y-1">
                 {group.label && (
-                  <span aria-hidden="true" className="mb-2.5 ml-3 mr-1 border-l border-hairline pl-4 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                  <span aria-hidden="true" className="mb-2.5 ml-3 mr-1 border-l border-hairline ps-4 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
                     {group.label}
                   </span>
                 )}
@@ -396,7 +392,7 @@ function WorkspaceSection() {
           <Input label="Business name" value={workspaceName} onChange={e => setWorkspaceName(e.target.value)} />
           <div>
             <label htmlFor="settings-workspace-slug" className="text-sm font-medium text-foreground">Business ID (used in your install code)</label>
-            <p id="settings-workspace-slug" className="mt-1.5 flex min-h-11 items-center break-all rounded-xl border border-hairline bg-surface-2 px-3 text-sm text-muted-foreground">
+            <p id="settings-workspace-slug" className="mt-1.5 flex min-h-11 items-center break-all rounded-full border border-hairline bg-surface px-4 text-sm text-muted-foreground">
               {workspaceSlug || '—'}
             </p>
           </div>
@@ -404,7 +400,7 @@ function WorkspaceSection() {
             <Select label="Chat language" options={LANGUAGES} value={language} onChange={e => setLanguage(e.target.value)} />
             <p className="mt-1.5 text-xs text-muted-foreground">Language of the chat window on your website. Auto follows each visitor's browser language. Arabic and Urdu switch the chat to a right-to-left (RTL) layout.</p>
           </div>
-          <Button onClick={handleSave} loading={saving} disabled={loadFailed || !workspaceName.trim()}>Save Changes</Button>
+          <DashButton onClick={handleSave} loading={saving} disabled={loadFailed || !workspaceName.trim()}>Save Changes</DashButton>
         </div>
         )}
       </SettingsCardContent>
@@ -511,7 +507,7 @@ function BrandingSection() {
             </div>
           </div>
           <p className="text-xs text-muted-foreground">Logo and colours show in the chat window on your website. A colour set on the “Chat on your website” page takes priority over the primary colour here; the secondary colour is the chat accent.</p>
-          <Button onClick={handleSave} loading={saving} disabled={loadFailed}>Save Branding</Button>
+          <DashButton onClick={handleSave} loading={saving} disabled={loadFailed}>Save Branding</DashButton>
         </div>
         )}
       </SettingsCardContent>
@@ -605,9 +601,9 @@ function TeamMembersSection() {
     <SettingsCard padding="lg">
       <SettingsCardHeader>
         <SettingsCardTitle>Team</SettingsCardTitle>
-        <Button size="sm" onClick={() => setShowInvite(!showInvite)}>
+        <DashButton size="sm" onClick={() => setShowInvite(!showInvite)}>
           {showInvite ? 'Cancel' : 'Invite Member'}
-        </Button>
+        </DashButton>
       </SettingsCardHeader>
       <SettingsCardContent>
         {showInvite && (
@@ -618,7 +614,7 @@ function TeamMembersSection() {
                 { value: 'admin', label: 'Admin' }, { value: 'support_agent', label: 'Sales agent (own leads & chats only)' }, { value: 'viewer', label: 'Viewer' },
               ]} value={inviteRole} onChange={e => setInviteRole(e.target.value)} />
               <div className="flex items-end">
-                <Button onClick={handleInvite} loading={inviting} disabled={!inviteEmail}>Create invite link</Button>
+                <DashButton onClick={handleInvite} loading={inviting} disabled={!inviteEmail}>Create invite link</DashButton>
               </div>
             </div>
           </div>
@@ -631,8 +627,8 @@ function TeamMembersSection() {
             <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:items-center">
               <code className="flex-1 text-sm text-foreground bg-surface-2 px-3 py-2 rounded font-mono break-all">{inviteLink.url}</code>
               <div className="flex gap-2 shrink-0">
-                <Button size="sm" variant="secondary" onClick={async () => { try { await navigator.clipboard.writeText(inviteLink.url); addToast('Invite link copied', 'success'); } catch { addToast('Copy failed — select the link and copy it manually', 'error'); } }}>Copy link</Button>
-                <Button size="sm" variant="ghost" onClick={() => setInviteLink(null)}>Dismiss</Button>
+                <DashButton size="sm" variant="secondary" onClick={async () => { try { await navigator.clipboard.writeText(inviteLink.url); addToast('Invite link copied', 'success'); } catch { addToast('Copy failed — select the link and copy it manually', 'error'); } }}>Copy link</DashButton>
+                <DashButton size="sm" variant="ghost" onClick={() => setInviteLink(null)}>Dismiss</DashButton>
               </div>
             </div>
           </div>
@@ -646,27 +642,27 @@ function TeamMembersSection() {
           <div className="overflow-x-auto">
             <table className="w-full min-w-[640px] text-sm text-foreground" aria-label="Team members">
               <thead>
-                <tr className="border-b border-hairline text-left text-muted-foreground text-xs uppercase tracking-wider">
-                  <th scope="col" className="py-3 pr-4 font-medium">Name</th>
-                  <th scope="col" className="py-3 pr-4 font-medium">Email</th>
-                  <th scope="col" className="py-3 pr-4 font-medium">Role</th>
-                  <th scope="col" className="py-3 pr-4 font-medium">Status</th>
-                  <th scope="col" className="py-3 pr-4 font-medium">Joined</th>
+                <tr className="border-b border-hairline text-start text-muted-foreground text-xs uppercase tracking-wider">
+                  <th scope="col" className="py-3 pe-4 font-medium">Name</th>
+                  <th scope="col" className="py-3 pe-4 font-medium">Email</th>
+                  <th scope="col" className="py-3 pe-4 font-medium">Role</th>
+                  <th scope="col" className="py-3 pe-4 font-medium">Status</th>
+                  <th scope="col" className="py-3 pe-4 font-medium">Joined</th>
                   <th scope="col" className="py-3 font-medium">Actions</th>
                 </tr>
               </thead>
               <tbody>
                 {members.map(m => (
                   <tr key={m.id} className="border-b border-hairline hover:bg-surface-2/50 transition-colors">
-                    <td className="py-3 pr-4 text-foreground font-medium">{m.name}</td>
-                    <td className="py-3 pr-4 text-muted-foreground">{m.email}</td>
-                    <td className="py-3 pr-4">
+                    <td className="py-3 pe-4 text-foreground font-medium">{m.name}</td>
+                    <td className="py-3 pe-4 text-muted-foreground">{m.email}</td>
+                    <td className="py-3 pe-4">
                       <Badge variant={m.role === 'admin' ? 'premium' : m.role === 'viewer' ? 'neutral' : 'info'}>{m.role === 'support_agent' ? 'Sales agent' : m.role}</Badge>
                     </td>
-                    <td className="py-3 pr-4">
+                    <td className="py-3 pe-4">
                       <Badge variant={m.status === 'active' ? 'success' : 'warning'} dot>{m.status}</Badge>
                     </td>
-                    <td className="py-3 pr-4 text-muted-foreground text-xs">{new Date(m.joinedAt).toLocaleDateString()}</td>
+                    <td className="py-3 pe-4 text-muted-foreground text-xs">{new Date(m.joinedAt).toLocaleDateString()}</td>
                     <td className="py-3">
                       {/* Removal is owner-only server-side and refuses
                           self/owner rows — only offer it where it works. */}
@@ -674,7 +670,7 @@ function TeamMembersSection() {
                         actorRole: user?.role, actorId: user?.id,
                         memberUserId: m.userId, memberRole: m.role,
                       }) && (
-                        <Button size="sm" variant="ghost" onClick={() => handleRemove(m.id)} aria-label={`Remove \u2068${m.name}\u2069`}>Remove</Button>
+                        <DashButton size="sm" variant="ghost" onClick={() => handleRemove(m.id)} ariaLabel={`Remove \u2068${m.name}\u2069`}>Remove</DashButton>
                       )}
                     </td>
                   </tr>
@@ -683,6 +679,29 @@ function TeamMembersSection() {
             </table>
           </div>
         )}
+
+        {/* Claude design Team page: permissions by role. Descriptive
+            only — these are the enforced rules, not toggles. */}
+        <div className="mt-6 rounded-3xl border border-hairline bg-surface-2/50 p-5">
+          <h3 className="text-[15px] font-bold tracking-tight">Who sees what</h3>
+          <p className="mt-0.5 text-xs text-muted-foreground">Each agent signs in separately and sees only their own work.</p>
+          <ul className="mt-3 divide-y divide-hairline text-sm">
+            {[
+              ['Sales agent', 'Only leads and chats assigned to them, their tasks and their results. No billing or settings.'],
+              ['Admin', 'Everything in this workspace, including settings, knowledge, team and billing.'],
+              ['Viewer', 'Can look around the workspace without changing settings or team.'],
+              ['Owner', 'Everything an admin can do, plus removing team members.'],
+            ].map(([role, desc]) => (
+              <li key={role} className="flex flex-wrap items-baseline gap-x-3 gap-y-1 py-2.5">
+                <span className="w-28 shrink-0 font-semibold">{role}</span>
+                <span className="min-w-0 flex-1 text-muted-foreground">{desc}</span>
+              </li>
+            ))}
+          </ul>
+          <p className="mt-3 text-xs text-muted-foreground">
+            Invited agents sign in with their own email and land in their own workspace — My day, My leads, My chats, Tasks and My performance.
+          </p>
+        </div>
       </SettingsCardContent>
     </SettingsCard>
   );
@@ -776,9 +795,9 @@ function ApiKeysSection() {
     <SettingsCard padding="lg">
       <SettingsCardHeader>
         <SettingsCardTitle>API Keys</SettingsCardTitle>
-        <Button size="sm" onClick={() => { setShowCreate(!showCreate); setGeneratedKey(null); }}>
+        <DashButton size="sm" onClick={() => { setShowCreate(!showCreate); setGeneratedKey(null); }}>
           {showCreate ? 'Cancel' : 'Create API Key'}
-        </Button>
+        </DashButton>
       </SettingsCardHeader>
       <SettingsCardContent>
         {showCreate && (
@@ -797,7 +816,7 @@ function ApiKeysSection() {
                 ))}
               </div>
             </div>
-            <Button onClick={handleCreate} loading={creating} disabled={!newKeyName || newKeyPerms.length === 0}>Generate Key</Button>
+            <DashButton onClick={handleCreate} loading={creating} disabled={!newKeyName || newKeyPerms.length === 0}>Generate Key</DashButton>
 
           </div>
         )}
@@ -808,9 +827,9 @@ function ApiKeysSection() {
                 <p className="text-xs text-success-500 font-medium mb-2">Key generated — copy it now. It will not be shown again.</p>
                 <div className="flex items-center gap-2">
                   <code className="flex-1 text-sm text-foreground bg-surface-2 px-3 py-2 rounded font-mono break-all">{generatedKey}</code>
-                  <Button size="sm" variant="secondary" onClick={async () => { try { await navigator.clipboard.writeText(generatedKey); addToast('Copied to clipboard', 'success'); } catch { addToast('Copy failed — select the key and copy it manually', 'error'); } }}>
+                  <DashButton size="sm" variant="secondary" onClick={async () => { try { await navigator.clipboard.writeText(generatedKey); addToast('Copied to clipboard', 'success'); } catch { addToast('Copy failed — select the key and copy it manually', 'error'); } }}>
                     Copy
-                  </Button>
+                  </DashButton>
                 </div>
               </div>
         )}
@@ -825,28 +844,28 @@ function ApiKeysSection() {
           <div className="overflow-x-auto">
             <table className="w-full min-w-[640px] text-sm text-foreground" aria-label="API keys">
               <thead>
-                <tr className="border-b border-hairline text-left text-muted-foreground text-xs uppercase tracking-wider">
-                  <th scope="col" className="py-3 pr-4 font-medium">Name</th>
-                  <th scope="col" className="py-3 pr-4 font-medium">Prefix</th>
-                  <th scope="col" className="py-3 pr-4 font-medium">Permissions</th>
-                  <th scope="col" className="py-3 pr-4 font-medium">Created</th>
-                  <th scope="col" className="py-3 pr-4 font-medium">Last Used</th>
-                  <th scope="col" className="py-3 pr-4 font-medium">Status</th>
+                <tr className="border-b border-hairline text-start text-muted-foreground text-xs uppercase tracking-wider">
+                  <th scope="col" className="py-3 pe-4 font-medium">Name</th>
+                  <th scope="col" className="py-3 pe-4 font-medium">Prefix</th>
+                  <th scope="col" className="py-3 pe-4 font-medium">Permissions</th>
+                  <th scope="col" className="py-3 pe-4 font-medium">Created</th>
+                  <th scope="col" className="py-3 pe-4 font-medium">Last Used</th>
+                  <th scope="col" className="py-3 pe-4 font-medium">Status</th>
                   <th scope="col" className="py-3 font-medium">Actions</th>
                 </tr>
               </thead>
               <tbody>
                 {keys.map(k => (
                   <tr key={k.id} className="border-b border-hairline hover:bg-surface-2/50 transition-colors">
-                    <td className="py-3 pr-4 text-foreground">{k.name}</td>
-                    <td className="py-3 pr-4 text-muted-foreground font-mono text-xs">{k.prefix}...</td>
-                    <td className="py-3 pr-4"><div className="flex gap-1 flex-wrap">{k.permissions.map(p => <Badge key={p} variant="neutral" size="sm">{p}</Badge>)}</div></td>
-                    <td className="py-3 pr-4 text-muted-foreground text-xs">{new Date(k.createdAt).toLocaleDateString()}</td>
-                    <td className="py-3 pr-4 text-muted-foreground text-xs">{k.lastUsedAt ? new Date(k.lastUsedAt).toLocaleDateString() : '—'}</td>
-                    <td className="py-3 pr-4"><Badge variant={k.status === 'active' ? 'success' : 'error'} dot size="sm">{k.status}</Badge></td>
+                    <td className="py-3 pe-4 text-foreground">{k.name}</td>
+                    <td className="py-3 pe-4 text-muted-foreground font-mono text-xs">{k.prefix}...</td>
+                    <td className="py-3 pe-4"><div className="flex gap-1 flex-wrap">{k.permissions.map(p => <Badge key={p} variant="neutral" size="sm">{p}</Badge>)}</div></td>
+                    <td className="py-3 pe-4 text-muted-foreground text-xs">{new Date(k.createdAt).toLocaleDateString()}</td>
+                    <td className="py-3 pe-4 text-muted-foreground text-xs">{k.lastUsedAt ? new Date(k.lastUsedAt).toLocaleDateString() : '—'}</td>
+                    <td className="py-3 pe-4"><Badge variant={k.status === 'active' ? 'success' : 'error'} dot size="sm">{k.status}</Badge></td>
                     <td className="py-3"><div className="flex flex-wrap gap-1">
-                      <Button size="sm" variant="ghost" onClick={() => { if (window.confirm('Rotate this key? The old key stops working immediately.')) handleRotate(k.id); }}>Rotate</Button>
-                      <Button size="sm" variant="ghost" onClick={() => { if (window.confirm('Revoke this key? Integrations using it will stop.')) handleRevoke(k.id); }}>Revoke</Button>
+                      <DashButton size="sm" variant="ghost" onClick={() => { if (window.confirm('Rotate this key? The old key stops working immediately.')) handleRotate(k.id); }}>Rotate</DashButton>
+                      <DashButton size="sm" variant="ghost" onClick={() => { if (window.confirm('Revoke this key? Integrations using it will stop.')) handleRevoke(k.id); }}>Revoke</DashButton>
                     </div></td>
                   </tr>
                 ))}
@@ -965,9 +984,9 @@ function WebhooksSection() {
     <SettingsCard padding="lg">
       <SettingsCardHeader>
         <SettingsCardTitle>Webhooks</SettingsCardTitle>
-        <Button size="sm" onClick={() => { if (!showForm) resetForm(); setShowForm(!showForm); }}>
+        <DashButton size="sm" onClick={() => { if (!showForm) resetForm(); setShowForm(!showForm); }}>
           {showForm ? 'Cancel' : 'Add Webhook'}
-        </Button>
+        </DashButton>
       </SettingsCardHeader>
       <SettingsCardContent>
         {showForm && (
@@ -988,9 +1007,9 @@ function WebhooksSection() {
             </div>
             <div className="flex items-center gap-4">
               <Switch checked={formActive} onChange={setFormActive} label="Active" />
-              <Button onClick={handleSave} loading={saving} disabled={!formUrl || formEvents.length === 0}>
+              <DashButton onClick={handleSave} loading={saving} disabled={!formUrl || formEvents.length === 0}>
                 {editingId ? 'Update Webhook' : 'Create Webhook'}
-              </Button>
+              </DashButton>
             </div>
           </div>
         )}
@@ -1001,8 +1020,8 @@ function WebhooksSection() {
             <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:items-center">
               <code className="flex-1 text-sm text-foreground bg-surface-2 px-3 py-2 rounded font-mono break-all">{generatedSecret.secret}</code>
               <div className="flex gap-2 shrink-0">
-                <Button size="sm" variant="secondary" onClick={async () => { try { await navigator.clipboard.writeText(generatedSecret.secret); addToast('Signing secret copied', 'success'); } catch { addToast('Copy failed — select the secret and copy it manually', 'error'); } }}>Copy secret</Button>
-                <Button size="sm" variant="ghost" onClick={() => setGeneratedSecret(null)}>Dismiss</Button>
+                <DashButton size="sm" variant="secondary" onClick={async () => { try { await navigator.clipboard.writeText(generatedSecret.secret); addToast('Signing secret copied', 'success'); } catch { addToast('Copy failed — select the secret and copy it manually', 'error'); } }}>Copy secret</DashButton>
+                <DashButton size="sm" variant="ghost" onClick={() => setGeneratedSecret(null)}>Dismiss</DashButton>
               </div>
             </div>
           </div>
@@ -1017,29 +1036,29 @@ function WebhooksSection() {
           <div className="overflow-x-auto">
             <table className="w-full min-w-[640px] text-sm text-foreground" aria-label="Webhooks">
               <thead>
-                <tr className="border-b border-hairline text-left text-muted-foreground text-xs uppercase tracking-wider">
-                  <th scope="col" className="py-3 pr-4 font-medium">URL</th>
-                  <th scope="col" className="py-3 pr-4 font-medium">Events</th>
-                  <th scope="col" className="py-3 pr-4 font-medium">Status</th>
-                  <th scope="col" className="py-3 pr-4 font-medium">Last Success</th>
-                  <th scope="col" className="py-3 pr-4 font-medium">Failures</th>
-                  <th scope="col" className="py-3 pr-4 font-medium">Created</th>
+                <tr className="border-b border-hairline text-start text-muted-foreground text-xs uppercase tracking-wider">
+                  <th scope="col" className="py-3 pe-4 font-medium">URL</th>
+                  <th scope="col" className="py-3 pe-4 font-medium">Events</th>
+                  <th scope="col" className="py-3 pe-4 font-medium">Status</th>
+                  <th scope="col" className="py-3 pe-4 font-medium">Last Success</th>
+                  <th scope="col" className="py-3 pe-4 font-medium">Failures</th>
+                  <th scope="col" className="py-3 pe-4 font-medium">Created</th>
                   <th scope="col" className="py-3 font-medium">Actions</th>
                 </tr>
               </thead>
               <tbody>
                 {webhooks.map(wh => (
                   <tr key={wh.id} className="border-b border-hairline hover:bg-surface-2/50 transition-colors">
-                    <td className="py-3 pr-4 text-foreground font-mono text-xs max-w-[200px] truncate">{wh.url}</td>
-                    <td className="py-3 pr-4"><div className="flex gap-1 flex-wrap">{wh.events.map(ev => <Badge key={ev} variant="info" size="sm">{ev}</Badge>)}</div></td>
-                    <td className="py-3 pr-4"><Badge variant={wh.isActive ? 'success' : 'neutral'} dot size="sm">{wh.isActive ? 'Active' : 'Inactive'}</Badge></td>
-                    <td className="py-3 pr-4 text-muted-foreground text-xs">{wh.lastSuccessAt ? new Date(wh.lastSuccessAt).toLocaleDateString() : '—'}</td>
-                    <td className="py-3 pr-4 text-muted-foreground text-xs">{wh.consecutiveFailures ?? 0}</td>
-                    <td className="py-3 pr-4 text-muted-foreground text-xs">{new Date(wh.createdAt).toLocaleDateString()}</td>
+                    <td className="py-3 pe-4 text-foreground font-mono text-xs max-w-[200px] truncate">{wh.url}</td>
+                    <td className="py-3 pe-4"><div className="flex gap-1 flex-wrap">{wh.events.map(ev => <Badge key={ev} variant="info" size="sm">{ev}</Badge>)}</div></td>
+                    <td className="py-3 pe-4"><Badge variant={wh.isActive ? 'success' : 'neutral'} dot size="sm">{wh.isActive ? 'Active' : 'Inactive'}</Badge></td>
+                    <td className="py-3 pe-4 text-muted-foreground text-xs">{wh.lastSuccessAt ? new Date(wh.lastSuccessAt).toLocaleDateString() : '—'}</td>
+                    <td className="py-3 pe-4 text-muted-foreground text-xs">{wh.consecutiveFailures ?? 0}</td>
+                    <td className="py-3 pe-4 text-muted-foreground text-xs">{new Date(wh.createdAt).toLocaleDateString()}</td>
                     <td className="py-3"><div className="flex flex-wrap gap-1">
-                      <Button size="sm" variant="ghost" onClick={() => openEdit(wh)}>Edit</Button>
-                      <Button size="sm" variant="ghost" onClick={() => handleRegenerateSecret(wh)}>New secret</Button>
-                      <Button size="sm" variant="ghost" onClick={() => handleDelete(wh.id)}>Delete</Button>
+                      <DashButton size="sm" variant="ghost" onClick={() => openEdit(wh)}>Edit</DashButton>
+                      <DashButton size="sm" variant="ghost" onClick={() => handleRegenerateSecret(wh)}>New secret</DashButton>
+                      <DashButton size="sm" variant="ghost" onClick={() => handleDelete(wh.id)}>Delete</DashButton>
                     </div></td>
                   </tr>
                 ))}
@@ -1117,7 +1136,7 @@ function BillingSection() {
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4">
       <SettingsCard padding="lg">
         <SettingsCardHeader>
           <SettingsCardTitle>Current Plan</SettingsCardTitle>
@@ -1179,9 +1198,9 @@ function BillingSection() {
               </div>
 
               <div className="pt-2">
-                <Button variant="secondary" size="sm" onClick={handleManageSubscription}>
+                <DashButton variant="secondary" size="sm" onClick={handleManageSubscription}>
                   Manage Subscription
-                </Button>
+                </DashButton>
               </div>
               <div className="pt-2">
                 <p className="text-sm text-muted-foreground text-center">
@@ -1194,7 +1213,7 @@ function BillingSection() {
           ) : planError ? (
             <div className="space-y-3">
               <p className="text-muted-foreground text-sm">Couldn’t load your current plan — {planError}</p>
-              <Button variant="secondary" size="sm" onClick={loadData}>Retry</Button>
+              <DashButton variant="secondary" size="sm" onClick={loadData}>Retry</DashButton>
             </div>
           ) : (
             <p className="text-muted-foreground text-sm">No active plan found.</p>
@@ -1223,7 +1242,7 @@ function BillingSection() {
           {invoicesError ? (
             <div className="space-y-3">
               <p className="text-muted-foreground text-sm">Couldn’t load invoices — {invoicesError}</p>
-              <Button variant="secondary" size="sm" onClick={loadData}>Retry</Button>
+              <DashButton variant="secondary" size="sm" onClick={loadData}>Retry</DashButton>
             </div>
           ) : invoices.length === 0 ? (
             <p className="text-muted-foreground text-sm">No invoices yet.</p>
@@ -1231,18 +1250,18 @@ function BillingSection() {
             <div className="overflow-x-auto">
               <table className="w-full min-w-[640px] text-sm text-foreground" aria-label="Invoices">
                 <thead>
-                  <tr className="border-b border-hairline text-left text-muted-foreground text-xs uppercase tracking-wider">
-                    <th scope="col" className="py-3 pr-4 font-medium">Date</th>
-                    <th scope="col" className="py-3 pr-4 font-medium">Amount</th>
-                    <th scope="col" className="py-3 pr-4 font-medium">Status</th>
+                  <tr className="border-b border-hairline text-start text-muted-foreground text-xs uppercase tracking-wider">
+                    <th scope="col" className="py-3 pe-4 font-medium">Date</th>
+                    <th scope="col" className="py-3 pe-4 font-medium">Amount</th>
+                    <th scope="col" className="py-3 pe-4 font-medium">Status</th>
                   </tr>
                 </thead>
                 <tbody>
                   {invoices.map(inv => (
                     <tr key={inv.id} className="border-b border-hairline">
-                      <td className="py-3 pr-4 text-foreground">{(() => { const d = new Date(inv.paidAt || inv.periodStart || ''); return Number.isNaN(d.getTime()) ? '—' : d.toLocaleDateString(); })()}</td>
-                      <td className="py-3 pr-4 text-foreground">{inv.currency} {typeof inv.amount === 'number' ? inv.amount.toFixed(2) : '—'}</td>
-                      <td className="py-3 pr-4">
+                      <td className="py-3 pe-4 text-foreground">{(() => { const d = new Date(inv.paidAt || inv.periodStart || ''); return Number.isNaN(d.getTime()) ? '—' : d.toLocaleDateString(); })()}</td>
+                      <td className="py-3 pe-4 text-foreground">{inv.currency} {typeof inv.amount === 'number' ? inv.amount.toFixed(2) : '—'}</td>
+                      <td className="py-3 pe-4">
                         <Badge variant={inv.status === 'paid' ? 'success' : inv.status === 'pending' ? 'warning' : 'error'} size="sm">{inv.status}</Badge>
                       </td>
                     </tr>
@@ -1296,7 +1315,7 @@ function SecuritySection() {
     <SettingsCard padding="lg">
       <SettingsCardHeader><SettingsCardTitle>Security</SettingsCardTitle></SettingsCardHeader>
       <SettingsCardContent>
-        <div className="space-y-6 max-w-xl">
+        <div className="space-y-4 max-w-xl">
           <div>
             <p className="text-sm font-medium text-foreground mb-1">Change Password</p>
             <p className="text-xs text-muted-foreground mb-3">
@@ -1311,10 +1330,10 @@ function SecuritySection() {
                 onChange={e => setConfirmPassword(e.target.value)} autoComplete="new-password" />
             </div>
           </div>
-          <Button onClick={handleChangePassword} loading={saving}
+          <DashButton onClick={handleChangePassword} loading={saving}
             disabled={!currentPassword || !newPassword || !confirmPassword}>
             Change Password
-          </Button>
+          </DashButton>
         </div>
       </SettingsCardContent>
     </SettingsCard>
@@ -1385,7 +1404,7 @@ function NotificationsSection() {
         ) : loadError ? (
           <TenantLoadError title="Couldn't load your notification settings" kind={loadError} onRetry={load} />
         ) : (
-        <div className="space-y-6 max-w-xl">
+        <div className="space-y-4 max-w-xl">
           <div className="flex items-center justify-between gap-4">
             <div className="min-w-0">
               <p className="text-sm font-medium text-foreground">Email lead alerts</p>
@@ -1401,7 +1420,7 @@ function NotificationsSection() {
             onChange={e => setSlackWebhookUrl(e.target.value)}
             placeholder="https://hooks.slack.com/services/..." />
 
-          <Button onClick={handleSave} loading={saving} disabled={loadFailed}>Save Notification Settings</Button>
+          <DashButton onClick={handleSave} loading={saving} disabled={loadFailed}>Save Notification Settings</DashButton>
         </div>
         )}
       </SettingsCardContent>
@@ -1433,7 +1452,7 @@ function AccessibilitySection() {
     <SettingsCard padding="lg">
       <SettingsCardHeader><SettingsCardTitle>Accessibility &amp; Display</SettingsCardTitle></SettingsCardHeader>
       <SettingsCardContent>
-        <div className="space-y-6 max-w-xl">
+        <div className="space-y-4 max-w-xl">
           <p className="text-sm text-muted-foreground">
             These apply immediately and are saved on this browser only, so each
             person can set up their own screen without changing the workspace
@@ -1455,11 +1474,11 @@ function AccessibilitySection() {
               </div>
             ))}
           </div>
-          <Button
+          <DashButton
             onClick={() => { apply({ ...DEFAULT_DISPLAY_PREFERENCES }); addToast('Display preferences reset', 'success'); }}
           >
             Reset to defaults
-          </Button>
+          </DashButton>
         </div>
       </SettingsCardContent>
     </SettingsCard>
@@ -1535,9 +1554,9 @@ function AuditLogsSection() {
     <SettingsCard padding="lg">
       <SettingsCardHeader>
         <SettingsCardTitle>Audit Logs</SettingsCardTitle>
-        <Button size="sm" variant="secondary" onClick={handleExport} disabled={logs.length === 0}>
+        <DashButton size="sm" variant="secondary" onClick={handleExport} disabled={logs.length === 0}>
           CSV Export (this page)
-        </Button>
+        </DashButton>
       </SettingsCardHeader>
       <SettingsCardContent>
         <div className="flex flex-col sm:flex-row gap-3 mb-5">
@@ -1562,21 +1581,21 @@ function AuditLogsSection() {
             <div className="overflow-x-auto">
               <table className="w-full min-w-[640px] text-sm text-foreground" aria-label="Audit logs">
                 <thead>
-                  <tr className="border-b border-hairline text-left text-muted-foreground text-xs uppercase tracking-wider">
-                    <th scope="col" className="py-3 pr-4 font-medium">Timestamp</th>
-                    <th scope="col" className="py-3 pr-4 font-medium">User</th>
-                    <th scope="col" className="py-3 pr-4 font-medium">Action</th>
-                    <th scope="col" className="py-3 pr-4 font-medium">Resource</th>
+                  <tr className="border-b border-hairline text-start text-muted-foreground text-xs uppercase tracking-wider">
+                    <th scope="col" className="py-3 pe-4 font-medium">Timestamp</th>
+                    <th scope="col" className="py-3 pe-4 font-medium">User</th>
+                    <th scope="col" className="py-3 pe-4 font-medium">Action</th>
+                    <th scope="col" className="py-3 pe-4 font-medium">Resource</th>
                     <th scope="col" className="py-3 font-medium">Details</th>
                   </tr>
                 </thead>
                 <tbody>
                   {logs.map(log => (
                     <tr key={log.id} className="border-b border-hairline hover:bg-surface-2/50 transition-colors">
-                      <td className="py-3 pr-4 text-muted-foreground text-xs whitespace-nowrap">{new Date(log.timestamp).toLocaleString()}</td>
-                      <td className="py-3 pr-4 text-foreground">{log.user}</td>
-                      <td className="py-3 pr-4"><Badge variant="neutral" size="sm">{log.action}</Badge></td>
-                      <td className="py-3 pr-4 text-muted-foreground text-xs font-mono">{log.resource}</td>
+                      <td className="py-3 pe-4 text-muted-foreground text-xs whitespace-nowrap">{new Date(log.timestamp).toLocaleString()}</td>
+                      <td className="py-3 pe-4 text-foreground">{log.user}</td>
+                      <td className="py-3 pe-4"><Badge variant="neutral" size="sm">{log.action}</Badge></td>
+                      <td className="py-3 pe-4 text-muted-foreground text-xs font-mono">{log.resource}</td>
                       <td className="py-3 text-muted-foreground text-xs max-w-[200px] truncate">{log.details}</td>
                     </tr>
                   ))}
@@ -1588,8 +1607,8 @@ function AuditLogsSection() {
               <div className="flex items-center justify-between pt-4 mt-4 border-t border-hairline">
                 <span className="text-xs text-muted-foreground">Page {page} of {totalPages}</span>
                 <div className="flex gap-2">
-                  <Button size="sm" variant="ghost" disabled={page <= 1} onClick={() => setPage(p => p - 1)}>Previous</Button>
-                  <Button size="sm" variant="ghost" disabled={page >= totalPages} onClick={() => setPage(p => p + 1)}>Next</Button>
+                  <DashButton size="sm" variant="ghost" disabled={page <= 1} onClick={() => setPage(p => p - 1)}>Previous</DashButton>
+                  <DashButton size="sm" variant="ghost" disabled={page >= totalPages} onClick={() => setPage(p => p + 1)}>Next</DashButton>
                 </div>
               </div>
             )}
@@ -1648,7 +1667,7 @@ function DangerZoneSection() {
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4">
       <SettingsCard padding="lg" className="border-error-500/40 bg-error-300/10">
         <SettingsCardHeader>
           <SettingsCardTitle className="text-error-500">Danger Zone</SettingsCardTitle>
@@ -1677,13 +1696,13 @@ function DangerZoneSection() {
                       value={workspaceConfirm}
                       onChange={(e) => setWorkspaceConfirm(e.target.value)}
                       placeholder="Password (or account email for Google sign-in)"
-                      className="min-h-11 w-full min-w-0 rounded-xl border border-hairline bg-surface px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground sm:w-64"
+                      className="min-h-11 w-full min-w-0 rounded-full border border-hairline bg-surface px-4 py-2 text-sm text-foreground placeholder:text-muted-foreground sm:w-64"
                     />
-                    <Button size="sm" variant="danger" onClick={handleDeleteWorkspace} loading={deleting} disabled={!workspaceConfirm}>Confirm</Button>
-                    <Button size="sm" variant="ghost" onClick={() => setConfirmDelete(false)}>Cancel</Button>
+                    <DashButton size="sm" variant="danger" onClick={handleDeleteWorkspace} loading={deleting} disabled={!workspaceConfirm}>Confirm</DashButton>
+                    <DashButton size="sm" variant="ghost" onClick={() => setConfirmDelete(false)}>Cancel</DashButton>
                   </div>
                 ) : (
-                  <Button size="sm" variant="danger" onClick={() => setConfirmDelete(true)}>Delete my workspace</Button>
+                  <DashButton size="sm" variant="danger" onClick={() => setConfirmDelete(true)}>Delete my workspace</DashButton>
                 )}
               </div>
             </div>
@@ -1708,9 +1727,9 @@ function DangerZoneSection() {
                       value={accountConfirm}
                       onChange={(e) => setAccountConfirm(e.target.value)}
                       placeholder="Password (or account email for Google sign-in)"
-                      className="min-h-11 w-full min-w-0 rounded-xl border border-hairline bg-surface px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground sm:w-64"
+                      className="min-h-11 w-full min-w-0 rounded-full border border-hairline bg-surface px-4 py-2 text-sm text-foreground placeholder:text-muted-foreground sm:w-64"
                     />
-                    <Button
+                    <DashButton
                       size="sm"
                       variant="danger"
                       onClick={handleDeleteAccount}
@@ -1718,11 +1737,11 @@ function DangerZoneSection() {
                       disabled={!accountConfirm}
                     >
                       Confirm
-                    </Button>
-                    <Button size="sm" variant="ghost" onClick={() => setConfirmAccountDelete(false)}>Cancel</Button>
+                    </DashButton>
+                    <DashButton size="sm" variant="ghost" onClick={() => setConfirmAccountDelete(false)}>Cancel</DashButton>
                   </div>
                 ) : (
-                  <Button size="sm" variant="danger" onClick={() => setConfirmAccountDelete(true)}>Delete my account</Button>
+                  <DashButton size="sm" variant="danger" onClick={() => setConfirmAccountDelete(true)}>Delete my account</DashButton>
                 )}
               </div>
             </div>

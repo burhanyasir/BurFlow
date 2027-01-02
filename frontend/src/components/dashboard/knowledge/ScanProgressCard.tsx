@@ -52,7 +52,7 @@ export function ScanProgressCard({ scan, onRefresh, onScheduleChange, className 
   const bar = progressAttrs(active ? -1 : progress, 100, active ? 'Crawl in progress' : 'Pages read of those discovered');
 
   return (
-    <div className={cn('glass rounded-2xl p-5', className)}>
+    <div className={cn('rounded-3xl border border-hairline bg-surface shadow-soft p-5', className)}>
       <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
         <div className="flex items-start gap-3 min-w-0">
           <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-wine/[0.12] shrink-0">

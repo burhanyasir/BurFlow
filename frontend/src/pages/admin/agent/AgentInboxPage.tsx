@@ -312,7 +312,7 @@ export default function AgentInboxPage() {
 
   return (
     <DashboardLayout className="p-0">
-      <div className="flex h-[calc(100dvh-4rem)] min-h-[480px] flex-col overflow-hidden rounded-2xl border border-hairline bg-surface shadow-soft sm:rounded-3xl">
+      <div className="flex h-[calc(100dvh-4rem)] min-h-[480px] flex-col overflow-hidden rounded-3xl border border-hairline bg-surface shadow-soft sm:rounded-3xl">
         {pollError && (
           <p role="alert" className="border-b border-error-300/40 bg-error-300/20 px-4 py-2.5 text-xs font-medium text-error-500">
             Live refresh failed: {pollError}
@@ -376,7 +376,7 @@ export default function AgentInboxPage() {
                       type="button"
                       onClick={() => selectSession(session)}
                       aria-current={selectedId === session.id || undefined}
-                      className={`min-h-11 w-full px-4 py-3 text-left transition-colors hover:bg-surface-2/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary ${
+                      className={`min-h-11 w-full px-4 py-3 text-start transition-colors hover:bg-surface-2/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary ${
                         selectedId === session.id ? 'bg-ember-soft' : ''
                       }`}
                     >
@@ -579,7 +579,7 @@ export default function AgentInboxPage() {
                     id="agent-reply"
                     dir="auto"
                     aria-describedby={!isTakenOver && selected.sessionState !== 'closed' ? 'agent-reply-hint' : undefined}
-                    className="min-w-0 flex-1 resize-none rounded-xl border border-hairline bg-surface px-3 py-2.5 text-sm text-foreground placeholder:text-muted-foreground/60 focus:outline-none focus:ring-2 focus:ring-primary focus:border-transparent"
+                    className="min-w-0 flex-1 resize-none rounded-full border border-hairline bg-surface px-4 py-2.5 text-sm text-foreground placeholder:text-muted-foreground/60 focus:outline-none focus:ring-2 focus:ring-primary focus:border-transparent"
                     rows={2}
                     placeholder={isTakenOver ? 'Type your reply…' : 'Reply yourself to answer…'}
                     value={draft}

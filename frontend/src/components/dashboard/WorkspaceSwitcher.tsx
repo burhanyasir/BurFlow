@@ -155,7 +155,7 @@ export function WorkspaceSwitcher() {
       </button>
 
       {open && (
-        <div id={menuId} role="menu" aria-label="Switch workspace" className="absolute left-0 top-full z-40 mt-2 w-64 rounded-2xl border border-hairline bg-surface p-1.5 shadow-lift">
+        <div id={menuId} role="menu" aria-label="Switch workspace" className="absolute start-0 top-full z-40 mt-2 w-64 rounded-3xl border border-hairline bg-surface shadow-soft p-1.5 shadow-lift">
           {error && <p role="alert" className="px-2 py-1.5 text-xs text-destructive">{error}</p>}
           <div className="max-h-72 overflow-y-auto">
             {entries.map((entry, i) => (
@@ -167,7 +167,7 @@ export function WorkspaceSwitcher() {
                 aria-checked={entry.kind === 'current'}
                 tabIndex={-1}
                 onClick={() => handleSelect(entry.id)}
-                className="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left text-sm transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                className="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-start text-sm transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
                 <span className="flex min-w-0 flex-col items-start">
                   <span className={cn('truncate font-medium', entry.kind === 'current' ? 'text-foreground' : 'text-muted-foreground')}>

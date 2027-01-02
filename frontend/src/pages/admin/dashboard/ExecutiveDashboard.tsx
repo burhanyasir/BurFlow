@@ -4,19 +4,17 @@ import {
   DashboardLayout,
   DashboardContent,
   DashboardSection,
-  DashboardKpiSection,
   DashboardConversationChartSection,
   DashboardAiHealthSection,
   DashboardKnowledgeHealthSection,
   DashboardActivityTimelineSection,
   DashboardRecommendationsSection,
   DashboardUsageBillingSection,
-  DashboardErrorState,
 } from '../../../components/dashboard';
 import { useSessions, useAnalytics, useVisitorFunnel } from '../../../hooks/useConversationIntelligence';
 import { useOnboarding } from '../../../hooks/useOnboarding';
 import type { MetricCardData } from '../../../components/dashboard';
-import { PageHead, DashButton, EmptyState, ErrorBanner, Chip } from '../../../components/dash/ui';
+import { PageHead, DashButton, EmptyState, ErrorBanner, Chip, Panel, PanelHead, StatCard, Skeleton } from '../../../components/dash/ui';
 import { useAuth } from '../../../lib/auth-context';
 import { useBusinessKind } from '../../../lib/business-kind';
 import { fetchWithAuth } from '../../../lib/api-client';
@@ -187,9 +185,9 @@ export default function ExecutiveDashboard() {
 
   const recommendations = useMemo(() => {
     const items: Array<{ id: string; message: string; href?: string; onClick?: () => void; severity: 'info' | 'warning' | 'error' }> = [];
-    if (totalDocs !== null && totalDocs < 3) items.push({ id: 'upload-docs', message: `Upload ${3 - totalDocs} more document${3 - totalDocs > 1 ? 's' : ''} to improve knowledge base`, onClick: () => navigate('/dashboard/knowledge'), severity: 'info' });
-    if (knowledgeCoverage !== null && knowledgeCoverage < 50) items.push({ id: 'coverage-low', message: 'Knowledge coverage is below 50% — review failed or missing documents', onClick: () => navigate('/dashboard/knowledge'), severity: 'warning' });
-    if (avgConfidence !== null && avgConfidence > 0 && avgConfidence < 60) items.push({ id: 'low-confidence', message: 'Low confidence detected — add more knowledge sources to improve answers', onClick: () => navigate('/dashboard/analytics'), severity: 'warning' });
+    if (totalDocs !== null && totalDocs < 3) items.push({ id: 'upload-docs', message: `Add ${3 - totalDocs} more business-info document${3 - totalDocs > 1 ? 's' : ''} so answers stay accurate`, onClick: () => navigate('/dashboard/knowledge'), severity: 'info' });
+    if (knowledgeCoverage !== null && knowledgeCoverage < 50) items.push({ id: 'coverage-low', message: 'Less than half your business info is ready — review failed or missing documents', onClick: () => navigate('/dashboard/knowledge'), severity: 'warning' });
+    if (avgConfidence !== null && avgConfidence > 0 && avgConfidence < 60) items.push({ id: 'low-confidence', message: 'Answers look unsure — add more business info to improve them', onClick: () => navigate('/dashboard/analytics'), severity: 'warning' });
     if (items.length === 0 && totalSessions > 0 && !externalError) items.push({ id: 'all-clear', message: 'No issues flagged from the data loaded — no recommendations at this time', onClick: () => navigate('/dashboard'), severity: 'info' });
     return items;
   }, [totalDocs, knowledgeCoverage, avgConfidence, totalSessions, externalError, navigate]);
@@ -205,13 +203,13 @@ export default function ExecutiveDashboard() {
   const showEmpty = !hasData && !visitor.loading && !visitor.error;
 
   const kpiMetrics = useMemo((): MetricCardData[] => [
-    { id: 'conversations', icon: <MessageSquare className="h-4 w-4" />, label: 'Conversations', value: totalSessions.toLocaleString(), onClick: () => navigate('/dashboard/conversations'), variant: 'default' },
-    { id: 'resolution', icon: <Target className="h-4 w-4" />, label: 'Qualification Rate', value: resolutionRate === null ? '\u2014' : `${resolutionRate}%`, variant: resolutionRate === null ? 'default' : scoreToMetricVariant(resolutionRate), onClick: () => navigate('/dashboard/analytics') },
-    { id: 'confidence', icon: <Activity className="h-4 w-4" />, label: 'Avg Confidence', value: avgConfidence === null ? '—' : `${avgConfidence}%`, variant: avgConfidence === null ? 'default' : scoreToMetricVariant(avgConfidence), onClick: () => navigate('/dashboard/analytics') },
-    { id: 'coverage', icon: <BookOpen className="h-4 w-4" />, label: 'Knowledge Coverage', value: knowledgeCoverage === null ? '\u2014' : `${knowledgeCoverage}%`, variant: knowledgeCoverage === null ? 'default' : knowledgeCoverage >= 80 ? 'success' : knowledgeCoverage >= 50 ? 'warning' : 'error', onClick: () => navigate('/dashboard/knowledge') },
-    { id: 'handoff', icon: <RefreshCw className="h-4 w-4" />, label: 'Human Handoff', value: handoffRate === null ? '\u2014' : `${handoffRate}%`, variant: handoffRate === null ? 'default' : handoffRate <= 20 ? 'success' : handoffRate <= 50 ? 'warning' : 'error', onClick: () => navigate('/dashboard/analytics') },
-    { id: 'lead-score', icon: <Zap className="h-4 w-4" />, label: 'Avg Lead Score', value: avgLeadScore !== null ? `${avgLeadScore}` : '\u2014', variant: avgLeadScore !== null ? scoreToMetricVariant(avgLeadScore) : 'default', onClick: () => navigate('/dashboard/analytics') },
-  ], [totalSessions, resolutionRate, avgConfidence, knowledgeCoverage, handoffRate, avgLeadScore, navigate]);
+    { id: 'conversations', icon: <MessageSquare className="h-4 w-4" />, label: 'Chats', value: totalSessions.toLocaleString(), onClick: () => navigate('/dashboard/conversations'), variant: 'default' },
+    { id: 'resolution', icon: <Target className="h-4 w-4" />, label: kind === 'booking' ? 'Booking-ready rate' : kind === 'saas' ? 'Demo-ready rate' : 'Chats qualified', value: resolutionRate === null ? '\u2014' : `${resolutionRate}%`, variant: resolutionRate === null ? 'default' : scoreToMetricVariant(resolutionRate), onClick: () => navigate('/dashboard/analytics') },
+    { id: 'confidence', icon: <Activity className="h-4 w-4" />, label: 'Answer confidence', value: avgConfidence === null ? '—' : `${avgConfidence}%`, variant: avgConfidence === null ? 'default' : scoreToMetricVariant(avgConfidence), onClick: () => navigate('/dashboard/analytics') },
+    { id: 'coverage', icon: <BookOpen className="h-4 w-4" />, label: 'Business info ready', value: knowledgeCoverage === null ? '\u2014' : `${knowledgeCoverage}%`, variant: knowledgeCoverage === null ? 'default' : knowledgeCoverage >= 80 ? 'success' : knowledgeCoverage >= 50 ? 'warning' : 'error', onClick: () => navigate('/dashboard/knowledge') },
+    { id: 'handoff', icon: <RefreshCw className="h-4 w-4" />, label: 'Needed a person', value: handoffRate === null ? '\u2014' : `${handoffRate}%`, variant: handoffRate === null ? 'default' : handoffRate <= 20 ? 'success' : handoffRate <= 50 ? 'warning' : 'error', onClick: () => navigate('/dashboard/analytics') },
+    { id: 'lead-score', icon: <Zap className="h-4 w-4" />, label: kind === 'store' ? 'Avg customer score' : 'Avg lead score', value: avgLeadScore !== null ? `${avgLeadScore}` : '\u2014', variant: avgLeadScore !== null ? scoreToMetricVariant(avgLeadScore) : 'default', onClick: () => navigate('/dashboard/analytics') },
+  ], [totalSessions, resolutionRate, avgConfidence, knowledgeCoverage, handoffRate, avgLeadScore, navigate, kind]);
 
   // Measured components only — unmeasured ones are omitted, not 0%.
   const aiHealthMetrics = useMemo(() => [
@@ -242,7 +240,13 @@ export default function ExecutiveDashboard() {
     return (
       <DashboardLayout>
         {pageHead}
-        <DashboardContent loading />
+        <div className="space-y-4" aria-label="Loading overview">
+          <Skeleton className="h-28 rounded-3xl border border-hairline" />
+          <div className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-3">
+            {[0, 1, 2, 3, 4, 5].map((i) => <Skeleton key={i} className="h-32 rounded-3xl border border-hairline" />)}
+          </div>
+          <Skeleton className="h-72 rounded-3xl border border-hairline" />
+        </div>
       </DashboardLayout>
     );
   }
@@ -252,7 +256,7 @@ export default function ExecutiveDashboard() {
       <DashboardLayout>
         {pageHead}
         <DashboardContent>
-          <DashboardErrorState message={error} onRetry={() => { reloadSessions(); reloadAnalytics(); loadExternal(); visitor.reload(); setVisitorRefresh((n) => n + 1); }} />
+          <ErrorBanner message={error} onRetry={() => { reloadSessions(); reloadAnalytics(); loadExternal(); visitor.reload(); setVisitorRefresh((n) => n + 1); }} />
         </DashboardContent>
       </DashboardLayout>
     );
@@ -261,7 +265,7 @@ export default function ExecutiveDashboard() {
   return (
     <DashboardLayout>
       {pageHead}
-      <DashboardContent className="space-y-6">
+      <DashboardContent className="space-y-4">
         {externalError && (
           <DashboardSection className="mb-6">
             <ErrorBanner
@@ -274,14 +278,14 @@ export default function ExecutiveDashboard() {
           <DashboardSection>
             <EmptyState
               icon={<Shield className="size-6" />}
-              title="Welcome to your Dashboard"
+              title="Your results will appear here"
               body={externalError
                 ? 'Your metrics could not be loaded just now. Retry above, or continue with setup below.'
-                : 'Start by uploading knowledge sources and installing the widget. Your analytics and metrics will appear here once you have conversations.'}
+                : kind === 'booking' ? 'Add your business info and put chat on your website. Chats, leads and bookings will appear here.' : kind === 'saas' ? 'Add your business info and put chat on your website. Chats, leads and demo requests will appear here.' : 'Add your business info and put chat on your website. Chats, customers and sales will appear here.'}
               actions={
                 <>
-                  <DashButton onClick={() => navigate('/dashboard/knowledge')}>Upload documents</DashButton>
-                  <DashButton variant="ghost" onClick={() => navigate('/dashboard/widget')}>Install widget</DashButton>
+                  <DashButton onClick={() => navigate('/dashboard/knowledge')}>Add business info</DashButton>
+                  <DashButton variant="ghost" onClick={() => navigate('/dashboard/widget')}>Put chat on my website</DashButton>
                 </>
               }
             />
@@ -305,7 +309,11 @@ export default function ExecutiveDashboard() {
 
             {/* Section 1: KPI / Metric Cards */}
             <DashboardSection>
-              <DashboardKpiSection metrics={kpiMetrics} columns={6} />
+              <div className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-3">
+                {kpiMetrics.map((m) => (
+                  <StatCard key={m.id} icon={m.icon} label={m.label} value={String(m.value)} onClick={m.onClick} />
+                ))}
+              </div>
               {/* dash1032: qualification/confidence/handoff/lead-score
                   KPIs come from the bounded newest-5,000 conversation
                   scan — past it they are not full totals. */}

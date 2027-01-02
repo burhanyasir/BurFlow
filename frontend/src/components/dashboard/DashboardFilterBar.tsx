@@ -29,7 +29,7 @@ function FilterChip({ label, current, options, onSelect }: { label: string; curr
         value={current || ''}
         onChange={(e) => onSelect(e.target.value || undefined)}
         className={cn(
-          'min-h-9 appearance-none rounded-full border px-3.5 py-1.5 pr-8 text-xs font-medium transition focus:outline-none focus:ring-2 focus:ring-ring',
+          'min-h-9 appearance-none rounded-full border px-3.5 py-1.5 pe-8 text-xs font-medium transition focus:outline-none focus:ring-2 focus:ring-ring',
           current
             ? 'border-primary/40 bg-ember-soft text-foreground'
             : 'border-hairline bg-surface text-muted-foreground hover:border-border-strong hover:text-foreground',
@@ -41,13 +41,13 @@ function FilterChip({ label, current, options, onSelect }: { label: string; curr
           <option key={opt.value} value={opt.value}>{opt.label}</option>
         ))}
       </select>
-      <div className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground">
+      <div className="pointer-events-none absolute end-2 top-1/2 -translate-y-1/2 text-muted-foreground">
         <svg className="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" /></svg>
       </div>
       {current && (
         <button
           onClick={() => onSelect(undefined)}
-          className="absolute -top-2 -right-2 flex size-6 items-center justify-center rounded-full bg-surface border border-hairline text-muted-foreground transition hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className="absolute -top-2 -end-2 flex size-6 items-center justify-center rounded-full bg-surface border border-hairline text-muted-foreground transition hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           aria-label={`Clear ${label} filter`}
         >
           <X className="h-2.5 w-2.5" />

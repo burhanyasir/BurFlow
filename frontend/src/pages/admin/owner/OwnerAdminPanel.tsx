@@ -40,6 +40,11 @@ import {
   Sun,
   Moon,
   RefreshCw,
+  LayoutGrid,
+  BarChart3,
+  Activity,
+  Flag,
+  ListChecks,
 } from 'lucide-react';
 
 type PlanId = 'free' | 'starter' | 'pro' | 'advanced';
@@ -387,14 +392,14 @@ function LoginView({ onLogin }: { onLogin: (user: OwnerUser) => void }) {
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="Enter password"
                 autoComplete="current-password"
-                className="h-12 w-full rounded-xl border border-hairline bg-surface-2 px-4 pr-12 text-sm text-foreground placeholder:text-muted-foreground transition focus:border-primary/50 focus:outline-none focus:ring-1 focus:ring-primary"
+                className="h-12 w-full rounded-xl border border-hairline bg-surface-2 px-4 pe-12 text-sm text-foreground placeholder:text-muted-foreground transition focus:border-primary/50 focus:outline-none focus:ring-1 focus:ring-primary"
               />
               <button
                 type="button"
                 onClick={() => setShowPassword(!showPassword)}
                 aria-label={showPassword ? 'Hide password' : 'Show password'}
                 aria-pressed={showPassword}
-                className="absolute right-1 top-1/2 grid size-11 -translate-y-1/2 place-items-center rounded-full text-muted-foreground hover:text-foreground transition-colors"
+                className="absolute end-1 top-1/2 grid size-11 -translate-y-1/2 place-items-center rounded-full text-muted-foreground hover:text-foreground transition-colors"
               >
                 {showPassword ? <XCircle className="size-4" /> : <Eye className="size-4" />}
               </button>
@@ -530,7 +535,7 @@ function OwnerChoiceMenu<T extends string>({
           id={menuId}
           role="menu"
           aria-label={menuLabel}
-          className="absolute right-0 top-full z-20 mt-1 w-40 overflow-hidden rounded-xl border border-hairline bg-surface shadow-lift"
+          className="absolute end-0 top-full z-20 mt-1 w-40 overflow-hidden rounded-xl border border-hairline bg-surface shadow-lift"
         >
           {options.map((option, i) => {
             const isCurrent = currentId === option.id;
@@ -570,14 +575,25 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
   // Deep-linkable: /owner?view=inbox opens Support & payments
   // directly, and switching views updates the URL (replace, so
   // Back still leaves the panel instead of toggling views).
-  const [view, setViewState] = useState<'tenants' | 'inbox'>(() =>
-    new URLSearchParams(window.location.search).get('view') === 'inbox' ? 'inbox' : 'tenants');
-  const setView = useCallback((next: 'tenants' | 'inbox') => {
+  // Owner dashboard split into pages (Burhan 2027-01-02: one page
+  // was a mess). Deep-linkable ?view=…, legacy ?view=inbox and
+  // ?search=… (Signups "Manage business") keep working: search
+  // lands on Businesses.
+  type OwnerView = 'overview' | 'businesses' | 'usage' | 'plans' | 'health' | 'flags' | 'audit' | 'inbox';
+  const [view, setViewState] = useState<OwnerView>(() => {
+    const params = new URLSearchParams(window.location.search);
+    const v = params.get('view');
+    if (v === 'inbox' || v === 'businesses' || v === 'usage' || v === 'plans' || v === 'health' || v === 'flags' || v === 'audit') return v;
+    if (params.get('search')) return 'businesses';
+    return 'overview';
+  });
+  const setView = useCallback((next: OwnerView) => {
     setViewState(next);
     const url = new URL(window.location.href);
-    if (next === 'inbox') url.searchParams.set('view', 'inbox');
-    else url.searchParams.delete('view');
+    if (next === 'overview') url.searchParams.delete('view');
+    else url.searchParams.set('view', next);
     window.history.replaceState(null, '', url);
+    window.scrollTo({ top: 0 });
   }, []);
   const [tenants, setTenants] = useState<TenantSummary[]>([]);
   // Charts/attention fallbacks read the unfiltered newest-100 list;
@@ -1007,7 +1023,15 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
 
   // "Needs your attention" — counts come only from data already loaded
   // above. If a load failed, we say so instead of claiming all clear.
-  const scrollToId = (id: string) => document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  const scrollToId = (id: string) => {
+    // Old in-page anchors are pages now.
+    if (id === 'owner-businesses') setView('businesses');
+    else if (id === 'owner-system-health') setView('health');
+    else if (id === 'owner-plan-requests' || id === 'owner-unmatched') setView('plans');
+    else if (id === 'owner-usage') setView('usage');
+    else if (id === 'owner-announcement') setView('flags');
+    else document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
   const pendingPlanRequests = (requestTab === 'pending' ? subRequests : allSubRequests).filter((r: any) => r.status === 'pending').length;
   const paymentOverdue = platformStats?.pastDueSubscriptions ?? chartTenants.filter((t) => t.subscriptionStatus === 'past_due').length;
   const failedFiles = platformStats?.knowledge?.documentsFailed ?? chartTenants.reduce((sum, t) => sum + (t.failedDocuments ?? 0), 0);
@@ -1094,95 +1118,156 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
   });
   const cappedNote = chartTenants.length >= 100 ? ' Based on the 100 businesses loaded.' : '';
 
+  const OWNER_PAGES: { id: OwnerView; label: string; icon: typeof LayoutGrid; sub: string }[] = [
+    { id: 'overview', label: 'Overview', icon: LayoutGrid, sub: 'Businesses, revenue, waiting and health in one place.' },
+    { id: 'businesses', label: 'Businesses', icon: Building2, sub: 'Every business owner, their plan, usage and powers.' },
+    { id: 'usage', label: 'Usage', icon: BarChart3, sub: 'Visitor activity, chat limits, LLM cost and churn risk.' },
+    { id: 'plans', label: 'Plans & billing', icon: CreditCard, sub: 'Plan requests and payments that need matching.' },
+    { id: 'health', label: 'Health', icon: Activity, sub: 'System, checkout and business-information health.' },
+    { id: 'flags', label: 'Flags', icon: Flag, sub: 'Announcements and feature flags.' },
+    { id: 'audit', label: 'Audit', icon: ListChecks, sub: 'Recorded owner and platform actions.' },
+    { id: 'inbox', label: 'Support & payments', icon: Inbox, sub: 'Support tickets and payment proofs waiting for you.' },
+  ];
+  const pageMeta = OWNER_PAGES.find((pg) => pg.id === view) ?? OWNER_PAGES[0];
+  const inboxBadge = inboxWaiting ? inboxWaiting.tickets + inboxWaiting.payments : 0;
+
   return (
-    <div className="dash-shell min-h-screen bg-background text-foreground">
+    <div className="dash-shell flex min-h-screen w-full bg-[var(--dash-cream)] text-foreground">
       <ToastContainer toasts={toasts} onRemove={removeToast} />
 
-      {/* Header */}
-      <header className="sticky top-0 z-40 border-b border-hairline bg-background/80 backdrop-blur-xl">
-        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-x-3 gap-y-2 px-4 py-3 sm:h-16 sm:flex-nowrap sm:px-6 sm:py-0">
-          <div className="flex items-center gap-3">
-            <div className="flex size-9 items-center justify-center rounded-xl border border-primary/30 bg-primary/10">
-              <Crown className="size-5 text-primary" />
-            </div>
-            <div>
-              <h1 className="font-display text-base font-bold tracking-tight sm:text-lg">BurFlow owner panel</h1>
-              <p className="hidden text-xs text-muted-foreground sm:block">Welcome back, {user.name}.</p>
-            </div>
+      {/* Sidebar (desktop) — same dark-green shell as Command Centre */}
+      <aside aria-label="Owner panel sidebar" className="sticky top-0 hidden h-screen w-64 shrink-0 flex-col bg-[var(--dash-sidebar)] text-white md:flex">
+        <div className="flex h-16 items-center gap-3 px-4">
+          <span className="grid size-9 place-items-center rounded-xl bg-[var(--dash-lime)] text-[var(--dash-banner)]">
+            <Crown className="size-5" />
+          </span>
+          <div className="min-w-0">
+            <p className="truncate font-display text-base font-bold tracking-tight">BurFlow owner</p>
+            <p className="truncate text-xs text-white/60">Welcome back, {user.name}.</p>
           </div>
-          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+        </div>
+        <nav aria-label="Owner pages" className="flex-1 space-y-1 overflow-y-auto px-3 py-4">
+          {OWNER_PAGES.map((pg) => (
             <button
-              aria-pressed={view === 'tenants'}
-              onClick={() => setView('tenants')}
-              className={cn('flex items-center gap-1.5 min-h-11 rounded-xl px-3 py-2.5 text-xs font-medium transition', view === 'tenants' ? 'bg-surface-2 text-foreground' : 'text-muted-foreground hover:bg-surface-2 hover:text-foreground')}
+              key={pg.id}
+              type="button"
+              aria-current={view === pg.id ? 'page' : undefined}
+              onClick={() => setView(pg.id)}
+              className={cn('relative flex min-h-11 w-full items-center gap-3 rounded-xl px-3 py-2.5 text-start text-sm font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--dash-lime)]',
+                view === pg.id ? 'bg-surface font-semibold text-[var(--dash-banner)] shadow-soft' : 'text-white/75 hover:bg-white/10 hover:text-white')}
             >
-              <Building2 className="size-3.5" /> Businesses
-            </button>
-            <button
-              aria-pressed={view === 'inbox'}
-              onClick={() => setView('inbox')}
-              className={cn('flex items-center gap-1.5 min-h-11 rounded-xl px-3 py-2.5 text-xs font-medium transition', view === 'inbox' ? 'bg-surface-2 text-foreground' : 'text-muted-foreground hover:bg-surface-2 hover:text-foreground')}
-            >
-              <Inbox className="size-3.5" /> Support & payments
-              {inboxWaiting && inboxWaiting.tickets + inboxWaiting.payments > 0 && (
-                <span aria-label={`${inboxWaiting.tickets + inboxWaiting.payments} waiting for you`} className="rounded-full bg-primary/20 px-1.5 py-0.5 text-xs font-bold text-primary">{inboxWaiting.tickets + inboxWaiting.payments}</span>
+              {view === pg.id && <span aria-hidden="true" className="absolute -start-3 top-1/2 h-5 w-[3px] -translate-y-1/2 rounded-e-full bg-[var(--dash-lime)]" />}
+              <pg.icon className={cn('size-4 shrink-0', view === pg.id && 'text-primary')} />
+              <span className="min-w-0 flex-1 truncate">{pg.label}</span>
+              {pg.id === 'inbox' && inboxBadge > 0 && (
+                <span aria-label={`${inboxBadge} waiting for you`} className="grid min-w-5 shrink-0 place-items-center rounded-full bg-[var(--dash-lime)] px-1 text-[10px] font-bold leading-5 text-[var(--dash-banner)]">{inboxBadge}</span>
+              )}
+              {pg.id === 'plans' && pendingPlanRequests > 0 && (
+                <span aria-label={`${pendingPlanRequests} plan requests waiting`} className="grid min-w-5 shrink-0 place-items-center rounded-full bg-[var(--dash-lime)] px-1 text-[10px] font-bold leading-5 text-[var(--dash-banner)]">{pendingPlanRequests}</span>
               )}
             </button>
-            <a
-              href="/dashboard/billing/manual"
-              className="flex min-h-11 items-center gap-1.5 rounded-xl px-3 py-2.5 text-xs font-medium text-muted-foreground transition hover:bg-surface-2 hover:text-foreground"
-            >
-              <CreditCard className="size-3.5" /> Manual billing
+          ))}
+          <div className="mt-5 space-y-1 border-t border-white/15 pt-4">
+            <a href="/owner/signups" className="flex min-h-11 items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium text-white/75 transition hover:bg-white/10 hover:text-white">
+              <Users className="size-4 shrink-0" /> Signups
             </a>
-            <a
-              href="/owner/signups"
-              className="flex min-h-11 items-center gap-1.5 rounded-xl px-3 py-2.5 text-xs font-medium text-muted-foreground transition hover:bg-surface-2 hover:text-foreground"
-            >
-              <Users className="size-3.5" /> Signups
+            <a href="/dashboard/billing/manual" className="flex min-h-11 items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium text-white/75 transition hover:bg-white/10 hover:text-white">
+              <CreditCard className="size-4 shrink-0" /> Manual billing
             </a>
+            <a href="/dashboard" className="flex min-h-11 items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium text-white/75 transition hover:bg-white/10 hover:text-white">
+              <LayoutGrid className="size-4 shrink-0" /> My dashboard
+            </a>
+          </div>
+        </nav>
+        <div className="space-y-1 border-t border-white/15 p-3">
+          <button type="button" onClick={toggleTheme} title={`Switch to ${theme === 'dark' ? 'light' : 'dark'} mode`}
+            className="flex min-h-11 w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium text-white/75 transition hover:bg-white/10 hover:text-white">
+            {theme === 'dark' ? <Sun className="size-4" /> : <Moon className="size-4" />} {theme === 'dark' ? 'Light mode' : 'Dark mode'}
+          </button>
+          <button type="button" onClick={onLogout}
+            className="flex min-h-11 w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium text-white/75 transition hover:bg-white/10 hover:text-white">
+            <LogOut className="size-4" /> Logout
+          </button>
+        </div>
+      </aside>
+
+      <div className="flex min-w-0 flex-1 flex-col">
+      {/* Header (mobile title + refresh; desktop page title) */}
+      <header className="sticky top-0 z-40 border-b border-hairline bg-[var(--dash-cream)]/85 backdrop-blur-md">
+        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-x-3 gap-y-2 px-4 py-2 sm:min-h-16 sm:px-6 md:px-8">
+          <div className="flex items-center gap-3 md:hidden">
+            <span className="grid size-9 place-items-center rounded-xl bg-[var(--dash-sidebar)] text-[var(--dash-lime)]">
+              <Crown className="size-5" />
+            </span>
+            <h1 className="font-display text-base font-bold tracking-tight">BurFlow owner</h1>
+          </div>
+          <p className="hidden min-w-0 truncate text-sm font-semibold tracking-tight md:block">{pageMeta.label}</p>
+          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
             <button
               onClick={() => { loadData(); loadRequests(); }}
               disabled={loading}
-              className="flex min-h-11 items-center gap-1.5 rounded-xl px-3 py-2.5 text-xs font-medium text-muted-foreground transition hover:bg-surface-2 hover:text-foreground disabled:opacity-50"
+              className="flex min-h-11 items-center gap-1.5 rounded-full border border-hairline bg-surface px-4 text-xs font-semibold text-foreground transition hover:bg-surface-2 disabled:opacity-50"
             >
               <RefreshCw className={cn('size-3.5', loading && 'animate-spin')} /> Refresh
             </button>
-            <button
-              onClick={toggleTheme}
-              className="flex min-h-11 items-center gap-1.5 rounded-xl border border-hairline bg-surface px-3 py-1.5 text-xs font-medium text-muted-foreground transition hover:bg-surface-2 hover:text-foreground"
-              title={`Switch to ${theme === 'dark' ? 'light' : 'dark'} mode`}
-            >
-              {theme === 'dark' ? <Sun className="size-3.5" /> : <Moon className="size-3.5" />}
-              {theme === 'dark' ? 'Light' : 'Dark'}
+            <button type="button" onClick={toggleTheme} title={`Switch to ${theme === 'dark' ? 'light' : 'dark'} mode`}
+              className="grid size-11 place-items-center rounded-full border border-hairline bg-surface text-muted-foreground transition hover:text-foreground md:hidden">
+              {theme === 'dark' ? <Sun className="size-4" /> : <Moon className="size-4" />}
+              <span className="sr-only">{theme === 'dark' ? 'Light mode' : 'Dark mode'}</span>
             </button>
-            <button
-              onClick={onLogout}
-              className="flex min-h-11 items-center gap-2 rounded-xl border border-hairline bg-surface px-4 py-2 text-sm text-muted-foreground transition hover:bg-surface-2 hover:text-foreground"
-            >
+            <button type="button" onClick={onLogout} aria-label="Logout"
+              className="grid size-11 place-items-center rounded-full border border-hairline bg-surface text-muted-foreground transition hover:text-foreground md:hidden">
               <LogOut className="size-4" />
-              Logout
             </button>
           </div>
         </div>
+        {/* Mobile page nav: big tappable chips, scrollable */}
+        <nav aria-label="Owner pages" className="flex gap-2 overflow-x-auto px-4 pb-3 md:hidden">
+          {OWNER_PAGES.map((pg) => (
+            <button
+              key={pg.id}
+              type="button"
+              aria-current={view === pg.id ? 'page' : undefined}
+              onClick={() => setView(pg.id)}
+              className={cn('inline-flex min-h-11 shrink-0 items-center gap-2 rounded-full border px-4 text-sm font-semibold transition',
+                view === pg.id ? 'border-transparent bg-[var(--dash-sidebar)] text-white' : 'border-hairline bg-surface text-foreground')}
+            >
+              <pg.icon className="size-4" /> {pg.label}
+              {pg.id === 'inbox' && inboxBadge > 0 && <span className="rounded-full bg-[var(--dash-lime)] px-1.5 text-[11px] font-bold text-[var(--dash-banner)]">{inboxBadge}</span>}
+              {pg.id === 'plans' && pendingPlanRequests > 0 && <span className="rounded-full bg-[var(--dash-lime)] px-1.5 text-[11px] font-bold text-[var(--dash-banner)]">{pendingPlanRequests}</span>}
+            </button>
+          ))}
+          <a href="/owner/signups" className="inline-flex min-h-11 shrink-0 items-center gap-2 rounded-full border border-hairline bg-surface px-4 text-sm font-semibold text-foreground">
+            <Users className="size-4" /> Signups
+          </a>
+          <a href="/dashboard/billing/manual" className="inline-flex min-h-11 shrink-0 items-center gap-2 rounded-full border border-hairline bg-surface px-4 text-sm font-semibold text-foreground">
+            <CreditCard className="size-4" /> Manual billing
+          </a>
+        </nav>
       </header>
 
-      <main className="dash-main mx-auto max-w-7xl space-y-4 px-4 py-5 sm:space-y-6 sm:px-6 sm:py-8">
+      <main className="dash-main owner-main mx-auto w-full max-w-6xl flex-1 space-y-4 px-4 py-5 sm:px-6 sm:py-8 md:px-8">
+        {/* Banner head, Command Centre reference */}
+        <div className="rounded-3xl bg-[var(--dash-banner)] p-5 text-white shadow-soft sm:p-6">
+          <h1 className="text-2xl font-bold leading-tight tracking-tight sm:text-3xl">{pageMeta.label}</h1>
+          <p className="mt-1 text-sm text-white/80">{pageMeta.sub}</p>
+        </div>
         {view === 'inbox' ? (
           <OwnerInbox />
         ) : (
         <>
         {/* Loading */}
         {loading && (
-          <div className="animate-pulse space-y-6">
+          <div className="animate-pulse space-y-4">
             <div className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
               {[0, 1, 2, 3].map((i) => (
-                <div key={i} className="h-28 rounded-2xl border border-hairline bg-surface" />
+                <div key={i} className="h-28 rounded-3xl border border-hairline bg-surface shadow-soft" />
               ))}
             </div>
             <div className="h-12 rounded-xl border border-hairline bg-surface" />
             <div className="space-y-3">
               {[0, 1, 2, 3, 4].map((i) => (
-                <div key={i} className="h-28 rounded-2xl border border-hairline bg-surface" />
+                <div key={i} className="h-28 rounded-3xl border border-hairline bg-surface shadow-soft" />
               ))}
             </div>
           </div>
@@ -1199,12 +1284,12 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
           </div>
         )}
         {/* Needs your attention — only shown when something is waiting */}
-        {!loading && attentionItems.length > 0 && (
+        {view === 'overview' && !loading && attentionItems.length > 0 && (
           <section aria-labelledby="owner-attention-heading" className="rounded-3xl border border-primary/30 bg-primary/5 p-5 sm:p-6">
-            <h2 id="owner-attention-heading" className="font-display text-lg font-bold tracking-tight">Needs your attention</h2>
+            <h2 id="owner-attention-heading" className="font-display text-[15px] font-bold tracking-tight">Needs your attention</h2>
             <ul className="mt-4 space-y-3">
               {attentionItems.map((item) => (
-                <li key={item.key} className="flex flex-wrap items-center gap-3 rounded-2xl border border-hairline bg-surface px-4 py-3">
+                <li key={item.key} className="flex flex-wrap items-center gap-3 rounded-3xl border border-hairline bg-surface shadow-soft px-4 py-3">
                   <span className="grid size-10 shrink-0 place-items-center rounded-full bg-primary/20 text-base font-bold tabular-nums text-primary">{item.count}</span>
                   <span className="min-w-0 flex-1">
                     <span className="block text-sm font-semibold text-foreground">{item.count} {item.title}</span>
@@ -1225,7 +1310,7 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
 
         {/* Owner Command Centre (Burhan 2026-12-30) — same style as
             business Command Centre, existing colors, measured-or-null. */}
-        {!loading && (() => {
+        {view === 'overview' && !loading && (() => {
           const cc = ownerCommandView(statsOk ? platformStats : null, {
             planRequests: pendingPlanRequests,
             tickets: inboxWaiting?.tickets ?? 0,
@@ -1239,7 +1324,7 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
           <section aria-label="Owner command centre" className="rounded-3xl border border-hairline bg-surface p-5 shadow-soft sm:p-6">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
-                <h2 className="font-display text-lg font-bold tracking-tight">Command Centre</h2>
+                <h2 className="font-display text-[15px] font-bold tracking-tight">Command Centre</h2>
                 <p className="mt-0.5 text-xs text-muted-foreground">Businesses, revenue, waiting, health and analytics in one place.</p>
               </div>
               <span className={cn('rounded-full px-3 py-1.5 text-xs font-bold', cc.healthScore !== null && cc.healthScore >= 85 ? 'bg-success/20 text-success' : 'bg-primary/20 text-primary')}>
@@ -1264,7 +1349,7 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
               <div className="rounded-2xl bg-surface-2 p-4">
                 <h3 className="text-sm font-bold">Alerts</h3>
                 <ul className="mt-3 space-y-2">{cc.alerts.map((a) => (
-                  <li key={a.text}><button type="button" onClick={() => go(a.target)} className="flex min-h-11 w-full items-center gap-2 rounded-xl px-2 text-left text-sm transition hover:bg-surface">
+                  <li key={a.text}><button type="button" onClick={() => go(a.target)} className="flex min-h-11 w-full items-center gap-2 rounded-xl px-2 text-start text-sm transition hover:bg-surface">
                     <span className={cn('size-2 shrink-0 rounded-full', a.level === 'action' ? 'bg-error-300' : a.level === 'watch' ? 'bg-primary' : 'bg-success')} />
                     <span>{a.text}</span></button></li>
                 ))}</ul>
@@ -1275,7 +1360,7 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
                 {cc.topBusinesses.length === 0
                   ? <p className="mt-3 text-sm text-muted-foreground">No business has had a visitor chat yet.</p>
                   : <ul className="mt-2 space-y-1">{cc.topBusinesses.map((t) => (
-                    <li key={t.id}><button type="button" onClick={() => { setSearch(t.id); scrollToId('owner-businesses'); }} className="flex min-h-11 w-full items-center justify-between gap-3 rounded-xl px-2 text-left text-sm transition hover:bg-surface">
+                    <li key={t.id}><button type="button" onClick={() => { setSearch(t.id); scrollToId('owner-businesses'); }} className="flex min-h-11 w-full items-center justify-between gap-3 rounded-xl px-2 text-start text-sm transition hover:bg-surface">
                       <span className="min-w-0 truncate font-semibold"><bdi>{t.name}</bdi></span>
                       <span className="shrink-0 tabular-nums text-muted-foreground">{t.conversations.toLocaleString()} chats{t.sharePct !== null ? ` · ${t.sharePct}%` : ''}</span>
                     </button></li>))}</ul>}
@@ -1287,21 +1372,21 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
         {/* Owner operations (Burhan 2026-12-30: aur features) —
             churn/trial, usage+LLM cost, errors/latency, gaps,
             top questions, leads, support SLA, audit, alerts. */}
-        {!loading && (() => {
+        {view === 'usage' && !loading && (() => {
           const ov = ownerOpsView(statsOk ? platformStats : null, chartTenants);
           const ops = ov.ops;
           const nm = <p className="mt-3 text-sm text-muted-foreground">Not measured yet.</p>;
           const bizBtn = (id: string, name: string | null, right: string) => (
-            <button type="button" onClick={() => { setSearch(id); scrollToId('owner-businesses'); }} className="flex min-h-11 w-full items-center justify-between gap-3 rounded-xl px-2 text-left text-sm transition hover:bg-surface">
+            <button type="button" onClick={() => { setSearch(id); scrollToId('owner-businesses'); }} className="flex min-h-11 w-full items-center justify-between gap-3 rounded-xl px-2 text-start text-sm transition hover:bg-surface">
               <span className="min-w-0 truncate font-semibold"><bdi>{name || 'Business'}</bdi></span>
               <span className="shrink-0 tabular-nums text-muted-foreground">{right}</span>
             </button>);
           return (
           <section aria-label="Owner operations" className="rounded-3xl border border-hairline bg-surface p-5 shadow-soft sm:p-6">
-            <h2 className="font-display text-lg font-bold tracking-tight">Owner operations</h2>
+            <h2 className="font-display text-[15px] font-bold tracking-tight">Owner operations</h2>
             <p className="mt-0.5 text-xs text-muted-foreground">Churn risk, trials, usage and LLM cost, errors, knowledge gaps, support and audit — measured or shown as not measured.</p>
             {ov.alerts.length > 0 && <ul className="mt-4 space-y-2">{ov.alerts.map((a) => (
-              <li key={a.text}><button type="button" onClick={() => a.target === 'inbox' ? setView('inbox') : scrollToId(a.target === 'health' ? 'owner-system-health' : 'owner-businesses')} className="flex min-h-11 w-full items-center gap-2 rounded-xl bg-surface-2 px-3 text-left text-sm transition hover:bg-surface">
+              <li key={a.text}><button type="button" onClick={() => a.target === 'inbox' ? setView('inbox') : scrollToId(a.target === 'health' ? 'owner-system-health' : 'owner-businesses')} className="flex min-h-11 w-full items-center gap-2 rounded-xl bg-surface-2 px-3 text-start text-sm transition hover:bg-surface">
                 <span className={cn('size-2 shrink-0 rounded-full', a.level === 'action' ? 'bg-error-300' : 'bg-primary')} /><span>{a.text}</span></button></li>))}</ul>}
             <div className="mt-4 grid gap-4 lg:grid-cols-3">
               <div className="rounded-2xl bg-surface-2 p-4">
@@ -1340,7 +1425,7 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
               <div className="rounded-2xl bg-surface-2 p-4">
                 <h3 className="text-sm font-bold">Support SLA & audit log</h3>
                 {!ops?.support && !ops?.auditRecent?.length ? nm : <>
-                  {ops?.support && <button type="button" onClick={() => setView('inbox')} className="mt-2 flex min-h-11 w-full items-center justify-between gap-3 rounded-xl px-2 text-left text-sm transition hover:bg-surface">
+                  {ops?.support && <button type="button" onClick={() => setView('inbox')} className="mt-2 flex min-h-11 w-full items-center justify-between gap-3 rounded-xl px-2 text-start text-sm transition hover:bg-surface">
                     <span><strong>{ops.support.open}</strong> open tickets{ops.support.openOver24h ? ` · ${ops.support.openOver24h} over 24h` : ''}</span>
                     <span className="shrink-0 text-muted-foreground">{ov.supportOldestAgeH !== null ? `oldest ${ov.supportOldestAgeH}h` : ''}</span></button>}
                   <ul className="mt-2 space-y-1">{(ops?.auditRecent ?? []).map((a, i) => (
@@ -1352,17 +1437,33 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
           </section>);
         })()}
 
-        {!loading && <OwnerPowers notify={addToast} initialTenants={chartOk ? { tenants: chartTenants, total: chartTotal } : null} onShowPastDue={() => { setStatusFilter('past_due'); scrollToId('owner-businesses'); }} />}
+        {!loading && (view === 'health' || view === 'usage' || view === 'plans') && (
+          <OwnerPowers
+            key={view}
+            section={view}
+            notify={addToast}
+            initialTenants={chartOk ? { tenants: chartTenants, total: chartTotal } : null}
+            onShowPastDue={() => { setStatusFilter('past_due'); setView('businesses'); }}
+          />
+        )}
 
         {/* Admin Command Centre A+B: Table/Grid over every business
             owner with per-tenant powers (kill switch, read-only
             snapshot, rescan, quota/plan override), announcement,
             feature flags, audit log and CSV export. */}
-        {!loading && <AdminCommandCentre notify={addToast} initialTenants={chartOk ? { tenants: chartTenants, total: chartTotal } : null} onChanged={() => { void loadData(); }} />}
+        {!loading && (view === 'businesses' || view === 'flags' || view === 'audit') && (
+          <AdminCommandCentre
+            key={view}
+            section={view === 'businesses' ? 'tenants' : view}
+            notify={addToast}
+            initialTenants={chartOk ? { tenants: chartTenants, total: chartTotal } : null}
+            onChanged={() => { void loadData(); }}
+          />
+        )}
 
         {/* Subscription Requests */}
-        {!loading && (
-          <div id="owner-plan-requests" className="scroll-mt-24 rounded-2xl border border-hairline bg-surface p-5 sm:p-6">
+        {view === 'plans' && !loading && (
+          <div id="owner-plan-requests" className="scroll-mt-24 rounded-3xl border border-hairline bg-surface shadow-soft p-5 sm:p-6">
             <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
               <div className="flex items-center gap-3">
                 <div className="flex size-8 items-center justify-center rounded-lg bg-primary/10">
@@ -1423,8 +1524,9 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
         )}
 
         {/* Headline numbers + charts. A failed load shows a dash, never zero. */}
-        {!loading && (
+        {!loading && (view === 'overview' || view === 'health') && (
           <>
+          {view === 'overview' && (<>
           <div className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
             <BigNumber label="Businesses signed up" value={statsOk && platformStats ? platformStats.totalTenants.toLocaleString() : '—'}>
               <p className="mt-1.5 text-xs text-muted-foreground">{statsOk && platformStats ? `${platformStats.totalConversations.toLocaleString()} visitor chats (${(platformStats.conversations7d ?? 0).toLocaleString()} in 7 days) · ${(platformStats.totalLeads ?? 0).toLocaleString()} leads captured (${(platformStats.leads7d ?? 0).toLocaleString()} in 7 days)` : 'Could not load — retry above.'}</p>
@@ -1479,6 +1581,8 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
             </section>
           </div>
 
+          </>)}
+          {view === 'health' && (<>
           {/* System & billing health — the overview payload's own
               fields, not a vague one-liner. */}
           <section id="owner-system-health" aria-label="System and billing health" className="scroll-mt-24 rounded-3xl border border-hairline bg-surface p-5 shadow-soft sm:p-6">
@@ -1548,6 +1652,8 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
             )}
           </section>
 
+          </>)}
+          {view === 'overview' && (<>
           {/* Latest activity — recent conversations/leads and the
               busiest businesses ship in the overview payload; they
               used to be fetched and silently dropped. */}
@@ -1594,7 +1700,7 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
                   <ul className="mt-1 space-y-1">
                     {(platformStats.topTenants ?? []).filter((t) => t.conversations > 0).map((t) => (
                       <li key={t.id}>
-                        <button type="button" onClick={() => { setSearch(t.id); scrollToId('owner-businesses'); }} className="flex min-h-11 w-full items-center justify-between gap-3 rounded-xl px-2 text-left text-sm transition hover:bg-surface-2">
+                        <button type="button" onClick={() => { setSearch(t.id); scrollToId('owner-businesses'); }} className="flex min-h-11 w-full items-center justify-between gap-3 rounded-xl px-2 text-start text-sm transition hover:bg-surface-2">
                           <span className="min-w-0 truncate font-semibold"><bdi>{t.name}</bdi></span>
                           <span className="shrink-0 tabular-nums text-muted-foreground">{t.conversations.toLocaleString()} chats</span>
                         </button>
@@ -1605,19 +1711,20 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
               </section>
             </div>
           )}
+          </>)}
           </>
         )}
 
         {/* Search + Add Tenant */}
-        {!loading && (
+        {view === 'businesses' && !loading && (
           <div id="owner-businesses" className="scroll-mt-24 space-y-2">
           <div>
-            <h2 className="font-display text-lg font-bold tracking-tight">Businesses</h2>
+            <h2 className="font-display text-[15px] font-bold tracking-tight">Businesses</h2>
             <p className="mt-1 text-sm text-muted-foreground">Open a business to see its plan, payment state and how much it is using.{tenantCoverageNote ? ` ${tenantCoverageNote}` : ''}{tenantsLoading ? ' Updating…' : ''}</p>
           </div>
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
             <div className="relative flex-1">
-              <Search className="pointer-events-none absolute left-4 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+              <Search className="pointer-events-none absolute start-4 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
               <label htmlFor="owner-tenant-search" className="sr-only">Search businesses by name, owner email, or ID</label>
               <input
                 id="owner-tenant-search"
@@ -1626,23 +1733,23 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder="Search businesses by name, owner email, or ID…"
-                className="h-12 w-full rounded-xl border border-hairline bg-surface-2 pl-11 pr-4 text-sm text-foreground placeholder:text-muted-foreground transition focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
+                className="h-12 w-full rounded-xl border border-hairline bg-surface-2 ps-11 pe-4 text-sm text-foreground placeholder:text-muted-foreground transition focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
               />
               {search && (
-                <button type="button" aria-label="Clear business search" onClick={() => setSearch("")} className="absolute right-1 top-1/2 grid size-11 -translate-y-1/2 place-items-center rounded-full text-muted-foreground hover:text-foreground">
+                <button type="button" aria-label="Clear business search" onClick={() => setSearch("")} className="absolute end-1 top-1/2 grid size-11 -translate-y-1/2 place-items-center rounded-full text-muted-foreground hover:text-foreground">
                   <X className="size-4" />
                 </button>
               )}
             </div>
-            <select value={planFilter} onChange={(e) => setPlanFilter(e.target.value)} aria-label="Filter by plan" className="h-12 rounded-xl border border-hairline bg-surface-2 px-3 text-sm text-foreground focus:border-primary focus:outline-none">
+            <select value={planFilter} onChange={(e) => setPlanFilter(e.target.value)} aria-label="Filter by plan" className="h-12 rounded-full border border-hairline bg-surface px-4 text-sm text-foreground focus:border-primary focus:outline-none">
               <option value="">All plans</option>
               {PLAN_OPTIONS.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}
             </select>
-            <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} aria-label="Filter by payment state" className="h-12 rounded-xl border border-hairline bg-surface-2 px-3 text-sm text-foreground focus:border-primary focus:outline-none">
+            <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} aria-label="Filter by payment state" className="h-12 rounded-full border border-hairline bg-surface px-4 text-sm text-foreground focus:border-primary focus:outline-none">
               <option value="">All payment states</option>
               {STATUS_OPTIONS.map((st) => <option key={st.id} value={st.id}>{st.label}</option>)}
             </select>
-            <select value={sortBy} onChange={(e) => setSortBy(e.target.value)} aria-label="Sort businesses" className="h-12 rounded-xl border border-hairline bg-surface-2 px-3 text-sm text-foreground focus:border-primary focus:outline-none">
+            <select value={sortBy} onChange={(e) => setSortBy(e.target.value)} aria-label="Sort businesses" className="h-12 rounded-full border border-hairline bg-surface px-4 text-sm text-foreground focus:border-primary focus:outline-none">
               <option value="newest">Newest</option>
               <option value="conversations">Most conversations</option>
               <option value="leads">Most leads</option>
@@ -1660,9 +1767,9 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
           </div>
         )}
         {/* Add Tenant Form */}
-        {showAddTenant && (
+        {view === 'businesses' && showAddTenant && (
           <form onSubmit={handleAddTenant} className="rounded-2xl border border-primary/30 bg-surface p-6">
-            <h3 className="mb-1 font-display text-lg font-bold tracking-tight">Add a business</h3>
+            <h3 className="mb-1 font-display text-[15px] font-bold tracking-tight">Add a business</h3>
             <p className="mb-4 text-sm text-muted-foreground">Creates their account for them. They sign in with the email and password you set here.</p>
             <div className="grid gap-4 sm:grid-cols-2">
               <div className="space-y-1.5">
@@ -1674,7 +1781,7 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
                   value={addTenantName}
                   onChange={(e) => setAddTenantName(e.target.value)}
                   placeholder="Acme Corp"
-                  className="min-h-11 w-full rounded-xl border border-hairline bg-surface-2 px-3 text-sm text-foreground placeholder:text-muted-foreground transition focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
+                  className="min-h-11 w-full rounded-full border border-hairline bg-surface px-4 text-sm text-foreground placeholder:text-muted-foreground transition focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
                 />
               </div>
               <div className="space-y-1.5">
@@ -1686,7 +1793,7 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
                   onChange={(e) => setAddTenantEmail(e.target.value)}
                   placeholder="admin@acme.com"
                   autoComplete="off"
-                  className="min-h-11 w-full rounded-xl border border-hairline bg-surface-2 px-3 text-sm text-foreground placeholder:text-muted-foreground transition focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
+                  className="min-h-11 w-full rounded-full border border-hairline bg-surface px-4 text-sm text-foreground placeholder:text-muted-foreground transition focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
                 />
               </div>
               <div className="space-y-1.5">
@@ -1698,7 +1805,7 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
                   onChange={(e) => setAddTenantPassword(e.target.value)}
                   placeholder="At least 8 characters"
                   autoComplete="new-password"
-                  className="min-h-11 w-full rounded-xl border border-hairline bg-surface-2 px-3 text-sm text-foreground placeholder:text-muted-foreground transition focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
+                  className="min-h-11 w-full rounded-full border border-hairline bg-surface px-4 text-sm text-foreground placeholder:text-muted-foreground transition focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
                 />
               </div>
               <div className="space-y-1.5">
@@ -1707,7 +1814,7 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
                   id="owner-create-tenant-plan"
                   value={addTenantPlan}
                   onChange={(e) => setAddTenantPlan(e.target.value as PlanId)}
-                  className="min-h-11 w-full rounded-xl border border-hairline bg-surface-2 px-3 text-sm text-foreground transition focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
+                  className="min-h-11 w-full rounded-full border border-hairline bg-surface px-4 text-sm text-foreground transition focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
                 >
                   {PLAN_OPTIONS.map((p) => (
                     <option key={p.id} value={p.id}>{p.label}</option>
@@ -1734,8 +1841,8 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
           </form>
         )}
         {/* Tenant List */}
-        {!loading && !tenantsLoading && filteredTenants.length === 0 && (
-          <div className="flex flex-col items-center justify-center rounded-2xl border border-hairline bg-surface px-4 py-14 text-center">
+        {view === 'businesses' && !loading && !tenantsLoading && filteredTenants.length === 0 && (
+          <div className="flex flex-col items-center justify-center rounded-3xl border border-hairline bg-surface shadow-soft px-4 py-14 text-center">
             <Building2 className="mb-3 size-8 text-muted-foreground" />
             {error && tenants.length === 0 ? (
               <>
@@ -1762,7 +1869,7 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
           </div>
         )}
 
-        {!loading && filteredTenants.length > 0 && (
+        {view === 'businesses' && !loading && filteredTenants.length > 0 && (
           <div className="space-y-3">
             {filteredTenants.map((t) => {
               const isExpanded = selectedTenantId === t.id;
@@ -1779,7 +1886,7 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
                         <div className="flex flex-wrap items-center gap-2">
                           <button
                             onClick={() => (isExpanded ? closeDetail() : loadDetail(t.id))}
-                            className="text-left font-display text-base font-bold tracking-tight transition-colors hover:text-primary"
+                            className="text-start font-display text-base font-bold tracking-tight transition-colors hover:text-primary"
                           >
                             {t.name}
                           </button>
@@ -1996,6 +2103,7 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
         </>
         )}
       </main>
+      </div>
     </div>
   );
 }
@@ -2032,11 +2140,11 @@ function TenantDetailPanel({ detail, loading, error, onRetry }: { detail: Tenant
   return (
     <div className="rounded-2xl border border-primary/30 bg-surface p-6">
       <div className="mb-6 flex items-center justify-between">
-        <h3 className="font-display text-lg font-bold tracking-tight">{detail.tenant.name}</h3>
+        <h3 className="font-display text-[15px] font-bold tracking-tight">{detail.tenant.name}</h3>
         <span className="break-all text-xs text-muted-foreground">Business ID: {detail.tenant.id}</span>
       </div>
 
-      <div className="grid gap-6 lg:grid-cols-2">
+      <div className="grid gap-4 lg:grid-cols-2">
         <div className="space-y-4">
           <div className="rounded-2xl border border-hairline bg-surface-2 p-4">
             <h4 className="mb-3 flex items-center gap-2 text-sm font-semibold">

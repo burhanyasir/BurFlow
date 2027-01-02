@@ -13,7 +13,7 @@ export function DashboardSection({
 }: DashboardSectionProps) {
   return (
     <section className={cn(
-      variant === 'card' && 'rounded-2xl border border-hairline bg-surface p-5 shadow-soft',
+      variant === 'card' && 'rounded-3xl border border-hairline bg-surface shadow-soft p-5',
       className,
     )} {...props}>
       {(title || actions) && (

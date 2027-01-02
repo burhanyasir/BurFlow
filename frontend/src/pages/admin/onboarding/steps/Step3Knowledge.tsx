@@ -98,7 +98,7 @@ export function Step3Knowledge({
       const totalPages = results.reduce((sum, r) => sum + r.pagesCrawled, 0);
       const warnings = results.filter(r => r.warning).map(r => r.warning);
       if (totalPages > 0) {
-        setCrawlSuccess(`Imported ${totalPages} page(s) from ${results.length} website(s). Your digital sales employee now has real product and pricing knowledge to sell from.`);
+        setCrawlSuccess(`Imported ${totalPages} page(s) from ${results.length} website(s). Your digital sales employee now has real knowledge of what you offer and your pricing to sell from.`);
       } else if (warnings.length > 0) {
         setScanError(`No readable content was imported: ${warnings[0]}. Nothing was learned from this site yet — add documents or FAQs, or check the URL and import again.`);
       } else {
@@ -117,7 +117,7 @@ export function Step3Knowledge({
   return (
     <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} className="max-w-xl mx-auto py-4">
       <h2 className="text-2xl font-bold text-foreground mb-2">Train your sales agent on your website</h2>
-      <p className="text-sm text-muted-foreground mb-8">Your website is the foundation your agent learns from — products, pricing, proof. Import it first, then layer documents only where you want deeper answers.</p>
+      <p className="text-sm text-muted-foreground mb-8">Your website is the foundation your agent learns from — what you offer, pricing, proof. Import it first, then layer documents only where you want deeper answers.</p>
       {(workspaceWebsite || workspaceIndustry) && (
         <div className="mb-8 rounded-xl border border-hairline bg-ember-soft p-4">
           <p className="text-xs font-semibold uppercase tracking-wide text-primary">Carried over from your workspace</p>

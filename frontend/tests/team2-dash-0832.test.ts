@@ -19,8 +19,8 @@ test('OwnerAdminPanel: 100-business cap is stated, total not ignored', () => {
   // /tenants?limit=100 returns total; ignoring it made search/filter
   // over the first 100 read as "no businesses match" for the rest.
   assert.match(admin, /setTenantsTotal\(/);
-  assert.match(admin, /of \$\{tenantsTotal\.toLocaleString\(\)\} businesses loaded/);
-  assert.match(admin, /only searches the \$\{tenants\.length\} businesses loaded/);
+  assert.match(admin, /ownerTenantListCoverageNote\(tenants\.length, tenantsTotal, appliedFiltered\)/);
+  assert.match(admin, /tenantCoverageNote/);
   assert.doesNotMatch(admin, /Every business using BurFlow\./);
 });
 
@@ -58,7 +58,7 @@ test('OwnerInbox: failed list never claims empty, detail states honest', () => {
   assert.match(inbox, /Loading messages/);
   assert.match(inbox, /No messages in this conversation yet\./);
   // agent-conversations is capped at the 50 most recent, no total.
-  assert.match(inbox, /50 most recent visitor chats/);
+  assert.match(inbox, /Showing \{sortedConvs\.length\} of \{convsTotal\} visitor chats — the most recent first\./);
 });
 
 test('already-honest empties stay pinned', () => {

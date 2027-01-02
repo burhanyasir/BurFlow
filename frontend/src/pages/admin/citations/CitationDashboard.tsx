@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { AlertTriangle, FileText, Gauge, Quote, RefreshCw } from 'lucide-react';
 import { DashboardLayout } from '../../../components/dashboard';
-import { PageHead, DashButton, Panel, StatCard, EmptyState } from '../../../components/dash/ui';
+import { PageHead, DashButton, Panel, StatCard, EmptyState, ErrorBanner } from '../../../components/dash/ui';
 import { fetchWithAuth } from '../../../lib/api-client';
 import { progressAttrs } from '../../../hooks/progressCore';
 
@@ -48,17 +48,6 @@ function confidenceTextClass(value: number): string {
   return 'text-success-500';
 }
 
-function SectionError({ message, onRetry }: { message: string; onRetry: () => void }) {
-  return (
-    <div role="alert" className="flex flex-col items-center gap-3 rounded-2xl border border-error-300/40 bg-error-300/10 px-4 py-6 text-center">
-      <AlertTriangle className="size-5 text-error-500" aria-hidden />
-      <p className="text-sm text-foreground">{message}</p>
-      <DashButton variant="ghost" onClick={onRetry}>
-        <RefreshCw className="size-4" /> Retry
-      </DashButton>
-    </div>
-  );
-}
 
 export default function CitationDashboard() {
   const navigate = useNavigate();
@@ -132,11 +121,11 @@ export default function CitationDashboard() {
         }
       />
 
-      <div className="space-y-6">
+      <div className="space-y-4">
         {loading ? (
           <div className="grid grid-cols-1 gap-3 sm:gap-4 md:grid-cols-3" aria-label="Loading answer sources">
             {[0, 1, 2].map((i) => (
-              <div key={i} className="h-36 animate-pulse rounded-2xl border border-hairline bg-surface" />
+              <div key={i} className="h-36 animate-pulse rounded-3xl border border-hairline bg-surface shadow-soft" />
             ))}
           </div>
         ) : allEmpty ? (
@@ -158,7 +147,7 @@ export default function CitationDashboard() {
         ) : (
           <>
             {errors.overview ? (
-              <SectionError message={errors.overview} onRetry={loadData} />
+              <ErrorBanner message={errors.overview} onRetry={loadData} />
             ) : (
               <div className="grid grid-cols-1 gap-3 tabular-nums sm:gap-4 md:grid-cols-3">
                 <StatCard
@@ -183,7 +172,7 @@ export default function CitationDashboard() {
             )}
 
             <Panel>
-              <h2 className="text-lg font-bold tracking-tight">How well answers matched</h2>
+              <h2 className="text-[15px] font-bold tracking-tight">How well answers matched</h2>
               <p className="mt-1 text-sm text-muted-foreground">
                 How closely the quoted text matched each question, grouped by each
                 document's average match. Many weak matches usually
@@ -191,7 +180,7 @@ export default function CitationDashboard() {
               </p>
               <div className="mt-5">
                 {errors.distribution ? (
-                  <SectionError message={errors.distribution} onRetry={loadData} />
+                  <ErrorBanner message={errors.distribution} onRetry={loadData} />
                 ) : distribution.length === 0 || distributionTotal === 0 ? (
                   <p className="py-6 text-center text-sm text-muted-foreground">
                     Nothing here yet — this appears once your agent quotes your business info in answers.
@@ -232,9 +221,9 @@ export default function CitationDashboard() {
                               {CONFIDENCE_TEXT[label]}
                             </span>
                             <span className="tabular-nums text-muted-foreground">
-                              {count.toLocaleString('en-US')} {count === 1 ? 'answer' : 'answers'} quoted
+                              {count.toLocaleString()} {count === 1 ? 'answer' : 'answers'} quoted
                               {typeof bucket?.documents === 'number'
-                                ? ` from ${bucket.documents.toLocaleString('en-US')} ${bucket.documents === 1 ? 'document' : 'documents'}`
+                                ? ` from ${bucket.documents.toLocaleString()} ${bucket.documents === 1 ? 'document' : 'documents'}`
                                 : ''} · {share}%
                             </span>
                           </li>
@@ -247,13 +236,13 @@ export default function CitationDashboard() {
             </Panel>
 
             <Panel>
-              <h2 className="text-lg font-bold tracking-tight">Documents used most</h2>
+              <h2 className="text-[15px] font-bold tracking-tight">Documents used most</h2>
               <p className="mt-1 text-sm text-muted-foreground">
                 The documents your agent uses most. Keep these accurate and up to date first.
               </p>
               <div className="mt-5">
                 {errors.documents ? (
-                  <SectionError message={errors.documents} onRetry={loadData} />
+                  <ErrorBanner message={errors.documents} onRetry={loadData} />
                 ) : topDocs.length === 0 ? (
                   <p className="py-6 text-center text-sm text-muted-foreground">
                     No documents quoted yet — they will appear here as your agent answers from your business info.
@@ -290,16 +279,16 @@ export default function CitationDashboard() {
                         <caption className="sr-only">Documents ranked by how often they were quoted in answers</caption>
                         <thead>
                           <tr className="border-b border-hairline">
-                            <th scope="col" className="py-2 pr-4 text-left font-medium text-muted-foreground">Document</th>
+                            <th scope="col" className="py-2 pe-4 text-start font-medium text-muted-foreground">Document</th>
                             <th scope="col" className="px-4 py-2 text-right font-medium text-muted-foreground">Times quoted</th>
                             <th scope="col" className="px-4 py-2 text-right font-medium text-muted-foreground">Match</th>
-                            <th scope="col" className="py-2 pl-4 text-right font-medium text-muted-foreground">Last used</th>
+                            <th scope="col" className="py-2 ps-4 text-right font-medium text-muted-foreground">Last used</th>
                           </tr>
                         </thead>
                         <tbody>
                           {topDocs.map((doc, i) => (
                             <tr key={i} className="border-b border-hairline/60 transition-colors hover:bg-surface-2/60">
-                              <td className="py-3 pr-4 font-medium">{doc.documentName || 'Deleted document'}</td>
+                              <td className="py-3 pe-4 font-medium">{doc.documentName || 'Deleted document'}</td>
                               <td className="px-4 py-3 text-right">
                                 <span className="inline-flex min-w-8 justify-center rounded-full bg-ember-soft px-2 py-0.5 text-xs font-semibold tabular-nums">
                                   {doc.citationCount}
@@ -308,7 +297,7 @@ export default function CitationDashboard() {
                               <td className={`px-4 py-3 text-right font-semibold tabular-nums ${confidenceTextClass(pct(doc.avgConfidence))}`}>
                                 {pct(doc.avgConfidence)}%
                               </td>
-                              <td className="py-3 pl-4 text-right tabular-nums text-muted-foreground">{formatDate(doc.lastCited)}</td>
+                              <td className="py-3 ps-4 text-right tabular-nums text-muted-foreground">{formatDate(doc.lastCited)}</td>
                             </tr>
                           ))}
                         </tbody>

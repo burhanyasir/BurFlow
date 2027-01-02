@@ -56,7 +56,7 @@ interface TestResult {
 }
 
 const inputClass =
-  'min-h-11 w-full rounded-2xl border border-hairline bg-surface px-4 py-2.5 text-sm text-foreground outline-none transition placeholder:text-muted-foreground focus:border-primary/40 focus:ring-2 focus:ring-primary disabled:opacity-50';
+  'min-h-11 w-full rounded-3xl border border-hairline bg-surface shadow-soft px-4 py-2.5 text-sm text-foreground outline-none transition placeholder:text-muted-foreground focus:border-primary/40 focus:ring-2 focus:ring-primary disabled:opacity-50';
 const labelClass = 'mb-1.5 block text-sm font-medium text-foreground';
 const hintClass = 'mt-1.5 text-xs text-muted-foreground';
 
@@ -279,7 +279,7 @@ export default function DataSourcesPage() {
 
   const formPanel = !canManage ? (
     <Panel>
-      <h2 className="text-lg font-bold tracking-tight">Connect a database</h2>
+      <h2 className="text-[15px] font-bold tracking-tight">Connect a database</h2>
       <p className="mt-1 text-sm text-muted-foreground">
         Connected records are managed by workspace owners and admins, so
         connecting or changing them is not available for your role. You can
@@ -289,7 +289,7 @@ export default function DataSourcesPage() {
     </Panel>
   ) : (
     <Panel>
-      <h2 className="text-lg font-bold tracking-tight">Connect a database</h2>
+      <h2 className="text-[15px] font-bold tracking-tight">Connect a database</h2>
       <p className="mt-1 text-sm text-muted-foreground">
         This is a technical step — most owners ask their developer to fill it in.
         Only the records you choose below are ever read.
@@ -428,7 +428,7 @@ export default function DataSourcesPage() {
 
   const listPanel = (
     <Panel>
-      <h2 className="text-lg font-bold tracking-tight">Connected records</h2>
+      <h2 className="text-[15px] font-bold tracking-tight">Connected records</h2>
       <div className="mt-5">
         {loading ? (
           <div className="space-y-3" aria-label="Loading connected records">
@@ -480,17 +480,17 @@ export default function DataSourcesPage() {
                 <caption className="sr-only">Connected records, what your agent may read, and when they last updated</caption>
                 <thead>
                   <tr className="border-b border-hairline">
-                    <th scope="col" className="py-2 pr-4 text-left font-medium text-muted-foreground">Records</th>
-                    <th scope="col" className="py-2 pr-4 text-left font-medium text-muted-foreground">What your agent can read</th>
-                    <th scope="col" className="py-2 pr-4 text-left font-medium text-muted-foreground">Updates</th>
-                    <th scope="col" className="py-2 pr-4 text-left font-medium text-muted-foreground">Last updated</th>
+                    <th scope="col" className="py-2 pe-4 text-start font-medium text-muted-foreground">Records</th>
+                    <th scope="col" className="py-2 pe-4 text-start font-medium text-muted-foreground">What your agent can read</th>
+                    <th scope="col" className="py-2 pe-4 text-start font-medium text-muted-foreground">Updates</th>
+                    <th scope="col" className="py-2 pe-4 text-start font-medium text-muted-foreground">Last updated</th>
                     <th scope="col" className="py-2 text-right font-medium text-muted-foreground">Actions</th>
                   </tr>
                 </thead>
                 <tbody>
                   {sources.map((source) => (
                     <tr key={source.id} className="border-b border-hairline/60 align-top transition-colors hover:bg-surface-2/60">
-                      <td className="py-3 pr-4">
+                      <td className="py-3 pe-4">
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="font-medium">{source.name}</span>
                           <Chip label={dialectLabel(source.dialect)} tone="info" />
@@ -501,7 +501,7 @@ export default function DataSourcesPage() {
                           ))}
                         </div>
                       </td>
-                      <td className="py-3 pr-4">
+                      <td className="py-3 pe-4">
                         {(source.allowlist || []).length === 0 ? (
                           <span className="text-muted-foreground">—</span>
                         ) : (
@@ -517,10 +517,10 @@ export default function DataSourcesPage() {
                           </ul>
                         )}
                       </td>
-                      <td className="whitespace-nowrap py-3 pr-4 tabular-nums text-muted-foreground">
+                      <td className="whitespace-nowrap py-3 pe-4 tabular-nums text-muted-foreground">
                         Manual
                       </td>
-                      <td className="py-3 pr-4">
+                      <td className="py-3 pe-4">
                         <div className="flex flex-wrap items-center gap-2">
                           {statusChip(source)}
                           <span className="whitespace-nowrap text-xs tabular-nums text-muted-foreground">{formatWhen(source.lastSyncAt)}</span>
@@ -551,7 +551,7 @@ export default function DataSourcesPage() {
         title="Connect your records"
         sub={`Optional: let your agent answer from live records like ${dataSourceRecordsPhrase(kind)}. Most businesses do not need this to start.`}
       />
-      <div className="space-y-6">
+      <div className="space-y-4">
         {formFirst ? (<>{formPanel}{listPanel}</>) : (<>{listPanel}{formPanel}</>)}
       </div>
     </DashboardLayout>

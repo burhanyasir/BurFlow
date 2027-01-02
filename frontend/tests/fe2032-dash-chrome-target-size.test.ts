@@ -37,11 +37,11 @@ test('mobile header targets match the 44px pattern (log-out was the 36px outlier
 });
 
 test('clear-search buttons are as large as their 44px input allows', () => {
-  assert.match(shell, /h-11 w-full rounded-full border border-hairline bg-surface pl-9 pr-11 text-sm/,
+  assert.match(shell, /h-11 w-full rounded-full border border-hairline bg-surface ps-9 pe-11 text-sm/,
     'desktop search input is 44px tall (was h-10)');
-  assert.match(shell, /absolute right-0\.5 top-1\/2 grid size-9 -translate-y-1\/2/,
+  assert.match(shell, /absolute end-0\.5 top-1\/2 grid size-9 -translate-y-1\/2/,
     'desktop clear-search is 36px inside the 44px input (was size-7/28)');
-  assert.match(shell, /absolute right-0\.5 top-1\/2 grid size-10 -translate-y-1\/2/,
+  assert.match(shell, /absolute end-0\.5 top-1\/2 grid size-10 -translate-y-1\/2/,
     'mobile clear-search is 40px inside the 44px input (was size-8/32)');
 });
 
@@ -50,8 +50,8 @@ test('sidebar icon targets and logo links are 44px', () => {
     'no 36px icon-button targets left in the chrome');
   assert.match(shell, /grid size-11 shrink-0 place-items-center rounded-lg border border-white\/20/,
     'collapse toggle is 44px');
-  assert.match(shell, /collapsed \? 'absolute -right-\[22px\] top-4/,
-    'collapsed collapse toggle keeps half-overlap at 44px (was -right-[18px] for 36px)');
+  assert.match(shell, /collapsed \? 'absolute -end-\[22px\] top-4/,
+    'collapsed collapse toggle keeps half-overlap at 44px (logical end, RTL-safe)');
   assert.match(shell, /className="mb-2 grid size-11 place-items-center rounded-lg/,
     'collapsed help link is 44px');
   assert.match(shell, /aria-label="Log out"\s*\n\s*title="Log out"[\s\S]{0,160}grid size-11 shrink-0/,

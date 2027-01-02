@@ -30,8 +30,8 @@ const timeline = read('src/components/dashboard/sections/DashboardActivityTimeli
 const exec = read('src/pages/admin/dashboard/ExecutiveDashboard.tsx');
 
 test('live surface: executive dashboard wires KPI onClick + session click', () => {
-  assert.match(exec, /<DashboardKpiSection metrics=\{kpiMetrics\}/);
-  assert.match(exec, /label: 'Conversations', value: totalSessions\.toLocaleString\(\), onClick:/,
+  assert.match(exec, /\{kpiMetrics\.map\(\(m\) => \(\s*<StatCard key=\{m\.id\} icon=\{m\.icon\} label=\{m\.label\} value=\{String\(m\.value\)\} onClick=\{m\.onClick\} \/>/);
+  assert.match(exec, /label: 'Chats', value: totalSessions\.toLocaleString\(\), onClick:/,
     'KPI cards navigate on click in production');
   assert.match(exec, /onSessionClick=\{\(id\) => navigate\(`\/dashboard\/conversations\/\$\{id\}`\)\}/,
     'activity rows navigate on click in production');
@@ -72,7 +72,7 @@ test('activity row focus visible, no fake affordance, dot decorative', () => {
   assert.match(panel, /\(item\.onClick \|\| item\.href\) && 'cursor-pointer/,
     'pointer affordance only on actionable rows');
   assert.match(panel, /w-full/, 'button/link row keeps full-width layout');
-  assert.match(panel, /text-left/, 'button/link row keeps left-aligned layout');
+  assert.match(panel, /text-start/, 'button/link row keeps start-aligned layout (RTL-safe)');
   assert.match(panel, /dotColors\[item\.variant \|\| 'default'\]\)\} aria-hidden="true" \/>/,
     'status dot is decorative; title/description text already adjacent');
 });

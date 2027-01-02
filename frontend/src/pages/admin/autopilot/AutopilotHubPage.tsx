@@ -198,7 +198,7 @@ export default function AutopilotHubPage() {
       </div>
 
       <Panel className="mt-6">
-        <h2 className="text-lg font-bold tracking-tight">Where chats come from</h2>
+        <h2 className="text-[15px] font-bold tracking-tight">Where chats come from</h2>
         <p className="mt-1 text-sm text-muted-foreground">All chats arrive in one list, whichever channel they came from. Channels that are not set up say so — nothing is made up.</p>
         <div className="mt-4 grid gap-3 md:grid-cols-2 lg:grid-cols-3">
           {(data?.channels || []).map((channel: Channel) => (
@@ -231,9 +231,9 @@ export default function AutopilotHubPage() {
         )}
       </Panel>
 
-      <div className="mt-6 grid gap-6 lg:grid-cols-2">
+      <div className="mt-6 grid gap-4 lg:grid-cols-2">
         <Panel>
-          <h2 className="flex items-center gap-2 text-lg font-bold tracking-tight"><Sparkles className="size-4" /> Chats waiting</h2>
+          <h2 className="flex items-center gap-2 text-[15px] font-bold tracking-tight"><Sparkles className="size-4" /> Chats waiting</h2>
           <p className="mt-1 text-sm text-muted-foreground">Longest-waiting first. Open a chat to see suggested replies — you review and send.</p>
           <div className="mt-4 space-y-2">
             {(data?.inbox || []).length === 0 && <p className="text-sm text-muted-foreground">No open conversations right now.</p>}
@@ -244,7 +244,7 @@ export default function AutopilotHubPage() {
                 aria-pressed={copilotFor === row.conversationId}
                 aria-label={`Draft replies for \u2068${row.visitorName || row.visitorEmail || 'visitor'}\u2069 on ${row.channel}`}
                 onClick={() => openCopilot(row)}
-                className={`min-h-11 w-full rounded-2xl border p-3 text-left transition hover:border-foreground/25 ${copilotFor === row.conversationId ? 'border-primary bg-ember-soft' : 'border-hairline bg-surface'}`}
+                className={`min-h-11 w-full rounded-2xl border p-3 text-start transition hover:border-foreground/25 ${copilotFor === row.conversationId ? 'border-primary bg-ember-soft' : 'border-hairline bg-surface'}`}
               >
                 <span className="flex items-center justify-between gap-2 text-sm">
                   <span className="font-medium"><bdi>{row.visitorName || row.visitorEmail || 'Visitor'}</bdi> · {row.channel}</span>
@@ -266,7 +266,7 @@ export default function AutopilotHubPage() {
         </Panel>
 
         <Panel>
-          <h2 className="flex items-center gap-2 text-lg font-bold tracking-tight"><Bot className="size-4" /> Suggested replies</h2>
+          <h2 className="flex items-center gap-2 text-[15px] font-bold tracking-tight"><Bot className="size-4" /> Suggested replies</h2>
           {!copilotFor && <p className="mt-2 text-sm text-muted-foreground">Pick a chat from the list. Suggestions never invent prices or promises, and nothing sends itself.</p>}
           {copilotFor && !copilot && <p className="mt-2 text-sm text-muted-foreground">Drafting…</p>}
           {copilot && (
@@ -307,7 +307,7 @@ export default function AutopilotHubPage() {
       <Panel className="mt-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 className="text-lg font-bold tracking-tight">Follow-ups to approve</h2>
+            <h2 className="text-[15px] font-bold tracking-tight">Follow-ups to approve</h2>
             <p className="mt-1 text-sm text-muted-foreground">
               Due follow-ups are prepared as drafts. Sending needs your approval and recorded consent; people who opted out are always left out.
             </p>
@@ -378,7 +378,7 @@ export default function AutopilotHubPage() {
       </Panel>
 
       <Panel className="mt-6">
-        <h2 className="flex items-center gap-2 text-lg font-bold tracking-tight"><Mail className="size-4" /> Regular results reports</h2>
+        <h2 className="flex items-center gap-2 text-[15px] font-bold tracking-tight"><Mail className="size-4" /> Regular results reports</h2>
         <p className="mt-1 text-sm text-muted-foreground">{roi.note}</p>
         <div className="mt-4 grid gap-3 sm:grid-cols-3 lg:grid-cols-6">
           <div className="rounded-2xl border border-hairline p-3"><p className="text-xl font-bold">{countOrNull(roi.conversations) ?? '—'}</p><p className="text-xs text-muted-foreground">Conversations{roi.periodDays != null ? ` (${roi.periodDays}d)` : ''}</p></div>
@@ -393,21 +393,21 @@ export default function AutopilotHubPage() {
 
         <div className="mt-5 grid gap-3 md:grid-cols-2 lg:grid-cols-3">
           <label htmlFor="autopilot-roi-recipients" className="text-sm font-medium">Report recipients (comma separated)
-            <input id="autopilot-roi-recipients" type="text" autoComplete="off" className="mt-1 min-h-11 w-full rounded-xl border border-hairline bg-surface px-3 py-2 text-foreground" value={recipients} onChange={(e) => setRecipients(e.target.value)} placeholder="owner@company.com" />
+            <input id="autopilot-roi-recipients" type="text" autoComplete="off" className="mt-1 min-h-11 w-full rounded-full border border-hairline bg-surface px-4 py-2 text-foreground" value={recipients} onChange={(e) => setRecipients(e.target.value)} placeholder="owner@company.com" />
           </label>
           <label htmlFor="autopilot-roi-cadence" className="text-sm font-medium">How often
-            <select id="autopilot-roi-cadence" className="mt-1 min-h-11 w-full rounded-xl border border-hairline bg-surface px-3 py-2 text-foreground" value={cadence} onChange={(e) => setCadence(e.target.value)}>
+            <select id="autopilot-roi-cadence" className="mt-1 min-h-11 w-full rounded-full border border-hairline bg-surface px-4 py-2 text-foreground" value={cadence} onChange={(e) => setCadence(e.target.value)}>
               <option value="daily">Daily</option><option value="weekly">Weekly (Mon 08:00 UTC)</option><option value="monthly">Monthly (1st, 08:00 UTC)</option>
             </select>
           </label>
           <label htmlFor="autopilot-roi-deal-value" className="text-sm font-medium">{roiValueLabel(kind)}
-            <input id="autopilot-roi-deal-value" className="mt-1 min-h-11 w-full rounded-xl border border-hairline bg-surface px-3 py-2 text-foreground" inputMode="decimal" value={dealValue} onChange={(e) => setDealValue(e.target.value)} placeholder="e.g. 1200" />
+            <input id="autopilot-roi-deal-value" className="mt-1 min-h-11 w-full rounded-full border border-hairline bg-surface px-4 py-2 text-foreground" inputMode="decimal" value={dealValue} onChange={(e) => setDealValue(e.target.value)} placeholder="e.g. 1200" />
           </label>
           <label htmlFor="autopilot-roi-close-rate" className="text-sm font-medium">{roiCloseRateLabel(kind)}
-            <input id="autopilot-roi-close-rate" className="mt-1 min-h-11 w-full rounded-xl border border-hairline bg-surface px-3 py-2 text-foreground" inputMode="decimal" value={closeRate} onChange={(e) => setCloseRate(e.target.value)} placeholder="e.g. 25" />
+            <input id="autopilot-roi-close-rate" className="mt-1 min-h-11 w-full rounded-full border border-hairline bg-surface px-4 py-2 text-foreground" inputMode="decimal" value={closeRate} onChange={(e) => setCloseRate(e.target.value)} placeholder="e.g. 25" />
           </label>
           <label htmlFor="autopilot-roi-monthly-cost" className="text-sm font-medium">Monthly cost
-            <input id="autopilot-roi-monthly-cost" className="mt-1 min-h-11 w-full rounded-xl border border-hairline bg-surface px-3 py-2 text-foreground" inputMode="decimal" value={monthlyCost} onChange={(e) => setMonthlyCost(e.target.value)} placeholder="e.g. 99" />
+            <input id="autopilot-roi-monthly-cost" className="mt-1 min-h-11 w-full rounded-full border border-hairline bg-surface px-4 py-2 text-foreground" inputMode="decimal" value={monthlyCost} onChange={(e) => setMonthlyCost(e.target.value)} placeholder="e.g. 99" />
           </label>
         </div>
         <p className="mt-2 text-xs text-muted-foreground">

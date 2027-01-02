@@ -68,7 +68,7 @@ test('Owner visitor panel: loading shown, 14-day zero not silently hidden', () =
   assert.match(owner, /Loading visitor activity/);
   // DayBars renders whenever daily data arrived; its emptyText
   // carries the period-scoped zero instead of the chart vanishing.
-  assert.match(owner, /daily\.length > 0 && \(/);
+  assert.match(owner, /visitorDailyChart\(visitors\?\.dailySessions\)/); assert.match(owner, /\{chart && \(/);
   assert.doesNotMatch(owner, /daily\.some\(\(d: any\) => d\.sessions > 0\)/);
   assert.match(owner, /No visits in the last 14 days\./);
 });

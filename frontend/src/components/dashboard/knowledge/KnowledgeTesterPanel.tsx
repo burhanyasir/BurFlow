@@ -96,7 +96,7 @@ export function KnowledgeTesterPanel() {
             <FlaskConical className="size-4" />
           </span>
           <div>
-            <h2 className="text-lg font-bold tracking-tight">Knowledge tester</h2>
+            <h2 className="text-[15px] font-bold tracking-tight">Knowledge tester</h2>
             <p className="text-xs text-muted-foreground">
               Ask the questions visitors ask and see whether retrieval finds the right
               source. Add <span className="font-mono">| expected phrase</span> after a

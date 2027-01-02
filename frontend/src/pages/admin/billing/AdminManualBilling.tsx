@@ -123,7 +123,7 @@ export default function AdminManualBilling() {
 
   return (
     <DashboardLayout>
-      <div className="space-y-6">
+      <div className="space-y-4">
         <PageHead
           title="Manual Billing"
           sub="Platform owner only — activate or change a customer's plan by hand. Their new period starts today and their payment state becomes Active."
@@ -169,7 +169,7 @@ export default function AdminManualBilling() {
 
         {loading ? (
           <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
-            {[0, 1, 2].map(i => <div key={i} className="h-48 animate-pulse rounded-2xl border border-hairline bg-surface" />)}
+            {[0, 1, 2].map(i => <div key={i} className="h-48 animate-pulse rounded-3xl border border-hairline bg-surface shadow-soft" />)}
           </div>
         ) : tenants.length === 0 ? (
           <EmptyState

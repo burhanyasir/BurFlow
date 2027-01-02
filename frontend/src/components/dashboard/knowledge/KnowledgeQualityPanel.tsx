@@ -158,7 +158,7 @@ export function KnowledgeQualityPanel() {
 
   return (
     <Panel>
-      <h2 className="text-lg font-bold tracking-tight">Answer quality (last {summary.days} days)</h2>
+      <h2 className="text-[15px] font-bold tracking-tight">Answer quality (last {summary.days} days)</h2>
       <p className="mt-1 text-sm text-muted-foreground">
         How well your agent answered, and the missing answers worth adding first.
       </p>
@@ -262,7 +262,7 @@ export function KnowledgeQualityPanel() {
                       <textarea
                         id={`kq-answer-${gap.clusterId}`}
                         dir="auto"
-                        className="w-full rounded-xl border border-hairline bg-surface px-3 py-2 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        className="w-full rounded-full border border-hairline bg-surface px-4 py-2 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                         rows={3}
                         value={draft.answer}
                         onChange={(e) => setDrafts((prev) => ({

@@ -9,6 +9,7 @@ import type { LeadSummary, SessionDetail } from '../../../types/conversation-int
 import { apiClient } from '../../../lib/api-client';
 import { safeMailtoHref, safeTelHref } from '../../../lib/safe-url';
 import { leadScoreReasonsView } from '../../../lib/owner-powers-core';
+import { Chip } from '../../../components/dash/ui';
 import {
   PIPELINE_COLUMNS, CRM_STAGE_OPTIONS, columnValueTotals, followUpLabel,
   followUpState, formatMoney, formatMoneyCompact, initialsOf,
@@ -40,15 +41,10 @@ function needLine(lead: LeadSummary): string | null {
 }
 
 function TagChip({ children, tone = 'tag' }: { children: React.ReactNode; tone?: 'tag' | 'overdue' | 'ai' }) {
-  const cls = tone === 'overdue'
-    ? 'bg-error-300/30 text-error-500'
-    : tone === 'ai'
-      ? 'bg-warning/15 text-warning-600'
-      : 'bg-ember-soft text-foreground/80';
   return (
-    <span className={`inline-flex max-w-full items-center truncate rounded-full px-2 py-0.5 text-[11px] font-semibold ${cls}`}>
+    <Chip tone={tone === 'overdue' ? 'danger' : tone === 'ai' ? 'warning' : 'primary'} className="max-w-full truncate px-2 py-0.5 text-[11px]">
       {children}
-    </span>
+    </Chip>
   );
 }
 
@@ -72,7 +68,7 @@ export function PipelineCard({ lead, members, now, onOpen }: {
       type="button"
       onClick={() => onOpen(lead)}
       aria-label={`Open lead \u2068${name}\u2069`}
-      className="block w-full rounded-2xl border border-hairline bg-surface p-3 text-left shadow-sm transition hover:border-primary/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+      className="block w-full rounded-3xl border border-hairline bg-surface shadow-soft p-3 text-start transition hover:border-primary/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
     >
       <span className="flex items-start justify-between gap-2">
         <span className="min-w-0 truncate text-sm font-semibold text-foreground">
@@ -293,7 +289,7 @@ function ChatHistory({ lead }: { lead: LeadSummary }) {
   );
 }
 
-const fieldClass = 'mt-1 block min-h-11 w-full rounded-xl border border-hairline bg-surface px-3 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary';
+const fieldClass = 'mt-1 block min-h-11 w-full rounded-full border border-hairline bg-surface px-4 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary';
 
 export function LeadDetailPanel({ lead, members, membersError, now, onClose, onPatch }: {
   lead: LeadSummary;
@@ -342,7 +338,7 @@ export function LeadDetailPanel({ lead, members, membersError, now, onClose, onP
         <div className="sticky top-0 z-10 border-b border-hairline bg-surface px-5 py-4">
           <div className="flex items-start justify-between gap-3">
             <div className="min-w-0">
-              <h2 className="truncate text-lg font-bold tracking-tight text-foreground"><bdi>{name}</bdi></h2>
+              <h2 className="truncate text-[15px] font-bold tracking-tight text-foreground"><bdi>{name}</bdi></h2>
               <p className="text-xs text-muted-foreground">CRM / {stageLabel(stage)}</p>
             </div>
             <button
@@ -431,7 +427,7 @@ export function LeadDetailPanel({ lead, members, membersError, now, onClose, onP
               <label className="sr-only" htmlFor="crm-add-tag">Add a tag</label>
               <input
                 id="crm-add-tag"
-                className="min-h-11 flex-1 rounded-xl border border-hairline bg-surface px-3 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary"
+                className="min-h-11 flex-1 rounded-full border border-hairline bg-surface px-4 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary"
                 placeholder="Add a tag, e.g. wholesale"
                 maxLength={40}
                 value={tagDraft}
@@ -573,7 +569,7 @@ export function LeadDetailPanel({ lead, members, membersError, now, onClose, onP
               <label className="sr-only" htmlFor="crm-add-note">Add a note</label>
               <textarea
                 id="crm-add-note"
-                className="block min-h-20 w-full rounded-xl border border-hairline bg-surface px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary"
+                className="block min-h-20 w-full rounded-full border border-hairline bg-surface px-4 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary"
                 placeholder="Add a note for your team…"
                 maxLength={2000}
                 value={note}

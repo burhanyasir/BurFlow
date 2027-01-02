@@ -41,42 +41,42 @@ export default function AcceptInvitePage() {
   };
 
   return (
-    <div className="auth-shell flex min-h-dvh items-center justify-center bg-[#edf3ee] px-4 py-12">
-      <div className="w-full max-w-lg rounded-3xl bg-white p-6 shadow-sm sm:p-8">
-        <p className="text-xl font-extrabold tracking-tight text-[#005c46]">BurFlow</p>
-        <h1 className="mt-3 text-2xl font-extrabold tracking-tight text-[#12211a]">
+    <div className="auth-shell flex min-h-dvh items-center justify-center bg-[var(--dash-cream,#edf3ee)] px-4 py-12">
+      <div className="w-full max-w-lg rounded-3xl border border-hairline bg-surface p-6 shadow-soft sm:p-8">
+        <p className="text-xl font-extrabold tracking-tight text-primary">BurFlow</p>
+        <h1 className="mt-3 text-2xl font-extrabold tracking-tight text-foreground">
           Join the workspace
         </h1>
-        <p className="mt-2 text-sm leading-relaxed text-[#68766d]">
+        <p className="mt-2 text-sm leading-relaxed text-muted-foreground">
           This link works once and expires in 48 hours. You are signed in as{' '}
-          <span className="font-semibold text-[#12211a]">{user?.email || 'your account'}</span> —
+          <span className="font-semibold text-foreground">{user?.email || 'your account'}</span> —
           the invitation only works for the exact email address it was issued to.
           If that is not this account, sign out, sign in (or sign up) with the
           invited email, verify it, then open the invite link again.
         </p>
         {user && user.emailVerified === false && (
-          <p role="alert" className="mt-4 rounded-xl bg-[#fdeed3] px-4 py-3 text-sm text-[#8a5a00]">
+          <p role="alert" className="mt-4 rounded-3xl bg-warning-300/20 px-5 py-4 text-sm text-warning-600">
             This account's email is not verified yet. Verify it from the link in
             your inbox, then open the invite link again.
           </p>
         )}
         {error && (
-          <p role="alert" className="mt-4 rounded-xl bg-[#fdecec] px-4 py-3 text-sm text-[#8a1f1f]">{error}</p>
+          <p role="alert" className="mt-4 rounded-3xl bg-error-300/20 px-5 py-4 text-sm text-error-500">{error}</p>
         )}
-        <p className="mt-5 text-sm font-semibold text-[#005c46]">
+        <p className="mt-5 text-sm font-semibold text-primary">
           As a sales agent you will see only your own leads, chats, tasks and results.
         </p>
         <button
           type="button"
           onClick={handleAccept}
           disabled={!token || accepting}
-          className="mt-3 min-h-12 w-full rounded-xl bg-[#005c46] px-5 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
+          className="mt-3 min-h-12 w-full rounded-full bg-primary px-5 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
         >
           {accepting ? 'Accepting…' : 'Accept invite'}
         </button>
-        <p className="mt-4 text-center text-sm text-[#68766d]">
+        <p className="mt-4 text-center text-sm text-muted-foreground">
           Not ready?{' '}
-          <Link to="/agent" className="font-semibold text-[#005c46] underline">
+          <Link to="/agent" className="font-semibold text-primary underline">
             Go to your workspace
           </Link>
         </p>

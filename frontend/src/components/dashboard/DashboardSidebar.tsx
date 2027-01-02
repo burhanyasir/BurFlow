@@ -33,7 +33,7 @@ function SidebarUserMenu({ userName, userEmail, onLogout, onSettings }: {
   const [open, setOpen] = useState(false);
   return (
     <div className="relative">
-      <button onClick={() => setOpen(!open)} className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left transition hover:bg-surface-2">
+      <button onClick={() => setOpen(!open)} className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-start transition hover:bg-surface-2">
         <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-primary text-[11px] font-semibold text-primary-foreground">
           {userName ? userName.charAt(0).toUpperCase() : 'U'}
         </div>
@@ -118,7 +118,7 @@ export function DashboardSidebar({
                 title={item.label}
                 aria-current={isActive ? 'page' : undefined}
                 className={cn(
-                  'relative flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm transition text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                  'relative flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm transition text-start focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
                   collapsed && 'justify-center px-0',
                   isActive
                     ? 'bg-accent font-semibold text-accent-foreground shadow-soft'
@@ -211,7 +211,7 @@ export function DashboardSidebar({
                   key={i}
                   onClick={() => { onNavigate?.(item); setCollapsed(true); }}
                   className={cn(
-                    'flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm transition text-left',
+                    'flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm transition text-start',
                     getIsActive(item) ? 'bg-accent font-semibold text-accent-foreground' : 'text-muted-foreground hover:bg-surface-2 hover:text-foreground',
                   )}
                 >

@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { DashboardLayout } from '../../../components/dashboard';
-import { PageHead, DashButton, Panel, StatCard, EmptyState } from '../../../components/dash/ui';
+import { PageHead, DashButton, Panel, StatCard, EmptyState, ErrorBanner } from '../../../components/dash/ui';
 import { fetchWithAuth } from '../../../lib/api-client';
 import { SingleFlight, withTimeout } from '../../../lib/poll-guard-core';
 import { useBusinessKind, knowledgeQuestionsPhrase } from '../../../lib/business-kind';
@@ -127,17 +127,6 @@ function humaniseSource(sourceType: string): string {
   return sourceType.replace(/[_-]+/g, ' ').replace(/^\w/, (c) => c.toUpperCase());
 }
 
-function SectionError({ message, onRetry }: { message: string; onRetry: () => void }) {
-  return (
-    <div role="alert" className="flex flex-col items-center gap-3 rounded-2xl border border-error-300/40 bg-error-300/10 px-4 py-6 text-center">
-      <AlertTriangle className="size-5 text-error-500" aria-hidden />
-      <p className="text-sm text-foreground">{message}</p>
-      <DashButton variant="ghost" onClick={onRetry}>
-        <RefreshCw className="size-4" /> Retry
-      </DashButton>
-    </div>
-  );
-}
 
 export default function KnowledgeDashboard() {
   const navigate = useNavigate(); const { addToast } = useToast();
@@ -376,13 +365,13 @@ export default function KnowledgeDashboard() {
   if (!authLoading && !canManage) {
     return (
       <DashboardLayout>
-        <div className="space-y-6">
+        <div className="space-y-4">
           <PageHead
             title="Knowledge"
             sub={`The documents and website pages your agent uses to answer ${knowledgeQuestionsPhrase(kind)}.`}
           />
           <Panel>
-            <h2 className="text-lg font-bold tracking-tight">Owners and admins only</h2>
+            <h2 className="text-[15px] font-bold tracking-tight">Owners and admins only</h2>
             <p className="mt-1 text-sm text-muted-foreground">
               Business info is managed by workspace owners and admins, so it is not
               shown for your role. Ask the workspace owner if something here needs
@@ -401,10 +390,10 @@ export default function KnowledgeDashboard() {
   if (authLoading || (loading && !monitoring)) {
     return (
       <DashboardLayout>
-        <div className="space-y-6">
+        <div className="space-y-4">
           <div className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-3">
             {[0, 1, 2].map(i => (
-              <div key={i} className="h-36 animate-pulse rounded-2xl border border-hairline bg-surface" />
+              <div key={i} className="h-36 animate-pulse rounded-3xl border border-hairline bg-surface shadow-soft" />
             ))}
           </div>
           <div className="h-72 animate-pulse rounded-3xl border border-hairline bg-surface" />
@@ -415,7 +404,7 @@ export default function KnowledgeDashboard() {
 
   return (
     <DashboardLayout>
-      <div className="space-y-6">
+      <div className="space-y-4">
         <PageHead
           title="Knowledge"
           sub={`The documents and website pages your agent uses to answer ${knowledgeQuestionsPhrase(kind)}.`}
@@ -450,10 +439,10 @@ export default function KnowledgeDashboard() {
         )}
 
         {monitoringError && !monitoring && (
-          <SectionError message={monitoringError} onRetry={loadMonitoring} />
+          <ErrorBanner message={monitoringError} onRetry={loadMonitoring} />
         )}
         {scanError && !latestScan && (
-          <SectionError message={scanError} onRetry={loadScanStatus} />
+          <ErrorBanner message={scanError} onRetry={loadScanStatus} />
         )}
 
         {/* Key metrics */}
@@ -507,7 +496,7 @@ export default function KnowledgeDashboard() {
           <Panel>
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-3">
-                <h2 className="text-lg font-bold tracking-tight">Your documents</h2>
+                <h2 className="text-[15px] font-bold tracking-tight">Your documents</h2>
                 <label className="flex min-h-6 cursor-pointer items-center gap-1.5 text-xs text-muted-foreground">
                   <input
                     type="checkbox"
@@ -522,7 +511,7 @@ export default function KnowledgeDashboard() {
               <div className="flex flex-wrap items-center gap-3">
                 <div className="relative">
                   <label htmlFor="knowledge-search" className="sr-only">Search documents</label>
-                  <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
+                  <Search className="pointer-events-none absolute start-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
                   <input
                     id="knowledge-search"
                     dir="auto"
@@ -530,7 +519,7 @@ export default function KnowledgeDashboard() {
                     value={searchInput}
                     onChange={(e) => setSearchInput(e.target.value)}
                     placeholder="Search your documents…"
-                    className="h-11 w-full rounded-full border border-hairline bg-surface pl-9 pr-3 text-sm outline-none transition placeholder:text-muted-foreground focus:border-primary/40 focus:ring-2 focus:ring-primary sm:w-56"
+                    className="h-11 w-full rounded-full border border-hairline bg-surface ps-9 pe-3 text-sm outline-none transition placeholder:text-muted-foreground focus:border-primary/40 focus:ring-2 focus:ring-primary sm:w-56"
                   />
                 </div>
                 <div className="flex items-center gap-1" role="group" aria-label="Filter documents">
@@ -557,7 +546,7 @@ export default function KnowledgeDashboard() {
                   <div key={i} className="h-16 animate-pulse rounded-xl border border-hairline bg-surface-2/60" />
                 ))
               ) : docsError ? (
-                <SectionError message={docsError} onRetry={loadDocs} />
+                <ErrorBanner message={docsError} onRetry={loadDocs} />
               ) : filteredDocs.length === 0 ? (
                 <div className="flex flex-col items-center gap-3 py-8 text-center">
                   <p className="text-sm text-muted-foreground">
@@ -775,7 +764,8 @@ export default function KnowledgeDashboard() {
           </div>
         )}
 
-        {/* Unanswered questions / KB gaps */}
+        {/* Unanswered questions / KB gaps + test panel (design: right rail) */}
+        <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_24rem]">
         <Panel>
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-3">
@@ -783,7 +773,7 @@ export default function KnowledgeDashboard() {
                 <HelpCircle className="size-4" />
               </span>
               <div>
-                <h2 className="text-lg font-bold tracking-tight">Questions it couldn't answer</h2>
+                <h2 className="text-[15px] font-bold tracking-tight">Questions it couldn't answer</h2>
                 <p className="text-xs text-muted-foreground">
                   Visitor questions your agent could not answer from your business info
                 </p>
@@ -802,7 +792,7 @@ export default function KnowledgeDashboard() {
                 <div key={i} className="h-16 animate-pulse rounded-xl border border-hairline bg-surface-2/60" />
               ))
             ) : gapsError ? (
-              <SectionError message={gapsError} onRetry={loadGaps} />
+              <ErrorBanner message={gapsError} onRetry={loadGaps} />
             ) : gapGroups.length === 0 ? (
               <div className="rounded-xl border border-dashed border-hairline px-4 py-8 text-center">
                 <HelpCircle className="mx-auto size-5 text-muted-foreground" />
@@ -833,12 +823,13 @@ export default function KnowledgeDashboard() {
         </Panel>
 
         <KnowledgeTesterPanel />
+        </div>
 
         {/* Processing queue */}
         {monitoring && processingDocs.length > 0 && (
           <Panel>
             <div className="flex items-center justify-between">
-              <h2 className="text-lg font-bold tracking-tight">Being prepared</h2>
+              <h2 className="text-[15px] font-bold tracking-tight">Being prepared</h2>
               <span className="rounded-full bg-ember-soft px-3 py-1 text-xs font-semibold">{processingDocs.length}</span>
             </div>
             <button

@@ -482,3 +482,118 @@ h1, h2, h3, h4 {
     min-height: 2.75rem;
   }
 }
+
+/* ── Command Centre unification (2027-01-02) ───────────────────
+   Burhan: "only command center design is better … update all
+   other sections like analytics, crm, leads etc". Reference:
+   CommandCentre.tsx + dash/ui.tsx + shell.tsx — dark-green banner
+   hero, lime numbers, rounded-3xl white cards p-5, 15px panel
+   titles, divide-y rows, pill chips, honest empty/loading/error.
+   This layer gives every section that system by default; shared
+   primitives (PageHead banner, Panel, PanelHead, StatCard KPI,
+   ErrorBanner, EmptyState) carry it in markup. :where() keeps
+   specificity zero so a page's own utilities still win. */
+:where(.dash-main, .owner-main) :where(h2) { letter-spacing: -0.02em; }
+:where(.glass, .glass-card, .glass-panel-luxury, .glass-card-interactive) { border-radius: 1.5rem; }
+:where(.skeleton) { border-radius: 1rem; }
+
+/* Banner-head actions sit on dark green: every pill reads the same
+   (lime is reserved for the banner numbers / primary takeover). */
+.banner-head-actions :where(button, a) {
+  background-color: rgb(255 255 255 / 0.1);
+  border-color: rgb(255 255 255 / 0.28);
+  color: #fff;
+}
+.banner-head-actions :where(button, a):hover:not(:disabled) {
+  background-color: rgb(255 255 255 / 0.2);
+  color: #fff;
+}
+/* Segmented controls / chips inside the banner keep their own
+   surface so the selected state stays readable. */
+.banner-head-actions [role='group'] { background-color: var(--surface); }
+.banner-head-actions [role='group'] :where(button, a) {
+  background-color: transparent;
+  border-color: transparent;
+  color: var(--muted-foreground);
+}
+.banner-head-actions [role='group'] :where(button[aria-pressed='true']) {
+  background-color: var(--primary);
+  color: var(--primary-foreground);
+}
+
+/* Tables read as Command Centre divide rows: quiet uppercase head,
+   hairline row rules, hover wash. Utilities on a cell still win. */
+:where(.dash-main, .owner-main) :where(table) { border-collapse: collapse; }
+:where(.dash-main, .owner-main) :where(thead th) {
+  padding: 0.625rem 1rem;
+  border-bottom: 1px solid var(--hairline);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted-foreground);
+  text-align: start;
+}
+:where(.dash-main, .owner-main) :where(tbody td) {
+  padding: 0.75rem 1rem;
+  border-bottom: 1px solid var(--hairline);
+  vertical-align: middle;
+}
+:where(.dash-main, .owner-main) :where(tbody tr:last-child td) { border-bottom: 0; }
+:where(.dash-main, .owner-main) :where(tbody tr) { transition: background-color 0.15s ease; }
+:where(.dash-main, .owner-main) :where(tbody tr:hover) {
+  background-color: color-mix(in oklab, var(--surface-2) 60%, transparent);
+}
+
+/* Form fields: one pill/rounded field system, 44px, hairline,
+   surface ground — same as the shell search and owner pickers. */
+:where(.dash-main, .owner-main) :where(
+  input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='color']):not([type='file']),
+  select
+) {
+  min-height: 2.75rem;
+  border: 1px solid var(--hairline);
+  border-radius: 999px;
+  background-color: var(--surface);
+  color: var(--foreground);
+}
+:where(.dash-main, .owner-main) :where(textarea) {
+  border: 1px solid var(--hairline);
+  border-radius: 1rem;
+  background-color: var(--surface);
+  color: var(--foreground);
+}
+:where(.dash-main, .owner-main) :where(input, select, textarea):focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 1px;
+}
+
+/* Mobile: tables become big stacked cards (owner A+B mobile rule),
+   never a sideways-scrolling grid. Head labels hide; each row is a
+   card and cells stack in reading order. */
+@media (max-width: 767px) {
+  :where(.dash-main, .owner-main) :where(table) { min-width: 0 !important; display: block; }
+  :where(.dash-main, .owner-main) :where(thead) { display: none; }
+  :where(.dash-main, .owner-main) :where(tbody) { display: block; }
+  :where(.dash-main, .owner-main) :where(tbody tr) {
+    display: block;
+    margin-bottom: 0.75rem;
+    padding: 0.5rem 0.25rem;
+    border: 1px solid var(--hairline);
+    border-radius: 1.25rem;
+    background-color: var(--surface);
+  }
+  :where(.dash-main, .owner-main) :where(tbody td) {
+    display: block;
+    border-bottom: 0;
+    padding: 0.375rem 1rem;
+    overflow-wrap: break-word;
+  }
+  :where(.dash-main, .owner-main) :where(tbody td:empty) { display: none; }
+  /* KPI/stat grids: big cards, two across, like Command Centre. */
+  .dash-main .owner-kpis > * { padding: 1.25rem; }
+}
+
+/* RTL: physical left/right utilities in chrome flip via logical
+   properties already used in shell; keep banner/rows start-aligned. */
+[dir='rtl'] :where(.dash-main, .owner-main) :where(th, td) { text-align: start; }
