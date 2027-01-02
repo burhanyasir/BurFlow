@@ -413,7 +413,7 @@ function navForKind(kind: BusinessKind, bookingVisible = showsBooking(kind), own
       },
       { to: '/dashboard/leads', label: 'CRM', icon: Users },
       {
-        to: '/dashboard/leads?view=orders',
+        to: '/dashboard/requests',
         label: booking ? (kind === 'saas' ? 'Demo requests' : 'Bookings') : 'Orders',
         icon: booking ? CalendarCheck : ShoppingBag,
         badgeKind: booking ? 'booking' : 'order',
@@ -425,7 +425,7 @@ function navForKind(kind: BusinessKind, bookingVisible = showsBooking(kind), own
       },
       { to: '/dashboard/knowledge', label: 'Knowledge', icon: BookOpen },
       { to: '/dashboard/analytics', label: 'Analytics', icon: BarChart3 },
-      { to: '/dashboard/settings?tab=team-members', label: 'Team', icon: UserCog, admin: true },
+      { to: '/dashboard/team', label: 'Team', icon: UserCog, admin: true },
       { to: '/dashboard/settings', label: 'Settings', icon: Settings, admin: true },
     ],
     more: [

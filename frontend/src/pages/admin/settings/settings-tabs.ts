@@ -66,7 +66,7 @@ export const SETTINGS_TAB_GROUPS: ReadonlyArray<{
 }> = [
   {
     label: null,
-    tabs: ['Workspace', 'Branding', 'Team Members', 'Notifications', 'Billing', 'Security', 'Accessibility'],
+    tabs: ['Workspace', 'Branding', 'Notifications', 'Security', 'Accessibility'],
   },
   {
     label: 'Advanced',

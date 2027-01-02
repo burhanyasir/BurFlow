@@ -233,6 +233,11 @@ export default function SettingsPage() {
       }, { replace: true });
     }
   }, [tabParam, setSearchParams]);
+  const navigate = useNavigate();
+  useEffect(() => {
+    if (activeTab === 'Billing') navigate('/dashboard/billing', { replace: true });
+    else if (activeTab === 'Team Members') navigate('/dashboard/team', { replace: true });
+  }, [activeTab, navigate]);
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
   const onTabKeyDown = (e: KeyboardEvent<HTMLButtonElement>, index: number) => {
@@ -498,7 +503,7 @@ function BrandingSection() {
   );
 }
 
-function TeamMembersSection() {
+export function TeamMembersSection() {
   const { addToast } = useToast();
   const { user } = useAuth();
   const [members, setMembers] = useState<TeamMember[]>([]);
@@ -666,7 +671,7 @@ function TeamMembersSection() {
         {/* Claude design Team page: permissions by role. Descriptive
             only — these are the enforced rules, not toggles. */}
         <div className="mt-6 rounded-3xl border border-hairline bg-surface-2/50 p-5">
-          <h3 className="text-[15px] font-bold tracking-tight">Who sees what</h3>
+          <details><summary className="flex min-h-11 cursor-pointer items-center text-[15px] font-bold tracking-tight">Who sees what</summary>
           <p className="mt-0.5 text-xs text-muted-foreground">Each agent signs in separately and sees only their own work.</p>
           <ul className="mt-3 divide-y divide-hairline text-sm">
             {[
@@ -684,6 +689,7 @@ function TeamMembersSection() {
           <p className="mt-3 text-xs text-muted-foreground">
             Invited agents sign in with their own email and land in their own workspace — My day, My leads, My chats, Tasks and My performance.
           </p>
+          </details>
         </div>
       </SettingsCardContent>
     </SettingsCard>

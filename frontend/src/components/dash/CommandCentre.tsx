@@ -143,7 +143,7 @@ export default function CommandCentre(props: CommandInput) {
         : revenueTotal && view.showRevenue
           ? `${revenueTotal} recorded · last 7 days`
           : 'Last 7 days',
-      href: '/dashboard/leads?view=orders',
+      href: '/dashboard/requests',
     },
     {
       label: 'Visitors',
@@ -393,7 +393,7 @@ export default function CommandCentre(props: CommandInput) {
       {/* ── Recent outcomes / gaps / alerts / per day ── */}
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-12">
         <Panel padding="sm" className="sm:col-span-2 xl:col-span-4">
-          <PanelTitle title={recentTitle} actionLabel="Open CRM" onAction={() => navigate('/dashboard/leads?view=orders')} />
+          <PanelTitle title={recentTitle} actionLabel="Open CRM" onAction={() => navigate('/dashboard/requests')} />
           {props.recentState === 'loading' ? (
             <p className="py-3 text-sm text-muted-foreground" role="status">Loading…</p>
           ) : props.recentState === 'error' ? (

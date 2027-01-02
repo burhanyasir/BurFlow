@@ -124,6 +124,9 @@ const WidgetDashboard = lazy(() => import('./pages/admin/widget/WidgetDashboard'
 const FollowUpQueuePage = lazy(() => import('./pages/admin/followups/FollowUpQueuePage'));
 const AutopilotHubPage = lazy(() => import('./pages/admin/autopilot/AutopilotHubPage'));
 const SettingsPage = lazy(() => import('./pages/admin/settings/SettingsPage'));
+const RequestsPage = lazy(() => import('./pages/admin/requests/RequestsPage'));
+const TeamPage = lazy(() => import('./pages/admin/team/TeamPage'));
+const SupportPage = lazy(() => import('./pages/admin/support/SupportPage'));
 const LoginPage = lazy(() => import('./pages/auth/LoginPage'));
 const SignupPage = lazy(() => import('./pages/auth/SignupPage'));
 const AcceptInvitePage = lazy(() => import('./pages/auth/AcceptInvitePage'));
@@ -292,6 +295,9 @@ function RoutesWithAnimation() {
         <Route path="/dashboard/data-sources" element={<ProtectedRoute><DataSourcesPage /></ProtectedRoute>} />
         <Route path="/dashboard/analytics" element={<ProtectedRoute><AnalyticsDashboard /></ProtectedRoute>} />
         <Route path="/dashboard/leads" element={<ProtectedRoute><LeadInboxPage /></ProtectedRoute>} />
+        <Route path="/dashboard/requests" element={<ProtectedRoute><RequestsPage /></ProtectedRoute>} />
+        <Route path="/dashboard/team" element={<ProtectedRoute><AdminRoute><TeamPage /></AdminRoute></ProtectedRoute>} />
+        <Route path="/dashboard/support" element={<ProtectedRoute><SupportPage /></ProtectedRoute>} />
         <Route path="/dashboard/insights" element={<ProtectedRoute><AdminRoute><InsightsDashboard /></AdminRoute></ProtectedRoute>} />
         <Route path="/dashboard/billing" element={<ProtectedRoute><BillingDashboard /></ProtectedRoute>} />
         <Route path="/dashboard/billing/manual" element={<OwnerRoute><AdminManualBilling /></OwnerRoute>} />
