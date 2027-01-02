@@ -71,15 +71,6 @@ test('conversation list: last-message preview dir=auto (truncate follows directi
   assert.doesNotMatch(src, /<p className="truncate text-sm font-medium text-foreground">\{conv\.lastMessage/);
 });
 
-test('agent inbox: visitor name isolated in list + header, preview dir=auto, body not double-wrapped', () => {
-  const src = read('src/pages/admin/agent/AgentInboxPage.tsx');
-  assert.equal(count(src, /<bdi>\{displayName\((session|selected)\)\}<\/bdi>/g), 2, 'list + header names isolated');
-  assert.match(src, /<p dir="auto" className="mt-1\.5 text-xs text-muted-foreground truncate">\{session\.lastMessage\}<\/p>/);
-  // Message body already dir=auto — exactly one, no bdi around content.
-  assert.equal(count(src, /dir="auto" className="whitespace-pre-wrap break-words">\{m\.content\}/g), 1);
-  assert.doesNotMatch(src, /<bdi>\{m\.content\}/, 'message body double-wrapped');
-});
-
 test('owner inbox: ticket subject + tenant name + last message isolated, bodies untouched', () => {
   const src = read('src/pages/admin/owner/OwnerInbox.tsx');
   assert.match(src, /<p dir="auto" className="text-xs text-muted-foreground mt-0\.5 truncate">\{t\.subject\}<\/p>/);

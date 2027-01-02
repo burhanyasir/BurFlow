@@ -118,7 +118,7 @@ export function Step4Processing({ industry, knowledge, processing, onCheckStatus
         <div className="text-center py-8">
           <button
             onClick={() => { setStarted(true); poll(); }}
-            className="inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-primary text-primary-foreground font-semibold hover:bg-primary/90 transition-colors shadow-soft"
+            className="inline-flex items-center gap-2 px-6 py-3 rounded-full bg-primary text-primary-foreground font-semibold hover:bg-primary/90 transition-colors shadow-soft"
           >
             <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2">
               <path strokeLinecap="round" strokeLinejoin="round" d="M14.752 11.168l-3.197-2.132A1 1 0 0010 9.87v4.263a1 1 0 001.555.832l3.197-2.132a1 1 0 000-1.664z" />
@@ -151,7 +151,7 @@ export function Step4Processing({ industry, knowledge, processing, onCheckStatus
               const isComplete = allAtOrPast && !someAt;
 
               return (
-                <div key={stage.key} className={`flex items-center gap-4 p-3 rounded-lg ${isComplete ? 'bg-success-300/20' : someAt ? 'bg-ember-soft' : 'bg-surface-2'}`}>
+                <div key={stage.key} className={`flex items-center gap-4 p-3 rounded-2xl ${isComplete ? 'bg-success-300/20' : someAt ? 'bg-ember-soft' : 'bg-surface-2'}`}>
                   <div className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 ${isComplete ? 'bg-success-300/25 text-success-500' : someAt ? 'bg-ember-soft text-primary' : 'bg-surface-2 text-muted-foreground'}`}>
                     {isComplete ? (
                       <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.5"><path strokeLinecap="round" strokeLinejoin="round" d="M4.5 12.75l6 6 9-13.5" /></svg>
@@ -172,13 +172,13 @@ export function Step4Processing({ industry, knowledge, processing, onCheckStatus
           </div>
 
           {processing.error && (
-            <div className="p-3 rounded-lg bg-error-300/20 border border-error-500/30 text-sm text-error-500">
+            <div className="p-3 rounded-2xl bg-error-300/20 border border-error-500/30 text-sm text-error-500">
               {processing.error}
             </div>
           )}
 
           {showTerminalFailure && (
-            <div className="p-4 rounded-xl bg-error-300/20 border border-error-500/30">
+            <div className="p-4 rounded-2xl bg-error-300/20 border border-error-500/30">
               <p className="text-sm font-semibold text-error-500">
                 {timedOut ? 'Preparing took too long' : 'Preparing failed'}
               </p>
@@ -191,7 +191,7 @@ export function Step4Processing({ industry, knowledge, processing, onCheckStatus
           )}
 
           {allReady && (
-            <div className="p-4 rounded-xl bg-success-300/20 border border-success-500/30 text-center">
+            <div className="p-4 rounded-2xl bg-success-300/20 border border-success-500/30 text-center">
               <p className="text-sm font-semibold text-success-500">✓ Your business info is ready</p>
               <p className="text-xs text-success-500 mt-1">Your AI sales agent can now answer questions from {knowledge.files.length} file(s), {knowledge.websites.length} website(s), and {knowledge.faqs ? 'FAQs' : 'no FAQs'}.</p>
             </div>

@@ -551,18 +551,18 @@ export default function BillingDashboard() {
                     <thead>
                       <tr className="border-b border-hairline">
                         <th scope="col" className="px-4 py-3 text-start text-xs font-semibold uppercase tracking-wider text-muted-foreground">Date</th>
-                        <th scope="col" className="px-4 py-3 text-right text-xs font-semibold uppercase tracking-wider text-muted-foreground">Conversations</th>
-                        <th scope="col" className="hidden px-4 py-3 text-right text-xs font-semibold uppercase tracking-wider text-muted-foreground sm:table-cell">Messages</th>
-                        <th scope="col" className="hidden px-4 py-3 text-right text-xs font-semibold uppercase tracking-wider text-muted-foreground md:table-cell">Uploads</th>
+                        <th scope="col" className="px-4 py-3 text-end text-xs font-semibold uppercase tracking-wider text-muted-foreground">Conversations</th>
+                        <th scope="col" className="hidden px-4 py-3 text-end text-xs font-semibold uppercase tracking-wider text-muted-foreground sm:table-cell">Messages</th>
+                        <th scope="col" className="hidden px-4 py-3 text-end text-xs font-semibold uppercase tracking-wider text-muted-foreground md:table-cell">Uploads</th>
                       </tr>
                     </thead>
                     <tbody>
                       {usage.slice(0, 12).map((r, i) => (
                         <tr key={`${r.date}-${i}`} className="border-b border-hairline last:border-0">
                           <td className="px-4 py-3">{new Date(r.date).toLocaleDateString()}</td>
-                          <td className="px-4 py-3 text-right tabular-nums">{r.conversations}</td>
-                          <td className="hidden px-4 py-3 text-right tabular-nums sm:table-cell">{r.messages}</td>
-                          <td className="hidden px-4 py-3 text-right tabular-nums md:table-cell">{r.documentsUploaded}</td>
+                          <td className="px-4 py-3 text-end tabular-nums">{r.conversations}</td>
+                          <td className="hidden px-4 py-3 text-end tabular-nums sm:table-cell">{r.messages}</td>
+                          <td className="hidden px-4 py-3 text-end tabular-nums md:table-cell">{r.documentsUploaded}</td>
                         </tr>
                       ))}
                     </tbody>
@@ -586,24 +586,24 @@ export default function BillingDashboard() {
                     <thead><tr className="border-b border-hairline">
                       <th scope="col" className="px-4 py-3 text-start text-xs font-semibold uppercase tracking-wider text-muted-foreground">Date</th>
                       <th scope="col" className="px-4 py-3 text-start text-xs font-semibold uppercase tracking-wider text-muted-foreground">Type</th>
-                      <th scope="col" className="px-4 py-3 text-right text-xs font-semibold uppercase tracking-wider text-muted-foreground">Amount</th>
-                      <th scope="col" className="px-4 py-3 text-right text-xs font-semibold uppercase tracking-wider text-muted-foreground">Status</th>
+                      <th scope="col" className="px-4 py-3 text-end text-xs font-semibold uppercase tracking-wider text-muted-foreground">Amount</th>
+                      <th scope="col" className="px-4 py-3 text-end text-xs font-semibold uppercase tracking-wider text-muted-foreground">Status</th>
                     </tr></thead>
                     <tbody>
                       {history.invoices.map(inv => (
                         <tr key={`inv-${inv.id}`} className="border-b border-hairline last:border-0">
                           <td className="px-4 py-3">{fmtDate(inv.paidAt || inv.periodStart) || '—'}</td>
                           <td className="px-4 py-3">Invoice</td>
-                          <td className="px-4 py-3 text-right tabular-nums">{inv.currency} {typeof inv.amount === 'number' ? inv.amount.toFixed(2) : '—'}</td>
-                          <td className="px-4 py-3 text-right capitalize">{inv.status}</td>
+                          <td className="px-4 py-3 text-end tabular-nums">{inv.currency} {typeof inv.amount === 'number' ? inv.amount.toFixed(2) : '—'}</td>
+                          <td className="px-4 py-3 text-end capitalize">{inv.status}</td>
                         </tr>
                       ))}
                       {history.payments.map(pay => (
                         <tr key={`pay-${pay.id}`} className="border-b border-hairline last:border-0">
                           <td className="px-4 py-3">{fmtDate(pay.paidAt || pay.createdAt) || '—'}</td>
                           <td className="px-4 py-3">Payment{pay.method ? ` (${pay.method})` : ''}</td>
-                          <td className="px-4 py-3 text-right tabular-nums">{pay.currency} {typeof pay.amount === 'number' ? pay.amount.toFixed(2) : '—'}</td>
-                          <td className="px-4 py-3 text-right capitalize">{pay.status}</td>
+                          <td className="px-4 py-3 text-end tabular-nums">{pay.currency} {typeof pay.amount === 'number' ? pay.amount.toFixed(2) : '—'}</td>
+                          <td className="px-4 py-3 text-end capitalize">{pay.status}</td>
                         </tr>
                       ))}
                     </tbody>

@@ -940,5 +940,32 @@
         "A$59.95"
       ]
     }
+  },
+  {
+    "id": "discovery-vest-waterproof-attribute",
+    "category": "discovery",
+    "tenant": {
+      "slug": "burhan-s-organization-9ee3ad",
+      "kind": "commerce-pet"
+    },
+    "input": {
+      "kind": "typed",
+      "text": "Is the cooling vest waterproof? Can my dog swim in it?"
+    },
+    "critical": true,
+    "status": "verified",
+    "source": "hunt 21:53 PKT 2027-01-02 live fail: legacy substituted Hammock & Waterproof Seat Cover line + vest price; typed-attribute-jan2.test.ts. Fixture vest record states no waterproof fact, so honest not-stated is the verified answer.",
+    "assertions": {
+      "maxLatencyMs": 20000,
+      "mustContain": [
+        "Dog Cooling Vest",
+        "doesn't say whether it's waterproof",
+        "suitable for swimming"
+      ],
+      "mustNotContain": [
+        "Seat Cover",
+        "59.95"
+      ]
+    }
   }
 ]

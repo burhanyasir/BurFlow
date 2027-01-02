@@ -358,7 +358,7 @@ export default function UnansweredDashboard() {
                             <p className="min-w-0 truncate text-sm font-semibold">{cluster.topic}</p>
                             <FrequencyChip count={cluster.occurrenceCount} />
                           </div>
-                          <p className="mt-1.5 text-xs italic text-muted-foreground">“{cluster.questionPattern}”</p>
+                          <p dir="auto" className="mt-1.5 text-xs italic text-muted-foreground">“{cluster.questionPattern}”</p>
                           <div className="mt-3 flex items-center justify-between gap-2 border-t border-hairline pt-3 text-xs tabular-nums text-muted-foreground">
                             <span>Asked {cluster.occurrenceCount} times</span>
                             <span>{cluster.resolutionCount} answered</span>
@@ -384,7 +384,7 @@ export default function UnansweredDashboard() {
                       <ul className="space-y-3 md:hidden">
                         {questions.map((q) => (
                           <li key={q.id} className="rounded-2xl border border-hairline bg-surface-2/60 p-4">
-                            <p className="break-words text-sm font-medium">{q.question}</p>
+                            <p dir="auto" className="break-words text-sm font-medium">{q.question}</p>
                             {q.clusterTopic && <p className="mt-0.5 text-xs text-muted-foreground">{q.clusterTopic}</p>}
                             <div className="mt-3 flex flex-wrap items-center gap-2">
                               <Chip label={plainStatus(q.status)} tone={q.status === 'resolved' ? 'success' : q.status === 'reviewing' ? 'warning' : 'neutral'} />
@@ -420,7 +420,7 @@ export default function UnansweredDashboard() {
                             {questions.map((q) => (
                               <tr key={q.id} className="border-b border-hairline/60 transition-colors hover:bg-surface-2/60">
                                 <td className="px-2 py-3">
-                                  <p className="max-w-[280px] truncate text-sm" title={q.question}>{q.question}</p>
+                                  <p dir="auto" className="max-w-[280px] truncate text-sm" title={q.question}>{q.question}</p>
                                   {q.clusterTopic && <p className="mt-0.5 text-xs text-muted-foreground">{q.clusterTopic}</p>}
                                 </td>
                                 <td className="px-2 py-3">

@@ -4,6 +4,16 @@
   box-sizing: border-box;
   margin: 0;
   padding: 0;
+  /* Tailwind preflight is off; without these defaults every
+     translate/rotate/scale utility computes to transform:none
+     (e.g. password eye button hung below the input). */
+  --tw-translate-x: 0;
+  --tw-translate-y: 0;
+  --tw-rotate: 0;
+  --tw-skew-x: 0;
+  --tw-skew-y: 0;
+  --tw-scale-x: 1;
+  --tw-scale-y: 1;
 }
 
 html {

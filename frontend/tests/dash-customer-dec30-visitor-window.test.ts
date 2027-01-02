@@ -75,9 +75,11 @@ test('Home truncated note is per-kind, never booking wording for a store', () =>
   assert.match(src, /inboxTruncatedOlderPhrase\(kind, bookingVisible\)/);
 });
 
-test('orphan executive route is linked in nav; manual billing is linked for platform owner', () => {
+test('duplicate Overview is gone from nav and redirects; manual billing is linked for platform owner', () => {
   const shell = read('../src/components/dash/shell.tsx');
-  assert.match(shell, /to: '\/dashboard\/executive', label: 'Overview'/);
+  assert.doesNotMatch(shell, /\/dashboard\/executive/);
+  const app = read('../src/App.tsx');
+  assert.match(app, /path="\/dashboard\/executive" element=\{<Navigate to="\/dashboard" replace \/>\}/);
   const owner = read('../src/pages/admin/owner/OwnerAdminPanel.tsx');
   assert.match(owner, /href="\/dashboard\/billing\/manual"/);
 });

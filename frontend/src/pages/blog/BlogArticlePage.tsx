@@ -192,7 +192,14 @@ export default function BlogArticlePage() {
   const config = getBlogArticle(slugKey);
   const fallback = legacyArticles[0]!;
 
-  const title = markdown?.title ?? legacy?.title ?? config?.title ?? fallback.title;
+  // Display title uses AI sales agent wording; slug unchanged.
+  const DISPLAY_TITLES: Record<string, string> = {
+    'calculating-ai-chatbot-roi-b2b-saas': 'Calculating AI Sales Agent ROI for B2B SaaS',
+  };
+  const title = DISPLAY_TITLES[slugKey] ?? markdown?.title ?? legacy?.title ?? config?.title ?? fallback.title;
+  // A config stub (title/excerpt only) or unknown slug has no article
+  // behind it — never dress it up as one with a "coming soon" body.
+  const hasBody = Boolean(markdown || legacy?.content || legacy?.body);
   const category = markdown?.category ?? legacy?.category ?? config?.category ?? fallback.category;
   const excerpt = markdown?.description ?? legacy?.excerpt ?? config?.excerpt ?? fallback.excerpt;
   const author = markdown?.author ?? legacy?.author ?? 'BurFlow Team';
@@ -247,6 +254,28 @@ export default function BlogArticlePage() {
     container.addEventListener('click', onClick);
     return () => container.removeEventListener('click', onClick);
   }, [navigate]);
+
+  if (!hasBody) {
+    return (
+      <div className="bg-[#08080A] min-h-screen">
+        <div className="mx-auto px-4 md:px-8 pt-28 md:pt-36 pb-24" style={{ maxWidth: 800 }}>
+          <h1 className="text-3xl font-bold tracking-tight text-[#F5F5F7]">
+            This article isn&apos;t published
+          </h1>
+          <p className="mt-4 text-base text-[#6B6B76] leading-relaxed">
+            There is no article at this address yet. Browse the published
+            articles on the blog instead.
+          </p>
+          <Link
+            to="/blog"
+            className="mt-6 inline-flex items-center gap-2 text-sm font-medium text-[#C94F72] hover:text-[#F5F5F7] transition-colors duration-200"
+          >
+            Back to Blog
+          </Link>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="bg-[#08080A] min-h-screen">
@@ -379,21 +408,14 @@ export default function BlogArticlePage() {
             <div ref={bodyRef} className="blog-article-body" dangerouslySetInnerHTML={{ __html: bodyHtml }} />
           ) : (
             <div ref={bodyRef} className="blog-article-body">
-              {legacy?.content
-                ? legacy.content.split('\n\n').map((paragraph, i) => (
-                    <p key={i} className="mb-6 leading-[1.8] text-[15px] text-[#C4C4CF]">
-                      {paragraph}
-                    </p>
-                  ))
-                : (
-                    <>
-                      <p className="mb-6 leading-[1.8] text-[15px] text-[#C4C4CF]">{excerpt}</p>
-                      <p className="mb-6 leading-[1.8] text-[15px] text-[#C4C4CF]">
-                        The full article is coming soon. Meanwhile, try our free tools — no signup
-                        required.
-                      </p>
-                    </>
-                  )}
+              {(legacy?.content ?? legacy?.body ?? '')
+                .split('\n\n')
+                .filter(Boolean)
+                .map((paragraph, i) => (
+                  <p key={i} className="mb-6 leading-[1.8] text-[15px] text-[#C4C4CF]">
+                    {paragraph}
+                  </p>
+                ))}
             </div>
           )}
         </motion.div>

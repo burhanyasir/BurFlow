@@ -101,12 +101,3 @@ test('wiring: api-client honours opt-in timeoutMs, agent poll reads use it, muta
   const mutations = agent.slice(agent.indexOf('initiateTakeover'), agent.indexOf('openAgentEventStream'));
   assert.doesNotMatch(mutations, /timeoutMs/, 'takeover/release/send must not gain a client timeout');
 });
-
-test('wiring: inbox page single-flights both polls, skips hidden ticks, latest thread wins', () => {
-  const page = read('src/pages/admin/agent/AgentInboxPage.tsx');
-  assert.match(page, /SingleFlight/, 'page must use the single-flight guard');
-  assert.match(page, /run\('sessions'/, 'sessions poll must be single-flighted');
-  assert.match(page, /run\(`thread:/, 'thread poll must be single-flighted per conversation');
-  assert.match(page, /visibilityState === 'hidden'/, 'hidden-tab ticks must not fetch');
-  assert.match(page, /threadLatestRef/, 'a slow thread response must not overwrite a newer selection');
-});

@@ -44,7 +44,7 @@ export function GoogleButton({ next = '/dashboard', onBeforeNavigate }: { next?:
   }, []);
 
   const baseClass =
-    'w-full h-10 inline-flex items-center justify-center gap-2.5 rounded-[var(--radius-md)] border border-[var(--color-neutral-200)] bg-[var(--color-neutral-100)] text-sm font-semibold text-[var(--color-neutral-900)] transition-all duration-150';
+    'inline-flex min-h-11 w-full items-center justify-center gap-2.5 rounded-full border border-hairline bg-surface text-sm font-semibold text-foreground transition hover:border-foreground/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background';
   const icon = (
     <svg className="h-4.5 w-4.5 shrink-0" viewBox="0 0 24 24" aria-hidden="true" width="18" height="18">
       <path fill="#4285F4" d="M23.5 12.27c0-.85-.08-1.66-.22-2.45H12v4.64h6.45a5.52 5.52 0 0 1-2.4 3.62v3h3.88c2.27-2.09 3.57-5.17 3.57-8.81z" />
@@ -72,7 +72,7 @@ export function GoogleButton({ next = '/dashboard', onBeforeNavigate }: { next?:
     <a
       href={`${API_BASE}/auth/google?next=${encodeURIComponent(next)}`}
       onClick={() => onBeforeNavigate?.()}
-      className={`${baseClass} bg-white hover:border-[var(--color-neutral-300)] hover:shadow-sm active:scale-[0.98]`}
+      className={`${baseClass} hover:shadow-soft active:scale-[0.98]`}
     >
       {icon}
       Continue with Google
@@ -83,9 +83,9 @@ export function GoogleButton({ next = '/dashboard', onBeforeNavigate }: { next?:
 export function AuthDivider() {
   return (
     <div className="flex items-center gap-3" aria-hidden="true">
-      <span className="h-px flex-1 bg-[var(--color-neutral-200)]" />
-      <span className="text-xs font-medium uppercase tracking-wide text-[var(--color-neutral-400)]">or</span>
-      <span className="h-px flex-1 bg-[var(--color-neutral-200)]" />
+      <span className="h-px flex-1 bg-hairline" />
+      <span className="text-xs font-medium uppercase tracking-wide text-muted-foreground">or</span>
+      <span className="h-px flex-1 bg-hairline" />
     </div>
   );
 }

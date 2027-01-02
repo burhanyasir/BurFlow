@@ -114,10 +114,12 @@ export function PipelineCard({ lead, members, now, onOpen }: {
   );
 }
 
-export function PipelineBoard({ groups, members, now, onOpen }: {
+export function PipelineBoard({ groups, members, now, peopleLabel = 'leads', onOpen }: {
   groups: Record<PipelineColumn, LeadSummary[]>;
   members: TeamMemberOption[];
   now: Date;
+  /** Owner noun per business kind: a store has customers, not leads. */
+  peopleLabel?: string;
   onOpen: (lead: LeadSummary) => void;
 }) {
   return (
@@ -126,7 +128,7 @@ export function PipelineBoard({ groups, members, now, onOpen }: {
         const leads = groups[col.id];
         const totals = columnValueTotals(leads);
         return (
-          <section key={col.id} aria-label={`${col.label} leads`} className="min-w-0">
+          <section key={col.id} aria-label={`${col.label} ${peopleLabel}`} className="min-w-0">
             <header className="flex items-baseline gap-1.5 px-1 pb-2">
               <h3 className="text-sm font-bold text-foreground">{col.label}</h3>
               <span className="text-xs tabular-nums text-muted-foreground">{leads.length}</span>
@@ -145,7 +147,7 @@ export function PipelineBoard({ groups, members, now, onOpen }: {
               ))}
               {leads.length === 0 && (
                 <p className="rounded-2xl border border-dashed border-hairline px-3 py-4 text-center text-xs text-muted-foreground">
-                  No leads here
+                  No {peopleLabel} here
                 </p>
               )}
               {leads.length > CARD_CAP && (
@@ -162,10 +164,11 @@ export function PipelineBoard({ groups, members, now, onOpen }: {
 }
 
 /** Mobile pipeline: stage selector pills + cards for the chosen stage. */
-export function MobilePipeline({ groups, members, now, stage, onStage, onOpen }: {
+export function MobilePipeline({ groups, members, now, peopleLabel = 'leads', stage, onStage, onOpen }: {
   groups: Record<PipelineColumn, LeadSummary[]>;
   members: TeamMemberOption[];
   now: Date;
+  peopleLabel?: string;
   stage: string;
   onStage: (stage: string) => void;
   onOpen: (lead: LeadSummary) => void;
@@ -200,7 +203,7 @@ export function MobilePipeline({ groups, members, now, stage, onStage, onOpen }:
       </div>
       <div className="mt-3 space-y-4">
         {columns.map(col => (
-          <section key={col.id} aria-label={`${col.label} leads`}>
+          <section key={col.id} aria-label={`${col.label} ${peopleLabel}`}>
             {columns.length > 1 && (
               <h3 className="pb-2 text-sm font-bold text-foreground">
                 {col.label} <span className="text-xs font-medium tabular-nums text-muted-foreground">{groups[col.id].length}</span>
@@ -229,7 +232,7 @@ export function MobilePipeline({ groups, members, now, stage, onStage, onOpen }:
               ))}
               {groups[col.id].length === 0 && (
                 <p className="rounded-2xl border border-dashed border-hairline px-3 py-4 text-center text-xs text-muted-foreground">
-                  No leads here
+                  No {peopleLabel} here
                 </p>
               )}
               {groups[col.id].length > CARD_CAP && (

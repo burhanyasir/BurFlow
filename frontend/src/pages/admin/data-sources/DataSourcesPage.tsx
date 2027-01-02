@@ -326,7 +326,7 @@ export default function DataSourcesPage() {
             className={inputClass}
             value={connectionString}
             onChange={(e) => setConnectionString(e.target.value)}
-            placeholder="postgres://user:password@host:5432/database"
+            placeholder="Paste the connection details from your developer"
             disabled={submitting}
           />
           <p id="ds-connection-hint" className={hintClass}>

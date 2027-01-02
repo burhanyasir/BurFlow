@@ -39,15 +39,3 @@ test('ai-managed and closed labels are unchanged', () => {
   assert.equal(agentSessionStateLabel({ sessionState: 'closed' }, 'me'), 'Closed');
   assert.equal(isSessionMine({ sessionState: 'ai_managed', assignedAgentId: 'me' }, 'me'), false);
 });
-
-test('agent inbox page keys filter, label and composer on assignment', () => {
-  const page = read('../src/pages/admin/agent/AgentInboxPage.tsx');
-  assert.match(page, /from '..\/..\/..\/lib\/agent-inbox-core'/);
-  assert.match(page, /agentSessionStateLabel\(session, myId\)/);
-  assert.match(page, /agentSessionStateLabel\(selected, myId\)/);
-  assert.match(page, /isSessionMine\(s, myId\)/);
-  assert.match(page, /const isTakenOver = selected \? isSessionMine\(selected, myId\) : false/);
-  // The old state-only ownership checks are gone.
-  assert.doesNotMatch(page, /s\.sessionState === 'human_takeover'/);
-  assert.doesNotMatch(page, /selected\?\.sessionState === 'human_takeover'/);
-});

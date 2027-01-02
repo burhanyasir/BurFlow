@@ -134,7 +134,6 @@ const ForgotPasswordPage = lazy(() => import('./pages/auth/ForgotPasswordPage'))
 const OnboardingPage = lazy(() =>
   import('./pages/admin/onboarding/OnboardingPage').then((m) => ({ default: m.OnboardingPage }))
 );
-const ExecutiveDashboard = lazy(() => import('./pages/admin/dashboard/ExecutiveDashboard'));
 
 const pageVariants = {
   initial: { opacity: 0, y: 12 },
@@ -283,7 +282,8 @@ function RoutesWithAnimation() {
         <Route path="/invite/:token" element={<ProtectedRoute><AcceptInvitePage /></ProtectedRoute>} />
         <Route path="/dashboard" element={<ProtectedRoute><DashboardPage /></ProtectedRoute>} />
         <Route path="/agent" element={<ProtectedRoute><AgentWorkspacePage /></ProtectedRoute>} />
-        <Route path="/dashboard/executive" element={<ProtectedRoute><ExecutiveDashboard /></ProtectedRoute>} />
+        {/* Overview duplicated the Command centre; old links land there. */}
+        <Route path="/dashboard/executive" element={<Navigate to="/dashboard" replace />} />
         <Route path="/dashboard/conversations" element={<ProtectedRoute><ConversationDashboard /></ProtectedRoute>} />
         <Route path="/dashboard/conversations/:sessionId" element={<ProtectedRoute><ConversationDetailPage /></ProtectedRoute>} />
         <Route path="/dashboard/notifications" element={<ProtectedRoute><NotificationsPage /></ProtectedRoute>} />

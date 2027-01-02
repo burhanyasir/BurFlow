@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import { Link, useSearchParams, useNavigate } from 'react-router-dom';
-import { AuthLayout } from './AuthLayout';
+import { AuthLayout, authButtonClass, authEyeButtonClass, authInputClass, authInputWithEyeClass, authLabelClass, authLinkClass } from './AuthLayout';
 import { authClient } from '../../lib/auth-client';
 import { useToast } from '../../components/ui/Toast';
 
@@ -45,7 +45,7 @@ export default function ResetPasswordPage() {
     return (
       <AuthLayout title="Invalid link" subtitle="This password reset link is invalid or expired.">
         <div className="text-center">
-          <Link to="/forgot-password" className="text-sm text-[var(--color-accent-600)] hover:text-[var(--color-accent-700)] font-medium">Request a new reset link</Link>
+          <Link to="/forgot-password" className={`text-sm ${authLinkClass}`}>Request a new reset link</Link>
         </div>
       </AuthLayout>
     );
@@ -55,14 +55,14 @@ export default function ResetPasswordPage() {
     <AuthLayout title="Set new password" subtitle="Enter your new password below.">
       <form onSubmit={handleSubmit} className="space-y-4">
         <div>
-          <label htmlFor="reset-password" className="block text-sm font-medium text-[var(--color-neutral-900)] mb-1.5">New password</label>
+          <label htmlFor="reset-password" className={`${authLabelClass} mb-1.5`}>New password</label>
           <div className="relative">
             <input
               id="reset-password"
               type={showPassword ? 'text' : 'password'}
               value={password}
               onChange={e => setPassword(e.target.value)}
-              className="h-10 w-full rounded-lg border border-[var(--color-neutral-200)] bg-[var(--color-neutral-100)] px-3 pr-10 text-sm text-[var(--color-neutral-900)] placeholder:text-[var(--color-neutral-500)] focus:outline-none focus:ring-2 focus:ring-[var(--color-accent-600)] focus:border-[var(--color-accent-600)]"
+              className={authInputWithEyeClass}
               placeholder="At least 8 characters"
               autoComplete="new-password"
               aria-invalid={!!errors.password}
@@ -71,7 +71,7 @@ export default function ResetPasswordPage() {
             <button
               type="button"
               onClick={() => setShowPassword(p => !p)}
-              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[var(--color-neutral-400)] hover:text-[var(--color-neutral-600)]"
+              className={authEyeButtonClass}
               aria-label={showPassword ? 'Hide password' : 'Show password'}
             >
               {showPassword ? (
@@ -81,27 +81,27 @@ export default function ResetPasswordPage() {
               )}
             </button>
           </div>
-          {errors.password && <p id="reset-password-error" role="alert" className="mt-1 text-sm text-[var(--color-error-500)]">{errors.password}</p>}
+          {errors.password && <p id="reset-password-error" role="alert" className="mt-1 text-sm text-destructive">{errors.password}</p>}
         </div>
         <div>
-          <label htmlFor="reset-confirm" className="block text-sm font-medium text-[var(--color-neutral-900)] mb-1.5">Confirm new password</label>
+          <label htmlFor="reset-confirm" className={`${authLabelClass} mb-1.5`}>Confirm new password</label>
           <input
             id="reset-confirm"
             type="password"
             value={confirmPassword}
             onChange={e => setConfirmPassword(e.target.value)}
-            className="h-10 w-full rounded-lg border border-[var(--color-neutral-200)] bg-[var(--color-neutral-100)] px-3 text-sm text-[var(--color-neutral-900)] placeholder:text-[var(--color-neutral-500)] focus:outline-none focus:ring-2 focus:ring-[var(--color-accent-600)] focus:border-[var(--color-accent-600)]"
+            className={authInputClass}
             placeholder="Repeat your new password"
             autoComplete="new-password"
             aria-invalid={!!errors.confirmPassword}
             aria-describedby={errors.confirmPassword ? 'reset-confirm-error' : undefined}
           />
-          {errors.confirmPassword && <p id="reset-confirm-error" role="alert" className="mt-1 text-sm text-[var(--color-error-500)]">{errors.confirmPassword}</p>}
+          {errors.confirmPassword && <p id="reset-confirm-error" role="alert" className="mt-1 text-sm text-destructive">{errors.confirmPassword}</p>}
         </div>
         <button
           type="submit"
           disabled={loading}
-          className="w-full h-10 inline-flex items-center justify-center rounded-lg bg-[var(--color-accent-600)] text-white text-sm font-medium hover:bg-[var(--color-accent-700)] transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+          className={`${authButtonClass} w-full`}
         >
           {loading ? (
             <span className="flex items-center gap-2">

@@ -142,12 +142,12 @@ export default function AgentWorkspacePage() {
               <Icon className="size-4.5 shrink-0" aria-hidden />
               {label}
               {id === 'chats' && needsCount > 0 && (
-                <span className="ml-auto rounded-full bg-[var(--dash-lime)] px-2 py-0.5 text-[11px] font-bold text-[var(--dash-banner)]">
+                <span className="ms-auto rounded-full bg-[var(--dash-lime)] px-2 py-0.5 text-[11px] font-bold text-[var(--dash-banner)]">
                   {needsCount}
                 </span>
               )}
               {id === 'tasks' && dueToday > 0 && (
-                <span className="ml-auto rounded-full bg-[var(--dash-lime)] px-2 py-0.5 text-[11px] font-bold text-[var(--dash-banner)]">
+                <span className="ms-auto rounded-full bg-[var(--dash-lime)] px-2 py-0.5 text-[11px] font-bold text-[var(--dash-banner)]">
                   {dueToday}
                 </span>
               )}
@@ -466,7 +466,7 @@ function MyLeads({ leads, loading, isAgent, onPatch, onAdded }: {
         <button
           type="button"
           onClick={() => setShowAdd((v) => !v)}
-          className="ml-auto min-h-11 rounded-xl bg-[var(--dash-sidebar)] px-5 text-sm font-semibold text-white"
+          className="ms-auto min-h-11 rounded-xl bg-[var(--dash-sidebar)] px-5 text-sm font-semibold text-white"
         >
           Add lead
         </button>
@@ -729,22 +729,24 @@ function Performance({ leads, myEmail, needsCount }: {
               No wins yet. Move a lead to Won in My leads and it will show here.
             </p>
           ) : (
-            <table className="mt-3 w-full text-start text-sm">
-              <thead>
-                <tr className="border-b border-hairline text-xs uppercase tracking-wide text-muted-foreground">
-                  <th scope="col" className="py-2 font-medium">Lead</th>
-                  <th scope="col" className="py-2 text-right font-medium">Value</th>
-                </tr>
-              </thead>
-              <tbody>
-                {perf.recentWins.map((l) => (
-                  <tr key={l.id} className="border-b border-hairline last:border-0">
-                    <td className="py-2.5 font-medium text-foreground"><bdi>{leadDisplayName(l)}</bdi></td>
-                    <td className="py-2.5 text-right font-medium text-foreground">{leadValueLabel(l)}</td>
+            <div className="mt-3 overflow-x-auto">
+              <table className="w-full min-w-[320px] text-start text-sm" aria-label="My recent wins">
+                <thead>
+                  <tr className="border-b border-hairline text-xs uppercase tracking-wide text-muted-foreground">
+                    <th scope="col" className="py-2 pe-4 font-medium">Lead</th>
+                    <th scope="col" className="py-2 text-end font-medium">Value</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  {perf.recentWins.map((l) => (
+                    <tr key={l.id} className="border-b border-hairline last:border-0">
+                      <td className="py-2.5 pe-4 font-medium text-foreground"><bdi>{leadDisplayName(l)}</bdi></td>
+                      <td className="py-2.5 text-end font-medium text-foreground">{leadValueLabel(l)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           )}
         </section>
       </div>

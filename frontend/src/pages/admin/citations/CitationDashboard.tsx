@@ -280,24 +280,24 @@ export default function CitationDashboard() {
                         <thead>
                           <tr className="border-b border-hairline">
                             <th scope="col" className="py-2 pe-4 text-start font-medium text-muted-foreground">Document</th>
-                            <th scope="col" className="px-4 py-2 text-right font-medium text-muted-foreground">Times quoted</th>
-                            <th scope="col" className="px-4 py-2 text-right font-medium text-muted-foreground">Match</th>
-                            <th scope="col" className="py-2 ps-4 text-right font-medium text-muted-foreground">Last used</th>
+                            <th scope="col" className="px-4 py-2 text-end font-medium text-muted-foreground">Times quoted</th>
+                            <th scope="col" className="px-4 py-2 text-end font-medium text-muted-foreground">Match</th>
+                            <th scope="col" className="py-2 ps-4 text-end font-medium text-muted-foreground">Last used</th>
                           </tr>
                         </thead>
                         <tbody>
                           {topDocs.map((doc, i) => (
                             <tr key={i} className="border-b border-hairline/60 transition-colors hover:bg-surface-2/60">
                               <td className="py-3 pe-4 font-medium">{doc.documentName || 'Deleted document'}</td>
-                              <td className="px-4 py-3 text-right">
+                              <td className="px-4 py-3 text-end">
                                 <span className="inline-flex min-w-8 justify-center rounded-full bg-ember-soft px-2 py-0.5 text-xs font-semibold tabular-nums">
                                   {doc.citationCount}
                                 </span>
                               </td>
-                              <td className={`px-4 py-3 text-right font-semibold tabular-nums ${confidenceTextClass(pct(doc.avgConfidence))}`}>
+                              <td className={`px-4 py-3 text-end font-semibold tabular-nums ${confidenceTextClass(pct(doc.avgConfidence))}`}>
                                 {pct(doc.avgConfidence)}%
                               </td>
-                              <td className="py-3 ps-4 text-right tabular-nums text-muted-foreground">{formatDate(doc.lastCited)}</td>
+                              <td className="py-3 ps-4 text-end tabular-nums text-muted-foreground">{formatDate(doc.lastCited)}</td>
                             </tr>
                           ))}
                         </tbody>

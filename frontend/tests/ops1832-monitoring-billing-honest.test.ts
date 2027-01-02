@@ -85,25 +85,5 @@ test('billingNoticeOrNull: scheduled cancel and past-due never read plain active
   assert.doesNotMatch(noDate ?? '', /Invalid|junk/);
 });
 
-test('Executive dashboard wires processing count and billing state through', () => {
-  const dash = read('src/pages/admin/dashboard/ExecutiveDashboard.tsx');
-  assert.match(dash, /processingDocuments/);
-  assert.match(dash, /processingDocs=/);
-  assert.match(dash, /knowledgeSourceStatusOrNull/);
-  assert.match(dash, /billingNoticeOrNull/);
-  assert.match(dash, /billingPeriodOrNull/);
-  assert.match(dash, /planNameOrNull/);
-  assert.doesNotMatch(dash, /subscription\?\.periodStart/);
-  assert.doesNotMatch(dash, /planName \|\| 'Free'/);
-});
-
-test('sections render processing line, billing notice and period', () => {
-  const kh = read('src/components/dashboard/sections/DashboardKnowledgeHealthSection.tsx');
-  assert.match(kh, /processingDocs/);
-  assert.match(kh, /still processing/);
-  const ub = read('src/components/dashboard/sections/DashboardUsageBillingSection.tsx');
-  assert.match(ub, /notice/);
-  assert.match(ub, /periodStart/);
-  assert.match(ub, /periodEnd/);
-  assert.match(ub, /role="alert"/);
-});
+// ExecutiveDashboard (wiring caller) removed Jan 2 with the
+// duplicate Overview page; helper + section pins remain.

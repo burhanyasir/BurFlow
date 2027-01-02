@@ -65,13 +65,13 @@ export function Step2Workspace({ data, onChange, onCreateWorkspace }: Props) {
         </div>
 
         {error && (
-          <div className="p-3 rounded-lg bg-error-300/20 border border-error-500/30 text-sm text-error-500">
+          <div className="p-3 rounded-2xl bg-error-300/20 border border-error-500/30 text-sm text-error-500">
             {error}
           </div>
         )}
 
         {data.tenantId && (
-          <div className="p-4 rounded-xl bg-success-300/20 border border-success-500/30">
+          <div className="p-4 rounded-2xl bg-success-300/20 border border-success-500/30">
             <p className="text-sm font-medium text-success-500">Workspace ready</p>
             <p className="text-xs text-success-500 mt-1">Your workspace exists. Edits on this page save when you press Continue — then train your sales agent.</p>
           </div>
@@ -101,7 +101,7 @@ export function Step2Workspace({ data, onChange, onCreateWorkspace }: Props) {
           <button
             onClick={handleCreate}
             disabled={creating || !data.name.trim() || !data.website.trim()}
-            className="min-h-11 w-full rounded-xl bg-primary px-4 py-3 font-semibold text-primary-foreground shadow-soft transition-colors hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50"
+            className="min-h-11 w-full rounded-full bg-primary px-4 py-3 font-semibold text-primary-foreground shadow-soft transition-colors hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50"
           >
             {creating ? 'Creating Workspace…' : 'Create Workspace'}
           </button>

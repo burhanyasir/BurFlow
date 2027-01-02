@@ -5,18 +5,38 @@ import { SEO } from '../../components/SEO';
 import { blogArticles, type BlogArticle } from '../../config/blog-articles';
 import { estimateReadTime, getMarkdownArticles } from '../../lib/blog-content';
 
+// Display title uses AI sales agent wording; the slug is unchanged
+// so existing links keep working.
+const DISPLAY_TITLES: Record<string, string> = {
+  'calculating-ai-chatbot-roi-b2b-saas': 'Calculating AI Sales Agent ROI for B2B SaaS',
+};
+
 const markdownArticles: BlogArticle[] = getMarkdownArticles().map((article) => ({
   slug: article.slug,
-  title: article.title,
+  title: DISPLAY_TITLES[article.slug] ?? article.title,
   excerpt: article.description,
   category: article.category,
   readTime: estimateReadTime(article.content),
   publishDate: article.date,
 }));
 
+// Only list articles that actually have a body. Most config entries
+// are title/excerpt stubs with no article behind them; listing them
+// sent readers to a "coming soon" placeholder. The two slugs below
+// have real bodies in BlogArticlePage's legacy articles — keep this
+// set in sync with that list (or give the stub a markdown body).
+const LEGACY_BODY_SLUGS = new Set([
+  'confidence-guarded-ai-responses',
+  'grounding-eliminates-hallucinations',
+]);
+
 const allArticles: BlogArticle[] = [
   ...markdownArticles,
-  ...blogArticles.filter((article) => !markdownArticles.some((m) => m.slug === article.slug)),
+  ...blogArticles.filter(
+    (article) =>
+      LEGACY_BODY_SLUGS.has(article.slug) &&
+      !markdownArticles.some((m) => m.slug === article.slug),
+  ),
 ];
 
 const CATEGORY_COLORS: Record<string, string> = {
@@ -27,7 +47,7 @@ const CATEGORY_COLORS: Record<string, string> = {
 };
 
 export default function BlogPage() {
-  const featured = blogArticles[0]!;
+  const featured = allArticles[0]!;
   const byCategory = allArticles.reduce<Record<string, BlogArticle[]>>((groups, article) => {
     if (!groups[article.category]) groups[article.category] = [];
     groups[article.category]!.push(article);

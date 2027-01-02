@@ -50,11 +50,20 @@ test('note stays silent when complete and invents nothing on legacy/corrupt tota
   assert.equal(ownerTenantListCoverageNote(0, 250, false), null);
 });
 
-test('owner panel queries server-side instead of filtering the loaded page', () => {
-  const page = read('../src/pages/admin/owner/OwnerAdminPanel.tsx');
-  assert.match(page, /ownerFetch<\{ tenants: TenantSummary\[\]; total: number \}>\(ownerTenantsQuery\(filters\)\)/);
-  assert.match(page, /ownerTenantListCoverageNote\(tenants\.length, tenantsTotal, appliedFiltered\)/);
-  // No browser-only filter/sort over the capped page remains.
-  assert.doesNotMatch(page, /const filteredTenants = tenants\s*\n\s*\.filter\(/);
-  assert.doesNotMatch(page, /search and filters only cover these/);
+test('owner business list queries server-side instead of filtering the loaded page', () => {
+  // The ONE list is AdminCommandCentre since the duplicate
+  // OwnerAdminPanel list was removed (2027-01-02); it must keep
+  // querying the server (search/plan/status + server sorts) and
+  // name the 100-row cut against the shipped total.
+  const page = read('../src/pages/admin/owner/AdminCommandCentre.tsx');
+  assert.match(page, /ownerTenantsQuery\(\{/);
+  assert.match(page, /search: search\.trim\(\), plan: planFilter, status: statusFilter/);
+  // Cut named via the shared core note (exact shown-of-total,
+  // filtered vs newest wording, silent on corrupt/absent total).
+  assert.match(page, /ownerTenantListCoverageNote\(\s*rows\.length, total, Boolean\(search\.trim\(\) \|\| planFilter \|\| statusFilter\)/);
+  assert.match(page, /\{tenantCoverageNote\}/);
+  const panel = read('../src/pages/admin/owner/OwnerAdminPanel.tsx');
+  // No second list / browser-only filter over the capped page remains.
+  assert.doesNotMatch(panel, /const filteredTenants/);
+  assert.doesNotMatch(panel, /owner-tenant-search/);
 });

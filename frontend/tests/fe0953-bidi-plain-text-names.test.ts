@@ -47,12 +47,16 @@ test('confirm: manual billing tenant name + owner email isolated', () => {
 });
 
 test('confirm: owner admin tenant name x3 + request label x2 isolated', () => {
-  const s = read('src/pages/admin/owner/OwnerAdminPanel.tsx');
-  assert.doesNotMatch(s, /confirm\(`Move \$\{tenant\?\.name/);
-  assert.match(s, isolated('Move ', "tenant\\?\\.name \\|\\| 'this business'", ' to the '));
-  assert.match(s, isolated('Set ', "tenant\\?\\.name \\|\\| 'this business'", ' to '));
-  assert.match(s, isolated('Restart ', "tenant\\?\\.name \\|\\| 'this business'", ' on the '));
-  const labels = s.match(/` \(\\u2068\$\{label\}\\u2069\)`/g) || [];
+  // Plan/status/restart confirms moved to AdminCommandCentre
+  // 2027-01-02 (tenant always present there: t.name); plan-request
+  // approve/reject labels stay in OwnerAdminPanel.
+  const s = read('src/pages/admin/owner/AdminCommandCentre.tsx');
+  assert.doesNotMatch(s, /title: `(Move|Set|Restart) \$\{t\.name\}/);
+  assert.match(s, isolated('Move ', 't\\.name', ' to the '));
+  assert.match(s, isolated('Set ', 't\\.name', ' to '));
+  assert.match(s, isolated('Restart ', 't\\.name', ' on the '));
+  const panel = read('src/pages/admin/owner/OwnerAdminPanel.tsx');
+  const labels = panel.match(/` \(\\u2068\$\{label\}\\u2069\)`/g) || [];
   assert.equal(labels.length, 2, 'approve + reject request label isolated');
 });
 

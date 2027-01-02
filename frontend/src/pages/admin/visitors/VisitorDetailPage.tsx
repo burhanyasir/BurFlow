@@ -4,19 +4,40 @@ import { DashboardLayout } from '../../../components/dashboard';
 import { Chip, DashButton, EmptyState, ErrorBanner, PageHead, Panel, PanelHead, Skeleton, StatCard } from '../../../components/dash/ui';
 import { useSessionDetail } from '../../../hooks/useConversationIntelligence';
 import { funnelLabel, personaLabel, statusLabel, eventTypeLabel } from '../../../types/conversation-intelligence';
-import { useBusinessKind } from '../../../lib/business-kind';
+import { useBusinessKind, intentLabel } from '../../../lib/business-kind';
 
 /**
  * Visitor detail — Claude screen 09 (desktop + mobile), same Command
  * Centre format. One visitor session in full: how far they got, their
  * journey timeline, the chat transcript, and the consent/privacy
  * position. Real session data only; page-by-page dwell is aggregate
- * (Command centre), so nothing per-page is invented here.
+ * (Command centre), so nothing per-page is invented here. Stage and
+ * intent live once, in the stat cards (intent named per kind —
+ * booking/demo/buying); the signals panel carries the other real
+ * session facts, never a second copy. The session record carries no
+ * individual consent choice, so the consent panel says exactly that
+ * instead of a green chip implying this visitor consented.
  */
 
 function when(value: string): string {
   const d = new Date(value);
   return Number.isNaN(d.getTime()) ? value : d.toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+}
+
+function detailRows(state: Record<string, unknown> | undefined): { label: string; value: string }[] {
+  if (!state) return [];
+  const rows: { label: string; value: string }[] = [];
+  for (const [key, value] of Object.entries(state)) {
+    if (value == null || value === '' || value === 'skipped') continue;
+    if (typeof value !== 'string' && typeof value !== 'number' && typeof value !== 'boolean') continue;
+    const words = key.replace(/[_-]+/g, ' ').trim().toLowerCase();
+    rows.push({
+      label: words.charAt(0).toUpperCase() + words.slice(1),
+      value: typeof value === 'boolean' ? (value ? 'Yes' : 'No') : String(value),
+    });
+    if (rows.length >= 6) break;
+  }
+  return rows;
 }
 
 export default function VisitorDetailPage() {
@@ -36,7 +57,7 @@ export default function VisitorDetailPage() {
           actions={(
             <>
               <DashButton variant="ghost" onClick={() => navigate('/dashboard/conversations')}>
-                <ArrowLeft className="size-4" aria-hidden="true" /> Live chats
+                <ArrowLeft className="size-4 rtl:-scale-x-100" aria-hidden="true" /> Live chats
               </DashButton>
               {sessionId ? (
                 <DashButton onClick={() => navigate(`/dashboard/conversations/${sessionId}`)}>Open chat record</DashButton>
@@ -56,7 +77,7 @@ export default function VisitorDetailPage() {
             <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
               <StatCard label="Messages" value={String(data.turnCount)} hint="in this session" />
               <StatCard label="How far they got" value={funnelLabel(data.funnelStage, kind)} hint={personaLabel(data.persona)} />
-              <StatCard label="Buying intent" value={data.buyingIntentDetected ? 'Yes' : 'Not yet'} hint={data.buyingIntentReason ?? undefined} />
+              <StatCard label={intentLabel(kind)} value={data.buyingIntentDetected ? 'Yes' : 'Not yet'} hint={data.buyingIntentReason ?? undefined} />
               <StatCard label="Status" value={statusLabel(data.status ?? 'new')} hint={data.owner ? `Assigned to ${data.owner}` : 'Not assigned yet'} />
             </div>
 
@@ -111,9 +132,9 @@ export default function VisitorDetailPage() {
               <div className="space-y-4">
                 <Panel padding="sm">
                   <PanelHead title="Consent" />
-                  <Chip tone="success">Consent-based tracking</Chip>
+                  <Chip tone="neutral">Not recorded for this session</Chip>
                   <p className="mt-3 text-sm text-muted-foreground">
-                    Visitor tracking only runs where the visitor allowed it on the banner, and page views and chat follow your retention setting.
+                    This session record does not include the visitor's banner choice, so it cannot show whether this visitor allowed tracking. Tracking only runs where a visitor allowed it, and page views and chat follow your retention setting.
                   </p>
                   <DashButton variant="secondary" className="mt-3 w-full" onClick={() => navigate('/dashboard/settings')}>
                     Privacy &amp; retention settings
@@ -127,14 +148,32 @@ export default function VisitorDetailPage() {
                       <dd><Chip tone={data.turnCount > 0 ? 'success' : 'neutral'}>{data.turnCount > 0 ? 'Yes' : 'No'}</Chip></dd>
                     </div>
                     <div className="flex items-center justify-between gap-3">
-                      <dt className="text-muted-foreground">Buying intent</dt>
-                      <dd><Chip tone={data.buyingIntentDetected ? 'success' : 'neutral'}>{data.buyingIntentDetected ? 'Yes' : 'Not yet'}</Chip></dd>
+                      <dt className="text-muted-foreground">Topics discussed</dt>
+                      <dd className="font-semibold tabular-nums">{data.topics.length}</dd>
                     </div>
                     <div className="flex items-center justify-between gap-3">
-                      <dt className="text-muted-foreground">Stage</dt>
-                      <dd className="font-semibold">{funnelLabel(data.funnelStage, kind)}</dd>
+                      <dt className="text-muted-foreground">Concerns raised</dt>
+                      <dd className="font-semibold tabular-nums">{data.objections.length}</dd>
                     </div>
+                    {detailRows(data.qualificationState).map((row) => (
+                      <div key={row.label} className="flex items-center justify-between gap-3">
+                        <dt className="text-muted-foreground">{row.label}</dt>
+                        <dd dir="auto" className="min-w-0 break-words text-end font-semibold">{row.value}</dd>
+                      </div>
+                    ))}
                   </dl>
+                  {detailRows(data.qualificationState).length === 0 ? (
+                    <p className="mt-3 text-sm text-muted-foreground">
+                      No extra details shared in chat yet.
+                    </p>
+                  ) : null}
+                  {data.objections.length > 0 ? (
+                    <ul className="mt-3 space-y-1 text-sm text-muted-foreground">
+                      {data.objections.map((objection) => (
+                        <li key={objection} dir="auto" className="break-words">{objection}</li>
+                      ))}
+                    </ul>
+                  ) : null}
                 </Panel>
               </div>
             </div>

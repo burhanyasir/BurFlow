@@ -51,10 +51,8 @@ test('support + conversation authoring: subject/message/note/tag dir=auto', () =
   assert.match(c, /id="custom-tag"\s*\n\s*dir="auto"/);
 });
 
-test('knowledge authoring: gap question/answer + quality answer/title/description dir=auto', () => {
-  const k = read('src/components/dashboard/knowledge/KbGapConvertModal.tsx');
-  assert.match(k, /id="kb-gap-question"\s*\n\s*dir="auto"/);
-  assert.match(k, /id="kb-gap-answer"\s*\n\s*dir="auto"/);
+test('knowledge authoring: quality answer/title/description dir=auto', () => {
+  // (KbGapConvertModal pins removed with that dead component, 2027-01-02.)
   const q = read('src/components/dashboard/knowledge/KnowledgeQualityPanel.tsx');
   assert.match(q, /id=\{`kq-answer-\$\{gap\.clusterId\}`\}\s*\n\s*dir="auto"/);
   assert.match(q, /<p dir="auto" className="text-sm font-medium">\{draft\.title\}<\/p>/);
@@ -71,7 +69,9 @@ test('search boxes: shell chats x2 + conversations/knowledge/owner/signup/manual
   assert.match(conv, /placeholder="Search messages…"\s*\n\s*dir="auto"/);
   const know = read('src/pages/admin/knowledge/KnowledgeDashboard.tsx');
   assert.match(know, /id="knowledge-search"\s*\n\s*dir="auto"/);
-  const owner = read('src/pages/admin/owner/OwnerAdminPanel.tsx');
+  // Owner business search lives in AdminCommandCentre since the
+  // duplicate OwnerAdminPanel list was removed (2027-01-02).
+  const owner = read('src/pages/admin/owner/AdminCommandCentre.tsx');
   assert.match(owner, /id="owner-tenant-search"\s*\n\s*dir="auto"/);
   const signup = read('src/pages/admin/owner/SignupDashboard.tsx');
   assert.match(signup, /id="signup-search"\s*\n\s*dir="auto"/);
@@ -82,11 +82,14 @@ test('search boxes: shell chats x2 + conversations/knowledge/owner/signup/manual
 test('owner business name: create + rename dir=auto, override aria-labels FSI/PDI-isolated', () => {
   const s = read('src/pages/admin/owner/OwnerAdminPanel.tsx');
   assert.match(s, /id="owner-create-tenant-name"\s*\n\s*dir="auto"/);
-  assert.match(s, /aria-label=\{`New name for \\u2068\$\{t\.name\}\\u2069`\}\s*\n\s*dir="auto"/);
-  assert.doesNotMatch(s, /aria-label=\{`Override plan for \$\{t\.name\}`\}/, 'plain tenant name in override-plan label');
-  assert.doesNotMatch(s, /aria-label=\{`Override expiry date for \$\{t\.name\}`\}/, 'plain tenant name in override-expiry label');
-  assert.match(s, /aria-label=\{`Override plan for \\u2068\$\{t\.name\}\\u2069`\}/);
-  assert.match(s, /aria-label=\{`Override expiry date for \\u2068\$\{t\.name\}\\u2069`\}/);
+  // Rename + override moved to AdminCommandCentre with the powers
+  // when the duplicate list was removed (2027-01-02).
+  const cc = read('src/pages/admin/owner/AdminCommandCentre.tsx');
+  assert.match(cc, /aria-label=\{`New name for \\u2068\$\{t\.name\}\\u2069`\}\s*\n\s*dir="auto"/);
+  assert.doesNotMatch(cc, /aria-label=\{`Override plan for \$\{t\.name\}`\}/, 'plain tenant name in override-plan label');
+  assert.doesNotMatch(cc, /aria-label=\{`Override expiry date for \$\{t\.name\}`\}/, 'plain tenant name in override-expiry label');
+  assert.match(cc, /aria-label=\{`Override plan for \\u2068\$\{t\.name\}\\u2069`\}/);
+  assert.match(cc, /aria-label=\{`Override expiry date for \\u2068\$\{t\.name\}\\u2069`\}/);
 });
 
 test('owner powers: tenant-name options dir=auto (both selects)', () => {

@@ -40,9 +40,10 @@
 
 import { formatCatalogueCents } from './catalogue';
 import type {
-  BasketResult, BookingResult, Claim, ExecutorOutput,
-  ListingResult, NonAnswerResult, PlanPricingResult, PolicyResult,
-  PriceResult, QuoteResult, SubResult,
+  AttributeResult, BasketResult, BookingResult, Claim,
+  ExecutorOutput, ListingResult, NonAnswerResult,
+  PlanPricingResult, PolicyResult, PriceResult, QuoteResult,
+  SubResult,
 } from './typed-executor';
 import type { CapabilityResponseFacet } from './typed-plan';
 import {
@@ -302,6 +303,8 @@ const STRINGS: Record<RendererLocale, T> = {
     includesNotListed: 'What it includes is not listed.',
     budgetNoneUnder: 'Nothing listed under {amount}.',
     budgetNoneWithin: 'Nothing listed within {amount}.',
+    attributeStated: 'For the {title}, the listing says: “{statement}”',
+    attributeNotStated: 'The {title} listing doesn\'t say whether it\'s {labels}, so I can\'t confirm that from the listed information.',
   },
   'roman-urdu': {
     orderHere: 'Yahan se order karein',
@@ -370,6 +373,8 @@ const STRINGS: Record<RendererLocale, T> = {
     includesNotListed: 'Is mein kya shamil hai, yeh listed nahi hai.',
     budgetNoneUnder: '{amount} se kam mein kuch listed nahi hai.',
     budgetNoneWithin: '{amount} ke andar kuch listed nahi hai.',
+    attributeStated: '{title} ki listing mein likha hai: “{statement}”',
+    attributeNotStated: '{title} ki listing mein yeh nahi likha ke yeh {labels} hai ya nahi, is liye listed maloomat se confirm nahi kar sakta.',
   },
 };
 
@@ -909,6 +914,42 @@ function renderBooking(ctx: Ctx, result: BookingResult): RenderSegment {
   };
 }
 
+function renderAttribute(
+  ctx: Ctx, result: AttributeResult,
+): RenderSegment {
+  // Stated verdicts quote the bound record's own sentence —
+  // never a bare "yes" the record did not say. Not-stated
+  // verdicts combine into one honest-unknown line naming the
+  // product, so another product's attribute can never fill
+  // the gap by implication.
+  const lines: string[] = [];
+  for (const v of result.verdicts) {
+    if (v.verdict === 'stated' && v.statement) {
+      lines.push(fill(ctx.t.attributeStated, {
+        title: result.title, statement: v.statement,
+      }));
+    }
+  }
+  const unknown = result.verdicts.filter((v) => v.verdict !== 'stated');
+  if (unknown.length) {
+    const labels = unknown.map((v) =>
+      ctx.locale === 'roman-urdu' ? v.labelRu : v.label);
+    const joined = labels.length > 1
+      ? `${labels.slice(0, -1).join(', ')} ${
+        ctx.locale === 'roman-urdu' ? 'ya' : 'or'} ${
+        labels[labels.length - 1]}`
+      : labels[0];
+    lines.push(fill(ctx.t.attributeNotStated, {
+      title: result.title, labels: joined,
+    }));
+  }
+  return {
+    subrequestId: result.subrequestId, kind: result.kind,
+    text: lines.join(' '), recordId: result.recordId,
+    claimIds: [...result.claimIds], links: [], cards: [], ctas: [],
+  };
+}
+
 function renderNonAnswer(
   ctx: Ctx, result: NonAnswerResult,
   facet: CapabilityResponseFacet | null,
@@ -1046,6 +1087,7 @@ export function renderExecution(
         case 'plan-pricing': return renderPlanPricing(ctx, result);
         case 'booking-request': return renderBooking(ctx, result);
         case 'listing': return renderListing(ctx, result);
+        case 'attribute': return renderAttribute(ctx, result);
         default: return renderNonAnswer(ctx, result, null);
       }
     });

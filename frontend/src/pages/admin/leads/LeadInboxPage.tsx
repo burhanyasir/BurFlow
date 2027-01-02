@@ -597,13 +597,20 @@ export default function LeadInboxPage() {
             <span className="flex flex-wrap items-center gap-2">
               {/* No staff create-contact endpoint exists yet (POST /leads
                   is the public capture route) — honest disabled state
-                  instead of a button that invents a contact. */}
-              <DashButton
-                disabled
-                title="Adding contacts manually is not connected yet — contacts appear here when someone leaves their details in chat."
-              >
-                Add contact
-              </DashButton>
+                  instead of a button that invents a contact. The reason
+                  is visible text, not a title tooltip: a disabled button
+                  cannot take focus and touch never shows title. */}
+              <span className="flex flex-col items-start gap-1">
+                <DashButton
+                  disabled
+                  title="Adding contacts manually is not connected yet — contacts appear here when someone leaves their details in chat."
+                >
+                  Add contact
+                </DashButton>
+                <span className="max-w-64 text-xs text-white/70">
+                  Adding contacts manually is not connected yet — contacts appear here when someone leaves their details in chat.
+                </span>
+              </span>
               {canExportDashboardData(user?.role) && (
                 <DashButton variant="ghost" disabled={exporting} onClick={handleExportLeads}>
                   {exporting ? 'Exporting…' : 'Export CSV'}
@@ -746,7 +753,7 @@ export default function LeadInboxPage() {
                 icon={<Users className="size-6" />}
                 title={boardFiltered
                   ? `No ${isStore ? 'customers' : 'leads'} match these filters`
-                  : 'No leads yet'}
+                  : isStore ? 'No customers yet' : 'No leads yet'}
                 body={boardFiltered
                   ? 'Nobody matches this search, stage, tag, assignment or follow-up view right now. Clear the filters to see everyone who has left their details.'
                   : 'People who share their details in chat will appear here, with how interested they seem and when to follow up. If you expected someone, check chat is live on your website.'}
@@ -770,12 +777,14 @@ export default function LeadInboxPage() {
                   groups={pipelineGroups}
                   members={members}
                   now={now}
+                  peopleLabel={isStore ? 'customers' : 'leads'}
                   onOpen={lead => setSelectedSessionId(lead.sessionId)}
                 />
                 <MobilePipeline
                   groups={pipelineGroups}
                   members={members}
                   now={now}
+                  peopleLabel={isStore ? 'customers' : 'leads'}
                   stage={stageFilter}
                   onStage={setStageFilter}
                   onOpen={lead => setSelectedSessionId(lead.sessionId)}
@@ -1062,7 +1071,7 @@ export default function LeadInboxPage() {
                 body={kind === 'saas'
                   ? 'Demo requests from your website chat will appear here for your team to confirm.'
                   : kind === 'booking'
-                    ? 'Appointment, table, viewing and counselling requests from your website chat will appear here for your team to confirm.'
+                    ? 'Booking requests from your website chat will appear here for your team to confirm.'
                     : 'Requests from your website chat will appear here for your team to confirm.'}
                 actions={<DashButton onClick={() => navigate('/dashboard/widget')}>Check website chat</DashButton>}
               />

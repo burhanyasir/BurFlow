@@ -96,7 +96,7 @@ export function Step6Embed({ agentId, widgetToken, primaryColor, onGenerateToken
       <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} className="max-w-2xl mx-auto py-4">
         <h2 className="text-2xl font-bold text-foreground mb-2">Install on your website</h2>
         <p className="text-sm text-muted-foreground mb-8">First tell BurFlow about your business to get your install code.</p>
-        <div className="bg-warning-300/20 border border-warning-500/30 rounded-xl p-6 text-center">
+        <div className="bg-warning-300/20 border border-warning-500/30 rounded-2xl p-6 text-center">
           <p className="text-sm text-warning-600">Please complete the Your business step first, then return here to get your install code.</p>
         </div>
       </motion.div>
@@ -123,7 +123,7 @@ export function Step6Embed({ agentId, widgetToken, primaryColor, onGenerateToken
             ))}
           </div>
 
-          <div className="rounded-xl border border-hairline overflow-hidden bg-surface-2 mb-6">
+          <div className="rounded-2xl border border-hairline overflow-hidden bg-surface-2 mb-6">
             <div className="flex items-center justify-between px-4 py-2 bg-surface border-b border-hairline">
               <span className="text-xs text-muted-foreground">{activeTab === 'vanilla' ? 'HTML' : activeTab === 'react' ? 'TSX' : 'Code'}</span>
               <div className="flex items-center gap-2">
@@ -135,7 +135,7 @@ export function Step6Embed({ agentId, widgetToken, primaryColor, onGenerateToken
             <pre className="p-4 text-sm text-foreground overflow-x-auto"><code>{displaySnippet}</code></pre>
           </div>
 
-          <div className="rounded-xl border border-hairline bg-surface p-4 mb-6">
+          <div className="rounded-2xl border border-hairline bg-surface p-4 mb-6">
             <div className="flex items-center justify-between mb-3">
               <h4 className="text-sm font-semibold text-foreground">Live Preview</h4>
               {previewActive ? (
@@ -156,7 +156,7 @@ export function Step6Embed({ agentId, widgetToken, primaryColor, onGenerateToken
             )}
           </div>
 
-          <div className="bg-surface-2 rounded-xl p-4 border border-hairline">
+          <div className="bg-surface-2 rounded-2xl p-4 border border-hairline">
             <h4 className="text-sm font-semibold text-foreground mb-2">How to install</h4>
             <ol className="space-y-2 text-xs text-muted-foreground list-decimal list-inside">
               <li>Copy the install code above</li>

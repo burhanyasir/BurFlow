@@ -95,7 +95,7 @@ test('menu behaviour: core-driven arrows move real DOM focus and wrap', (t) => {
 });
 
 test('owner menu wiring: trigger state, radio options, tenant + current value named', () => {
-  const src = read('src/pages/admin/owner/OwnerAdminPanel.tsx');
+  const src = read('src/pages/admin/owner/AdminCommandCentre.tsx'); // menu moved with the powers, 2027-01-02
   assert.match(src, /aria-haspopup="menu"/, 'trigger must announce a menu');
   assert.match(src, /aria-expanded=\{open\}/, 'trigger must announce open/closed');
   assert.match(src, /aria-controls=\{menuId\}/, 'trigger must point at its menu');
@@ -109,7 +109,7 @@ test('owner menu wiring: trigger state, radio options, tenant + current value na
 });
 
 test('owner menu wiring: Escape/outside close, focus restore, core navigation', () => {
-  const src = read('src/pages/admin/owner/OwnerAdminPanel.tsx');
+  const src = read('src/pages/admin/owner/AdminCommandCentre.tsx'); // menu moved with the powers, 2027-01-02
   assert.match(src, /from '[^']*hooks\/menuKeyboardCore'/,
     'component must use the tested keyboard core, not a copy');
   assert.match(src, /nextMenuIndex\(/, 'arrow/Home/End handling must use the core');

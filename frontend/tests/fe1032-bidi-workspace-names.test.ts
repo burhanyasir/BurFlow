@@ -49,7 +49,8 @@ test('owner powers notice: tenant name isolated like its confirm, plan enum outs
 });
 
 test('owner admin choice menus: tenant name isolated in aria + menu labels x4', () => {
-  const s = read('src/pages/admin/owner/OwnerAdminPanel.tsx');
+  // Tenant list/powers moved to AdminCommandCentre 2027-01-02.
+  const s = read('src/pages/admin/owner/AdminCommandCentre.tsx');
   assert.doesNotMatch(s, /(ariaLabel|menuLabel)=\{`(Plan|Status) for \$\{t\.name\}/);
   assert.match(s, isolated('ariaLabel=\\{`Plan for ', 't\\.name', ', currently '));
   assert.match(s, isolated('menuLabel=\\{`Plan for ', 't\\.name', '`\\}'));
@@ -57,10 +58,4 @@ test('owner admin choice menus: tenant name isolated in aria + menu labels x4', 
   assert.match(s, isolated('menuLabel=\\{`Status for ', 't\\.name', '`\\}'));
   assert.doesNotMatch(s, /\\u2068\$\{(planLabel|statusLabel)\(/,
     'plan/status enum labels stay outside the isolate');
-});
-
-test('standalone name renders untouched (not joins)', () => {
-  const exec = read('src/pages/admin/dashboard/ExecutiveDashboard.tsx');
-  assert.match(exec, /sub=\{workspaceName\}/);
-  assert.doesNotMatch(exec, /sub=\{`\\u2068/);
 });

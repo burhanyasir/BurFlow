@@ -32,29 +32,6 @@ test('messagesForConversation never returns another visitor\'s messages', () => 
   assert.deepEqual(core.messagesForConversation([], 'conv-a'), []);
 });
 
-test('AgentInboxPage keys thread + error by conversation and clears on new selection', () => {
-  const src = read('../src/pages/admin/agent/AgentInboxPage.tsx');
-  // Thread state carries its conversationId; render derives from the
-  // selected id only, so stale messages cannot render under a new name.
-  assert.match(src, /messagesForConversation\(/);
-  assert.match(src, /threadError/);
-  // selectSession clears the previous thread/error before loading.
-  const select = src.slice(src.indexOf('const selectSession'), src.indexOf('const handleTakeover'));
-  assert.match(select, /setThread\(null\)/);
-  assert.match(select, /setThreadError\(null\)/);
-  // refreshThread records failures instead of swallowing them.
-  const refresh = src.slice(src.indexOf('const refreshThread'), src.indexOf('// Short-poll'));
-  assert.doesNotMatch(refresh, /catch \{\}/);
-  assert.match(refresh, /setThreadError\(/);
-});
-
-test('failed thread load shows retry banner, never false "No messages yet"', () => {
-  const src = read('../src/pages/admin/agent/AgentInboxPage.tsx');
-  assert.match(src, /role="alert"[^>]*>[\s\S]{0,400}Retry/);
-  // Empty state only for a successfully loaded thread of THIS visitor.
-  assert.match(src, /threadLoadedForSelected && visibleMessages\.length === 0/);
-});
-
 test('KnowledgeDashboard never renders scanner/empty state while auth loads', () => {
   const src = read('../src/pages/admin/knowledge/KnowledgeDashboard.tsx');
   assert.match(src, /Owners and admins only/);

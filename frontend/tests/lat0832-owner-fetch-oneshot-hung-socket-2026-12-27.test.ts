@@ -146,15 +146,6 @@ test('wiring: all five ownerFetch copies delegate to the shared bounded core', (
   }
 });
 
-test('wiring: AgentInbox owner-tenants fallback uses the bounded core', () => {
-  const src = read('src/pages/admin/agent/AgentInboxPage.tsx');
-  assert.match(src, /import \{ ownerFetchJson \} from '[^']*lib\/owner-fetch-core'/);
-  assert.doesNotMatch(src, /fetch\(`\$\{API_BASE\}\/owner\/tenants`/,
-    'direct unbounded owner-tenants fetch must be gone');
-  assert.match(src, /ownerFetchJson[^\n]*\/owner\/tenants/,
-    'fallback load goes through the bounded core');
-});
-
 test('wiring: core decision comes from shared oneShotReadTimeoutMs (GET/HEAD 30s default)', () => {
   const src = read('src/lib/owner-fetch-core.ts');
   assert.match(src, /oneShotReadTimeoutMs\(init\?\.method/,

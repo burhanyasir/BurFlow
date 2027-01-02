@@ -29,7 +29,6 @@ const read = (rel: string) => readFileSync(join(here, '..', rel), 'utf8');
 // input carries aria-label — not in this list.)
 const AUDITED = [
   'src/pages/demo/DemoPage.tsx',
-  'src/components/dashboard/knowledge/KbGapConvertModal.tsx',
   'src/components/dashboard/knowledge/WebsiteScannerModal.tsx',
   'src/pages/tools/ROICalculator.tsx',
 ];
@@ -54,11 +53,7 @@ test('DemoPage fields use the ui label prop (htmlFor/id wiring in ui components)
   }
 });
 
-test('knowledge modals: htmlFor/id pairs present', () => {
-  const kb = read('src/components/dashboard/knowledge/KbGapConvertModal.tsx');
-  for (const id of ['kb-gap-question', 'kb-gap-answer']) {
-    assert.ok(kb.includes(`htmlFor="${id}"`) && kb.includes(`id="${id}"`), `missing pair ${id}`);
-  }
+test('knowledge modal: htmlFor/id pairs present', () => {
   const scan = read('src/components/dashboard/knowledge/WebsiteScannerModal.tsx');
   for (const id of ['scan-website-url', 'scan-crawl-depth', 'scan-mode']) {
     assert.ok(scan.includes(`htmlFor="${id}"`) && scan.includes(`id="${id}"`), `missing pair ${id}`);

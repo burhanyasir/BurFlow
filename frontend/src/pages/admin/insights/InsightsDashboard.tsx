@@ -377,10 +377,10 @@ export default function InsightsDashboard() {
                       <thead>
                         <tr className="border-b border-hairline">
                           <th scope="col" className="px-3 py-2 text-start text-xs font-medium uppercase tracking-wider text-muted-foreground">Month</th>
-                          <th scope="col" className="px-3 py-2 text-right text-xs font-medium uppercase tracking-wider text-muted-foreground">Conversations</th>
-                          <th scope="col" className="px-3 py-2 text-right text-xs font-medium uppercase tracking-wider text-muted-foreground">Monthly limit</th>
-                          <th scope="col" className="px-3 py-2 text-right text-xs font-medium uppercase tracking-wider text-muted-foreground">% of limit</th>
-                          <th scope="col" className="px-3 py-2 text-right text-xs font-medium uppercase tracking-wider text-muted-foreground">Status</th>
+                          <th scope="col" className="px-3 py-2 text-end text-xs font-medium uppercase tracking-wider text-muted-foreground">Conversations</th>
+                          <th scope="col" className="px-3 py-2 text-end text-xs font-medium uppercase tracking-wider text-muted-foreground">Monthly limit</th>
+                          <th scope="col" className="px-3 py-2 text-end text-xs font-medium uppercase tracking-wider text-muted-foreground">% of limit</th>
+                          <th scope="col" className="px-3 py-2 text-end text-xs font-medium uppercase tracking-wider text-muted-foreground">Status</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -389,10 +389,10 @@ export default function InsightsDashboard() {
                           return (
                             <tr key={item.month || i} className="border-b border-hairline/60 transition-colors hover:bg-surface-2/60">
                               <td className="px-3 py-2.5 font-medium">{item.month}</td>
-                              <td className="px-3 py-2.5 text-right tabular-nums text-muted-foreground">{item.conversations.toLocaleString()}</td>
-                              <td className="px-3 py-2.5 text-right tabular-nums text-muted-foreground">{quotaView.quotaLabel ?? '—'}</td>
-                              <td className="px-3 py-2.5 text-right tabular-nums text-muted-foreground">{quotaView.percentLabel ?? '—'}</td>
-                              <td className="px-3 py-2.5 text-right">
+                              <td className="px-3 py-2.5 text-end tabular-nums text-muted-foreground">{item.conversations.toLocaleString()}</td>
+                              <td className="px-3 py-2.5 text-end tabular-nums text-muted-foreground">{quotaView.quotaLabel ?? '—'}</td>
+                              <td className="px-3 py-2.5 text-end tabular-nums text-muted-foreground">{quotaView.percentLabel ?? '—'}</td>
+                              <td className="px-3 py-2.5 text-end">
                                 {quotaView.statusLabel && quotaView.statusTone
                                   ? <Chip label={quotaView.statusLabel} tone={quotaView.statusTone} />
                                   : <span className="text-muted-foreground">—</span>}
@@ -479,18 +479,18 @@ export default function InsightsDashboard() {
                       <thead>
                         <tr className="border-b border-hairline">
                           <th scope="col" className="px-3 py-2 text-start text-xs font-medium uppercase tracking-wider text-muted-foreground">Measure</th>
-                          <th scope="col" className="px-3 py-2 text-right text-xs font-medium uppercase tracking-wider text-muted-foreground">Current period</th>
-                          <th scope="col" className="px-3 py-2 text-right text-xs font-medium uppercase tracking-wider text-muted-foreground">Previous period</th>
-                          <th scope="col" className="px-3 py-2 text-right text-xs font-medium uppercase tracking-wider text-muted-foreground">Change</th>
+                          <th scope="col" className="px-3 py-2 text-end text-xs font-medium uppercase tracking-wider text-muted-foreground">Current period</th>
+                          <th scope="col" className="px-3 py-2 text-end text-xs font-medium uppercase tracking-wider text-muted-foreground">Previous period</th>
+                          <th scope="col" className="px-3 py-2 text-end text-xs font-medium uppercase tracking-wider text-muted-foreground">Change</th>
                         </tr>
                       </thead>
                       <tbody>
                         {trends.map((item, i) => (
                           <tr key={item.metric || i} className="border-b border-hairline/60 transition-colors hover:bg-surface-2/60">
                             <td className="px-3 py-2.5 font-medium">{plainWords(item.metric)}</td>
-                            <td className="px-3 py-2.5 text-right tabular-nums text-muted-foreground">{insightTrendValueLabel(item.currentPeriod, item.unit)}</td>
-                            <td className="px-3 py-2.5 text-right tabular-nums text-muted-foreground">{insightTrendValueLabel(item.previousPeriod, item.unit)}</td>
-                            <td className="px-3 py-2.5 text-right"><ChangeDisplay value={item.change} lowerIsBetter={item.lowerIsBetter} /></td>
+                            <td className="px-3 py-2.5 text-end tabular-nums text-muted-foreground">{insightTrendValueLabel(item.currentPeriod, item.unit)}</td>
+                            <td className="px-3 py-2.5 text-end tabular-nums text-muted-foreground">{insightTrendValueLabel(item.previousPeriod, item.unit)}</td>
+                            <td className="px-3 py-2.5 text-end"><ChangeDisplay value={item.change} lowerIsBetter={item.lowerIsBetter} /></td>
                           </tr>
                         ))}
                       </tbody>

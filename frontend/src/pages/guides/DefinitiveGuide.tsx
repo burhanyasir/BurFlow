@@ -117,21 +117,14 @@ Look for usage-based pricing that scales with your traffic. Avoid per-seat prici
   {
     id: 'pricing',
     title: 'AI Sales Agent Pricing',
-    content: `AI sales agent pricing varies widely:
+    content: `BurFlow pricing is four plans:
 
-- **Free tiers**: Most tools offer a free tier for small sites (100-500 messages/month)
-- **Starter plans**: $29-$99/month for growing sites (1,000-10,000 messages/month)
-- **Professional plans**: $99-$299/month for scaling teams (10,000-50,000 messages/month)
-- **Enterprise**: custom volume and dedicated support
-
-**Cost per qualified lead**: $5-$50 depending on traffic volume and plan
-**ROI**: Depends on your traffic, offer, and follow-up process — measure it on your own site
-
-BurFlow specifically offers:
 - Free: $0/mo (100 conversations/mo)
 - Starter: $29/mo or $278/yr (3,000 conversations/mo)
 - Pro: $49/mo or $470/yr (10,000 conversations/mo)
-- Advanced: $99/mo or $950/yr (25,000 conversations/mo)`,
+- Advanced: $99/mo or $950/yr (25,000 conversations/mo)
+
+**ROI**: Depends on your traffic, offer, and follow-up process — measure it on your own site, starting on the Free plan.`,
   },
 ];
 
@@ -139,7 +132,7 @@ export default function DefinitiveGuide() {
   return (
     <>
       <SEO
-        title="The Complete Guide to AI Sales Agents (2026): How They Work, Benefits, Pricing"
+        title="The Complete Guide to AI Sales Agents (2027): How They Work, Benefits, Pricing"
         description="Everything you need to know about AI sales agents: what they are, how they work, how they compare to chatbots, pricing, and how to choose the right one for your business."
         canonicalPath="/guides/ai-sales-agents"
       />
@@ -147,7 +140,7 @@ export default function DefinitiveGuide() {
         <script type="application/ld+json">{JSON.stringify({
           '@context': 'https://schema.org',
           '@type': 'TechArticle',
-          headline: 'The Complete Guide to AI Sales Agents (2026)',
+          headline: 'The Complete Guide to AI Sales Agents (2027)',
           description: 'Everything you need to know about AI sales agents: what they are, how they work, benefits, pricing, and how to choose the right one.',
           datePublished: '2026-08-18',
           author: { '@type': 'Organization', name: 'BurFlow' },
@@ -166,7 +159,7 @@ export default function DefinitiveGuide() {
             {
               '@type': 'Question',
               name: 'How much does an AI sales agent cost?',
-              acceptedAnswer: { '@type': 'Answer', text: 'Most AI sales agents offer free tiers for small sites ($0/mo), starter plans ($29-$99/mo), and enterprise plans ($500+/mo). BurFlow starts free and scales to $99/mo for most teams.' },
+              acceptedAnswer: { '@type': 'Answer', text: 'BurFlow pricing is Free $0/mo, Starter $29/mo, Pro $49/mo, and Advanced $99/mo.' },
             },
             {
               '@type': 'Question',
@@ -189,13 +182,13 @@ export default function DefinitiveGuide() {
       <div className="mx-auto max-w-3xl px-6 pt-24 pb-20">
         <motion.div initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.5 }}>
           <h1 className="text-4xl font-bold tracking-tight text-[var(--color-neutral-900)] md:text-5xl">
-            The Complete Guide to AI Sales Agents
+            The Complete Guide to AI Sales Agents (2027)
           </h1>
           <p className="mt-4 text-lg text-[var(--color-neutral-500)]">
             Everything you need to know about AI sales agents: what they are, how they work, benefits, pricing, and how to choose the right one.
           </p>
           <p className="mt-2 text-sm text-[var(--color-neutral-400)]">
-            Last updated: August 2026 · 12 min read
+            Last updated: January 2027 · 12 min read
           </p>
 
           {/* Table of contents */}
