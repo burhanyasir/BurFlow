@@ -7,7 +7,7 @@ import { randomUUID } from 'crypto';
 import { createLogger } from '@conversation-engine/logger';
 import { MESSAGE_MAX, validateUUID } from '../middleware/validate';
 import { takeoverEvents, writeSseEvent, openSessionEventStream, sendEventStreamLimitExceeded } from '../services/takeover-events';
-import { staffOrAbove, effectiveRole, ADMIN_OR_OWNER } from '../middleware/roles';
+import { staffOrAbove, effectiveRole, ADMIN_OR_OWNER, isAgentScoped, agentCanAccess } from '../middleware/roles';
 import { normalizeIpForRateLimit } from '../middleware/rate-limit';
 
 const logger = createLogger('saas-api:agent-chat');
@@ -146,6 +146,9 @@ export function createAgentChatRoutes(
     const nowMs = Date.now();
     const conversations = conversationRepo.listActiveByTenant(tenantId, 100)
       .filter((c) => !c.resolvedAt)
+      // Assigned-only: a sales agent's inbox is their chats plus the
+      // unassigned pickup queue — never a teammate's assigned chat.
+      .filter((c) => agentCanAccess(req, c.assignedAgentId))
       .filter((c) => {
         const snoozed = !!c.snoozedUntil && Date.parse(c.snoozedUntil) > nowMs;
         switch (filter) {
@@ -301,7 +304,8 @@ export function createAgentChatRoutes(
     const { id } = req.params;
 
     const conversation = conversationRepo.findById(id, req.tenantId);
-    if (!conversation || conversation.tenantId !== req.tenantId) {
+    if (!conversation || conversation.tenantId !== req.tenantId
+      || !agentCanAccess(req, conversation.assignedAgentId)) {
       return res.status(404).json({ error: 'Session not found' });
     }
 
@@ -332,7 +336,8 @@ export function createAgentChatRoutes(
     const agentId = req.user!.sub;
 
     const conversation = conversationRepo.findById(id, req.tenantId);
-    if (!conversation || conversation.tenantId !== req.tenantId) {
+    if (!conversation || conversation.tenantId !== req.tenantId
+      || !agentCanAccess(req, conversation.assignedAgentId)) {
       return res.status(404).json({ error: 'Session not found' });
     }
     if (conversation.sessionState === 'closed') {
@@ -399,7 +404,8 @@ export function createAgentChatRoutes(
     const { id } = req.params;
 
     const conversation = conversationRepo.findById(id, req.tenantId);
-    if (!conversation || conversation.tenantId !== req.tenantId) {
+    if (!conversation || conversation.tenantId !== req.tenantId
+      || !agentCanAccess(req, conversation.assignedAgentId)) {
       return res.status(404).json({ error: 'Session not found' });
     }
 
@@ -451,7 +457,8 @@ export function createAgentChatRoutes(
     }
 
     const conversation = conversationRepo.findById(id, req.tenantId);
-    if (!conversation || conversation.tenantId !== req.tenantId) {
+    if (!conversation || conversation.tenantId !== req.tenantId
+      || !agentCanAccess(req, conversation.assignedAgentId)) {
       return res.status(404).json({ error: 'Session not found' });
     }
     if (conversation.sessionState === 'closed' || conversation.status === 'ended') {
@@ -512,7 +519,8 @@ export function createAgentChatRoutes(
     const err = validateUUID(req.params.id, 'id');
     if (err) { res.status(400).json({ error: err.message, field: err.field }); return null; }
     const conversation = conversationRepo.findById(req.params.id, req.tenantId);
-    if (!conversation || conversation.tenantId !== req.tenantId) {
+    if (!conversation || conversation.tenantId !== req.tenantId
+      || !agentCanAccess(req, conversation.assignedAgentId)) {
       res.status(404).json({ error: 'Session not found' });
       return null;
     }
@@ -542,6 +550,11 @@ export function createAgentChatRoutes(
         return res.status(400).json({ error: 'assignedAgentId must be a string or null' });
       }
       const assignee = body.assignedAgentId as string | null;
+      // Agents claim chats for themselves; handing a chat to (or
+      // parking it on) a teammate is an admin/owner decision.
+      if (assignee && assignee !== req.user!.sub && isAgentScoped(req)) {
+        return res.status(403).json({ error: 'Sales agents can only assign chats to themselves' });
+      }
       if (assignee && assignee !== req.user!.sub && teamMemberRepo
         && !teamMemberRepo.findByTenantAndUser(req.tenantId!, assignee)) {
         return res.status(400).json({ error: 'assignedAgentId is not a member of this workspace' });
@@ -637,7 +650,10 @@ export function createAgentChatRoutes(
   router.get('/:id/contact', staffOrAbove(), (req: Request, res: Response) => {
     const conversation = loadConversation(req, res);
     if (!conversation) return;
-    const lead = leadRepo?.findBySession(req.tenantId!, conversation.sessionId) ?? null;
+    const foundLead = leadRepo?.findBySession(req.tenantId!, conversation.sessionId) ?? null;
+    const leadAssignee = (foundLead?.metadata as any)?.crm?.assignedToUserId;
+    const lead = foundLead && agentCanAccess(req, typeof leadAssignee === 'string' ? leadAssignee : null)
+      ? foundLead : null;
     const history = conversationRepo.listByTenant(req.tenantId!, 1, 200, undefined, conversation.sessionId, { includeLastMessage: false })
       .conversations.filter((c) => c.sessionId === conversation.sessionId);
     return res.json({

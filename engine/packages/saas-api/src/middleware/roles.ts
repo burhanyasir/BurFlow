@@ -138,3 +138,26 @@ export function ownerOnly(tenantRepo?: TenantRepository, asyncDb?: AsyncSqlDatab
 export function staffOrAbove(tenantRepo?: TenantRepository, asyncDb?: AsyncSqlDatabase | null) {
   return requireRoles(STAFF_OR_ABOVE, tenantRepo, asyncDb);
 }
+
+/**
+ * Assigned-only scoping for sales agents (support_agent). Hiding UI is
+ * not security: an agent's token must not read or mutate a lead/chat
+ * assigned to a teammate, even by guessing its id — those resolve to
+ * 404, exactly like another tenant's row, so existence never leaks.
+ * Unassigned rows stay visible to agents: that is the shared pickup
+ * queue, and claiming one (assign to self) is the agent workflow.
+ * Owner/admin are unscoped (they run the whole workspace). Relies on
+ * the tenant guard having refreshed req.user.role from the database,
+ * like every staffOrAbove() gate mounted behind it.
+ */
+export function isAgentScoped(req: Request): boolean {
+  return effectiveRole(req) === 'support_agent';
+}
+
+export function agentCanAccess(
+  req: Request,
+  assignedToUserId: string | null | undefined,
+): boolean {
+  if (!isAgentScoped(req)) return true;
+  return !assignedToUserId || assignedToUserId === req.user?.sub;
+}

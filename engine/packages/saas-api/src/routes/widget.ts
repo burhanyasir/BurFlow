@@ -1613,6 +1613,7 @@ export function createWidgetRoutes(
         customHeaderBg: publicHexColor(config.customHeaderBg),
         autoDetectTheme: typeof config.autoDetectTheme === 'boolean' ? config.autoDetectTheme : undefined,
         hideBranding: await raceChatMountStage(req, 'widget config hide-branding', () => hideBrandingForAsync(tenantId)),
+        tenantId,
       });
     } catch (err: any) {
       if (isChatMountBudgetExceeded(err)) return sendChatMountBusy(res);
@@ -1692,6 +1693,7 @@ export function createWidgetRoutes(
         customHeaderBg: publicHexColor(config.customHeaderBg),
         autoDetectTheme: typeof config.autoDetectTheme === 'boolean' ? config.autoDetectTheme : undefined,
         hideBranding: await raceChatMountStage(req, 'widget config hide-branding', () => hideBrandingForAsync(tenantId)),
+        tenantId,
       });
     } catch (err: any) {
       if (isChatMountBudgetExceeded(err)) return sendChatMountBusy(res);

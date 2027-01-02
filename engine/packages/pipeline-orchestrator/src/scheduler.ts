@@ -29,7 +29,7 @@ export function createWebsiteScanScheduler(
     onCatalogueScan?: (
       tenantId: string,
       pages: Array<{ url: string; text: string }>,
-    ) => void;
+    ) => void | Promise<void>;
   },
   options: WebsiteScanSchedulerOptions = {},
 ) {

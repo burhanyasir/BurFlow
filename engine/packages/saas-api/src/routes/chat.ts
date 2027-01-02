@@ -31,6 +31,8 @@ import {
   logUnavailable,
   safeUnavailableClientCode,
   guardBundleAnswer,
+  chipLanguageFor,
+  localizeChipLabel,
   suppressedFactKeys,
   type UnavailableReason,
 } from '@conversation-engine/conversation-orchestrator';
@@ -489,6 +491,11 @@ export interface LeadCaptureOptions {
    *  absent, order asks become owner-visible requests and
    *  recommendations read the typed records in tenant knowledge. */
   featureDb?: FeatureDb;
+  /** Async-pool twin of the feature catalogue read (group D
+   *  jan2): preferred over sync featureDb getCatalogueRows on
+   *  recommend/quiz turns so they never freeze other visitors. */
+  featureCatalogueRows?: (tenantId: string) =>
+    Promise<CatalogueRow[]> | CatalogueRow[];
   dataSourceStore?: InstanceType<typeof DataSourceStore> | {
     listSyncedRecords: (tenantId: string, limit?: number) => Promise<any> | any;
     listSyncedRecordsAsync?: (
@@ -1615,7 +1622,13 @@ export function createChatRoutes(
             || /^[#A-Za-z0-9-]{3,64}$/.test(normalizedText.trim()));
 
         if (orderIntent || pendingAnswer || quizTurnWanted || recommendWanted) {
-          const catalogueRows = (): CatalogueRow[] => {
+          const catalogueRows = async (): Promise<CatalogueRow[]> => {
+            if (leadOptions?.featureCatalogueRows) {
+              try {
+                const rows = await leadOptions.featureCatalogueRows(tenantId!);
+                if (rows.length) return rows;
+              } catch { /* fall through to sync/typed knowledge */ }
+            }
             if (leadOptions?.featureDb) {
               try {
                 const rows = getCatalogueRows(leadOptions.featureDb as any, tenantId!, { status: 'active', limit: 500 });
@@ -1652,7 +1665,14 @@ export function createChatRoutes(
             reply: string; strategy: string; options?: string[];
             productCards?: any[]; extra?: Record<string, unknown>; score?: number;
           }) => {
-            const options = input.options || [];
+            // GroupC jan2: feature-flow chips shipped raw English
+            // under Arabic/Urdu replies (this path never localized).
+            // Labels follow the visitor's current-turn language;
+            // clicking sends the localized label, which the brain
+            // routes like any typed turn in that language.
+            const chipLang = chipLanguageFor(normalizedText);
+            const options = [...new Set((input.options || [])
+              .map((o) => localizeChipLabel(o, chipLang)))];
             const payload = {
               response: input.reply,
               sessionId: convSessionId,
@@ -1701,6 +1721,7 @@ export function createChatRoutes(
             title: r.title, price: r.price,
             ...(r.compareAtPrice ? { compareAtPrice: r.compareAtPrice } : {}),
             ...(r.url ? { url: r.url } : {}),
+            ...(r.imageUrl ? { imageUrl: r.imageUrl } : {}),
             ...(r.variant ? { variants: [r.variant] } : {}),
           }));
 
@@ -1839,7 +1860,7 @@ export function createChatRoutes(
                 });
               }
               const query = [answers.goal, answers.preference].filter(Boolean).join(' ');
-              const recs = recommendFromCatalogue(catalogueRows(), {
+              const recs = recommendFromCatalogue(await catalogueRows(), {
                 query,
                 budgetCents: parseBudgetCents(answers.budget || ''),
                 forms: quizKind === 'booking' ? ['service', 'menu', 'single'] : undefined,
@@ -1868,7 +1889,7 @@ export function createChatRoutes(
 
           // ── Rep: catalogue recommendations ──
           if (recommendWanted) {
-            const recs = recommendFromCatalogue(catalogueRows(), {
+            const recs = recommendFromCatalogue(await catalogueRows(), {
               query: normalizedText,
               budgetCents: parseBudgetCents(normalizedText),
             });

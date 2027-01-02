@@ -36,7 +36,7 @@ import { KnowledgeAdminStore } from './knowledge-admin-store';
 import { createKnowledgeAdminRouter } from './knowledge-admin-api';
 import { KnowledgeWorker } from './knowledge-worker';
 import { KnowledgeRetriever } from '@conversation-engine/knowledge-pipeline';
-import { createPrimaryDatabase, assertSaaSMigrationsApplied, UserRepository, TenantRepository, generateToken, generateVerificationToken, comparePasswordAsync, WebsiteScanRepository, ScannedPageRepository, KnowledgeBaseRepository, KbDocumentRepository, KbChunkRepository, syncCatalogueFromTexts, syncTypedRecordsFromTexts } from '@conversation-engine/saas-core';
+import { createPrimaryDatabase, assertSaaSMigrationsApplied, UserRepository, TenantRepository, generateToken, generateVerificationToken, comparePasswordAsync, WebsiteScanRepository, ScannedPageRepository, KnowledgeBaseRepository, KbDocumentRepository, KbChunkRepository, syncCatalogueFromTexts, syncCatalogueFromTextsAsync, syncTypedRecordsFromTexts, syncTypedRecordsFromTextsAsync, createAsyncDatabase, ensureCatalogueSchema } from '@conversation-engine/saas-core';
 import { createWebsiteScanScheduler } from './scheduler';
 import { backgroundLoopStatuses } from './background-loops';
 import { guardServerListenErrors } from './http-listen-guard';
@@ -783,6 +783,13 @@ primaryDb = authDb as unknown as PrimaryDbProbe;
 const userRepo = new UserRepository(authDb);
 const tenantRepo = new TenantRepository(authDb);
 
+// Async pool for scan-time catalogue writes (group D jan2);
+// null = sync fallback exactly as before.
+const catalogueAsyncDb = createAsyncDatabase({
+  databaseUrl: process.env.DATABASE_URL, syncDb: authDb,
+});
+try { ensureCatalogueSchema(authDb); } catch { /* best-effort */ }
+
 // ─── Website Scanner Scheduler (recurring daily/weekly scans) ────────
 const websiteScanScheduler = createWebsiteScanScheduler({
   scanRepo: new WebsiteScanRepository(authDb),
@@ -790,12 +797,18 @@ const websiteScanScheduler = createWebsiteScanScheduler({
   kbRepo: new KnowledgeBaseRepository(authDb),
   docRepo: new KbDocumentRepository(authDb),
   chunkRepo: new KbChunkRepository(authDb),
-  onCatalogueScan: (tenantId, pages) => {
+  onCatalogueScan: async (tenantId, pages) => {
     const sources = pages.map((pg) => ({ text: pg.text, sourceUrl: pg.url }));
-    syncCatalogueFromTexts(authDb, tenantId, sources);
-    // Phase 1 typed records, scan-time only; mode resolves
-    // tenant override > env > default off (strict no-op).
-    syncTypedRecordsFromTexts(authDb, tenantId, sources);
+    // Group D jan2: batched async-pool writers when wired; sync
+    // is the exact fallback. Typed mode: tenant override > env
+    // > default off (strict no-op).
+    if (catalogueAsyncDb) {
+      await syncCatalogueFromTextsAsync(catalogueAsyncDb, tenantId, sources);
+      await syncTypedRecordsFromTextsAsync(catalogueAsyncDb, tenantId, sources);
+    } else {
+      syncCatalogueFromTexts(authDb, tenantId, sources);
+      syncTypedRecordsFromTexts(authDb, tenantId, sources);
+    }
   },
 });
 websiteScanScheduler.start();

@@ -133,20 +133,9 @@ function settingsUrlError(settings: unknown, current: unknown): string | null {
 
 const baseLogger = createLogger('saas-api:tenants');
 
-// Tenant ids are UUIDs (agency-created) or app-generated ids like
-// `tenant-1786006493162` / `tenant-demo-ecommerce` / `local-...`. A strict
-// UUID check would reject every app-created workspace, but arbitrary strings
-// must still be rejected (M-17 hardening).
-const TENANT_ID_RE = /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|(?:tenant|local)-[a-z0-9-]{1,40})$/i;
-function validateTenantId(value: unknown, field: string) {
-  if (typeof value !== 'string' || !TENANT_ID_RE.test(value)) {
-    return { field, message: `${field} must be a valid tenant id (UUID or tenant/local- prefixed)` };
-  }
-  return null;
-}
-
-// Settings read/save (GET/PUT /:id) deliberately do NOT use the strict
-// shape check above (settings-async jan1, dashboard-settings audit
+// Tenant ids are UUIDs (agency-created), app-generated ids like
+// `tenant-1786006493162`, or slug-shaped seeded ids. Tenant routes
+// deliberately do NOT use a strict shape check (settings-async jan1, dashboard-settings audit
 // class 5): seeded/demo-style workspaces carry slug-shaped ids
 // (e.g. `burflow-1e3aad`) that the strict regex 400s on every Settings
 // load/save while tenantGuard — which has no shape check — passes,
@@ -157,8 +146,12 @@ function validateTenantId(value: unknown, field: string) {
 // the requested one; a non-existent id 404s exactly like a
 // non-existent UUID. What remains is a bounded sanity check so
 // garbage (empty, whitespace/control, path separators, unbounded
-// length) still 400s before any DB read. Strict validation stays on
-// DELETE /:id and GET /:id/members below.
+// length) still 400s before any DB read. DELETE /:id and
+// GET /:id/members use the same bounded check (groupE jan2): both
+// are owner-gated against the loaded row, and the strict shape
+// left slug-shaped workspaces (burflow-1e3aad) unable to delete
+// themselves from Settings > Danger zone — the same class the
+// Settings load fix closed, one route over.
 const BOUNDED_TENANT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 function validateBoundedTenantId(value: unknown, field: string) {
   if (typeof value !== 'string' || !BOUNDED_TENANT_ID_RE.test(value)) {
@@ -488,10 +481,10 @@ export function createTenantRoutes(tenantRepo: TenantRepository, userRepo: UserR
     try {
       if (!req.user) return res.status(401).json({ error: 'Not authenticated' });
 
-      const idErr = validateTenantId(req.params.id, 'id');
+      const idErr = validateBoundedTenantId(req.params.id, 'id');
       if (idErr) return validationError(res, [idErr]);
 
-      const tenant = tenantRepo.findById(req.params.id);
+      const tenant = await findTenantById(req.params.id);
       if (!tenant) return res.status(404).json({ error: 'Tenant not found' });
       if (tenant.ownerId !== req.user.sub) return res.status(403).json({ error: 'Access denied' });
       // Irreversible wipe: re-authenticate like account deletion so a
@@ -531,14 +524,14 @@ export function createTenantRoutes(tenantRepo: TenantRepository, userRepo: UserR
     }
   });
 
-  router.get('/:id/members', (req: Request, res: Response) => {
+  router.get('/:id/members', async (req: Request, res: Response) => {
     try {
       if (!req.user) return res.status(401).json({ error: 'Not authenticated' });
 
-      const idErr = validateTenantId(req.params.id, 'id');
+      const idErr = validateBoundedTenantId(req.params.id, 'id');
       if (idErr) return validationError(res, [idErr]);
 
-      const tenant = tenantRepo.findById(req.params.id);
+      const tenant = await findTenantById(req.params.id);
       if (!tenant) return res.status(404).json({ error: 'Tenant not found' });
       if (tenant.ownerId !== req.user.sub) return res.status(403).json({ error: 'Access denied' });
       const owner = userRepo.findById(tenant.ownerId);
