@@ -40,9 +40,9 @@
 
 import { formatCatalogueCents } from './catalogue';
 import type {
-  BasketResult, Claim, ExecutorOutput, ListingResult,
-  NonAnswerResult, PlanPricingResult, PolicyResult, PriceResult,
-  QuoteResult, SubResult,
+  BasketResult, BookingResult, Claim, ExecutorOutput,
+  ListingResult, NonAnswerResult, PlanPricingResult, PolicyResult,
+  PriceResult, QuoteResult, SubResult,
 } from './typed-executor';
 import type { CapabilityResponseFacet } from './typed-plan';
 import {
@@ -254,7 +254,7 @@ const STRINGS: Record<RendererLocale, T> = {
     basketTotal: 'Basket total: {amount} (products only, shipping not included).',
     basketPartial: 'I could not price every item, so there is no basket total yet. Still unpriced: {titles}.',
     basketMixed: 'The items are priced in different currencies, so I cannot give one basket total.',
-    freeShipping: 'Shipping is free{scope}.',
+    freeShipping: 'Free shipping{scope}.',
     shippingCost: 'Shipping is {amount}{scope}.',
     shippingNotListed: 'The shipping cost is not listed.',
     dispatch: 'Dispatch takes {range} business days.',
@@ -276,19 +276,32 @@ const STRINGS: Record<RendererLocale, T> = {
     clarifyConflictGeneric: 'I found conflicting listed information, so I will not quote a number until the team confirms the correct one.',
     handoff: 'I cannot confirm that from the listed information. Leave your contact details and the team will follow up.',
     handoffSpan: 'I cannot confirm “{span}” from the listed information. Leave your contact details and the team will follow up.',
-    declineOos: 'That is outside what I can help with here. Ask me about what is listed and I will help.',
+    declineOos: 'I can\'t help with that here — I don\'t have access to other businesses\' or customers\' private information. Ask me about what is listed here and I will help.',
     notListed: 'That is not listed here.',
     notListedTitle: '{title} is listed, but that detail is not.',
-    capability: 'That is not something offered here. I can help with what is listed instead.',
-    capabilityShipping: 'Shipping is not something offered here. I can help with what is listed instead.',
-    capabilityBooking: 'Bookings or appointments are not offered here. I can help with what is listed instead.',
-    capabilityPlans: 'Subscription plans are not offered here. I can help with what is listed instead.',
-    capabilitySizing: 'Sizing help is not offered here. I can help with what is listed instead.',
+    capability: 'That is not something this business offers.',
+    capabilityShipping: 'Shipping is not something this business offers.',
+    capabilityBooking: 'Bookings or appointments are not something this business offers.',
+    capabilityPlans: 'Subscription plans or trials are not something this business offers.',
+    capabilitySizing: 'Sizing help is not something this business offers.',
+    capabilityReturns: 'Returns are not something this business offers.',
+    capabilityStarters: 'I can help with: {starters}.',
+    capabilityListed: 'I can help with what is listed here instead.',
+    bookingRequest: 'I can take {kind} request here. Please share your {fields}, and leave it with the team to confirm — it is not confirmed yet.',
+    registrationNotListed: 'We don\'t have an {label} listed here, so I cannot confirm a registration number.',
+    sizingNotListed: 'Size details are not listed here, so I cannot confirm a size from the listed information. Please share the body measurement in cm (for example chest measurement) so the team can confirm the right size.',
+    trialNotListedFreePlan: 'No trial is listed; the {title} plan is {price}{period}.',
+    trialNotListed: 'No trial is listed here.',
     listingPartial: 'Some listed items could not be confirmed here, so this list may be incomplete — the team can confirm the full list.',
     priceNotListed: 'price not listed',
     freePrice: 'free',
     cheapestListed: 'Cheapest listed:',
     mostExpensiveListed: 'Most expensive listed:',
+    shippingDestinationNotListed: 'Shipping to {destination} is not listed here.',
+    planIncludes: 'Includes: {features}.',
+    includesNotListed: 'What it includes is not listed.',
+    budgetNoneUnder: 'Nothing listed under {amount}.',
+    budgetNoneWithin: 'Nothing listed within {amount}.',
   },
   'roman-urdu': {
     orderHere: 'Yahan se order karein',
@@ -307,7 +320,9 @@ const STRINGS: Record<RendererLocale, T> = {
     basketTotal: 'Basket total: {amount} (sirf products, shipping shamil nahi).',
     basketPartial: 'Har cheez ki qeemat nahi mil saki, is liye basket total abhi nahi de sakta. Qeemat baqi hai: {titles}.',
     basketMixed: 'Cheezon ki qeematein mukhtalif currencies mein hain, is liye ek basket total nahi de sakta.',
-    freeShipping: 'Shipping muft hai{scope}.',
+    // Roman Urdu commerce register: 'free shipping' is the loan
+    // phrase visitors themselves use ('shipping free hai kya').
+    freeShipping: 'Free shipping hai{scope} — bilkul muft.',
     shippingCost: 'Shipping {amount} hai{scope}.',
     shippingNotListed: 'Shipping ki qeemat listed nahi hai.',
     dispatch: 'Dispatch mein {range} business days lagte hain.',
@@ -329,19 +344,32 @@ const STRINGS: Record<RendererLocale, T> = {
     clarifyConflictGeneric: 'Listed maloomat mein ikhtilaf hai, is liye team ke confirm karne tak number nahi bata sakta.',
     handoff: 'Listed maloomat se yeh confirm nahi kar sakta. Apna rabta number chhor dein, team follow up kar legi.',
     handoffSpan: '“{span}” listed maloomat se confirm nahi kar sakta. Apna rabta number chhor dein, team follow up kar legi.',
-    declineOos: 'Yeh yahan meri madad ke dairay se bahar hai. Jo listed hai us ke baare mein poochein, madad kar dunga.',
+    declineOos: 'Is mein yahan madad nahi kar sakta — doosre businesses ya customers ki private maloomat tak meri rasai nahi hai. Jo yahan listed hai us ke baare mein poochein, madad kar dunga.',
     notListed: 'Yeh yahan listed nahi hai.',
     notListedTitle: '{title} listed hai, lekin yeh tafseel listed nahi hai.',
-    capability: 'Yeh yahan offer nahi hota. Jo listed hai us mein madad kar sakta hoon.',
-    capabilityShipping: 'Shipping yahan offer nahi hoti. Jo listed hai us mein madad kar sakta hoon.',
-    capabilityBooking: 'Booking ya appointment yahan offer nahi hoti. Jo listed hai us mein madad kar sakta hoon.',
-    capabilityPlans: 'Subscription plans yahan offer nahi hote. Jo listed hai us mein madad kar sakta hoon.',
-    capabilitySizing: 'Sizing ki madad yahan offer nahi hoti. Jo listed hai us mein madad kar sakta hoon.',
+    capability: 'Yeh is business ki offer nahi hai.',
+    capabilityShipping: 'Shipping is business ki offer nahi hai.',
+    capabilityBooking: 'Booking ya appointment is business ki offer nahi hai.',
+    capabilityPlans: 'Subscription plans ya trial is business ki offer nahi hai.',
+    capabilitySizing: 'Sizing ki madad is business ki offer nahi hai.',
+    capabilityReturns: 'Returns is business ki offer nahi hai.',
+    capabilityStarters: 'Mein in mein madad kar sakta hoon: {starters}.',
+    capabilityListed: 'Jo yahan listed hai us mein madad kar sakta hoon.',
+    bookingRequest: 'Mein yahan {kind} request le sakta hoon. Apni {fields} bata dein, aur team to confirm kar legi — abhi confirmed nahi hai.',
+    registrationNotListed: 'Hamare paas yahan {label} listed nahi hai, is liye registration number confirm nahi kar sakta.',
+    sizingNotListed: 'Size ki tafseel yahan listed nahi hai, is liye size confirm nahi kar sakta. Body measurement cm mein bata dein (masalan chest measurement) taake team sahi size confirm kar sake.',
+    trialNotListedFreePlan: 'Trial listed nahi hai; {title} plan {price}{period} hai.',
+    trialNotListed: 'Trial yahan listed nahi hai.',
     listingPartial: 'Kuch listed cheezein yahan confirm nahi ho sakin, is liye ye list mukammal nahi ho sakti — team poori list confirm kar degi.',
     priceNotListed: 'qeemat listed nahi hai',
     freePrice: 'muft',
     cheapestListed: 'Sab se sasta listed:',
     mostExpensiveListed: 'Sab se mehnga listed:',
+    shippingDestinationNotListed: '{destination} tak shipping yahan listed nahi hai.',
+    planIncludes: 'Shamil hai: {features}.',
+    includesNotListed: 'Is mein kya shamil hai, yeh listed nahi hai.',
+    budgetNoneUnder: '{amount} se kam mein kuch listed nahi hai.',
+    budgetNoneWithin: '{amount} ke andar kuch listed nahi hai.',
   },
 };
 
@@ -474,8 +502,22 @@ function renderPolicy(ctx: Ctx, result: PolicyResult): RenderSegment {
   const scope = typeof slots.shippingScope === 'string'
     ? ` (${slots.shippingScope})` : '';
 
+  // Destination outside the listed scope first, so the
+  // scope-qualified line below can never be read as covering
+  // the asked destination ("free shipping there?").
+  if (result.destinationNotListed) {
+    lines.push(fill(ctx.t.shippingDestinationNotListed, {
+      destination: result.destinationNotListed,
+    }));
+  }
   if (slots.freeShipping === true) {
-    lines.push(fill(ctx.t.freeShipping, { scope }));
+    // EN template reads "Free shipping Australia-wide." (scope
+    // bare); RU reads "Shipping muft hai (Australia-wide)."
+    const freeScope = ctx.locale === 'en'
+      ? (typeof slots.shippingScope === 'string'
+        ? ` ${slots.shippingScope}` : '')
+      : scope;
+    lines.push(fill(ctx.t.freeShipping, { scope: freeScope }));
   } else if (typeof slots.shippingCents === 'number'
     && typeof slots.currency === 'string') {
     lines.push(fill(ctx.t.shippingCost, {
@@ -583,6 +625,17 @@ function renderPolicy(ctx: Ctx, result: PolicyResult): RenderSegment {
   };
 }
 
+/** Plan-ladder money: whole-dollar USD renders as $29 (canonical
+ *  plan copy), everything else keeps the exact ledger format.
+ *  Still ledger-checked via money() first — format only. */
+function planMoney(
+  ctx: Ctx, claimIds: string[], currency: string, cents: number,
+): string {
+  const exact = money(ctx.view, claimIds, currency, cents);
+  return currency === 'USD' && cents % 100 === 0
+    ? `$${cents / 100}` : exact;
+}
+
 function renderPlanPricing(
   ctx: Ctx, result: PlanPricingResult,
 ): RenderSegment {
@@ -596,8 +649,8 @@ function renderPlanPricing(
         || a.priceCents - b.priceCents,
     );
     const optionTexts = options.map((option) => {
-      const price = money(
-        ctx.view, result.claimIds, option.currency, option.priceCents,
+      const price = planMoney(
+        ctx, result.claimIds, option.currency, option.priceCents,
       );
       const period = option.period === 'monthly'
         ? ctx.t.monthly
@@ -607,11 +660,11 @@ function renderPlanPricing(
       const caveat = option.caveat ? ` (${option.caveat})` : '';
       return `${price}${period}${caveat}`;
     });
-    let line = `${plan.title}: ${optionTexts.join(', ')}.`;
+    let line = `${plan.title} ${optionTexts.join(', ')}.`;
     if (plan.annualSavingCents !== null && plan.annualSavingCurrency) {
       line += ` ${fill(ctx.t.annualSaving, {
-        amount: money(
-          ctx.view, result.claimIds,
+        amount: planMoney(
+          ctx, result.claimIds,
           plan.annualSavingCurrency, plan.annualSavingCents,
         ),
       })}`;
@@ -620,6 +673,36 @@ function renderPlanPricing(
       line += ` ${fill(ctx.t.trialDays, { days: plan.trialDays })}`;
     }
     lines.push(line);
+    if (result.includesAsked && plan.features.length) {
+      lines.push(`  ${fill(ctx.t.planIncludes, {
+        features: plan.features.join(', '),
+      })}`);
+    }
+  }
+  if (result.includesAsked
+    && !result.plans.some((plan) => plan.features.length)) {
+    lines.push(ctx.t.includesNotListed);
+  }
+  if (result.trialAsked
+    && !result.plans.some((plan) => plan.trialDays !== null)) {
+    // Trial asked, none listed: say so plainly and point at the
+    // free plan when one is listed — never imply a trial exists.
+    const freePlan = result.plans.find((plan) =>
+      plan.options.some((o) => o.priceCents === 0));
+    if (freePlan) {
+      const freeOption = freePlan.options.find(
+        (o) => o.priceCents === 0)!;
+      lines.push(fill(ctx.t.trialNotListedFreePlan, {
+        title: freePlan.title,
+        price: planMoney(ctx, result.claimIds,
+          freeOption.currency, freeOption.priceCents),
+        period: freeOption.period === 'monthly'
+          ? ctx.t.monthly
+          : freeOption.period === 'annual' ? ctx.t.annual : '',
+      }));
+    } else {
+      lines.push(ctx.t.trialNotListed);
+    }
   }
   return {
     subrequestId: result.subrequestId, kind: result.kind,
@@ -633,7 +716,23 @@ function renderPlanPricing(
 
 function renderListing(ctx: Ctx, result: ListingResult): RenderSegment {
   const lines: string[] = [];
-  if (result.selection === 'cheapest') {
+  if (result.budgetNone && result.budget) {
+    // Explicit none first: the nearest listed tie below must
+    // never read as meeting the visitor's bound.
+    const currency = result.budget.currency
+      ?? result.entries.flatMap((e) => e.options)
+        .find((o) => o.currency)?.currency;
+    if (currency) {
+      lines.push(fill(
+        result.budget.exclusive
+          ? ctx.t.budgetNoneUnder : ctx.t.budgetNoneWithin,
+        {
+          amount: money(
+            ctx.view, result.claimIds, currency, result.budget.cents),
+        }));
+    }
+    lines.push(ctx.t.cheapestListed);
+  } else if (result.selection === 'cheapest') {
     lines.push(ctx.t.cheapestListed);
   } else if (result.selection === 'most-expensive') {
     lines.push(ctx.t.mostExpensiveListed);
@@ -641,7 +740,31 @@ function renderListing(ctx: Ctx, result: ListingResult): RenderSegment {
   const cards: RenderCard[] = [];
   const ctas: RenderCta[] = [];
   for (const entry of result.entries) {
-    if (entry.statements.length && !entry.options.length) {
+    if (entry.kind === 'plan' && entry.options.length) {
+      // Plan winner (compare): canonical plan money + listed
+      // inclusions only — never "monthly: free" and never an
+      // invented feature. No listed inclusions + asked =
+      // stated not-listed, not silence.
+      const optionTexts = entry.options.map((option) => {
+        if (option.priceCents === null || !option.currency) {
+          return ctx.t.priceNotListed;
+        }
+        const price = planMoney(
+          ctx, result.claimIds, option.currency, option.priceCents);
+        return option.priceBasis === 'per-month'
+          ? `${price}${ctx.t.monthly}`
+          : option.priceBasis === 'per-year'
+            ? `${price}${ctx.t.annual}` : price;
+      });
+      lines.push(`- ${entry.title} — ${optionTexts.join(', ')}.`);
+      if (entry.statements.length) {
+        lines.push(`  ${fill(ctx.t.planIncludes, {
+          features: entry.statements.join(', '),
+        })}`);
+      } else if (result.includesAsked) {
+        lines.push(`  ${ctx.t.includesNotListed}`);
+      }
+    } else if (entry.statements.length && !entry.options.length) {
       for (const statement of entry.statements) {
         // Statement verbatim from the ledger claim; title prefix
         // only when the statement does not already carry it, so
@@ -692,10 +815,21 @@ function renderListing(ctx: Ctx, result: ListingResult): RenderSegment {
       for (const statement of entry.statements) {
         lines.push(`  ${statement}`);
       }
+      if (result.selection && result.includesAsked
+        && !entry.statements.length) {
+        lines.push(`  ${ctx.t.includesNotListed}`);
+      }
     }
     const firstPriced = entry.options.find(
       (o) => o.priceCents !== null && o.currency);
-    if (entry.buyUrl || entry.imageUrl) {
+    // A superlative winner is what the visitor asked to see
+    // ("show me your cheapest …"): card every priced product/
+    // service winner even when no buy link/image is listed —
+    // title + listed price, never a placeholder image. Plain
+    // listings keep the link/image card rule.
+    if (entry.buyUrl || entry.imageUrl
+      || (result.selection && firstPriced
+        && (entry.kind === 'product' || entry.kind === 'service'))) {
       cards.push({
         recordId: entry.recordId, title: entry.title,
         imageUrl: entry.imageUrl, buyUrl: entry.buyUrl,
@@ -728,17 +862,51 @@ function capabilityText(
 ): string {
   const intent = facet?.intent ?? result.intent;
   const topic = facet?.policyTopic ?? null;
+  let head: string;
   if (topic === 'shipping') {
-    return ctx.t.capabilityShipping;
+    head = ctx.t.capabilityShipping;
+  } else if (topic === 'returns' || topic === 'exchange'
+    || topic === 'refund') {
+    head = ctx.t.capabilityReturns;
+  } else if (intent === 'booking' || facet?.bookingKind) {
+    head = ctx.t.capabilityBooking;
+  } else if (intent === 'plan-pricing'
+    || result.reason === 'capability-plan-pricing') {
+    head = ctx.t.capabilityPlans;
+  } else if (intent === 'sizing') {
+    head = ctx.t.capabilitySizing;
+  } else {
+    head = ctx.t.capability;
   }
-  if (intent === 'booking' || facet?.bookingKind) {
-    return ctx.t.capabilityBooking;
-  }
-  if (intent === 'plan-pricing' || result.reason === 'capability-plan-pricing') {
-    return ctx.t.capabilityPlans;
-  }
-  if (intent === 'sizing') return ctx.t.capabilitySizing;
-  return ctx.t.capability;
+  // Redirect to what this business does offer (capability
+  // starters from config) instead of only refusing.
+  const starters = (facet?.starters ?? []).filter(Boolean);
+  return starters.length
+    ? `${head} ${fill(ctx.t.capabilityStarters, {
+      starters: starters.join(', '),
+    })}`
+    : `${head} ${ctx.t.capabilityListed}`;
+}
+
+const BOOKING_KIND_LABELS: Record<string, Record<RendererLocale, string>> = {
+  appointment: { en: 'an appointment', 'roman-urdu': 'appointment' },
+  table: { en: 'a table reservation', 'roman-urdu': 'table reservation' },
+  demo: { en: 'a demo', 'roman-urdu': 'demo' },
+  viewing: { en: 'a viewing', 'roman-urdu': 'viewing' },
+  counselling: { en: 'a counselling', 'roman-urdu': 'counselling' },
+};
+
+function renderBooking(ctx: Ctx, result: BookingResult): RenderSegment {
+  const kind = (BOOKING_KIND_LABELS[result.bookingKind]
+    ?? BOOKING_KIND_LABELS.appointment)[ctx.locale];
+  const fields = result.fields.length
+    ? result.fields.join(', ') : 'name, contact';
+  return {
+    subrequestId: result.subrequestId, kind: result.kind,
+    text: fill(ctx.t.bookingRequest, { kind, fields }),
+    recordId: result.recordId, claimIds: [...result.claimIds],
+    links: [], cards: [], ctas: [],
+  };
 }
 
 function renderNonAnswer(
@@ -772,9 +940,17 @@ function renderNonAnswer(
       text = ctx.t.declineOos;
       break;
     case 'not-listed':
-      text = title
-        ? fill(ctx.t.notListedTitle, { title })
-        : ctx.t.notListed;
+      if (result.reason === 'registration-not-listed') {
+        text = fill(ctx.t.registrationNotListed, {
+          label: result.spanText ?? 'registration number',
+        });
+      } else if (result.reason === 'sizing-not-listed') {
+        text = ctx.t.sizingNotListed;
+      } else {
+        text = title
+          ? fill(ctx.t.notListedTitle, { title })
+          : ctx.t.notListed;
+      }
       break;
     case 'handoff-team':
     default:
@@ -868,6 +1044,7 @@ export function renderExecution(
         case 'price': return renderPrice(ctx, result);
         case 'policy': return renderPolicy(ctx, result);
         case 'plan-pricing': return renderPlanPricing(ctx, result);
+        case 'booking-request': return renderBooking(ctx, result);
         case 'listing': return renderListing(ctx, result);
         default: return renderNonAnswer(ctx, result, null);
       }

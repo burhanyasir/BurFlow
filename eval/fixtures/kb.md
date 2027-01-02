@@ -14,6 +14,8 @@ Source: repo test fixtures on tip 6e274d4f — `basket-buyintent-dec31.test.ts`,
 | Dog Car Hammock | A$79.95 | — |
 | Cat Window Hammock | A$44.95 | https://wagbreeze.store/products/cat-window-hammock |
 | Cooling Bandana 2-Pack | A$24.95 | — |
+| Dog Paw Cleaner | A$24.95 | — |
+| Pet Hair Roller | A$24.95 | — |
 | Dog Splash Sprinkler Pad | A$49.95 | — |
 | Vest+Bandana Bundle | A$74.90 | bundle-preference undecided → draft case |
 
@@ -24,6 +26,9 @@ January wording: "Summer Sale", no public deadline/countdown, Christmas wording 
 
 UNVERIFIED — do not assert: water fountain price (From A$79.95 vs A$94.95 conflict),
 mat/car-hammock/bandana/splash product URLs, demo-tenant slugs (dentist etc.).
+Paw cleaner / hair roller A$24.95: live cheapest tie, hunts 18:53 + 19:53
+2027-01-02 (bandana duplicate listing seen live, deduplicate). Sizing chart
+unpublished — no size from weight alone; ask chest measurement (cm).
 
 ## BurFlow homepage (tenant `burflow-1e3aad`)
 Plans (Burhan-confirmed): Free $0 / Starter $29 / Pro $49 / Advanced $99 per month.
@@ -37,6 +42,15 @@ or replay." and "Visitor signals in the dashboard include visitor counts,
 page journeys, dwell time, add-to-cart actions and purchases (bought), in
 aggregate only." The aggregate-only qualifier is part of the fact — an
 answer naming the signals without it is a PARTIAL = FAIL.
+
+Languages (2027-01-02): canonical "26 languages + Roman Urdu" — widget
+`i18n.ts` LOCALES has 26 locales (no Hindi); the chat language selector
+adds Roman Urdu (`ur-latn`) = 27 options. Never claim Hindi.
+Multi-business (2027-01-02): landing TrustSection "Multi-tenant
+workspaces: Manage multiple workspaces with role-based access for your
+team" — one account, one workspace per business, per-business-type
+behaviour. No business-count cap / per-account price listed — never invent.
+Feature records for both are fixture-only until entered live (canary gate).
 
 ## Demo consultant (fixture `fixture-demo-consultant`)
 Source: eval/fixtures/snapshots/fixture-demo-consultant.json — catalogue

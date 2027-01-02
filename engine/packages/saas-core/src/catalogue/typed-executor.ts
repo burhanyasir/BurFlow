@@ -183,6 +183,11 @@ export interface PolicyResult extends SubResultBase {
   /** Slot names the record does NOT state — renderer must not fill. */
   notStated: string[];
   statement: string;
+  /** Visitor named a shipping destination country outside the
+   *  listed scope (visitor's own words); renderer states it is
+   *  not listed beside the scope line, so a scope-qualified
+   *  free-shipping line never implies that destination. */
+  destinationNotListed?: string | null;
 }
 
 export interface PlanPricingEntry {
@@ -208,6 +213,28 @@ export interface PlanPricingEntry {
 export interface PlanPricingResult extends SubResultBase {
   kind: 'plan-pricing';
   plans: PlanPricingEntry[];
+  /** Visitor asked about a trial in this span; renderer states
+   *  the listed trial position honestly (trialDays, or no trial
+   *  listed beside the free plan when one exists). */
+  trialAsked: boolean;
+  /** Visitor asked what a plan includes; renderer prints each
+   *  plan's listed features (ledgered), or not-listed. */
+  includesAsked?: boolean;
+}
+
+/**
+ * Booking request start (jan2 sell-gate): the visitor asked to
+ * book and a listed booking-option of that kind exists. This is
+ * a REQUEST intake — fields to collect, team confirms — never a
+ * confirmed booking (record confirmation is 'request-only').
+ */
+export interface BookingResult extends SubResultBase {
+  kind: 'booking-request';
+  recordId: string;
+  title: string;
+  bookingKind: string;
+  /** Fields the listed booking option collects, verbatim. */
+  fields: string[];
 }
 
 export type NonAnswerKind =
@@ -264,11 +291,29 @@ export interface ListingResult extends SubResultBase {
    * unpriced records never win. Null for a plain listing.
    */
   selection: 'cheapest' | 'most-expensive' | null;
+  /** Visitor asked what the winner/plan includes; renderer
+   *  states listed inclusions, or that none are listed. */
+  includesAsked?: boolean;
+  /**
+   * Visitor-stated price bound the selection ranked against
+   * ("cheapest under A$20"), ledgered as a budgetBound claim
+   * so the rendered bound grounds. budgetNone = no listed
+   * price met the bound; entries are then the nearest lowest
+   * tie and the renderer must say explicitly that nothing
+   * meets the bound before naming them.
+   */
+  budget?: {
+    cents: number;
+    currency: string | null;
+    exclusive: boolean;
+  } | null;
+  budgetNone?: boolean;
 }
 
 export type SubResult =
   | QuoteResult | PriceResult | PolicyResult
-  | PlanPricingResult | ListingResult | NonAnswerResult;
+  | PlanPricingResult | ListingResult | BookingResult
+  | NonAnswerResult;
 
 // ─── Basket aggregate ────────────────────────────────────────────
 // One quote per product line + a basket total only when every
@@ -892,6 +937,78 @@ const POLICY_SLOTS = [
   'exchangeWindowDays', 'conditions', 'sale', 'hours', 'contact',
 ] as const;
 
+/**
+ * Shipping destination outside the listed scope. The visitor
+ * naming a country ("ship to the UK", "free in Canada?") or an
+ * international class ("ship worldwide?") asks about THAT
+ * destination; answering only the scope line ("Free shipping
+ * Australia-wide") leaves availability implied. Country names
+ * come from ICU region data (no hand-kept country list, no
+ * phrase patch); a destination matching the listed scope is
+ * in-scope and returns null. City names are not countries and
+ * never trigger this — the scope line stands for them.
+ */
+let regionNamesCache: string[] | null = null;
+function regionNames(): string[] {
+  if (regionNamesCache) return regionNamesCache;
+  const names = new Set<string>();
+  try {
+    const display = new Intl.DisplayNames(['en'], { type: 'region' });
+    for (let a = 65; a <= 90; a += 1) {
+      for (let b = 65; b <= 90; b += 1) {
+        const code = String.fromCharCode(a, b);
+        const name = display.of(code);
+        if (name && name !== code && !/unknown/i.test(name)) {
+          names.add(name.toLowerCase());
+        }
+      }
+    }
+  } catch { /* ICU unavailable: aliases below still apply */ }
+  regionNamesCache = [...names].sort((x, y) => y.length - x.length);
+  return regionNamesCache;
+}
+const DESTINATION_ALIASES: Record<string, string> = {
+  uk: 'united kingdom', usa: 'united states', uae: 'united arab emirates',
+  america: 'united states', britain: 'united kingdom',
+  england: 'united kingdom', scotland: 'united kingdom',
+  wales: 'united kingdom',
+};
+function shippingDestinationNotListed(
+  spanText: string, scope: string | null,
+): string | null {
+  const span = spanText.trim();
+  if (!span) return null;
+  const scopeLower = (scope ?? '').toLowerCase()
+    .replace(/-wide\b/g, '').trim();
+  const inScope = (name: string) => scopeLower.length > 0
+    && (scopeLower.includes(name) || name.includes(scopeLower));
+  const intl = /\b(internationally|worldwide|overseas|abroad|globally)\b/i
+    .exec(span);
+  if (intl && !inScope('worldwide') && !/world|global|international/
+    .test(scopeLower)) {
+    return 'international destinations';
+  }
+  // Destination phrase: to/in/for (+ optional the) + place, or a
+  // country opening the span ("UK shipping free?").
+  const phrase = /\b(?:to|in|for)\s+(the\s+)?([A-Za-z][A-Za-z'’-]*(?:\s+[A-Za-z][A-Za-z'’-]*)*)/g;
+  let match: RegExpExecArray | null;
+  while ((match = phrase.exec(span)) !== null) {
+    const words = match[2].toLowerCase().split(/\s+/);
+    for (let take = Math.min(words.length, 4); take >= 1; take -= 1) {
+      const candidate = words.slice(0, take).join(' ');
+      const canonical = DESTINATION_ALIASES[candidate] ?? candidate;
+      if (regionNames().includes(canonical)
+        || DESTINATION_ALIASES[candidate]) {
+        if (inScope(canonical) || inScope(candidate)) return null;
+        const visitorWords = match[2].split(/\s+/).slice(0, take)
+          .join(' ');
+        return `${match[1] ? 'the ' : ''}${visitorWords}`;
+      }
+    }
+  }
+  return null;
+}
+
 function policyResult(
   sub: PlanSubrequest,
   byId: Map<string, TypedRecord>,
@@ -903,10 +1020,42 @@ function policyResult(
   }
   const { known, wanted } = resolveCandidates(sub, byId, ['policy']);
   if (!known.length) {
+    // Planner bound a policy facet but no policy record is
+    // listed for it (candidateIds empty): honest not-listed,
+    // never a generic handoff. A registration-identifier ask
+    // (ABN/ACN/VAT/…) gets its own reason so the renderer can
+    // state plainly that none is listed — absence of a record
+    // is the ground, no number is ever invented. Non-empty but
+    // unknown IDs are a planner hallucination: handoff stands.
+    if (!(sub.candidateIds ?? []).length) {
+      const reg = /\b(abn|acn|vat|gst|ein|tax id|registration number)\b/i
+        .exec(sub.span?.text ?? '');
+      if (reg) {
+        return {
+          ...nonAnswer(sub, 'not-listed', 'registration-not-listed'),
+          spanText: reg[1].toUpperCase(),
+        };
+      }
+      return nonAnswer(sub, 'not-listed', 'policy-not-listed');
+    }
     return nonAnswer(sub, 'handoff-team', 'unknown-candidate');
   }
-  const topicRecords = (wanted as PolicyRecord[])
+  const topicMatches = (wanted as PolicyRecord[])
     .filter((r) => r.topic === sub.policyTopic);
+  // Bound policy records whose statement carries the asked facet
+  // (planner concept binding: "damaged" -> a returns record
+  // stating the faulty remedy) still answer when no record of
+  // the exact topic is listed — but only when the statement
+  // actually overlaps the visitor's facet words. A shipping
+  // record bound to a returns ask states nothing about returns:
+  // not-listed, never the wrong policy dressed as the answer.
+  const spanWords = new Set(tokens(sub.span?.text ?? '')
+    .filter((w) => w.length >= 4 && w !== 'policy'));
+  const statementBound = (wanted as PolicyRecord[]).filter((r) =>
+    tokens(`${r.title} ${r.statement}`)
+      .some((w) => spanWords.has(w)));
+  const topicRecords = topicMatches.length
+    ? topicMatches : statementBound;
   if (!topicRecords.length) {
     // No listed policy for this topic — say so, invent nothing.
     return nonAnswer(sub, 'not-listed', 'policy-not-listed');
@@ -999,6 +1148,10 @@ function policyResult(
     recordId: record.id, title: record.title, topic: record.topic,
     negated: sub.negated ?? false, slots, notStated,
     statement: record.statement, claimIds,
+    destinationNotListed: record.topic === 'shipping'
+      ? shippingDestinationNotListed(
+        sub.span?.text ?? '', record.shippingScope)
+      : null,
   };
 }
 
@@ -1012,7 +1165,12 @@ function planPricingResult(
 ): SubResult {
   const { known, wanted } = resolveCandidates(sub, byId, ['plan']);
   if (!known.length) {
-    return nonAnswer(sub, 'handoff-team', 'unknown-candidate');
+    // Facet bound, no plan listed: honest not-listed (a
+    // capability-blocked tenant never reaches here — the
+    // validator flags it for the capability response).
+    return (sub.candidateIds ?? []).length
+      ? nonAnswer(sub, 'handoff-team', 'unknown-candidate')
+      : nonAnswer(sub, 'not-listed', 'plan-not-listed');
   }
   if (!wanted.length) {
     return nonAnswer(sub, 'handoff-team', 'candidate-kind-mismatch');
@@ -1119,6 +1277,15 @@ function planPricingResult(
         value: primary.trialDays,
       }));
     }
+    if (/\b(include|includes|included|including)\b/i
+      .test(sub.span?.text ?? '')) {
+      for (const feature of primary.features) {
+        claimIds.push(ledger.add({
+          subrequestId: sub.id, recordId: primary.id,
+          field: 'feature', value: feature,
+        }));
+      }
+    }
     plans.push({
       recordId: primary.id, title: primary.title,
       options: options.map((o) => ({
@@ -1144,9 +1311,53 @@ function planPricingResult(
   return {
     kind: 'plan-pricing', subrequestId: sub.id, intent: sub.intent,
     plans, claimIds,
+    trialAsked: /\btrial\b/i.test(sub.span?.text ?? ''),
+    includesAsked: /\b(include|includes|included|including)\b/i
+      .test(sub.span?.text ?? ''),
   };
 }
 
+
+// ─── Booking request (jan2 sell-gate) ───────────────────────────
+
+function bookingResult(
+  sub: PlanSubrequest,
+  byId: Map<string, TypedRecord>,
+  now: string,
+  ledger: Ledger,
+): SubResult {
+  const { known, wanted } = resolveCandidates(
+    sub, byId, ['booking-option']);
+  const options = wanted.filter(
+    (r) => r.kind === 'booking-option'
+      && r.bookingKind === sub.bookingKind);
+  if (!options.length) {
+    // Booking facet bound but no listed option of that kind:
+    // honest not-listed. Capability-blocked kinds never reach
+    // here (validator flags them for the capability response).
+    void known;
+    return nonAnswer(sub, 'not-listed', 'booking-not-listed');
+  }
+  const record = options[0];
+  if (record.kind !== 'booking-option') {
+    return nonAnswer(sub, 'not-listed', 'booking-not-listed');
+  }
+  const block = groundingBlock(record, now);
+  if (block) return nonAnswer(sub, block.kind, block.reason, [record]);
+  const claimIds = [ledger.add({
+    subrequestId: sub.id, recordId: record.id, field: 'title',
+    value: record.title,
+  }), ledger.add({
+    subrequestId: sub.id, recordId: record.id,
+    field: 'booking.fields', value: record.fields.join(','),
+  })];
+  return {
+    kind: 'booking-request', subrequestId: sub.id,
+    intent: sub.intent, recordId: record.id, title: record.title,
+    bookingKind: record.bookingKind, fields: [...record.fields],
+    claimIds,
+  };
+}
 
 // ─── Listing / features (Phase 4 slice) ──────────────────────────
 // general-info / features / how-it-works over bound records.
@@ -1168,7 +1379,14 @@ function listingResult(
   const { known, wanted } = resolveCandidates(
     sub, byId, ['product', 'service', 'plan', 'feature']);
   if (!known.length) {
-    return nonAnswer(sub, 'handoff-team', 'listing-no-records');
+    // Facet bound with no candidate at all (capability-question
+    // half with no overlapping feature record): honest
+    // not-listed, like plan/policy facets. Non-empty but
+    // unknown IDs stay a handoff (planner hallucination).
+    return !(sub.candidateIds ?? []).length
+      && sub.intent === 'features'
+      ? nonAnswer(sub, 'not-listed', 'listing-not-listed')
+      : nonAnswer(sub, 'handoff-team', 'listing-no-records');
   }
   if (!wanted.length) {
     return nonAnswer(sub, 'handoff-team', 'candidate-kind-mismatch');
@@ -1392,11 +1610,45 @@ function listingResult(
     }
     const currencies = [...new Set(
       candidates.map((c) => c.option.currency as string))];
+    // Visitor-stated price bound ("cheapest under A$20"): rank
+    // only prices meeting the bound, in the bound's currency
+    // when the visitor named one. Nothing meeting the bound is
+    // an explicit answer, never a silent substitution: the
+    // nearest lowest tie is returned flagged budgetNone so the
+    // renderer states "nothing listed under …" first. A bound
+    // in a currency no candidate uses cannot be checked
+    // against listed prices — not-listed, never converted.
+    const budget = sub.budget ?? null;
+    let budgetNone = false;
+    let rankPool = candidates;
+    if (budget) {
+      const inBoundCurrency = budget.currency
+        ? candidates.filter(
+          (c) => c.option.currency === budget.currency)
+        : candidates;
+      if (!inBoundCurrency.length) {
+        return nonAnswer(sub, 'not-listed', 'compare-budget-currency');
+      }
+      const meets = (c: Candidate) => budget.exclusive
+        ? (c.option.priceCents as number) < budget.cents
+        : (c.option.priceCents as number) <= budget.cents;
+      const within = inBoundCurrency.filter(meets);
+      if (within.length) {
+        rankPool = within;
+      } else {
+        budgetNone = true;
+        rankPool = inBoundCurrency;
+      }
+    }
     const winners: Candidate[] = [];
     for (const currency of currencies) {
-      const inCurrency = candidates.filter(
+      const inCurrency = rankPool.filter(
         (c) => c.option.currency === currency);
-      const extreme = selection === 'cheapest'
+      if (!inCurrency.length) continue;
+      // budgetNone names the nearest lowest tie whatever the
+      // selection direction was — it is the closest listed
+      // price to the bound from above.
+      const extreme = selection === 'cheapest' || budgetNone
         ? Math.min(...inCurrency.map((c) => c.option.priceCents as number))
         : Math.max(...inCurrency.map((c) => c.option.priceCents as number));
       winners.push(...inCurrency.filter(
@@ -1434,6 +1686,18 @@ function listingResult(
       }
     });
     ledger.removeIds(dropClaimIds);
+    if (budget) {
+      // The visitor's own bound, ledgered so the rendered
+      // "nothing listed under A$20" grounds like any money.
+      // Currency falls back to the ranked pool's currency when
+      // the visitor wrote a bare amount.
+      keptClaimIds.push(ledger.add({
+        subrequestId: sub.id, recordId: null, field: 'budgetBound',
+        value: budget.cents, priceCents: budget.cents,
+        currency: budget.currency
+          ?? (winners[0]?.option.currency as string),
+      }));
+    }
     return {
       kind: 'listing', subrequestId: sub.id, intent: sub.intent,
       entries: selectedEntries,
@@ -1441,12 +1705,17 @@ function listingResult(
         || currencies.length > 1,
       claimIds: keptClaimIds,
       selection,
+      includesAsked: /\b(include|includes|included|including)\b/i
+        .test(sub.span?.text ?? ''),
+      budget, budgetNone,
     };
   }
 
   return {
     kind: 'listing', subrequestId: sub.id, intent: sub.intent,
     entries, partial: excluded > 0, claimIds, selection: null,
+    includesAsked: /\b(include|includes|included|including)\b/i
+      .test(sub.span?.text ?? ''),
   };
 }
 
@@ -1455,6 +1724,7 @@ function listingResult(
 const SLICE_INTENTS: ReadonlySet<string> = new Set([
   'price', 'quantity-total', 'policy', 'plan-pricing',
   'general-info', 'features', 'how-it-works', 'compare',
+  'booking',
 ]);
 
 export function executePlan(
@@ -1500,7 +1770,7 @@ export function executePlan(
     .filter((r): r is NonAnswerResult => !(
       r.kind === 'quote' || r.kind === 'price'
       || r.kind === 'policy' || r.kind === 'plan-pricing'
-      || r.kind === 'listing'
+      || r.kind === 'listing' || r.kind === 'booking-request'
     ))
     .map((r) => ({
       subrequestId: r.subrequestId, intent: r.intent, reason: r.reason,
@@ -1522,7 +1792,8 @@ function executeSubrequest(
   const result = executeSubrequestInner(sub, byId, now, caps, ledger);
   if (result.kind !== 'quote' && result.kind !== 'price'
     && result.kind !== 'policy' && result.kind !== 'plan-pricing'
-    && result.kind !== 'listing') {
+    && result.kind !== 'listing'
+    && result.kind !== 'booking-request') {
     ledger.rollback(mark);
   }
   return result;
@@ -1546,6 +1817,13 @@ function executeSubrequestInner(
   // shipping?" still answers from the policy record).
   if (sub.negated && sub.intent !== 'policy') {
     return nonAnswer(sub, 'clarify-ambiguous', 'negated-ask');
+  }
+  if (sub.intent === 'sizing') {
+    // No sizing record kind exists yet; an allowed sizing ask
+    // with nothing listed is honest not-listed, and a
+    // capability-blocked one is flagged upstream — neither is
+    // a generic handoff.
+    return nonAnswer(sub, 'not-listed', 'sizing-not-listed');
   }
   if (!SLICE_INTENTS.has(sub.intent)) {
     // Booking/hours/sizing/... execute in later slices; until then
@@ -1587,6 +1865,8 @@ function executeSubrequestInner(
     case 'how-it-works':
     case 'compare':
       return listingResult(sub, byId, now, ledger);
+    case 'booking':
+      return bookingResult(sub, byId, now, ledger);
     default:
       return nonAnswer(sub, 'handoff-team', 'unsupported-intent-phase2');
   }

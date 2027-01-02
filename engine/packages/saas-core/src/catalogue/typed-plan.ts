@@ -129,6 +129,21 @@ export interface PlanSubrequest {
    * executor selects over record prices, free (0) included.
    */
   selection?: 'cheapest' | 'most-expensive' | null;
+  /**
+   * Visitor-stated price bound for intent 'compare'
+   * ("cheapest product under A$20"). Like quantity, this is
+   * the visitor's own number, never a record price: the
+   * validator checks the amount appears verbatim in the span,
+   * and the executor ranks listed prices against it. Currency
+   * is the ISO code the visitor's symbol/code proves, or null
+   * for a bare "$"/number. Exclusive = strict "under/below";
+   * inclusive = "within/up to/max".
+   */
+  budget?: {
+    cents: number;
+    currency: string | null;
+    exclusive: boolean;
+  } | null;
   /** Planner confidence in the binding, 0..1. */
   confidence: number;
 }
@@ -507,6 +522,9 @@ export interface CapabilityResponseFacet {
   intent: PlanIntent;
   policyTopic: PolicyTopic | null;
   bookingKind: BookingKind | null;
+  /** What this business DOES offer (capability starters), so the
+   *  capability reply redirects instead of only refusing. */
+  starters: string[];
 }
 
 export type PlanValidation =
@@ -544,7 +562,7 @@ const SUBREQUEST_KEYS = [
   'id', 'span', 'intent', 'candidateIds', 'quantity', 'variant',
   'policyTopic', 'bookingKind', 'negated', 'confidence',
 ];
-const OPTIONAL_SUBREQUEST_KEYS = ['selection'];
+const OPTIONAL_SUBREQUEST_KEYS = ['selection', 'budget'];
 const SPAN_KEYS = ['start', 'end', 'text'];
 
 // Money-shaped strings (rule 1). Applied to every planner-emitted
@@ -770,6 +788,42 @@ export function validateTypedPlan(
     if (intentOk && sub.selection != null && intent !== 'compare') {
       errors.push(`selection-requires-compare:${path}`);
     }
+    // Visitor-stated price bound: compare-only, bounded integer
+    // cents, and the amount must appear in the visitor's own
+    // span text — a planner-invented bound is a price smuggle.
+    let budget: PlanSubrequest['budget'] = null;
+    if (sub.budget !== undefined && sub.budget !== null) {
+      const b = sub.budget as Record<string, unknown>;
+      const shapeOk = isRecord(b)
+        && Object.keys(b).sort().join(',')
+          === 'cents,currency,exclusive'
+        && typeof b.cents === 'number'
+        && Number.isInteger(b.cents)
+        && b.cents >= 1 && b.cents <= 10_000_000
+        && (b.currency === null
+          || (typeof b.currency === 'string'
+            && /^[A-Z]{3}$/.test(b.currency)))
+        && typeof b.exclusive === 'boolean';
+      if (!shapeOk) {
+        errors.push(`budget-invalid:${path}`);
+      } else if (intentOk && intent !== 'compare') {
+        errors.push(`budget-requires-compare:${path}`);
+      } else if (span) {
+        const amounts = [...span.text.matchAll(
+          /(\d[\d,]*(?:\.\d{1,2})?)/g)]
+          .map((m) => Math.round(
+            Number(m[1].replace(/,/g, '')) * 100));
+        if (!amounts.includes(b.cents as number)) {
+          errors.push(`budget-not-in-span:${path}`);
+        } else {
+          budget = {
+            cents: b.cents as number,
+            currency: b.currency as string | null,
+            exclusive: b.exclusive as boolean,
+          };
+        }
+      }
+    }
     if (typeof sub.confidence !== 'number'
       || !Number.isFinite(sub.confidence)
       || sub.confidence < 0 || sub.confidence > 1) {
@@ -789,6 +843,7 @@ export function validateTypedPlan(
         negated: sub.negated as boolean,
         selection: (sub.selection ?? null) as
           PlanSubrequest['selection'],
+        budget,
         confidence: sub.confidence as number,
       });
     }
@@ -873,6 +928,7 @@ export function validateTypedPlan(
         intent: sub.intent,
         policyTopic: sub.policyTopic,
         bookingKind: sub.bookingKind,
+        starters: [...ctx.capability.starters],
       });
     }
   }

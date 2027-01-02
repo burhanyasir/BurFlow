@@ -70,12 +70,21 @@ const galaxySmartphone = product(
 const cable = product('usb-cable', 'USB-C Fast Charge Cable', 1900, 'USD');
 const phoneCase = product('phone-case', 'Leather Phone Case', 2900, 'USD');
 const laptop = product('laptop-pro', 'Aero Laptop', 99900, 'USD');
+// Audio accessories cheaper than every phone: "headphone" ends
+// in "phone" but is not a phone (jan2 golden-eval root cause —
+// cheapest phone picked Aurora Wireless Headphones US$129).
+const headphones = product(
+  'headphones', 'Aurora Wireless Headphones', 12900, 'USD');
+const earphones = product('earphones', 'Pulse Earphones', 4900, 'USD');
 const laptopBag = product('laptop-bag', 'Canvas Laptop Bag', 4900, 'USD');
 const electronics: TypedRecord[] = [
   cable, phoneCase, laptopBag, pixelPhone, galaxySmartphone, laptop,
+  headphones, earphones,
 ];
 // No phone-category record at all: accessory must never win.
-const accessoriesOnly: TypedRecord[] = [cable, phoneCase, laptopBag];
+const accessoriesOnly: TypedRecord[] = [
+  cable, phoneCase, laptopBag, headphones, earphones,
+];
 
 const osloSofa = product('oslo-sofa', 'Oslo 2-Seater Sofa', 89900, 'USD');
 const velvetSofa = product('velvet-sofa', 'Velvet Sofa', 129900, 'USD');
@@ -188,12 +197,13 @@ describe('gate D: negation (EN + Roman Urdu)', () => {
 });
 
 describe('gate D: superlative category binding', () => {
-  it('cheapest phone ranks phones only, never the cable/case', () => {
+  it('cheapest phone ranks phones only, never cable/case/headphones', () => {
     const { reply } = runTyped('cheapest phone?', electronics, shopCap);
     expect(reply.verification.ok).toBe(true);
     expect(reply.text).toContain('Pixel Phone');
     expect(reply.text).toContain('US$499');
-    expect(reply.text).not.toMatch(/Cable|Case/);
+    expect(reply.text).not.toMatch(/Cable|Case|Headphones|Earphones/);
+    expect(reply.text).not.toContain('US$129');
     expect(reply.text).not.toContain('US$19');
     expect(reply.segments.some((s) => s.kind === 'handoff-team')).toBe(false);
   });
@@ -222,8 +232,9 @@ describe('gate D: superlative category binding', () => {
   it('no category record: honest handoff/not-listed, never accessory', () => {
     const { reply, execution } = runTyped(
       'cheapest phone?', accessoriesOnly, shopCap);
-    expect(reply.text).not.toMatch(/Cable|Case/);
+    expect(reply.text).not.toMatch(/Cable|Case|Headphones|Earphones/);
     expect(reply.text).not.toContain('US$19');
+    expect(reply.text).not.toContain('US$129');
     expect(execution.results.some((r) => r.kind === 'listing')).toBe(false);
     expect(reply.segments.some(
       (s) => s.kind === 'handoff-team' || s.kind === 'not-listed'))
