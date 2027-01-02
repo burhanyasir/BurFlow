@@ -31,7 +31,7 @@ const TABS: { id: Tab; label: string; icon: typeof LayoutGrid }[] = [
   { id: 'day', label: 'My day', icon: LayoutGrid },
   { id: 'leads', label: 'My leads', icon: Users },
   { id: 'chats', label: 'My chats', icon: MessageCircle },
-  { id: 'tasks', label: 'Tasks', icon: ListTodo },
+  { id: 'tasks', label: 'Follow-ups', icon: ListTodo },
   { id: 'performance', label: 'My performance', icon: BarChart3 },
 ];
 
@@ -157,7 +157,7 @@ export default function AgentWorkspacePage() {
         <div className="mt-auto hidden px-5 pb-6 lg:block">
           {isAdmin && (
             <Link
-              to="/dashboard/settings?tab=team-members"
+              to="/dashboard/team"
               className="mb-4 flex min-h-11 items-center rounded-xl border border-white/40 px-3.5 text-sm font-semibold text-white hover:bg-surface/10"
             >
               Team &amp; invites
@@ -300,7 +300,7 @@ function MyDay({ leads, sessions, tasks, loading, myEmail, goChats, goTasks, goL
               <h2 className="text-xl font-bold tracking-tight">{nextTask.title}</h2>
               <p className="mt-1 text-sm text-white/80">{dueLabel(nextTask.dueAt)} · {todayTasks.length} follow-up{todayTasks.length === 1 ? '' : 's'} due</p>
             </div>
-            <button type="button" onClick={goTasks} className="min-h-11 rounded-full bg-[var(--dash-lime)] px-5 text-sm font-bold text-[var(--dash-banner)]">Open tasks</button>
+            <button type="button" onClick={goTasks} className="min-h-11 rounded-full bg-[var(--dash-lime)] px-5 text-sm font-bold text-[var(--dash-banner)]">Open follow-ups</button>
           </div>
         ) : nextLead ? (
           <div className="mt-2 flex flex-wrap items-center gap-4">
@@ -334,11 +334,13 @@ function MyDay({ leads, sessions, tasks, loading, myEmail, goChats, goTasks, goL
           ) : (
             <ul className="mt-2 space-y-2">
               {needs.slice(0, 5).map((s) => (
-                <li key={s.id} className="rounded-xl bg-warning/10 px-3 py-2.5 text-sm">
+                <li key={s.id}>
+                  <button type="button" onClick={goChats} className="min-h-11 w-full rounded-xl bg-warning/10 px-3 py-2.5 text-start text-sm">
                   <span className="font-semibold text-foreground">
                     <bdi>{s.visitorName || s.visitorEmail || 'Anonymous visitor'}</bdi>
                   </span>
                   <span dir="auto" className="block truncate text-muted-foreground">{s.lastMessage || ''}</span>
+                  </button>
                 </li>
               ))}
             </ul>
@@ -347,18 +349,20 @@ function MyDay({ leads, sessions, tasks, loading, myEmail, goChats, goTasks, goL
         <section className="rounded-3xl border border-hairline bg-surface p-5 shadow-soft" aria-label="Today's follow-ups">
           <div className="flex items-center justify-between">
             <h2 className="font-bold text-foreground">Follow-ups</h2>
-            <button type="button" onClick={goTasks} className="min-h-11 text-sm font-semibold text-primary">All tasks</button>
+            <button type="button" onClick={goTasks} className="min-h-11 text-sm font-semibold text-primary">All follow-ups</button>
           </div>
           {todayTasks.length === 0 ? (
             <p className="mt-2 text-sm text-muted-foreground">Nothing due today. Nice.</p>
           ) : (
             <ul className="mt-2 space-y-2">
               {todayTasks.slice(0, 5).map((t) => (
-                <li key={t.leadId} className="rounded-xl bg-surface-2 px-3 py-2.5 text-sm">
+                <li key={t.leadId}>
+                  <button type="button" onClick={goTasks} className="min-h-11 w-full rounded-xl bg-surface-2 px-3 py-2.5 text-start text-sm">
                   <span className="font-semibold text-foreground">{t.title}</span>
                   <span className={`block text-xs ${t.bucket === 'overdue' ? 'font-semibold text-destructive' : 'text-muted-foreground'}`}>
                     {dueLabel(t.dueAt)}
                   </span>
+                  </button>
                 </li>
               ))}
             </ul>
@@ -376,7 +380,8 @@ function MyDay({ leads, sessions, tasks, loading, myEmail, goChats, goTasks, goL
           ) : (
             <ul className="mt-2 space-y-2">
               {hot.map((l) => (
-                <li key={l.id} className="flex items-center justify-between gap-3 rounded-xl bg-surface-2 px-3 py-2.5 text-sm">
+                <li key={l.id}>
+                  <button type="button" onClick={goLeads} className="flex min-h-11 w-full items-center justify-between gap-3 rounded-xl bg-surface-2 px-3 py-2.5 text-start text-sm">
                   <span className="min-w-0">
                     <span className="block truncate font-semibold text-foreground"><bdi>{leadDisplayName(l)}</bdi></span>
                     <span className="block text-xs text-muted-foreground">{STAGE_LABELS[l.crm.stage]}</span>
@@ -384,6 +389,7 @@ function MyDay({ leads, sessions, tasks, loading, myEmail, goChats, goTasks, goL
                   <span className="rounded-full bg-ember-soft px-2.5 py-1 text-xs font-bold text-primary">
                     AI {l.scoring?.decayedScore ?? l.leadScore}
                   </span>
+                  </button>
                 </li>
               ))}
             </ul>
@@ -606,7 +612,7 @@ function Tasks({ leads, tasks, onPatch }: {
     await onPatch(leadId, {
       nextFollowUpAt: new Date(due).toISOString(),
       activityNote: title.trim(),
-    }, 'Task added');
+    }, 'Follow-up added');
     setTitle(''); setDue(''); setShowAdd(false);
   };
 
@@ -618,9 +624,14 @@ function Tasks({ leads, tasks, onPatch }: {
           onClick={() => setShowAdd((v) => !v)}
           className="min-h-11 rounded-xl bg-[var(--dash-sidebar)] px-5 text-sm font-semibold text-white"
         >
-          Add task
+          Add follow-up
         </button>
       </div>
+      {showAdd && leadId && leads.find((l) => l.id === leadId)?.crm.nextFollowUpAt && (
+        <p role="alert" className="mt-4 rounded-2xl border border-warning-500/40 bg-warning-300/15 px-4 py-3 text-sm">
+          This lead already has a follow-up set — saving will replace it. Each lead keeps one follow-up at a time.
+        </p>
+      )}
       {showAdd && (
         <form onSubmit={submitAdd} className="mt-4 grid gap-3 rounded-3xl border border-hairline bg-surface p-5 shadow-soft sm:grid-cols-4">
           <label className="text-sm font-medium text-foreground">
@@ -634,7 +645,7 @@ function Tasks({ leads, tasks, onPatch }: {
             </select>
           </label>
           <label className="text-sm font-medium text-foreground">
-            Task
+            Follow-up
             <input required value={title} onChange={(e) => setTitle(e.target.value)}
               placeholder="Send the quote"
               className="mt-1 min-h-11 w-full rounded-xl border border-hairline px-3 text-sm outline-none focus:border-primary" />
@@ -646,7 +657,7 @@ function Tasks({ leads, tasks, onPatch }: {
           </label>
           <div className="flex items-end">
             <button type="submit" className="min-h-11 w-full rounded-xl bg-[var(--dash-sidebar)] px-5 text-sm font-semibold text-white">
-              Save task
+              Save follow-up
             </button>
           </div>
         </form>
@@ -655,7 +666,7 @@ function Tasks({ leads, tasks, onPatch }: {
         {columns.map((col) => {
           const items = tasks.filter((t) => t.bucket === col.id);
           return (
-            <section key={col.id} className="rounded-3xl border border-hairline bg-surface p-5 shadow-soft" aria-label={`${col.label} tasks`}>
+            <section key={col.id} className="rounded-3xl border border-hairline bg-surface p-5 shadow-soft" aria-label={`${col.label} follow-ups`}>
               <h2 className="font-bold text-foreground">{col.label}</h2>
               {items.length === 0 ? (
                 <p className="mt-3 text-sm text-muted-foreground">Nothing here.</p>
@@ -698,11 +709,9 @@ function Performance({ leads, myEmail, needsCount }: {
   const max = Math.max(1, ...perf.activityPerDay.map((d) => d.count));
   return (
     <div className="space-y-4">
-      <div className="grid grid-cols-2 gap-4 xl:grid-cols-4">
+      <div className="grid grid-cols-2 gap-4">
         <StatCard label="Won" value={String(perf.wonThisWeek)} hint={`this week · ${perf.wonValueLabel}`} />
         <StatCard label="Follow-ups done" value={String(perf.followUpsDoneThisWeek)} hint="this week" />
-        <StatCard label="My open leads" value={String(perf.openLeads)} hint="in your pipeline" />
-        <StatCard label="Chats need you" value={String(needsCount)} hint="waiting now" />
       </div>
       <div className="grid gap-4 lg:grid-cols-2">
         <section className="rounded-3xl border border-hairline bg-surface p-5 shadow-soft" aria-label="My activity per day">

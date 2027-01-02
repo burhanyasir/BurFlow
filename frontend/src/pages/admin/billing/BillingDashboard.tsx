@@ -331,25 +331,18 @@ export default function BillingDashboard() {
             {sectionErrors.current && (
               <ErrorBanner title="Couldn't refresh your current plan" message={sectionErrors.current} onRetry={loadData} />
             )}
-            <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
-              <StatCard icon={<CreditCard className="size-4" />} label="Current plan" value={currentSub.planName} hint={statusLabel(currentSub)} />
-              <StatCard icon={<MessageSquare className="size-4" />} label="Conversations this month" value={currentSub.conversationsUsed.toLocaleString()} hint={`${currentSub.conversationsLimit.toLocaleString()} included in your plan`} />
-              <StatCard icon={<FileText className="size-4" />} label="Documents used" value={`${currentSub.documentsUsed.toLocaleString()} / ${currentSub.documentsLimit.toLocaleString()}`} hint="Business-info documents in your plan" />
-            </div>
-
             <Panel>
               <div className="flex flex-wrap items-center justify-between gap-3">
-                <h2 className="text-[15px] font-bold tracking-tight">Usage this month</h2>
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="inline-flex items-center gap-1 rounded-full bg-ember-soft px-3 py-1 text-xs font-semibold"><Zap className="size-3.5 text-primary" /> {currentSub.planName} plan</span>
-                  <span className="inline-flex items-center gap-1 rounded-full bg-ember-soft px-3 py-1 text-xs font-semibold">{statusLabel(currentSub)}</span>
-                </div>
+                <h2 className="text-[15px] font-bold tracking-tight">{currentSub.planName} plan</h2>
+                <span className="inline-flex items-center rounded-full bg-ember-soft px-3 py-1 text-xs font-semibold">{statusLabel(currentSub)}</span>
               </div>
-              <p className="mt-6 text-xs font-semibold uppercase tracking-wider text-muted-foreground">Conversations</p>
+              <p className="mt-3 text-sm text-muted-foreground">
+                {currentSub.conversationsUsed.toLocaleString()} / {currentSub.conversationsLimit.toLocaleString()} conversations this month
+                {' · '}{currentSub.documentsUsed.toLocaleString()} / {currentSub.documentsLimit.toLocaleString()} documents
+              </p>
               <div className="mt-3 h-2 overflow-hidden rounded-full bg-surface-2" {...usageBar?.attrs}>
                 <div className="h-full rounded-full bg-primary" style={{ width: `${usageBar?.pct ?? 0}%` }} />
               </div>
-              <p className="mt-3 text-sm text-muted-foreground">{currentSub.conversationsUsed.toLocaleString()} / {currentSub.conversationsLimit.toLocaleString()} conversations this month</p>
             </Panel>
 
             <Panel>
@@ -387,9 +380,11 @@ export default function BillingDashboard() {
                 <div className="flex flex-wrap gap-x-2"><dt className="font-semibold text-foreground">Paid through:</dt><dd>{currentSub.whopMembershipId ? 'Whop (card and cancellation are managed in Whop)' : currentSub.planId === 'free' ? 'Free plan — no payment method' : 'No Whop membership on file'}</dd></div>
               </dl>
               <div className="mt-5 flex flex-wrap gap-3">
-                <DashButton variant="ghost" onClick={() => handleBillingAction('manage')} disabled={billingAction !== null}>
-                  {billingAction === 'manage' ? 'Opening…' : 'Manage in Whop'}
-                </DashButton>
+                {currentSub.whopMembershipId && (
+                  <DashButton variant="ghost" onClick={() => handleBillingAction('manage')} disabled={billingAction !== null}>
+                    {billingAction === 'manage' ? 'Opening…' : 'Manage in Whop'}
+                  </DashButton>
+                )}
                 {canCancel && (
                   <DashButton variant="ghost" onClick={() => handleBillingAction('cancel')} disabled={billingAction !== null || !isOwner}>
                     {billingAction === 'cancel' ? 'Cancelling…' : currentSub.whopMembershipId ? 'Cancel in Whop' : 'Cancel subscription'}
@@ -463,7 +458,7 @@ export default function BillingDashboard() {
                     onClick={() => setBillingPeriod('year')}
                     className={cn('inline-flex min-h-11 items-center rounded-full px-4 py-1.5 text-sm font-semibold transition', billingPeriod === 'year' ? 'bg-primary text-primary-foreground shadow-soft' : 'text-muted-foreground hover:text-foreground')}
                   >
-                    Yearly <span className={billingPeriod === 'year' ? '' : 'text-success-500'}>−20%</span>
+                    Yearly
                   </button>
                 </div>
               </div>
@@ -504,13 +499,11 @@ export default function BillingDashboard() {
                       </ul>
                       <div className="mt-6">
                         {isCurrent ? (
-                          <DashButton variant="primary" className="w-full" disabled>Current plan</DashButton>
+                          <p className="flex min-h-11 items-center justify-center rounded-full bg-ember-soft px-4 text-sm font-semibold">Current plan</p>
                         ) : isRequested ? (
-                          <DashButton variant="ghost" className="w-full" disabled>Request pending</DashButton>
+                          <p className="flex min-h-11 items-center justify-center rounded-full bg-warning-300/20 px-4 text-sm font-semibold">Request pending</p>
                         ) : plan.price === 0 ? (
-                          <DashButton variant="ghost" className="w-full" disabled title="Downgrade by cancelling your paid subscription above">
-                            {currentSub && currentSub.planId !== 'free' ? 'Downgrade by cancelling above' : 'Free plan'}
-                          </DashButton>
+                          <p className="flex min-h-11 items-center justify-center px-4 text-center text-sm text-muted-foreground">{currentSub && currentSub.planId !== 'free' ? 'Downgrade by cancelling above' : 'Free plan'}</p>
                         ) : checkoutConfigured ? (
                           <DashButton
                             variant="primary"
@@ -616,6 +609,10 @@ export default function BillingDashboard() {
             </Panel>
 
             <div id="support"><Panel>
+              <p className="mb-3 text-sm text-muted-foreground">More help options on the <a className="font-semibold text-primary hover:underline" href="/dashboard/support">Support page</a>.</p>
+              <details>
+              <summary className="flex min-h-11 cursor-pointer items-center text-[15px] font-bold tracking-tight">Message support</summary>
+              <div className="mt-3">
               <div className="flex items-center gap-3 mb-4">
                 <div className="flex size-8 items-center justify-center rounded-lg bg-primary/10"><Inbox className="size-4 text-primary" /></div>
                 <div>
@@ -672,6 +669,8 @@ export default function BillingDashboard() {
                   </div>
                 </div>
               )}
+              </div>
+              </details>
             </Panel></div>
       </div>
     </DashboardLayout>

@@ -47,16 +47,18 @@ export function CatalogueConflictsPanel() {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     try {
       const res = await fetchWithAuth('/api/knowledge/catalogue/conflicts');
-      if (!res.ok) return; // panel stays hidden; dashboard unaffected
+      if (!res.ok) { setLoadError('Price catalogue could not be loaded — conflicts, if any, are not shown.'); return; }
       const data = await res.json();
       setConflicts(Array.isArray(data.conflicts) ? data.conflicts : []);
       setCoverage(data.coverage || null);
+      setLoadError(null);
     } catch {
-      /* hidden on failure — never break the knowledge page */
+      setLoadError('Price catalogue could not be loaded — conflicts, if any, are not shown.');
     }
   }, []);
 
@@ -103,7 +105,16 @@ export function CatalogueConflictsPanel() {
     }
   };
 
-  if (conflicts === null) return null;
+  if (conflicts === null) {
+    return loadError ? (
+      <Panel>
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-3">
+          <p className="text-sm text-error-500">{loadError}</p>
+          <button type="button" onClick={() => void load()} className="min-h-11 rounded-full border border-hairline px-4 text-sm font-semibold">Retry</button>
+        </div>
+      </Panel>
+    ) : null;
+  }
 
   return (
     <Panel>

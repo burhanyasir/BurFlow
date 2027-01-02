@@ -443,6 +443,15 @@ export default function KnowledgeDashboard() {
           <ErrorBanner message={scanError} onRetry={loadScanStatus} />
         )}
 
+        {monitoring && (
+          <div role="status" className="rounded-2xl border border-hairline bg-ember-soft px-4 py-3 text-sm">
+            <strong>{monitoring.indexedDocuments} documents ready</strong> of {monitoring.totalDocuments}
+            {monitoring.failedDocuments > 0 ? <> · <strong>{monitoring.failedDocuments} could not be read</strong> — needs attention</> : null}
+            {gaps.length > 0 ? <> · <strong>{gaps.length} unanswered question{gaps.length === 1 ? '' : 's'}</strong></> : null}
+            {processingCount > 0 ? <> · {processingCount} being prepared</> : null}
+            {monitoring.failedDocuments === 0 && gaps.length === 0 ? <> · nothing needs attention</> : null}
+          </div>
+        )}
         {/* Key metrics */}
         {monitoring && (
           <div className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-3">
@@ -703,14 +712,6 @@ export default function KnowledgeDashboard() {
                 </div>
               </div>
 
-              <div className="mt-5 grid grid-cols-4 gap-2 sm:grid-cols-7">
-                {SCAN_COUNTS.map(item => (
-                  <div key={item.key} className="rounded-xl border border-hairline bg-surface-2/60 px-2 py-2 text-center">
-                    <p className={cn('text-sm font-bold tabular-nums', item.accent ? 'text-primary' : 'text-foreground')}>{latestScan[item.key]}</p>
-                    <p className="mt-0.5 truncate text-[10px] text-muted-foreground">{item.label}</p>
-                  </div>
-                ))}
-              </div>
 
               {latestScan.lastError && (
                 <p className="mt-4 rounded-xl border border-error-300/25 bg-error-300/25 px-3 py-2 text-xs text-foreground">
@@ -719,46 +720,6 @@ export default function KnowledgeDashboard() {
               )}
             </Panel>
 
-            {latestScan.brandTone && (
-              <Panel>
-                <div className="flex items-center gap-3">
-                  <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-ember-soft text-primary">
-                    <Sparkles className="size-4" />
-                  </span>
-                  <div>
-                    <p className="text-sm font-semibold">How your business sounds</p>
-                    <p className="text-xs text-muted-foreground">Picked up from the latest website read</p>
-                  </div>
-                </div>
-                <div className="mt-5 space-y-4">
-                  <div className="flex items-center justify-between gap-4">
-                    <span className="text-xs uppercase tracking-wider text-muted-foreground">Tone</span>
-                    <span className="rounded-full bg-ember-soft px-3 py-1 text-xs font-semibold text-foreground">{latestScan.brandTone}</span>
-                  </div>
-                  {latestScan.primaryCtas.length > 0 && (
-                    <div className="flex items-start justify-between gap-4">
-                      <span className="pt-1 text-xs uppercase tracking-wider text-muted-foreground">Main buttons and links</span>
-                      <div className="flex flex-wrap justify-end gap-1.5">
-                        {latestScan.primaryCtas.map(cta => (
-                          <span key={cta} className="rounded-full border border-hairline bg-surface-2/60 px-2.5 py-1 text-xs">{cta}</span>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                  {typeof latestScan.confidenceScore === 'number' && (
-                    <div>
-                      <div className="mb-1.5 flex items-center justify-between">
-                        <span className="text-xs uppercase tracking-wider text-muted-foreground">How sure we are</span>
-                        <span className="text-xs font-semibold tabular-nums">{Math.round(latestScan.confidenceScore * 100)}%</span>
-                      </div>
-                      <div aria-hidden className="h-1.5 overflow-hidden rounded-full bg-surface-2">
-                        <div className="h-full rounded-full bg-success motion-safe:transition-all motion-safe:duration-500" style={{ width: `${progressAttrs(latestScan.confidenceScore * 100, 100, undefined, true).pct ?? 0}%` }} />
-                      </div>
-                    </div>
-                  )}
-                </div>
-              </Panel>
-            )}
           </div>
         )}
 
@@ -816,43 +777,11 @@ export default function KnowledgeDashboard() {
           </div>
         </Panel>
 
-        <KnowledgeTesterPanel />
+        <details className="rounded-3xl border border-hairline bg-surface p-4">
+          <summary className="flex min-h-11 cursor-pointer items-center text-[15px] font-bold tracking-tight">Test your agent&apos;s answers</summary>
+          <div className="mt-3"><KnowledgeTesterPanel /></div>
+        </details>
         </div>
-
-        {/* Processing queue */}
-        {monitoring && processingDocs.length > 0 && (
-          <Panel>
-            <div className="flex items-center justify-between">
-              <h2 className="text-[15px] font-bold tracking-tight">Being prepared</h2>
-              <span className="rounded-full bg-ember-soft px-3 py-1 text-xs font-semibold">{processingDocs.length}</span>
-            </div>
-            <button
-              onClick={() => setProcessingExpanded(p => !p)}
-              className="mt-2 flex min-h-11 items-center gap-1.5 text-sm font-medium text-foreground"
-              aria-expanded={processingExpanded}
-            >
-              <ChevronRight className={cn('size-4 text-muted-foreground transition-transform', processingExpanded && 'rotate-90')} />
-              Show documents being prepared
-            </button>
-            {processingExpanded && (
-              <div className="mt-4 space-y-2">
-                {processingDocs.map(doc => {
-                  const s = docStatusStyle(doc.status);
-                  return (
-                    <div key={doc.id} className="flex items-center gap-3 rounded-xl border border-hairline bg-surface-2/60 p-3">
-                      <RefreshCw className="size-4 shrink-0 animate-spin text-primary" />
-                      <div className="min-w-0 flex-1">
-                        <p className="truncate text-sm">{docTitle(doc)}</p>
-                        {doc.chunkCount > 0 && <p className="mt-0.5 text-xs text-muted-foreground">Nearly ready</p>}
-                      </div>
-                      <StatusChip label={humaniseStatus(doc.status)} chipClass={s.chipClass} dotClass={s.dotClass} />
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </Panel>
-        )}
 
         {/* Bulk action bar */}
         {selectedDocs.size > 0 && (
