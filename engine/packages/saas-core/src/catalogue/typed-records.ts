@@ -620,6 +620,149 @@ export function flattenTypedRecord(record: TypedRecordInput): TypedRecordRow[] {
   }
 }
 
+// ─── Duplicate identity (commerce binding, 2027-01-02) ───────────
+// The same product re-observed under a sale-garble or size-prefixed
+// title lands on a different identityId ("Cooling Bandana 2-Pack"
+// vs "… Christmas Sale ends AEDT", "XL Pet Cooling Mat" vs "Pet
+// Cooling Mat"), so identity equality alone cannot group
+// duplicates — planner tie-breaks then pick one arbitrarily and
+// the stale price/link wins by record order. Core title tokens
+// strip only closed non-identity vocabulary (sale/deadline/
+// timezone garble, size words — size is a variant, pack form —
+// form carries it, dates) so duplicate detection is structural,
+// never a phrase patch and never price-based: two records are
+// duplicates when their core tokens are equal, or one core is a
+// subset of the other AND both point at the same product page.
+// Distinct products sharing a head noun ("Cat Litter Mat" vs
+// "Pet Cooling Mat") are NOT duplicates and stay ambiguous.
+
+const GARBLE_TOKENS = new Set([
+  'sale', 'shop', 'buy', 'new', 'best', 'seller', 'limited',
+  'offer', 'offers', 'christmas', 'arrival', 'guaranteed', 'ends',
+  'ending', 'hurry', 'today', 'only', 'now', 'aedt', 'aest',
+  'acdt', 'acst', 'awst', 'utc', 'gmt', 'jan', 'feb', 'mar',
+  'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'sept', 'oct', 'nov',
+  'dec', 'january', 'february', 'march', 'april', 'june', 'july',
+  'august', 'september', 'october', 'november', 'december',
+  'mon', 'tue', 'tues', 'wed', 'thu', 'thur', 'thurs', 'fri',
+  'sat', 'sun', 'monday', 'tuesday', 'wednesday', 'thursday',
+  'friday', 'saturday', 'sunday',
+]);
+const SIZE_TOKENS = new Set([
+  'xs', 's', 'm', 'l', 'xl', 'xxl', 'xxxl', 'small', 'medium',
+  'large',
+]);
+const CORE_STOP_TOKENS = new Set([
+  'the', 'a', 'an', 'for', 'with', 'and', 'of', 'pack', 'single',
+  'default', 'variant', 'size', 'twin', 'double',
+]);
+
+function coreStem(token: string): string {
+  return token.length > 3 && token.endsWith('s')
+    ? token.slice(0, -1) : token;
+}
+
+/** Title tokens that carry product identity (see header above). */
+export function coreTitleTokens(title: string): string[] {
+  const cleaned = title.toLowerCase()
+    .replace(/\b\d+\s*[- ]?pack\b/g, ' ')
+    .replace(/\bpack of \d+\b/g, ' ');
+  return [...new Set(
+    cleaned.replace(/[^a-z0-9\s-]/g, ' ')
+      .split(/[\s-]+/)
+      .filter((t) => t.length >= 2
+        && !/^\d+$/.test(t)
+        && !GARBLE_TOKENS.has(t)
+        && !SIZE_TOKENS.has(t)
+        && !CORE_STOP_TOKENS.has(t))
+      .map(coreStem),
+  )];
+}
+
+/** True when the title carries sale/deadline garble tokens. */
+export function titleHasGarbleTokens(title: string): boolean {
+  return title.toLowerCase().replace(/[^a-z0-9\s-]/g, ' ')
+    .split(/[\s-]+/)
+    .some((t) => GARBLE_TOKENS.has(t));
+}
+
+function productPageKey(record: TypedRecord): string | null {
+  const url = (record.kind === 'product' ? record.buyUrl : null)
+    ?? record.sourceUrl;
+  if (!url) return null;
+  try {
+    const parsed = new URL(url);
+    return `${parsed.origin}${parsed.pathname.replace(/\/+$/, '')}`;
+  } catch {
+    return null;
+  }
+}
+
+/** Structural duplicate test (see header); never price-based. */
+export function recordsAreDuplicates(
+  a: TypedRecord, b: TypedRecord,
+): boolean {
+  if (a.tenantId !== b.tenantId || a.kind !== b.kind) return false;
+  if (recordIdentityId(a) === recordIdentityId(b)) return true;
+  const coreA = coreTitleTokens(a.title);
+  const coreB = coreTitleTokens(b.title);
+  if (!coreA.length || !coreB.length) return false;
+  const setA = new Set(coreA);
+  const setB = new Set(coreB);
+  const aInB = coreA.every((t) => setB.has(t));
+  const bInA = coreB.every((t) => setA.has(t));
+  if (aInB && bInA) return true;
+  if (!aInB && !bInA) return false;
+  // Subset titles merge only on the same product page, so a
+  // distinct shorter-named product is never swallowed.
+  const pageA = productPageKey(a);
+  return pageA !== null && pageA === productPageKey(b);
+}
+
+/** Group records into duplicate clusters, input order preserved. */
+export function duplicateClusters(
+  records: TypedRecord[],
+): TypedRecord[][] {
+  const clusters: TypedRecord[][] = [];
+  for (const record of records) {
+    const cluster = clusters.find(
+      (c) => c.some((r) => recordsAreDuplicates(r, record)));
+    if (cluster) cluster.push(record);
+    else clusters.push([record]);
+  }
+  return clusters;
+}
+
+/**
+ * Which duplicate's title/link/price is authoritative: owner
+ * approval, then clean (garble-free) title, then active status,
+ * then most recently observed, then a record that actually
+ * carries a buy link / image. Record order never decides.
+ */
+export function recordTrustCompare(
+  a: TypedRecord, b: TypedRecord,
+): number {
+  const rank = (r: TypedRecord) => [
+    Number(r.ownerApproved),
+    Number(!titleHasGarbleTokens(r.title)),
+    r.status === 'active' ? 2 : r.status === 'conflict' ? 1 : 0,
+  ];
+  const ra = rank(a);
+  const rb = rank(b);
+  for (let i = 0; i < ra.length; i++) {
+    if (ra[i] !== rb[i]) return rb[i] - ra[i];
+  }
+  const byObserved = b.observedAt.localeCompare(a.observedAt);
+  if (byObserved !== 0) return byObserved;
+  const linkOf = (r: TypedRecord) =>
+    Number(r.kind === 'product' && Boolean(r.buyUrl ?? r.sourceUrl));
+  if (linkOf(a) !== linkOf(b)) return linkOf(b) - linkOf(a);
+  const imageOf = (r: TypedRecord) =>
+    Number(r.kind === 'product' && Boolean(r.imageUrl));
+  if (imageOf(a) !== imageOf(b)) return imageOf(b) - imageOf(a);
+  return a.title.length - b.title.length || a.id.localeCompare(b.id);
+}
+
 // ─── Regroup: storage rows -> records with options ───────────────
 // The options-regrouping reader. Legacy catalogue rows arrive
 // here too (kind product/service, payload null) and regroup
@@ -664,13 +807,21 @@ export function regroupTypedRows(rows: TypedRecordRow[]): TypedRecord[] {
   const records: TypedRecord[] = [];
   for (const group of groups.values()) {
     // Title/envelope from the most trustworthy row: owner-approved
-    // first, then active, then most recently observed.
+    // first, then live (non-stale), then active, then most
+    // recently observed. A stale garble row never supplies the
+    // title/link while a live row exists (commerce binding jan2).
     const ranked = [...group].sort((a, b) =>
       Number(b.ownerApproved) - Number(a.ownerApproved)
+      || Number(b.status !== 'stale') - Number(a.status !== 'stale')
       || Number(b.status === 'active') - Number(a.status === 'active')
       || b.observedAt.localeCompare(a.observedAt));
     const head = ranked[0];
     const live = group.filter((r) => r.status !== 'stale');
+    // Options come from live rows only: a stale row is a
+    // superseded observation, quarantined here so its price can
+    // never re-enter a quote through regrouping. When every row
+    // is stale the record is stale whole and grounds nothing.
+    const optionRows = live.length ? live : group;
     const envelope: TypedRecordBase = {
       id: typedRecordId(head.tenantId, head.kind, head.identityId),
       tenantId: head.tenantId,
@@ -693,8 +844,18 @@ export function regroupTypedRows(rows: TypedRecordRow[]): TypedRecord[] {
 
     switch (head.kind) {
       case 'product': {
-        const options: ProductOption[] = group
+        const seenOptions = new Set<string>();
+        const options: ProductOption[] = optionRows
           .filter((r) => r.priceCents !== null && r.currency !== null)
+          .filter((r) => {
+            // Exact duplicate option rows (same form/variant/
+            // currency/price from two pages) collapse to one.
+            const key = [r.form, (r.variant ?? '').toLowerCase(),
+              r.currency, r.priceCents].join('|');
+            if (seenOptions.has(key)) return false;
+            seenOptions.add(key);
+            return true;
+          })
           .map((r) => {
             const form = (r.form === 'single' || /^pack[2-9]\d*$/.test(r.form)
               ? r.form : 'single') as ProductOption['form'];
@@ -717,14 +878,21 @@ export function regroupTypedRows(rows: TypedRecordRow[]): TypedRecord[] {
           compareAtCents: options.find((o) => o.compareAtCents !== null)
             ?.compareAtCents ?? null,
           availability: availabilityOf(head.payload?.availability),
-          imageUrl: payloadStr(head.payload, 'imageUrl'),
-          buyUrl: payloadStr(head.payload, 'buyUrl') ?? head.sourceUrl,
+          // Link/image (commerce-binding + GroupC union) from the most trustworthy live row that
+          // actually carries one — a duplicate row without a
+          // link must not shadow the product page link.
+          imageUrl: ranked
+            .map((r) => payloadStr(r.payload, 'imageUrl'))
+            .find((v) => v !== null) ?? null,
+          buyUrl: ranked
+            .map((r) => payloadStr(r.payload, 'buyUrl'))
+            .find((v) => v !== null) ?? head.sourceUrl,
           description: payloadStr(head.payload, 'description'),
         });
         break;
       }
       case 'service': {
-        const options: ServiceOption[] = group.map((r) => {
+        const options: ServiceOption[] = optionRows.map((r) => {
           const label = payloadStr(r.payload, 'label') ?? r.variant ?? head.title;
           const basis = r.payload?.priceBasis;
           return {
@@ -746,7 +914,7 @@ export function regroupTypedRows(rows: TypedRecordRow[]): TypedRecord[] {
         break;
       }
       case 'plan': {
-        const options: PlanOption[] = group
+        const options: PlanOption[] = optionRows
           .filter((r) => r.priceCents !== null && r.currency !== null
             && r.form in PLAN_PERIOD_ORDER)
           .map((r) => ({

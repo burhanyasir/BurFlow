@@ -347,8 +347,10 @@ export async function processPendingWebhookDeliveries(
 
 /** Polling wrapper used by the API server. One pass at a time. */
 export class WebhookDeliveryWorker {
-  private timer: ReturnType<typeof setInterval> | null = null;
+  private timer: ReturnType<typeof setTimeout> | null = null;
   private running = false;
+  private consecutiveFailures = 0;
+  private stopped = false;
 
   constructor(
     private deps: WebhookDeliveryDeps,
@@ -357,10 +359,16 @@ export class WebhookDeliveryWorker {
 
   start(): void {
     if (this.timer) return;
+    this.stopped = false;
     // Seed the heartbeat at start (ops 1453, reminder/autopilot
     // shape): if due-listing fails from boot, the seed ages into
     // stale instead of lastTickAt staying null (never stale).
     recordBackgroundJobTick('webhookDelivery');
+    const schedule = (delayMs: number) => {
+      if (this.stopped) return;
+      this.timer = setTimeout(tick, delayMs);
+      this.timer.unref?.();
+    };
     const tick = () => {
       if (this.running) return;
       this.running = true;
@@ -379,17 +387,49 @@ export class WebhookDeliveryWorker {
           recordBackgroundJobTick('webhookDelivery');
         },
       })
-        .then(() => { if (enumerated) recordBackgroundJobTick('webhookDelivery'); })
-        .catch((err) => logger.error({ err }, 'Webhook delivery pass failed'))
+        .then(() => {
+          if (enumerated) {
+            recordBackgroundJobTick('webhookDelivery');
+            this.consecutiveFailures = 0;
+            schedule(this.intervalMs);
+            return;
+          }
+          // Pass resolved but never enumerated: listPendingRetry
+          // threw and was swallowed into an empty summary (ops
+          // 1453 shape). That is the DB-stall freeze class — back
+          // off exactly like a rejected pass.
+          this.consecutiveFailures += 1;
+          const delay = Math.min(
+            300_000,
+            this.intervalMs * 2 ** Math.min(this.consecutiveFailures, 6));
+          logger.error(
+            { consecutiveFailures: this.consecutiveFailures, nextPollMs: delay },
+            'Webhook delivery enumeration failed — backing off');
+          schedule(delay);
+        })
+        .catch((err) => {
+          // Backoff parity with KbIndexWorker (group D jan2): the
+          // due-listing/claim path is sync-bridge DB work, so a
+          // stalled Neon froze the event loop every fixed 15s.
+          // Exponential backoff (cap 5min) keeps chat's loop while
+          // the DB recovers; heartbeat still ages into stale.
+          this.consecutiveFailures += 1;
+          const delay = Math.min(
+            300_000,
+            this.intervalMs * 2 ** Math.min(this.consecutiveFailures, 6));
+          logger.error(
+            { err, consecutiveFailures: this.consecutiveFailures, nextPollMs: delay },
+            'Webhook delivery pass failed — backing off');
+          schedule(delay);
+        })
         .finally(() => { this.running = false; });
     };
     tick();
-    this.timer = setInterval(tick, this.intervalMs);
-    this.timer.unref?.();
   }
 
   stop(): void {
-    if (this.timer) clearInterval(this.timer);
+    this.stopped = true;
+    if (this.timer) clearTimeout(this.timer);
     this.timer = null;
   }
 

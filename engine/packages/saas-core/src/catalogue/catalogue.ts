@@ -40,6 +40,12 @@ export interface CatalogueRow {
   currency: string;
   compareAtCents: number | null;
   sourceUrl: string | null;
+  /** Scanned product photo (Image: line), or null when the source
+   *  record carried none — never invented (groupC jan2: the typed
+   *  pipeline dropped this, so cards fell back to letter tiles
+   *  beside a catalogue that has photos). Optional so pre-existing
+   *  row literals keep compiling; parser/store always populate. */
+  imageUrl?: string | null;
   /** Hash of the source record text this row was parsed from. */
   sourceHash: string;
   observedAt: string;
@@ -255,6 +261,25 @@ export function parseCatalogueRecords(
     if (!title) continue;
     const productId = catalogueProductId(title);
     const url = block.match(/^URL:\s*(\S+)$/im)?.[1]?.trim() || opts.sourceUrl || null;
+    // GroupC jan2: carry the scanned photo through the typed
+    // record. The scan emitters (JSON-LD / Shopify feed) already
+    // write a labelled Image: line; this parser ignored it, the
+    // store wrote no payload, regroup read imageUrl:null and the
+    // card rendered a letter placeholder. Same acceptance shape
+    // as the legacy card parser: absolute / protocol-relative /
+    // site-relative (resolved against the record URL); placeholder
+    // / spacer / data URIs are catalogue junk, never a photo.
+    const imageRaw = block.match(
+      /^Image:\s*((?:https?:)?\/\/\S+|\/(?![/\\])[^\s"'<>]+)/im)?.[1]?.trim() || '';
+    let imageUrl: string | null = null;
+    if (imageRaw
+      && !/placeholder|spacer|blank\.(?:png|gif|jpe?g)|1x1/i.test(imageRaw)) {
+      if (imageRaw.startsWith('//')) imageUrl = `https:${imageRaw}`;
+      else if (/^https?:\/\//i.test(imageRaw)) imageUrl = imageRaw;
+      else if (url) {
+        try { imageUrl = new URL(imageRaw, url).href; } catch { imageUrl = null; }
+      }
+    }
     const sourceHash = createHash('sha256').update(block.trim()).digest('hex');
     const baseForm: CatalogueForm = kind === 'dish' ? 'menu'
       : kind === 'product' || kind === 'item' ? 'single' : 'service';
@@ -290,6 +315,7 @@ export function parseCatalogueRecords(
         compareAtCents: compareAtCents !== null && compareAtCents > priceCents
           ? compareAtCents : null,
         sourceUrl: url,
+        imageUrl,
         sourceHash,
         observedAt,
         validUntil: opts.validUntil ?? null,

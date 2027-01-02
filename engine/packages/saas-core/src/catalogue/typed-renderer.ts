@@ -285,6 +285,9 @@ const STRINGS: Record<RendererLocale, T> = {
     capabilitySizing: 'Sizing help is not offered here. I can help with what is listed instead.',
     listingPartial: 'Some listed items could not be confirmed here, so this list may be incomplete — the team can confirm the full list.',
     priceNotListed: 'price not listed',
+    freePrice: 'free',
+    cheapestListed: 'Cheapest listed:',
+    mostExpensiveListed: 'Most expensive listed:',
   },
   'roman-urdu': {
     orderHere: 'Yahan se order karein',
@@ -334,6 +337,9 @@ const STRINGS: Record<RendererLocale, T> = {
     capabilitySizing: 'Sizing ki madad yahan offer nahi hoti. Jo listed hai us mein madad kar sakta hoon.',
     listingPartial: 'Kuch listed cheezein yahan confirm nahi ho sakin, is liye ye list mukammal nahi ho sakti — team poori list confirm kar degi.',
     priceNotListed: 'qeemat listed nahi hai',
+    freePrice: 'muft',
+    cheapestListed: 'Sab se sasta listed:',
+    mostExpensiveListed: 'Sab se mehnga listed:',
   },
 };
 
@@ -625,6 +631,11 @@ function renderPlanPricing(
 
 function renderListing(ctx: Ctx, result: ListingResult): RenderSegment {
   const lines: string[] = [];
+  if (result.selection === 'cheapest') {
+    lines.push(ctx.t.cheapestListed);
+  } else if (result.selection === 'most-expensive') {
+    lines.push(ctx.t.mostExpensiveListed);
+  }
   const cards: RenderCard[] = [];
   const ctas: RenderCta[] = [];
   for (const entry of result.entries) {
@@ -647,8 +658,12 @@ function renderListing(ctx: Ctx, result: ListingResult): RenderSegment {
             ? ctx.t.priceNotListed
             : `${label}: ${ctx.t.priceNotListed}`;
         }
-        const price = money(
+        const formatted = money(
           ctx.view, result.claimIds, option.currency, option.priceCents);
+        // A listed 0 is free, stated as free — never a bare
+        // "US$0.00" a reader can miss, and never dropped from
+        // a cheapest selection as if unpriced.
+        const price = option.priceCents === 0 ? ctx.t.freePrice : formatted;
         const basis = option.priceBasis === 'from'
           ? `${ctx.t.from} ${price}`
           : option.priceBasis === 'per-hour'
@@ -879,10 +894,25 @@ export function renderExecution(
     if (!verification.ok) {
       return handoffReplacement(ctx, fallback, verification);
     }
+    // Cards/CTAs match the priced items exactly and dedupe
+    // (commerce binding jan2): the same bound record rendered
+    // in two segments is one card, never a duplicate row.
+    const seenCards = new Set<string>();
+    const cards = segments.flatMap((s) => s.cards).filter((card) => {
+      const key = `${card.recordId}|${card.title}|${card.buyUrl ?? ''}`;
+      if (seenCards.has(key)) return false;
+      seenCards.add(key);
+      return true;
+    });
+    const seenCtas = new Set<string>();
+    const ctas = segments.flatMap((s) => s.ctas).filter((cta) => {
+      const key = `${cta.kind}|${cta.recordId ?? ''}|${cta.url}`;
+      if (seenCtas.has(key)) return false;
+      seenCtas.add(key);
+      return true;
+    });
     return {
-      text, segments, claimIds,
-      cards: segments.flatMap((s) => s.cards),
-      ctas: segments.flatMap((s) => s.ctas),
+      text, segments, claimIds, cards, ctas,
       locale, localeFallback: fallback, verification,
     };
   } catch (error) {

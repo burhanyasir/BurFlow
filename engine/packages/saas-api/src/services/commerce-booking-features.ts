@@ -233,6 +233,8 @@ export interface Recommendation {
   price: string;
   compareAtPrice?: string;
   url?: string;
+  /** Scanned catalogue photo when one exists (groupC jan2). */
+  imageUrl?: string;
   variant?: string;
   /** Visitor words matched in the catalogue title/variant, or catalogue presence. */
   reason: string;
@@ -310,6 +312,13 @@ export function recommendFromCatalogue(
     ...(row.compareAtCents && row.compareAtCents > row.priceCents
       ? { compareAtPrice: formatCatalogueCents(row.currency, row.compareAtCents) } : {}),
     ...(row.sourceUrl && /^https?:\/\//i.test(row.sourceUrl) ? { url: row.sourceUrl } : {}),
+    // Photo may sit on a sibling option row of the same product
+    // while the cheapest-single winner is photo-less.
+    ...(() => {
+      const imageUrl = row.imageUrl
+        || usable.find((r) => r.productId === row.productId && r.imageUrl)?.imageUrl;
+      return imageUrl && /^https?:\/\//i.test(imageUrl) ? { imageUrl } : {};
+    })(),
     ...(row.variant ? { variant: row.variant } : {}),
     reason: matched.length
       ? `Matches what you asked for: ${matched.join(', ')}`
