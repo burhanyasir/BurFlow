@@ -22,5 +22,37 @@
     "erasableSyntaxOnly": true,
     "noFallthroughCasesInSwitch": true
   },
-  "include": ["src"]
+  "include": ["src"],
+  // Quarantine: no-mess dead set (012b8e87) whose deletions snapshot-push cannot ship; no live importers. Remove with the files on a real git push.
+  "exclude": [
+    "src/components/dashboard/Badge.tsx",
+    "src/components/dashboard/DashboardActivityPanel.tsx",
+    "src/components/dashboard/DashboardChartCard.tsx",
+    "src/components/dashboard/DashboardContent.tsx",
+    "src/components/dashboard/DashboardEmptyState.tsx",
+    "src/components/dashboard/DashboardErrorState.tsx",
+    "src/components/dashboard/DashboardFilterBar.tsx",
+    "src/components/dashboard/DashboardLoadingState.tsx",
+    "src/components/dashboard/DashboardMetricGrid.tsx",
+    "src/components/dashboard/DashboardPagination.tsx",
+    "src/components/dashboard/DashboardRightRail.tsx",
+    "src/components/dashboard/DashboardSearch.tsx",
+    "src/components/dashboard/DashboardSection.tsx",
+    "src/components/dashboard/DashboardSidebar.tsx",
+    "src/components/dashboard/DashboardTable.tsx",
+    "src/components/dashboard/DashboardTopbar.tsx",
+    "src/components/dashboard/knowledge/BrandIntelligenceCard.tsx",
+    "src/components/dashboard/knowledge/KbGapConvertModal.tsx",
+    "src/components/dashboard/knowledge/ScanProgressCard.tsx",
+    "src/components/dashboard/sections/DashboardActivityTimelineSection.tsx",
+    "src/components/dashboard/sections/DashboardAiHealthSection.tsx",
+    "src/components/dashboard/sections/DashboardConversationChartSection.tsx",
+    "src/components/dashboard/sections/DashboardKnowledgeHealthSection.tsx",
+    "src/components/dashboard/sections/DashboardKpiSection.tsx",
+    "src/components/dashboard/sections/DashboardRecommendationsSection.tsx",
+    "src/components/dashboard/sections/DashboardUsageBillingSection.tsx",
+    "src/components/dashboard/sections/index.ts",
+    "src/pages/admin/agent/AgentInboxPage.tsx",
+    "src/pages/admin/dashboard/ExecutiveDashboard.tsx"
+  ]
 }
