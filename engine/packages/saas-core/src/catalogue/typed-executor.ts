@@ -1406,13 +1406,18 @@ function listingResult(
     sub, byId, ['product', 'service', 'plan', 'feature']);
   if (!known.length) {
     // Facet bound with no candidate at all (capability-question
-    // half with no overlapping feature record): honest
-    // not-listed, like plan/policy facets. Non-empty but
-    // unknown IDs stay a handoff (planner hallucination).
-    return !(sub.candidateIds ?? []).length
-      && sub.intent === 'features'
-      ? nonAnswer(sub, 'not-listed', 'listing-not-listed')
-      : nonAnswer(sub, 'handoff-team', 'listing-no-records');
+    // half with no overlapping feature record; dietary/menu
+    // attribute half of a compound ask with no listed record
+    // stating it): honest not-listed, like plan/policy facets.
+    // Non-empty but unknown IDs stay a handoff (planner
+    // hallucination).
+    if (!(sub.candidateIds ?? []).length
+      && (sub.intent === 'features' || sub.intent === 'availability')) {
+      return nonAnswer(sub, 'not-listed',
+        sub.intent === 'availability'
+          ? 'availability-not-listed' : 'listing-not-listed');
+    }
+    return nonAnswer(sub, 'handoff-team', 'listing-no-records');
   }
   if (!wanted.length) {
     return nonAnswer(sub, 'handoff-team', 'candidate-kind-mismatch');
@@ -1570,6 +1575,22 @@ function listingResult(
           }
         }
       }
+    }
+
+    // Availability (dietary/menu attribute) entries state the
+    // listed description verbatim — it is the record text that
+    // grounds the attribute ("Vegan."), so a title+price line
+    // alone never leaves the visitor to guess why it matched.
+    // Plain listings keep title+price only.
+    if (!conflict && sub.intent === 'availability'
+      && (primary.kind === 'product' || primary.kind === 'service')
+      && primary.description?.trim()) {
+      const description = primary.description.trim();
+      statements.push(description);
+      entryClaims.push(ledger.add({
+        subrequestId: sub.id, recordId: primary.id,
+        field: 'description', value: description,
+      }));
     }
 
     if (conflict) {
@@ -1982,7 +2003,7 @@ function attributeResult(
 const SLICE_INTENTS: ReadonlySet<string> = new Set([
   'price', 'quantity-total', 'policy', 'plan-pricing',
   'general-info', 'features', 'how-it-works', 'compare',
-  'booking', 'attribute',
+  'booking', 'attribute', 'availability',
 ]);
 
 export function executePlan(
@@ -2124,6 +2145,7 @@ function executeSubrequestInner(
     case 'features':
     case 'how-it-works':
     case 'compare':
+    case 'availability':
       return listingResult(sub, byId, now, ledger);
     case 'booking':
       return bookingResult(sub, byId, now, ledger);
