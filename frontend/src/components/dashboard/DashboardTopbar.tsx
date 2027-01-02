@@ -30,15 +30,15 @@ export function DashboardTopbar({
         {/* Search */}
         <div className={cn('hidden items-center lg:flex', searchOpen && 'flex')}>
           <div className="relative">
-            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+            <Search className="pointer-events-none absolute start-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
             <input
               value={searchValue}
               onChange={(e) => { setSearchValue(e.target.value); onSearch?.(e.target.value); }}
               placeholder={searchPlaceholder}
               aria-label={searchPlaceholder}
-              className="h-10 w-56 rounded-full border border-hairline bg-surface pl-9 pr-9 text-sm text-foreground placeholder:text-muted-foreground transition focus:w-72 focus:border-primary/40 focus:outline-none focus:ring-2 focus:ring-ring"
+              className="h-10 w-56 rounded-full border border-hairline bg-surface ps-9 pe-9 text-sm text-foreground placeholder:text-muted-foreground transition focus:w-72 focus:border-primary/40 focus:outline-none focus:ring-2 focus:ring-ring"
             />
-            <kbd className="absolute right-2.5 top-1/2 hidden -translate-y-1/2 rounded-md border border-hairline bg-surface-2/80 px-1.5 text-[10px] text-muted-foreground/60 lg:inline">/</kbd>
+            <kbd className="absolute end-2.5 top-1/2 hidden -translate-y-1/2 rounded-md border border-hairline bg-surface-2/80 px-1.5 text-[10px] text-muted-foreground/60 lg:inline">/</kbd>
           </div>
         </div>
 
@@ -50,7 +50,7 @@ export function DashboardTopbar({
         >
           <Bell className="h-4 w-4" />
           {notificationCount && notificationCount > 0 ? (
-            <span className="absolute -top-0.5 -right-0.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-primary px-1 text-[9px] font-semibold tabular-nums text-primary-foreground">
+            <span className="absolute -top-0.5 -end-0.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-primary px-1 text-[9px] font-semibold tabular-nums text-primary-foreground">
               {notificationCount > 99 ? '99+' : notificationCount}
             </span>
           ) : null}

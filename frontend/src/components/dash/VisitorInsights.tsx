@@ -74,7 +74,7 @@ function OrderFeedConnect({ navigate, canManageApiKeys }: {
           <summary className="flex min-h-11 cursor-pointer items-center rounded-lg text-sm font-bold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background">
             Connect your store orders so “Bought” counts real sales
           </summary>
-          <ol className="mt-3 list-decimal space-y-2 pl-5 text-sm text-muted-foreground">
+          <ol className="mt-3 list-decimal space-y-2 ps-5 text-sm text-muted-foreground">
             <li>
               In{' '}
               <button type="button" className="inline-flex min-h-11 items-center rounded-lg px-1 font-semibold text-foreground underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" onClick={() => navigate('/dashboard/settings?tab=api-keys')}>

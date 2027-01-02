@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { AlertTriangle, CheckCircle2, HelpCircle, Lightbulb, RefreshCw, Sparkles, Tags } from 'lucide-react';
 import { DashboardLayout } from '../../../components/dashboard';
-import { PageHead, DashButton, Panel, StatCard, EmptyState } from '../../../components/dash/ui';
+import { PageHead, DashButton, Panel, StatCard, EmptyState, ErrorBanner } from '../../../components/dash/ui';
 import { useToast } from '../../../components/ui/Toast';
 import { fetchWithAuth } from '../../../lib/api-client';
 import { KnowledgeQualityPanel } from '../../../components/dashboard/knowledge/KnowledgeQualityPanel';
@@ -76,17 +76,6 @@ function formatDate(dateStr: string): string {
   });
 }
 
-function SectionError({ message, onRetry }: { message: string; onRetry: () => void }) {
-  return (
-    <div role="alert" className="flex flex-col items-center gap-3 rounded-2xl border border-error-300/40 bg-error-300/10 px-4 py-6 text-center">
-      <AlertTriangle className="size-5 text-error-500" aria-hidden />
-      <p className="text-sm text-foreground">{message}</p>
-      <DashButton variant="ghost" onClick={onRetry}>
-        <RefreshCw className="size-4" /> Retry
-      </DashButton>
-    </div>
-  );
-}
 
 function Chip({ label, tone }: { label: string; tone: 'success' | 'warning' | 'error' | 'neutral' }) {
   const styles = {
@@ -302,13 +291,13 @@ export default function UnansweredDashboard() {
       {loading ? (
         <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4" aria-label="Loading questions it could not answer">
           {[0, 1, 2].map((i) => (
-            <div key={i} className="h-36 animate-pulse rounded-2xl border border-hairline bg-surface" />
+            <div key={i} className="h-36 animate-pulse rounded-3xl border border-hairline bg-surface shadow-soft" />
           ))}
         </div>
       ) : (
-        <div className="space-y-6">
+        <div className="space-y-4">
           {errors.stats ? (
-            <SectionError message={errors.stats} onRetry={loadData} />
+            <ErrorBanner message={errors.stats} onRetry={loadData} />
           ) : (
             <div className="grid grid-cols-2 gap-3 tabular-nums sm:gap-4 lg:grid-cols-3">
               <StatCard
@@ -350,13 +339,13 @@ export default function UnansweredDashboard() {
           ) : (
             <>
               <Panel>
-                <h2 className="text-lg font-bold tracking-tight">Similar questions</h2>
+                <h2 className="text-[15px] font-bold tracking-tight">Similar questions</h2>
                 <p className="mt-1 text-sm text-muted-foreground">
                   Similar questions grouped together — answer the biggest group first.
                 </p>
                 <div className="mt-5">
                   {errors.clusters ? (
-                    <SectionError message={errors.clusters} onRetry={loadData} />
+                    <ErrorBanner message={errors.clusters} onRetry={loadData} />
                   ) : sortedClusters.length === 0 ? (
                     <p className="py-6 text-center text-sm text-muted-foreground">
                       No similar questions in this period.
@@ -382,10 +371,10 @@ export default function UnansweredDashboard() {
               </Panel>
 
               <Panel>
-                <h2 className="text-lg font-bold tracking-tight">Questions to answer</h2>
+                <h2 className="text-[15px] font-bold tracking-tight">Questions to answer</h2>
                 <div className="mt-5">
                   {errors.questions ? (
-                    <SectionError message={errors.questions} onRetry={loadData} />
+                    <ErrorBanner message={errors.questions} onRetry={loadData} />
                   ) : questions.length === 0 ? (
                     <p className="py-6 text-center text-sm text-muted-foreground">
                       No questions waiting for an answer in this period.
@@ -420,11 +409,11 @@ export default function UnansweredDashboard() {
                           <caption className="sr-only">Visitor questions waiting for an answer</caption>
                           <thead>
                             <tr className="border-b border-hairline">
-                              <th scope="col" className="px-2 py-3 text-left text-xs font-semibold uppercase tracking-wider text-muted-foreground">Question</th>
-                                                            <th scope="col" className="px-2 py-3 text-left text-xs font-semibold uppercase tracking-wider text-muted-foreground">Status</th>
-                              <th scope="col" className="px-2 py-3 text-left text-xs font-semibold uppercase tracking-wider text-muted-foreground">Needs you</th>
-                              <th scope="col" className="px-2 py-3 text-left text-xs font-semibold uppercase tracking-wider text-muted-foreground">Created</th>
-                              <th scope="col" className="px-2 py-3 text-left text-xs font-semibold uppercase tracking-wider text-muted-foreground">Actions</th>
+                              <th scope="col" className="px-2 py-3 text-start text-xs font-semibold uppercase tracking-wider text-muted-foreground">Question</th>
+                                                            <th scope="col" className="px-2 py-3 text-start text-xs font-semibold uppercase tracking-wider text-muted-foreground">Status</th>
+                              <th scope="col" className="px-2 py-3 text-start text-xs font-semibold uppercase tracking-wider text-muted-foreground">Needs you</th>
+                              <th scope="col" className="px-2 py-3 text-start text-xs font-semibold uppercase tracking-wider text-muted-foreground">Created</th>
+                              <th scope="col" className="px-2 py-3 text-start text-xs font-semibold uppercase tracking-wider text-muted-foreground">Actions</th>
                             </tr>
                           </thead>
                           <tbody>
@@ -468,7 +457,7 @@ export default function UnansweredDashboard() {
           <Panel>
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
-                <h2 className="text-lg font-bold tracking-tight">Suggested answers</h2>
+                <h2 className="text-[15px] font-bold tracking-tight">Suggested answers</h2>
                 <p className="mt-1 text-sm text-muted-foreground">
                   Draft answers based on similar questions, most useful first.
                 </p>
@@ -479,7 +468,7 @@ export default function UnansweredDashboard() {
             </div>
             <div className="mt-5">
               {errors.suggestions ? (
-                <SectionError message={errors.suggestions} onRetry={loadData} />
+                <ErrorBanner message={errors.suggestions} onRetry={loadData} />
               ) : sortedSuggestions.length === 0 ? (
                 <div className="rounded-2xl border border-dashed border-hairline px-4 py-8 text-center">
                   <Lightbulb className="mx-auto size-5 text-muted-foreground" aria-hidden />

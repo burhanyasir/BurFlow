@@ -21,7 +21,7 @@ export interface DashboardKpiSectionProps extends HTMLAttributes<HTMLDivElement>
 
 function KpiCardSkeleton() {
   return (
-    <div className="rounded-2xl border border-hairline bg-surface p-5 shadow-soft space-y-3">
+    <div className="rounded-3xl border border-hairline bg-surface shadow-soft p-5 space-y-3">
       <div className="skeleton h-9 w-9 rounded-xl" />
       <div className="skeleton h-8 w-24" />
       <div className="skeleton h-3 w-20" />
@@ -59,7 +59,7 @@ export function DashboardKpiSection({ metrics, columns = 4, loading, className, 
             key={m.id}
             {...(m.onClick ? { type: 'button' as const, onClick: m.onClick, 'aria-label': `${m.label}: ${m.value}${m.trend ? `, trend ${m.trend.direction} ${m.trend.value}%` : ''}` } : {})}
             className={cn(
-              'w-full rounded-2xl border border-hairline bg-surface p-5 text-left shadow-soft transition duration-200',
+              'w-full rounded-3xl border border-hairline bg-surface shadow-soft p-5 text-start transition duration-200',
               m.onClick && 'cursor-pointer hover:-translate-y-0.5 hover:border-border-strong hover:shadow-lift focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background',
             )}
           >

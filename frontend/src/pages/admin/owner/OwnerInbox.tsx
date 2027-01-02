@@ -284,7 +284,7 @@ export default function OwnerInbox() {
   );
 
   return (
-    <div className="flex h-[calc(100dvh-11rem)] min-h-[28rem] flex-col overflow-hidden rounded-2xl border border-hairline bg-surface sm:h-[calc(100dvh-9rem)]">
+    <div className="flex h-[calc(100dvh-11rem)] min-h-[28rem] flex-col overflow-hidden rounded-3xl border border-hairline bg-surface shadow-soft sm:h-[calc(100dvh-9rem)]">
       {error && (
         <div role="alert" className="flex flex-wrap items-center gap-3 border-b border-error-500/30 bg-error-300/20 px-4 py-3">
           <AlertTriangle className="size-5 shrink-0 text-error-500" />
@@ -304,7 +304,7 @@ export default function OwnerInbox() {
           </h2>
           {!loading && !error && (
             openTickets + pendingPayments === 0 ? (
-              <p className="mb-3 mt-2 rounded-xl border border-hairline bg-surface-2 px-3 py-2 text-xs text-foreground">All clear — nothing is waiting for you here.</p>
+              <p className="mb-3 mt-2 rounded-full border border-hairline bg-surface px-4 py-2 text-xs text-foreground">All clear — nothing is waiting for you here.</p>
             ) : (
               <div className="mb-4 mt-3 space-y-2.5" aria-label="Waiting items">
                 <HBar label="Support waiting" value={openTickets} max={Math.max(openTickets, pendingPayments, 1)} />
@@ -328,7 +328,7 @@ export default function OwnerInbox() {
                 )}
               >
                 {item.icon}
-                <span className="flex-1 text-left">{item.label}</span>
+                <span className="flex-1 text-start">{item.label}</span>
                 {item.badge !== null && item.badge > 0 && (
                   <span aria-label={`${item.badge} waiting for you`} title={`${item.badge} waiting for you`} className="rounded-full bg-warning-300/20 px-1.5 py-0.5 text-xs font-bold text-warning-300">{item.badge}</span>
                 )}
@@ -339,7 +339,7 @@ export default function OwnerInbox() {
 
         <div className="px-4 pb-4">
           <div className="relative">
-            <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
+            <Search className="pointer-events-none absolute start-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
             <label htmlFor="owner-inbox-search" className="sr-only">Search this list by email, business, or words</label>
             <input
               id="owner-inbox-search"
@@ -348,10 +348,10 @@ export default function OwnerInbox() {
               value={listSearch}
               onChange={(e) => setListSearch(e.target.value)}
               placeholder="Search this list…"
-              className="min-h-11 w-full rounded-full border border-hairline bg-surface pl-9 pr-11 text-sm text-foreground outline-none placeholder:text-muted-foreground focus:border-primary/40"
+              className="min-h-11 w-full rounded-full border border-hairline bg-surface ps-9 pe-11 text-sm text-foreground outline-none placeholder:text-muted-foreground focus:border-primary/40"
             />
             {listSearch && (
-              <button type="button" aria-label="Clear inbox search" onClick={() => setListSearch('')} className="absolute right-1 top-1/2 grid size-9 -translate-y-1/2 place-items-center rounded-full text-muted-foreground hover:text-foreground">
+              <button type="button" aria-label="Clear inbox search" onClick={() => setListSearch('')} className="absolute end-1 top-1/2 grid size-9 -translate-y-1/2 place-items-center rounded-full text-muted-foreground hover:text-foreground">
                 <X className="size-4" />
               </button>
             )}
@@ -380,7 +380,7 @@ export default function OwnerInbox() {
               <p className="border-b border-hairline px-4 py-2 text-xs text-muted-foreground">Showing {sortedTickets.length} of {ticketsTotal} support messages — waiting ones first, then the most recent. Older closed messages are not listed here.</p>
             )}
             {visibleTickets.map(t => (
-              <button key={t.id} aria-current={selectedTicket?.id === t.id || undefined} onClick={() => openTicket(t)} className={cn('w-full border-b border-hairline px-4 py-3 text-left transition hover:bg-surface-2', selectedTicket?.id === t.id && 'bg-surface-2')}>
+              <button key={t.id} aria-current={selectedTicket?.id === t.id || undefined} onClick={() => openTicket(t)} className={cn('w-full border-b border-hairline px-4 py-3 text-start transition hover:bg-surface-2', selectedTicket?.id === t.id && 'bg-surface-2')}>
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-sm font-medium min-w-0 flex-1 truncate">{t.user_email}</span>
                   <span className={cn('rounded-full px-1.5 py-0.5 text-xs font-bold', t.status === 'open' ? 'bg-warning-300/20 text-warning-300' : t.status === 'replied' ? 'bg-info-300/20 text-info-300' : 'bg-surface-2 text-muted-foreground')}>{ticketStatusLabel(t.status)}</span>
@@ -403,7 +403,7 @@ export default function OwnerInbox() {
               <p className="border-b border-hairline px-4 py-2 text-xs text-muted-foreground">Showing {sortedConvs.length} of {convsTotal} visitor chats — the most recent first. Older chats are not listed here.</p>
             )}
             {visibleConvs.map(c => (
-              <button key={c.id} aria-current={selectedConv?.id === c.id || undefined} onClick={() => openConversation(c)} className={cn('w-full border-b border-hairline px-4 py-3 text-left transition hover:bg-surface-2', selectedConv?.id === c.id && 'bg-surface-2')}>
+              <button key={c.id} aria-current={selectedConv?.id === c.id || undefined} onClick={() => openConversation(c)} className={cn('w-full border-b border-hairline px-4 py-3 text-start transition hover:bg-surface-2', selectedConv?.id === c.id && 'bg-surface-2')}>
                 <div className="flex items-center justify-between gap-2">
                   <span dir="auto" className="text-sm font-medium min-w-0 flex-1 truncate">{c.tenant_name || 'Visitor chat'}</span>
                   <span className="shrink-0 text-xs text-muted-foreground">{c.message_count} {c.message_count === 1 ? 'message' : 'messages'}</span>
@@ -428,7 +428,7 @@ export default function OwnerInbox() {
               <p className="border-b border-hairline px-4 py-2 text-xs text-muted-foreground">Showing {sortedPayments.length} of {paymentsTotal} payment proofs — waiting ones first, then the most recent. Older decided proofs are not listed here.</p>
             )}
             {visiblePayments.map(p => (
-              <button key={p.id} aria-current={selectedPayment?.id === p.id || undefined} onClick={() => { setSelectedPayment(p); setSelectedTicket(null); setSelectedConv(null); }} className={cn('w-full border-b border-hairline px-4 py-3 text-left transition hover:bg-surface-2', selectedPayment?.id === p.id && 'bg-surface-2')}>
+              <button key={p.id} aria-current={selectedPayment?.id === p.id || undefined} onClick={() => { setSelectedPayment(p); setSelectedTicket(null); setSelectedConv(null); }} className={cn('w-full border-b border-hairline px-4 py-3 text-start transition hover:bg-surface-2', selectedPayment?.id === p.id && 'bg-surface-2')}>
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-sm font-medium min-w-0 flex-1 truncate">{p.user_email}</span>
                   <span className={cn('rounded-full px-1.5 py-0.5 text-xs font-bold', p.status === 'pending' ? 'bg-warning-300/20 text-warning-300' : p.status === 'approved' ? 'bg-success-300/20 text-success-300' : 'bg-error-300/20 text-error-300')}>{paymentStatusLabel(p.status)}</span>
@@ -468,7 +468,7 @@ export default function OwnerInbox() {
                 <span className={cn('rounded-full px-2.5 py-1 text-xs font-bold', selectedPayment.status === 'pending' ? 'bg-warning-300/20 text-warning-300' : selectedPayment.status === 'approved' ? 'bg-success-300/20 text-success-300' : 'bg-error-300/20 text-error-300')}>{paymentStatusLabel(selectedPayment.status)}</span>
               </div>
             </div>
-            <div className="flex-1 overflow-y-auto px-4 py-6 space-y-6 sm:px-6">
+            <div className="flex-1 overflow-y-auto px-4 py-6 space-y-4 sm:px-6">
               <div className="grid gap-4 sm:grid-cols-2">
                 <div className="rounded-xl border border-hairline bg-surface-2 p-4 space-y-2">
                   <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">Account they paid into</p>

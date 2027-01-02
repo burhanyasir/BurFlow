@@ -169,7 +169,7 @@ export default function SignupDashboard() {
 
   return (
     <DashboardLayout>
-      <div className="space-y-6">
+      <div className="space-y-4">
         <PageHead
           title="New signups"
           sub="People who created a BurFlow account, newest first."
@@ -197,17 +197,17 @@ export default function SignupDashboard() {
         {/* Needs your attention — only when something is waiting */}
         {!statsLoading && !loading && !statsError && !listError && ((stats?.today ?? 0) > 0 || noWebsiteOnPage > 0) && (
           <section aria-labelledby="signup-attention-heading" className="rounded-3xl border border-warning-300/30 bg-warning-300/5 p-5">
-            <h2 id="signup-attention-heading" className="text-lg font-bold tracking-tight">Needs your attention</h2>
+            <h2 id="signup-attention-heading" className="text-[15px] font-bold tracking-tight">Needs your attention</h2>
             <ul className="mt-3 space-y-3">
               {!!stats && stats.today > 0 && (
-                <li className="flex flex-wrap items-center gap-3 rounded-2xl border border-hairline bg-surface px-4 py-3">
+                <li className="flex flex-wrap items-center gap-3 rounded-3xl border border-hairline bg-surface shadow-soft px-4 py-3">
                   <span className="grid size-10 shrink-0 place-items-center rounded-full bg-warning-300/20 text-base font-bold tabular-nums text-warning-300">{stats.today}</span>
                   <span className="min-w-0 flex-1 text-sm font-semibold text-foreground">{stats.today} {stats.today === 1 ? 'person' : 'people'} signed up today</span>
                   <a href="#signup-list" className="inline-flex min-h-11 items-center rounded-full border border-primary/30 bg-primary/10 px-4 text-sm font-semibold text-primary">See the list</a>
                 </li>
               )}
               {noWebsiteOnPage > 0 && (
-                <li className="flex flex-wrap items-center gap-3 rounded-2xl border border-hairline bg-surface px-4 py-3">
+                <li className="flex flex-wrap items-center gap-3 rounded-3xl border border-hairline bg-surface shadow-soft px-4 py-3">
                   <span className="grid size-10 shrink-0 place-items-center rounded-full bg-warning-300/20 text-base font-bold tabular-nums text-warning-300">{noWebsiteOnPage}</span>
                   <span className="min-w-0 flex-1">
                     <span className="block text-sm font-semibold text-foreground">{noWebsiteOnPage} on this page gave no website</span>
@@ -242,12 +242,12 @@ export default function SignupDashboard() {
           <div id="signup-list" className="scroll-mt-24">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h2 className="text-lg font-bold tracking-tight">Latest signups</h2>
+              <h2 className="text-[15px] font-bold tracking-tight">Latest signups</h2>
               <p className="mt-1 text-sm text-muted-foreground">Open their website, or email them.</p>
             </div>
             <div className="relative w-full sm:w-auto">
               <label htmlFor="signup-search" className="sr-only">Search signups by name, email, or company</label>
-              <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+              <Search className="pointer-events-none absolute start-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
               <input
                 id="signup-search"
                 dir="auto"
@@ -255,10 +255,10 @@ export default function SignupDashboard() {
                 value={search}
                 onChange={(e) => handleSearchChange(e.target.value)}
                 placeholder="Search by name, email, or company…"
-                className="min-h-11 w-full rounded-full border border-hairline bg-surface pl-9 pr-11 text-sm text-foreground outline-none transition placeholder:text-muted-foreground focus:border-primary/40 focus:shadow-glow sm:w-72"
+                className="min-h-11 w-full rounded-full border border-hairline bg-surface ps-9 pe-11 text-sm text-foreground outline-none transition placeholder:text-muted-foreground focus:border-primary/40 focus:shadow-glow sm:w-72"
               />
               {search && (
-                <button type="button" aria-label="Clear signup search" onClick={() => handleSearchChange('')} className="absolute right-1 top-1/2 grid size-9 -translate-y-1/2 place-items-center rounded-full text-muted-foreground transition hover:bg-surface-2 hover:text-foreground">
+                <button type="button" aria-label="Clear signup search" onClick={() => handleSearchChange('')} className="absolute end-1 top-1/2 grid size-9 -translate-y-1/2 place-items-center rounded-full text-muted-foreground transition hover:bg-surface-2 hover:text-foreground">
                   <X className="size-4" />
                 </button>
               )}
@@ -325,14 +325,14 @@ export default function SignupDashboard() {
           </div>
 
           <div className="mt-5 hidden overflow-x-auto sm:block">
-            <table className="w-full min-w-[640px] text-left text-sm" aria-label="Latest signups">
+            <table className="w-full min-w-[640px] text-start text-sm" aria-label="Latest signups">
               <thead>
                 <tr className="border-b border-hairline text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-                  <th scope="col" className="pb-3 pr-4">Person</th>
-                  <th scope="col" className="pb-3 pr-4">Email</th>
-                  <th scope="col" className="hidden pb-3 pr-4 md:table-cell">Business / website</th>
-                  <th scope="col" className="hidden pb-3 pr-4 sm:table-cell">Signed up</th>
-                  <th scope="col" className="pb-3 pr-4">Where they are</th>
+                  <th scope="col" className="pb-3 pe-4">Person</th>
+                  <th scope="col" className="pb-3 pe-4">Email</th>
+                  <th scope="col" className="hidden pb-3 pe-4 md:table-cell">Business / website</th>
+                  <th scope="col" className="hidden pb-3 pe-4 sm:table-cell">Signed up</th>
+                  <th scope="col" className="pb-3 pe-4">Where they are</th>
                   <th scope="col" className="pb-3 text-right">Next step</th>
                 </tr>
               </thead>
@@ -341,7 +341,7 @@ export default function SignupDashboard() {
                   Array.from({ length: 5 }).map((_, i) => (
                     <tr key={i}>
                       {Array.from({ length: 6 }).map((__, j) => (
-                        <td key={j} className="py-3 pr-4">
+                        <td key={j} className="py-3 pe-4">
                           <div className="h-4 animate-pulse rounded bg-surface-2/60" />
                         </td>
                       ))}
@@ -369,11 +369,11 @@ export default function SignupDashboard() {
                 ) : (
                   items.map((item) => (
                     <tr key={item.id} className="transition hover:bg-surface-2/40">
-                      <td className="py-3 pr-4">
+                      <td className="py-3 pe-4">
                         <span className="font-medium text-foreground"><bdi>{item.name || '—'}</bdi></span>
                       </td>
-                      <td className="py-3 pr-4 text-muted-foreground">{item.email}</td>
-                      <td className="hidden py-3 pr-4 md:table-cell">
+                      <td className="py-3 pe-4 text-muted-foreground">{item.email}</td>
+                      <td className="hidden py-3 pe-4 md:table-cell">
                         <div className="flex flex-col">
                           {item.company && <span className="text-foreground"><bdi>{item.company}</bdi></span>}
                           {item.website && (safeWebsiteHref(item.website) ? (
@@ -392,10 +392,10 @@ export default function SignupDashboard() {
                           {!item.company && !item.website && <span className="text-muted-foreground">—</span>}
                         </div>
                       </td>
-                      <td className="hidden py-3 pr-4 sm:table-cell">
+                      <td className="hidden py-3 pe-4 sm:table-cell">
                         <span className="text-muted-foreground">{formatRelativeTime(item.createdAt)}</span>
                       </td>
-                      <td className="py-3 pr-4">
+                      <td className="py-3 pe-4">
                         <span className={`rounded-full px-2 py-0.5 text-xs font-bold ${isToday(item) ? 'bg-warning-300/20 text-warning-300' : 'bg-surface-2 text-muted-foreground'}`}>{stageLabel(item)}</span>
                         <span className="mt-1 block text-xs text-muted-foreground">{item.website ? 'Website given' : 'No website given'}{planAtSignup(item) ? ` · ${planAtSignup(item)}` : ''}</span>
                         <span className="mt-1 block text-xs text-muted-foreground">{currentState(item)}{item.emailVerified === false ? ' · email not verified yet' : ''}</span>

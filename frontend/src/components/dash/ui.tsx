@@ -1,28 +1,67 @@
 import type { ReactNode } from 'react';
-import { AlertCircle, RefreshCw } from 'lucide-react';
+import { AlertCircle, Loader2, RefreshCw } from 'lucide-react';
 
+/**
+ * Command Centre reference head (2027-01-02 unification): every
+ * dashboard section opens with the same dark-green banner hero as
+ * the Command Centre live-agent banner — lime eyebrow/stats, white
+ * title, pill actions. `variant="plain"` is only for the Command
+ * Centre itself, which already carries that banner. Stats are
+ * optional and must be real measured values, never decoration.
+ */
 export function PageHead({
   title,
   sub,
   eyebrow,
   actions,
+  stats,
+  variant = 'banner',
 }: {
   title: string;
   sub?: string;
   eyebrow?: string;
   actions?: ReactNode;
+  stats?: { value: string; label: string }[];
+  variant?: 'banner' | 'plain';
 }) {
-  return (
-    <div className="mb-5 flex flex-wrap items-end justify-between gap-3 sm:mb-8 sm:gap-4">
-      <div className="min-w-0">
-        {eyebrow ? <p className="eyebrow mb-1.5">{eyebrow}</p> : null}
-        <h1 className="text-[1.65rem] font-bold leading-tight tracking-tight sm:text-2xl md:text-3xl">{title}</h1>
-        {sub ? <p className="mt-1.5 text-sm text-muted-foreground">{sub}</p> : null}
+  if (variant === 'plain') {
+    return (
+      <div className="mb-4 flex flex-wrap items-end justify-between gap-3 sm:mb-5">
+        <div className="min-w-0">
+          {eyebrow ? <p className="eyebrow mb-1.5">{eyebrow}</p> : null}
+          <h1 className="text-2xl font-bold leading-tight tracking-tight sm:text-3xl">{title}</h1>
+          {sub ? <p className="mt-1 text-sm text-muted-foreground">{sub}</p> : null}
+        </div>
+        {actions ? <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto [&>*]:min-h-11">{actions}</div> : null}
       </div>
-      {actions ? <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto [&>*]:min-h-11">{actions}</div> : null}
+    );
+  }
+  return (
+    <div className="mb-4 rounded-3xl bg-[var(--dash-banner)] p-5 text-white shadow-soft sm:mb-5 sm:p-6">
+      <div className="flex flex-wrap items-center gap-x-8 gap-y-4">
+        <div className="min-w-0 flex-1 basis-64">
+          {eyebrow ? <p className="mb-1 text-[11px] font-bold uppercase tracking-[0.18em] text-[var(--dash-lime)]">{eyebrow}</p> : null}
+          <h1 className="text-2xl font-bold leading-tight tracking-tight sm:text-3xl">{title}</h1>
+          {sub ? <p className="mt-1 text-sm text-white/80">{sub}</p> : null}
+        </div>
+        {stats && stats.length > 0 ? (
+          <dl className="flex flex-wrap items-center gap-x-8 gap-y-3">
+            {stats.map((s) => (
+              <div key={s.label}>
+                <dd className="font-display text-2xl font-bold tabular-nums tracking-tight text-[var(--dash-lime)]">{s.value}</dd>
+                <dt className="text-xs text-white/70">{s.label}</dt>
+              </div>
+            ))}
+          </dl>
+        ) : null}
+        {actions ? <div className="banner-head-actions flex w-full flex-wrap items-center gap-2 sm:w-auto [&>*]:min-h-11">{actions}</div> : null}
+      </div>
     </div>
   );
 }
+
+/** Alias naming the reference pattern explicitly for new sections. */
+export const BannerHead = PageHead;
 
 export type DashButtonVariant = 'primary' | 'secondary' | 'ghost' | 'danger';
 
@@ -48,6 +87,7 @@ export function DashButton({
   title,
   ariaLabel,
   ariaPressed,
+  loading = false,
 }: {
   children: ReactNode;
   variant?: DashButtonVariant;
@@ -59,6 +99,7 @@ export function DashButton({
   title?: string;
   ariaLabel?: string;
   ariaPressed?: boolean;
+  loading?: boolean;
 }) {
   const sizing =
     size === 'sm'
@@ -67,16 +108,18 @@ export function DashButton({
   return (
     <button
       type={type}
-      onClick={disabled ? undefined : onClick}
-      disabled={disabled}
+      onClick={disabled || loading ? undefined : onClick}
+      disabled={disabled || loading}
+      aria-busy={loading || undefined}
       title={title}
       aria-label={ariaLabel}
       aria-pressed={ariaPressed}
       aria-disabled={disabled || undefined}
       className={`inline-flex items-center justify-center rounded-full font-semibold transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background ${sizing} ${BUTTON_VARIANTS[variant]} ${
-        disabled ? 'pointer-events-none cursor-not-allowed opacity-60' : ''
+        disabled || loading ? 'pointer-events-none cursor-not-allowed opacity-60' : ''
       } ${className}`}
     >
+      {loading ? <Loader2 className="size-4 animate-spin" aria-hidden="true" /> : null}
       {children}
     </button>
   );
@@ -103,10 +146,10 @@ export function Panel({
   padding?: 'none' | 'sm' | 'md';
 }) {
   const pad =
-    padding === 'none' ? '' : padding === 'sm' ? 'p-4 sm:p-5' : 'p-4 sm:p-6 md:p-8';
+    padding === 'none' ? '' : padding === 'sm' ? 'p-5' : 'p-5 sm:p-6';
   return (
     <div
-      className={`min-w-0 rounded-2xl border sm:rounded-3xl ${PANEL_VARIANTS[variant]} ${pad} ${className}`}
+      className={`min-w-0 rounded-3xl border ${PANEL_VARIANTS[variant]} ${pad} ${className}`}
     >
       {children}
     </div>
@@ -135,8 +178,8 @@ export function PanelHead({
           </span>
         ) : null}
         <div className="min-w-0">
-          <h2 className="text-base font-bold tracking-tight sm:text-lg">{title}</h2>
-          {sub ? <p className="mt-0.5 text-sm text-muted-foreground">{sub}</p> : null}
+          <h2 className="text-[15px] font-bold tracking-tight">{title}</h2>
+          {sub ? <p className="mt-0.5 text-xs text-muted-foreground">{sub}</p> : null}
         </div>
       </div>
       {actions ? <div className="flex shrink-0 flex-wrap items-center gap-2">{actions}</div> : null}
@@ -164,7 +207,7 @@ export function ErrorBanner({
   return (
     <div
       role="alert"
-      className={`flex flex-wrap items-center gap-3 rounded-2xl border border-destructive/25 bg-destructive/[0.05] px-4 py-3.5 ${className}`}
+      className={`flex flex-wrap items-center gap-3 rounded-3xl border border-destructive/25 bg-destructive/[0.05] px-5 py-4 ${className}`}
     >
       <AlertCircle className="size-5 shrink-0 text-destructive" aria-hidden="true" />
       <div className="min-w-0 flex-1">
@@ -216,8 +259,9 @@ export function StatCard({
   help,
   onClick,
   ariaLabel,
+  children,
 }: {
-  icon: ReactNode;
+  icon?: ReactNode;
   label: string;
   value: string;
   hint?: string;
@@ -225,27 +269,35 @@ export function StatCard({
   help?: string;
   onClick?: () => void;
   ariaLabel?: string;
+  children?: ReactNode;
 }) {
+  // Command Centre KPI card: label first, big tabular value, plain
+  // sub-line. Big on mobile (p-5, text-3xl) like the home cards.
   const body = (
     <>
-      <span className="grid size-8 place-items-center rounded-xl bg-ember-soft text-primary sm:size-9">
-        {icon}
+      <span className="flex items-start justify-between gap-2">
+        <span className="text-[13px] font-medium text-muted-foreground">{label}</span>
+        {icon ? (
+          <span className="grid size-8 shrink-0 place-items-center rounded-xl bg-ember-soft text-primary">
+            {icon}
+          </span>
+        ) : null}
       </span>
-      <p className="mt-3 break-words font-display text-2xl font-bold tabular-nums tracking-tight sm:mt-4 sm:text-3xl">{value}</p>
-      <p className="mt-1 text-[13px] leading-snug text-muted-foreground sm:text-sm">{label}</p>
-      {hint ? <p className="mt-2 text-xs text-muted-foreground">{hint}</p> : null}
-      {help ? <p className="mt-1 text-[11px] leading-snug text-muted-foreground">{help}</p> : null}
+      <span className="mt-1 block break-words font-display text-3xl font-bold tabular-nums tracking-tight sm:text-4xl">{value}</span>
+      {hint ? <span className="mt-1 block text-xs text-muted-foreground">{hint}</span> : null}
+      {help ? <span className="mt-1 block text-[11px] leading-snug text-muted-foreground">{help}</span> : null}
+      {children}
     </>
   );
   const base =
-    'min-w-0 rounded-2xl border border-hairline bg-surface p-4 shadow-soft sm:p-5';
+    'min-w-0 rounded-3xl border border-hairline bg-surface p-5 text-start shadow-soft';
   if (onClick) {
     return (
       <button
         type="button"
         onClick={onClick}
         aria-label={ariaLabel || `${label}: ${value}`}
-        className={`${base} w-full text-left transition duration-200 hover:-translate-y-0.5 hover:border-border-strong hover:shadow-lift focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background`}
+        className={`${base} w-full transition duration-200 hover:-translate-y-0.5 hover:shadow-lift focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background`}
       >
         {body}
       </button>
@@ -266,7 +318,7 @@ export function EmptyState({
   actions?: ReactNode;
 }) {
   return (
-    <div className="aurora relative overflow-hidden rounded-3xl border border-hairline bg-surface px-4 py-10 text-center shadow-soft sm:px-6 sm:py-16">
+    <div className="aurora relative overflow-hidden rounded-3xl border border-hairline bg-surface px-5 py-10 text-center shadow-soft sm:px-6 sm:py-12">
       <div className="aurora-layer opacity-60" />
       <span className="mx-auto grid size-14 place-items-center rounded-2xl bg-ember-soft text-primary">
         {icon}

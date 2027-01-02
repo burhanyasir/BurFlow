@@ -34,7 +34,7 @@ export function DashboardActivityPanel({
   const displayItems = items.slice(0, maxItems);
 
   return (
-    <div className={cn('rounded-2xl border border-hairline bg-surface p-5 shadow-soft', className)} {...props}>
+    <div className={cn('rounded-3xl border border-hairline bg-surface shadow-soft p-5', className)} {...props}>
       {title && (
         <div className="mb-4 flex items-center justify-between">
           <h3 className="text-sm font-semibold tracking-tight text-foreground">{title}</h3>
@@ -78,7 +78,7 @@ export function DashboardActivityPanel({
                   ? { href: item.href }
                   : {})}
               className={cn(
-                'flex w-full items-start gap-3 py-2.5 text-left transition',
+                'flex w-full items-start gap-3 py-2.5 text-start transition',
                 i < displayItems.length - 1 && 'border-b border-hairline',
                 (item.onClick || item.href) && 'cursor-pointer hover:bg-surface-2/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
               )}

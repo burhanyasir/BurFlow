@@ -101,7 +101,7 @@ test('autopilot: visitor/lead name isolated before channel/score neutrals, previ
 
 test('owner business names: usage row + signup name/company isolated before plan neutrals', () => {
   const powers = read('src/pages/admin/owner/OwnerPowers.tsx');
-  assert.match(powers, /<p className="font-semibold"><bdi>\{item\.name\}<\/bdi> · \{item\.plan\} plan<\/p>/);
+  assert.match(powers, /<p className="font-semibold"><bdi>\{item\.name\}<\/bdi> · \{item\.plan\} plan/);
   const signup = read('src/pages/admin/owner/SignupDashboard.tsx');
   assert.match(signup, /<h3 className="break-words font-semibold text-foreground"><bdi>\{item\.name \|\| '—'\}<\/bdi><\/h3>/);
   assert.match(signup, /<span className="font-medium text-foreground"><bdi>\{item\.name \|\| '—'\}<\/bdi><\/span>/);

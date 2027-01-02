@@ -113,7 +113,7 @@ export function CatalogueConflictsPanel() {
             ? <AlertTriangle className="size-5 text-amber-500" />
             : <Tags className="size-5" />}
           <div>
-            <h2 className="text-lg font-bold tracking-tight">
+            <h2 className="text-[15px] font-bold tracking-tight">
               {conflicts.length > 0
                 ? `Price conflicts to review (${conflicts.length})`
                 : 'Price catalogue'}

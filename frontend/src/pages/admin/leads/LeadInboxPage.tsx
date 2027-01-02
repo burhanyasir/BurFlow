@@ -177,9 +177,9 @@ function RescheduleForm({ booking, busy, date, time, error, onDate, onTime, onSa
   onSave: () => void;
   onCancel: () => void;
 }) {
-  const fieldClass = 'mt-1 block min-h-11 rounded-xl border border-hairline bg-surface px-3 py-2 text-base text-foreground focus:outline-none focus:ring-2 focus:ring-primary sm:text-sm';
+  const fieldClass = 'mt-1 block min-h-11 rounded-full border border-hairline bg-surface px-4 py-2 text-base text-foreground focus:outline-none focus:ring-2 focus:ring-primary sm:text-sm';
   return (
-    <div className="mt-3 rounded-2xl border border-hairline bg-surface p-3">
+    <div className="mt-3 rounded-3xl border border-hairline bg-surface shadow-soft p-3">
       <div className="flex flex-wrap items-end gap-3">
         <label className="text-xs font-medium text-foreground/80">
           New date
@@ -589,7 +589,7 @@ export default function LeadInboxPage() {
 
   return (
     <DashboardLayout>
-      <div className="space-y-6">
+      <div className="space-y-4">
         <PageHead
           title={customersLabel(kind, bookingVisible)}
           sub={`${total} ${isStore ? `customer${total === 1 ? '' : 's'}` : `lead${total === 1 ? '' : 's'}`} across 5 stages${qualifiedTotal !== null ? ` · ${qualifiedTotal} ready to contact` : ''}${bookingVisible ? ` — ${bookingRequestsLabel(kind).toLowerCase()} and follow-ups in one place.` : ''}`}
@@ -632,7 +632,7 @@ export default function LeadInboxPage() {
 
         <Panel>
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-lg font-bold tracking-tight">CRM</h2>
+            <h2 className="text-[15px] font-bold tracking-tight">CRM</h2>
             <span className="text-xs tabular-nums text-muted-foreground">
               {visibleLeads.length} shown{boardFiltered ? ' with these filters' : ''}
             </span>
@@ -876,13 +876,13 @@ export default function LeadInboxPage() {
                   <table className="w-full text-sm">
                     <thead>
                       <tr className="border-b border-hairline">
-                        <th className="text-left py-2 font-medium text-muted-foreground">Name</th>
-                        <th className="text-left py-2 font-medium text-muted-foreground">Email</th>
-                        <th className="text-left py-2 font-medium text-muted-foreground">Stage</th>
-                        <th className="text-left py-2 font-medium text-muted-foreground">Tag</th>
-                        <th className="text-left py-2 font-medium text-muted-foreground">Follow-up</th>
-                        <th className="text-left py-2 font-medium text-muted-foreground">Owner</th>
-                        <th className="text-left py-2 font-medium text-muted-foreground">Interest / value</th>
+                        <th className="text-start py-2 font-medium text-muted-foreground">Name</th>
+                        <th className="text-start py-2 font-medium text-muted-foreground">Email</th>
+                        <th className="text-start py-2 font-medium text-muted-foreground">Stage</th>
+                        <th className="text-start py-2 font-medium text-muted-foreground">Tag</th>
+                        <th className="text-start py-2 font-medium text-muted-foreground">Follow-up</th>
+                        <th className="text-start py-2 font-medium text-muted-foreground">Owner</th>
+                        <th className="text-start py-2 font-medium text-muted-foreground">Interest / value</th>
                         <th className="text-right py-2 font-medium text-muted-foreground">Actions</th>
                       </tr>
                     </thead>
@@ -1008,7 +1008,7 @@ export default function LeadInboxPage() {
         {bookingVisible && (
         <Panel>
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="text-lg font-bold tracking-tight">{bookingRequestsLabel(kind)}</h2>
+              <h2 className="text-[15px] font-bold tracking-tight">{bookingRequestsLabel(kind)}</h2>
               <DashButton
                 variant="ghost"
                 onClick={() => downloadIcs('/leads/bookings/calendar.ics?status=confirmed', 'burflow-bookings.ics')}
@@ -1127,12 +1127,12 @@ export default function LeadInboxPage() {
                 <table className="w-full text-sm">
                   <thead>
                     <tr className="border-b border-hairline">
-                      <th className="text-left py-2 font-medium text-muted-foreground">Request</th>
-                      <th className="text-left py-2 font-medium text-muted-foreground">Visitor</th>
-                      <th className="text-left py-2 font-medium text-muted-foreground">Preferred</th>
-                      <th className="text-left py-2 font-medium text-muted-foreground">Service</th>
-                      {shouldShowPartyColumn(bookings) && <th className="text-left py-2 font-medium text-muted-foreground">Party</th>}
-                      <th className="text-left py-2 font-medium text-muted-foreground">Status</th>
+                      <th className="text-start py-2 font-medium text-muted-foreground">Request</th>
+                      <th className="text-start py-2 font-medium text-muted-foreground">Visitor</th>
+                      <th className="text-start py-2 font-medium text-muted-foreground">Preferred</th>
+                      <th className="text-start py-2 font-medium text-muted-foreground">Service</th>
+                      {shouldShowPartyColumn(bookings) && <th className="text-start py-2 font-medium text-muted-foreground">Party</th>}
+                      <th className="text-start py-2 font-medium text-muted-foreground">Status</th>
                       <th className="text-right py-2 font-medium text-muted-foreground">Actions</th>
                     </tr>
                   </thead>
@@ -1201,7 +1201,7 @@ export default function LeadInboxPage() {
         )}
 
         <Panel>
-          <h2 className="text-lg font-bold tracking-tight">{recordDealActionLabel(kind)}</h2>
+          <h2 className="text-[15px] font-bold tracking-tight">{recordDealActionLabel(kind)}</h2>
           <div className="mt-3">
             <p className="text-sm text-muted-foreground mb-3">
               When a lead turns into a {recordedDealNoun(kind, 1)}, record the value here. Only recorded values count under Results. You can also set an expected value for open leads — it is labelled as an estimate and never counts as a {recordedDealNoun(kind, 1)}.
@@ -1210,7 +1210,7 @@ export default function LeadInboxPage() {
               <label className="text-xs text-foreground/80">
                 Lead
                 <select
-                  className="mt-1 block min-h-11 min-w-52 rounded-xl border border-hairline bg-surface px-3 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary"
+                  className="mt-1 block min-h-11 min-w-52 rounded-full border border-hairline bg-surface px-4 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary"
                   value={revenueLeadId}
                   onChange={e => setRevenueLeadId(e.target.value)}
                 >
@@ -1223,7 +1223,7 @@ export default function LeadInboxPage() {
               <label className="text-xs text-foreground/80">
                 Amount
                 <input
-                  className="mt-1 block min-h-11 w-32 rounded-xl border border-hairline bg-surface px-3 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary"
+                  className="mt-1 block min-h-11 w-32 rounded-full border border-hairline bg-surface px-4 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary"
                   inputMode="decimal" placeholder="2500" value={revenueAmount}
                   onChange={e => setRevenueAmount(e.target.value)}
                 />
@@ -1231,7 +1231,7 @@ export default function LeadInboxPage() {
               <label className="text-xs text-foreground/80">
                 Currency
                 <input
-                  className="mt-1 block min-h-11 w-20 rounded-xl border border-hairline bg-surface px-3 text-sm uppercase text-foreground focus:outline-none focus:ring-2 focus:ring-primary"
+                  className="mt-1 block min-h-11 w-20 rounded-full border border-hairline bg-surface px-4 text-sm uppercase text-foreground focus:outline-none focus:ring-2 focus:ring-primary"
                   maxLength={3} value={revenueCurrency}
                   onChange={e => setRevenueCurrency(e.target.value)}
                 />

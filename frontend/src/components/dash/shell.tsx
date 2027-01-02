@@ -267,7 +267,7 @@ function ActionInboxBell({
       >
         <Bell className="size-4" />
         {total > 0 && (
-          <span className="absolute -right-0.5 -top-0.5 grid min-w-5 place-items-center rounded-full bg-primary px-1 text-[10px] font-bold leading-5 text-primary-foreground">
+          <span className="absolute -end-0.5 -top-0.5 grid min-w-5 place-items-center rounded-full bg-primary px-1 text-[10px] font-bold leading-5 text-primary-foreground">
             {total > 99 ? '99+' : truncated ? `${total}+` : total}
           </span>
         )}
@@ -275,7 +275,7 @@ function ActionInboxBell({
       {open && (
         <div
           ref={popupRef}
-          className="absolute right-0 top-12 z-40 w-[min(22rem,calc(100vw-2rem))] overflow-hidden rounded-2xl border border-hairline bg-surface shadow-soft"
+          className="absolute end-0 top-12 z-40 w-[min(22rem,calc(100vw-2rem))] overflow-hidden rounded-3xl border border-hairline bg-surface shadow-soft"
         >
           <div className="flex items-center justify-between border-b border-hairline px-4 py-3">
             <p className="text-sm font-semibold">Needs your attention</p>
@@ -327,7 +327,7 @@ function ActionInboxBell({
                     tabIndex={-1}
                     data-menu-focus-id={item.id}
                     onClick={() => { setOpen(false); navigate(item.href); }}
-                    className="flex w-full items-start gap-3 rounded-lg px-2.5 py-2.5 text-left transition hover:bg-surface-2 focus:bg-surface-2"
+                    className="flex w-full items-start gap-3 rounded-lg px-2.5 py-2.5 text-start transition hover:bg-surface-2 focus:bg-surface-2"
                   >
                     <span className={`mt-0.5 shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
                       item.priority === 'high' ? 'bg-primary text-primary-foreground' : 'bg-ember-soft text-foreground'
@@ -701,7 +701,7 @@ export function DashShell({
         {active && (
           <span
             aria-hidden="true"
-            className="absolute -left-3 top-1/2 h-5 w-[3px] -translate-y-1/2 rounded-r-full bg-[var(--dash-lime)]"
+            className="absolute -start-3 top-1/2 h-5 w-[3px] -translate-y-1/2 rounded-r-full bg-[var(--dash-lime)]"
           />
         )}
         <item.icon className={`size-4 shrink-0 ${active ? 'text-primary' : ''}`} />
@@ -710,7 +710,7 @@ export function DashShell({
           <span
             aria-hidden="true"
             className={`grid min-w-5 shrink-0 place-items-center rounded-full bg-[var(--dash-lime)] px-1 text-[10px] font-bold leading-5 text-[var(--dash-banner)] ${
-              compact ? 'absolute -right-0.5 -top-0.5' : ''
+              compact ? 'absolute -end-0.5 -top-0.5' : ''
             }`}
           >
             {badge > 99 ? '99+' : badgeCapped(item) ? `${badge}+` : badge}
@@ -749,7 +749,7 @@ export function DashShell({
             aria-controls={sidebarId}
             onClick={() => setCollapsed((c) => !c)}
             className={`grid size-11 shrink-0 place-items-center rounded-lg border border-white/20 bg-[var(--dash-sidebar)] text-white/80 transition hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--dash-lime)] ${
-              collapsed ? 'absolute -right-[22px] top-4 z-10 shadow-soft' : 'ml-auto'
+              collapsed ? 'absolute -end-[22px] top-4 z-10 shadow-soft' : 'ms-auto'
             }`}
           >
             <ChevronLeft className={`size-4 transition ${collapsed ? 'rotate-180' : ''}`} />
@@ -784,14 +784,14 @@ export function DashShell({
               }`}
             >
               <MoreHorizontal className={`size-4 shrink-0 ${moreActive && !moreExpanded ? 'text-primary' : ''}`} />
-              {!collapsed && <span className="min-w-0 flex-1 text-left">More</span>}
+              {!collapsed && <span className="min-w-0 flex-1 text-start">More</span>}
               {!collapsed && moreBadgeTotal > 0 && (
                 <span aria-hidden="true" className="grid min-w-5 shrink-0 place-items-center rounded-full bg-[var(--dash-lime)] px-1 text-[10px] font-bold leading-5 text-[var(--dash-banner)]">
                   {moreBadgeTotal > 99 ? '99+' : moreCapped ? `${moreBadgeTotal}+` : moreBadgeTotal}
                 </span>
               )}
               {collapsed && moreBadgeTotal > 0 && (
-                <span aria-hidden="true" className="absolute -right-0.5 -top-0.5 grid min-w-5 place-items-center rounded-full bg-[var(--dash-lime)] px-1 text-[10px] font-bold leading-5 text-[var(--dash-banner)]">
+                <span aria-hidden="true" className="absolute -end-0.5 -top-0.5 grid min-w-5 place-items-center rounded-full bg-[var(--dash-lime)] px-1 text-[10px] font-bold leading-5 text-[var(--dash-banner)]">
                   {moreBadgeTotal > 99 ? '99+' : moreCapped ? `${moreBadgeTotal}+` : moreBadgeTotal}
                 </span>
               )}
@@ -895,8 +895,8 @@ export function DashShell({
             {routeTitle(pathname, visibleNav, locationSearch)}
           </p>
           <WorkspaceSwitcher />
-          <div className="relative ml-auto hidden w-full min-w-0 max-w-sm shrink sm:block">
-            <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+          <div className="relative ms-auto hidden w-full min-w-0 max-w-sm shrink sm:block">
+            <Search className="pointer-events-none absolute start-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
             <input
               aria-label="Search chats"
               dir="auto"
@@ -904,14 +904,14 @@ export function DashShell({
               onChange={(e) => setSearch(e.target.value)}
               onKeyDown={(e) => { if (e.key === 'Enter' && search.trim()) navigate(`/dashboard/conversations?q=${encodeURIComponent(search.trim())}`); if (e.key === 'Escape') setSearch(''); }}
               placeholder="Search chats…"
-              className="h-11 w-full rounded-full border border-hairline bg-surface pl-9 pr-11 text-sm outline-none transition placeholder:text-muted-foreground focus:border-primary/40 focus:shadow-glow"
+              className="h-11 w-full rounded-full border border-hairline bg-surface ps-9 pe-11 text-sm outline-none transition placeholder:text-muted-foreground focus:border-primary/40 focus:shadow-glow"
             />
             {search && (
               <button
                 type="button"
                 aria-label="Clear search"
                 onClick={() => setSearch('')}
-                className="absolute right-0.5 top-1/2 grid size-9 -translate-y-1/2 place-items-center rounded-full text-muted-foreground transition hover:bg-surface-2 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                className="absolute end-0.5 top-1/2 grid size-9 -translate-y-1/2 place-items-center rounded-full text-muted-foreground transition hover:bg-surface-2 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
                 <X className="size-3.5" />
               </button>
@@ -923,7 +923,7 @@ export function DashShell({
             aria-expanded={mobileSearchOpen}
             aria-controls={mobileSearchOpen ? mobileSearchId : undefined}
             onClick={() => setMobileSearchOpen((o) => !o)}
-            className="ml-auto grid size-11 shrink-0 place-items-center rounded-full border border-hairline bg-surface text-muted-foreground transition hover:text-foreground sm:hidden"
+            className="ms-auto grid size-11 shrink-0 place-items-center rounded-full border border-hairline bg-surface text-muted-foreground transition hover:text-foreground sm:hidden"
           >
             <Search className="size-4" />
           </button>
@@ -939,7 +939,7 @@ export function DashShell({
         {mobileSearchOpen && (
           <div id={mobileSearchId} className="border-b border-hairline bg-[var(--dash-cream)]/95 px-4 py-2.5 backdrop-blur-md sm:hidden">
             <div className="relative">
-              <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+              <Search className="pointer-events-none absolute start-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
               <input
                 autoFocus
                 aria-label="Search chats"
@@ -948,14 +948,14 @@ export function DashShell({
                 onChange={(e) => setSearch(e.target.value)}
                 onKeyDown={(e) => { if (e.key === 'Enter' && search.trim()) navigate(`/dashboard/conversations?q=${encodeURIComponent(search.trim())}`); if (e.key === 'Escape') { setSearch(''); setMobileSearchOpen(false); mobileSearchToggleRef.current?.focus(); } }}
                 placeholder="Search chats…"
-                className="h-11 w-full rounded-full border border-hairline bg-surface pl-9 pr-11 text-base outline-none transition placeholder:text-muted-foreground focus:border-primary/40 focus:shadow-glow"
+                className="h-11 w-full rounded-full border border-hairline bg-surface ps-9 pe-11 text-base outline-none transition placeholder:text-muted-foreground focus:border-primary/40 focus:shadow-glow"
               />
               {search && (
                 <button
                   type="button"
                   aria-label="Clear search"
                   onClick={() => setSearch('')}
-                  className="absolute right-0.5 top-1/2 grid size-10 -translate-y-1/2 place-items-center rounded-full text-muted-foreground transition hover:bg-surface-2 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  className="absolute end-0.5 top-1/2 grid size-10 -translate-y-1/2 place-items-center rounded-full text-muted-foreground transition hover:bg-surface-2 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
                   <X className="size-4" />
                 </button>
@@ -989,7 +989,7 @@ export function DashShell({
                 <span className="relative">
                   <item.icon className="size-5 shrink-0" />
                   {badge > 0 && (
-                    <span aria-hidden="true" className="absolute -right-3 -top-1.5 grid min-w-4 place-items-center rounded-full bg-primary px-0.5 text-[9px] font-bold leading-4 text-primary-foreground">
+                    <span aria-hidden="true" className="absolute -end-3 -top-1.5 grid min-w-4 place-items-center rounded-full bg-primary px-0.5 text-[9px] font-bold leading-4 text-primary-foreground">
                       {badge > 99 ? '99+' : badgeCapped(item) ? `${badge}+` : badge}
                     </span>
                   )}
@@ -1011,7 +1011,7 @@ export function DashShell({
             <span className="relative">
               <MoreHorizontal className="size-5 shrink-0" />
               {overflowBadgeTotal > 0 && (
-                <span aria-hidden="true" className="absolute -right-3 -top-1.5 grid min-w-4 place-items-center rounded-full bg-primary px-0.5 text-[9px] font-bold leading-4 text-primary-foreground">
+                <span aria-hidden="true" className="absolute -end-3 -top-1.5 grid min-w-4 place-items-center rounded-full bg-primary px-0.5 text-[9px] font-bold leading-4 text-primary-foreground">
                   {overflowBadgeTotal > 99 ? '99+' : overflowCapped ? `${overflowBadgeTotal}+` : overflowBadgeTotal}
                 </span>
               )}

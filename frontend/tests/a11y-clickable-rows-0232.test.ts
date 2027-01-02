@@ -47,7 +47,7 @@ test('recommendations: no fake affordance, focus visible', () => {
     'pointer affordance only on actionable rows');
   assert.match(recs, /focus-visible:ring-2/, 'keyboard focus must be visible');
   assert.match(recs, /w-full/, 'button/link row keeps full-width layout');
-  assert.match(recs, /text-left/, 'button/link row keeps left-aligned layout');
+  assert.match(recs, /text-start/, 'button/link row keeps start-aligned layout (RTL-safe)');
 });
 
 test('knowledge sources: actionable row is a real button, not a click div', () => {
@@ -58,5 +58,5 @@ test('knowledge sources: actionable row is a real button, not a click div', () =
   assert.match(know, /type: 'button' as const, onClick: \(\) => onSourceClick\?\.\(s\)/);
   assert.match(know, /focus-visible:ring-2/, 'keyboard focus must be visible');
   assert.match(know, /w-full/, 'button row keeps full-width layout');
-  assert.match(know, /text-left/, 'button row keeps left-aligned layout');
+  assert.match(know, /text-start/, 'button row keeps start-aligned layout (RTL-safe)');
 });

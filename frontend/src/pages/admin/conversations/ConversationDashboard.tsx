@@ -170,7 +170,7 @@ export default function ConversationDashboard() {
 
   return (
     <DashboardLayout>
-      <div className="space-y-6">
+      <div className="space-y-4">
         <PageHead
           title="Live chats"
           sub="Every chat with a visitor. Chats marked “Waiting for you” need a person to reply."
@@ -251,7 +251,7 @@ export default function ConversationDashboard() {
 
         {loading ? (
           <Panel>
-            <h2 className="text-lg font-bold tracking-tight">Conversations</h2>
+            <h2 className="text-[15px] font-bold tracking-tight">Conversations</h2>
             <div className="mt-4 space-y-3">
               {[0, 1, 2, 3, 4].map((i) => (
                 <div key={i} className="h-16 animate-pulse rounded-xl border border-hairline bg-surface-2/60" />
@@ -290,7 +290,7 @@ export default function ConversationDashboard() {
         ) : (
           <Panel>
             <div className="flex items-center justify-between">
-              <h2 className="text-lg font-bold tracking-tight">Conversations</h2>
+              <h2 className="text-[15px] font-bold tracking-tight">Conversations</h2>
               <span className="rounded-full bg-ember-soft px-3 py-1 text-xs font-semibold">{total}</span>
             </div>
             <div className="mt-4 space-y-3">

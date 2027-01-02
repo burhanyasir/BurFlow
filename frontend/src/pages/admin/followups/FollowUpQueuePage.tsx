@@ -148,7 +148,7 @@ export default function FollowUpQueuePage() {
 
   return (
     <DashboardLayout>
-      <div className="space-y-6">
+      <div className="space-y-4">
         <PageHead
           title="Follow-ups"
           sub={`${total} ${total === 1 ? 'person' : 'people'} to follow up with, most urgent first.`}
@@ -202,7 +202,7 @@ export default function FollowUpQueuePage() {
           grouped.map(group => (
             <Panel key={group.id}>
               <div className="flex flex-wrap items-center gap-2">
-                <h2 className="text-lg font-bold tracking-tight">{group.label}</h2>
+                <h2 className="text-[15px] font-bold tracking-tight">{group.label}</h2>
                 <span className={`rounded-full px-2.5 py-0.5 text-xs font-semibold tabular-nums ${group.id === 'overdue' ? 'bg-error-300/25 text-error-500' : 'bg-ember-soft'}`}>
                   {group.items.length}
                 </span>

@@ -23,12 +23,12 @@ function displayName(s: AgentSession): string {
 
 function stateChip(s: AgentSession, myId?: string): { label: string; cls: string } {
   if (s.assignedAgentId && s.assignedAgentId === myId) {
-    return { label: 'You are replying', cls: 'bg-[#dff0e4] text-[#005c46]' };
+    return { label: 'You are replying', cls: 'bg-ember-soft text-primary' };
   }
   if (s.needsTakeover || s.pendingHandoff) {
-    return { label: 'Needs you', cls: 'bg-[#fdeed3] text-[#8a5a00]' };
+    return { label: 'Needs you', cls: 'bg-warning/10 text-warning' };
   }
-  return { label: 'AI replying', cls: 'bg-[#dff0e4] text-[#005c46]' };
+  return { label: 'AI replying', cls: 'bg-ember-soft text-primary' };
 }
 
 export default function MyChats({
@@ -165,15 +165,15 @@ export default function MyChats({
   return (
     <div className="grid gap-4 lg:grid-cols-[320px_1fr_280px]">
       {/* Conversation list */}
-      <section className="rounded-2xl bg-white p-4 shadow-sm" aria-label="Conversations">
-        <h2 className="text-base font-bold text-[#12211a]">Conversations</h2>
+      <section className="rounded-3xl border border-hairline bg-surface p-5 shadow-soft" aria-label="Conversations">
+        <h2 className="text-base font-bold text-foreground">Conversations</h2>
         <label className="sr-only" htmlFor="agent-chat-search">Search chats</label>
         <input
           id="agent-chat-search"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
           placeholder="Search chats"
-          className="mt-3 min-h-11 w-full rounded-xl border border-[#d8e2da] px-3 text-sm outline-none focus:border-[#005c46]"
+          className="mt-3 min-h-11 w-full rounded-xl border border-hairline px-3 text-sm outline-none focus:border-primary"
         />
         <div className="mt-3 flex flex-wrap gap-2" role="group" aria-label="Filter chats">
           {FILTERS.map((f) => (
@@ -184,31 +184,31 @@ export default function MyChats({
               onClick={() => { setFilter(f.id); setSelectedId(null); selectedRef.current = null; }}
               className={`min-h-11 whitespace-nowrap rounded-full px-3.5 text-sm font-semibold ${
                 filter === f.id
-                  ? 'bg-[#005c46] text-white'
-                  : 'border border-[#005c46] text-[#005c46] hover:bg-[#eef5ef]'
+                  ? 'bg-[var(--dash-sidebar)] text-white'
+                  : 'border border-primary text-primary hover:bg-ember-soft'
               }`}
             >
               {f.label}
             </button>
           ))}
         </div>
-        <ul className="mt-3 divide-y divide-[#edf1ed]">
+        <ul className="mt-3 divide-y divide-hairline">
           {filter === 'closed' ? (
             closed.length === 0 ? (
-              <li className="py-6 text-sm text-[#68766d]">No closed chats yet.</li>
+              <li className="py-6 text-sm text-muted-foreground">No closed chats yet.</li>
             ) : closed.map((c) => (
               <li key={c.id}>
                 <button
                   type="button"
                   onClick={() => selectClosed(c)}
-                  className={`flex min-h-11 w-full items-center gap-3 rounded-xl px-2 py-3 text-left hover:bg-[#f4f8f4] ${selectedId === c.id ? 'bg-[#eef5ef]' : ''}`}
+                  className={`flex min-h-11 w-full items-center gap-3 rounded-xl px-2 py-3 text-start hover:bg-surface-2 ${selectedId === c.id ? 'bg-ember-soft' : ''}`}
                 >
-                  <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#dff0e4] text-xs font-bold text-[#005c46]">✓</span>
+                  <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-ember-soft text-xs font-bold text-primary">✓</span>
                   <span className="min-w-0">
-                    <span className="block truncate text-sm font-semibold text-[#12211a]">
+                    <span className="block truncate text-sm font-semibold text-foreground">
                       Closed chat · {c.messageCount} messages
                     </span>
-                    <span className="block truncate text-xs text-[#68766d]">
+                    <span className="block truncate text-xs text-muted-foreground">
                       {c.resolvedAt ? new Date(c.resolvedAt).toLocaleDateString() : ''}
                       {c.lastMessage ? ` · ${c.lastMessage}` : ''}
                     </span>
@@ -217,7 +217,7 @@ export default function MyChats({
               </li>
             ))
           ) : visible.length === 0 ? (
-            <li className="py-6 text-sm text-[#68766d]">
+            <li className="py-6 text-sm text-muted-foreground">
               {sessions.length === 0
                 ? 'No chats assigned to you yet. New visitor chats that need a person will appear here.'
                 : 'No chats match this filter.'}
@@ -230,14 +230,14 @@ export default function MyChats({
                   type="button"
                   onClick={() => select(s)}
                   aria-current={selectedId === s.id || undefined}
-                  className={`flex min-h-11 w-full items-center gap-3 rounded-xl px-2 py-3 text-left hover:bg-[#f4f8f4] ${selectedId === s.id ? 'bg-[#eef5ef]' : ''}`}
+                  className={`flex min-h-11 w-full items-center gap-3 rounded-xl px-2 py-3 text-start hover:bg-surface-2 ${selectedId === s.id ? 'bg-ember-soft' : ''}`}
                 >
-                  <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#dff0e4] text-xs font-bold text-[#005c46]">
+                  <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-ember-soft text-xs font-bold text-primary">
                     {initials(displayName(s))}
                   </span>
                   <span className="min-w-0 flex-1">
-                    <span className="block truncate text-sm font-semibold text-[#12211a]"><bdi>{displayName(s)}</bdi></span>
-                    <span dir="auto" className="block truncate text-xs text-[#68766d]">{s.lastMessage || 'No messages yet'}</span>
+                    <span className="block truncate text-sm font-semibold text-foreground"><bdi>{displayName(s)}</bdi></span>
+                    <span dir="auto" className="block truncate text-xs text-muted-foreground">{s.lastMessage || 'No messages yet'}</span>
                   </span>
                   <span className={`shrink-0 rounded-full px-2 py-1 text-[11px] font-semibold ${chip.cls}`}>{chip.label}</span>
                 </button>
@@ -248,26 +248,26 @@ export default function MyChats({
       </section>
 
       {/* Thread */}
-      <section className="flex min-h-[480px] flex-col rounded-2xl bg-white p-4 shadow-sm" aria-label="Chat thread">
+      <section className="flex min-h-[480px] flex-col rounded-3xl border border-hairline bg-surface p-5 shadow-soft" aria-label="Chat thread">
         {!selectedId ? (
           <div className="flex flex-1 items-center justify-center text-center">
-            <p className="max-w-xs text-sm text-[#68766d]">
+            <p className="max-w-xs text-sm text-muted-foreground">
               Pick a chat to read it. Chats assigned to a teammate never appear here.
             </p>
           </div>
         ) : (
           <>
-            <h2 className="text-base font-bold text-[#12211a]">
+            <h2 className="text-base font-bold text-foreground">
               {filter === 'closed' ? 'Closed chat' : <bdi>{selected ? displayName(selected) : 'Chat'}</bdi>}
             </h2>
             {threadError && filter !== 'closed' && (
-              <p role="alert" className="mt-3 rounded-xl bg-[#fdecec] px-3 py-2 text-sm text-[#8a1f1f]">
+              <p role="alert" className="mt-3 rounded-xl bg-destructive/10 px-3 py-2 text-sm text-destructive">
                 {threadError}
               </p>
             )}
-            <div className="mt-4 flex-1 space-y-3 overflow-y-auto pr-1">
+            <div className="mt-4 flex-1 space-y-3 overflow-y-auto pe-1">
               {messages.length === 0 ? (
-                <p className="text-sm text-[#68766d]">No messages in this chat yet.</p>
+                <p className="text-sm text-muted-foreground">No messages in this chat yet.</p>
               ) : messages.map((m) => {
                 const visitor = m.role === 'user';
                 const human = m.sender === 'agent';
@@ -277,8 +277,8 @@ export default function MyChats({
                       dir="auto"
                       className={`max-w-[85%] whitespace-pre-wrap break-words rounded-2xl px-4 py-2.5 text-sm leading-relaxed ${
                         visitor
-                          ? 'bg-[#eef3ee] text-[#12211a]'
-                          : 'bg-[#005c46] text-white'
+                          ? 'bg-[var(--dash-cream)] text-foreground'
+                          : 'bg-[var(--dash-sidebar)] text-white'
                       }`}
                     >
                       {!visitor && (
@@ -300,7 +300,7 @@ export default function MyChats({
                     type="button"
                     disabled={busy}
                     onClick={() => act(() => releaseTakeover(selected.id), 'Handed back — the AI agent is replying again')}
-                    className="min-h-11 shrink-0 rounded-xl border border-[#005c46] px-4 text-sm font-semibold text-[#005c46] disabled:opacity-50"
+                    className="min-h-11 shrink-0 rounded-xl border border-primary px-4 text-sm font-semibold text-primary disabled:opacity-50"
                   >
                     Hand back
                   </button>
@@ -309,7 +309,7 @@ export default function MyChats({
                     type="button"
                     disabled={busy || selected.sessionState === 'closed'}
                     onClick={() => act(() => initiateTakeover(selected.id), 'You are replying now — AI answers are paused')}
-                    className="min-h-11 shrink-0 rounded-xl border border-[#005c46] px-4 text-sm font-semibold text-[#005c46] disabled:opacity-50"
+                    className="min-h-11 shrink-0 rounded-xl border border-primary px-4 text-sm font-semibold text-primary disabled:opacity-50"
                   >
                     Take over
                   </button>
@@ -323,13 +323,13 @@ export default function MyChats({
                   onChange={(e) => setDraft(e.target.value)}
                   onKeyDown={(e) => { if (e.key === 'Enter') send(); }}
                   placeholder={mine ? 'Write a reply' : 'Take over to reply yourself'}
-                  className="min-h-11 min-w-0 flex-1 rounded-xl border border-[#d8e2da] px-3 text-sm outline-none focus:border-[#005c46] disabled:bg-[#f4f8f4]"
+                  className="min-h-11 min-w-0 flex-1 rounded-xl border border-hairline px-3 text-sm outline-none focus:border-primary disabled:bg-surface-2"
                 />
                 <button
                   type="button"
                   disabled={busy || !mine || !draft.trim()}
                   onClick={send}
-                  className="min-h-11 shrink-0 rounded-xl bg-[#005c46] px-5 text-sm font-semibold text-white disabled:opacity-50"
+                  className="min-h-11 shrink-0 rounded-xl bg-[var(--dash-sidebar)] px-5 text-sm font-semibold text-white disabled:opacity-50"
                 >
                   Send
                 </button>
@@ -344,7 +344,7 @@ export default function MyChats({
                   setSelectedId(null);
                   selectedRef.current = null;
                 }, 'Chat resolved')}
-                className="mt-2 min-h-11 self-start text-sm font-semibold text-[#68766d] underline disabled:opacity-50"
+                className="mt-2 min-h-11 self-start text-sm font-semibold text-muted-foreground underline disabled:opacity-50"
               >
                 Resolve chat
               </button>
@@ -354,38 +354,38 @@ export default function MyChats({
       </section>
 
       {/* Visitor panel */}
-      <aside className="rounded-2xl bg-white p-4 shadow-sm" aria-label="About this visitor">
-        <h2 className="text-base font-bold text-[#12211a]">About this visitor</h2>
+      <aside className="rounded-3xl border border-hairline bg-surface p-5 shadow-soft" aria-label="About this visitor">
+        <h2 className="text-base font-bold text-foreground">About this visitor</h2>
         {!selected || filter === 'closed' ? (
-          <p className="mt-3 text-sm text-[#68766d]">Select a chat to see who you are talking to.</p>
+          <p className="mt-3 text-sm text-muted-foreground">Select a chat to see who you are talking to.</p>
         ) : (
           <dl className="mt-3 space-y-2 text-sm">
             <div className="flex justify-between gap-3">
-              <dt className="text-[#68766d]">Name</dt>
-              <dd className="font-medium text-[#12211a]"><bdi>{displayName(selected)}</bdi></dd>
+              <dt className="text-muted-foreground">Name</dt>
+              <dd className="font-medium text-foreground"><bdi>{displayName(selected)}</bdi></dd>
             </div>
             <div className="flex justify-between gap-3">
-              <dt className="text-[#68766d]">Email</dt>
-              <dd className="break-all font-medium text-[#12211a]">{selected.visitorEmail || 'Not shared yet'}</dd>
+              <dt className="text-muted-foreground">Email</dt>
+              <dd className="break-all font-medium text-foreground">{selected.visitorEmail || 'Not shared yet'}</dd>
             </div>
             <div className="flex justify-between gap-3">
-              <dt className="text-[#68766d]">AI score</dt>
-              <dd className="font-medium text-[#12211a]">{selected.leadScore ?? '—'}</dd>
+              <dt className="text-muted-foreground">AI score</dt>
+              <dd className="font-medium text-foreground">{selected.leadScore ?? '—'}</dd>
             </div>
             <div className="flex justify-between gap-3">
-              <dt className="text-[#68766d]">Buying intent</dt>
-              <dd className="font-medium capitalize text-[#12211a]">{selected.buyingIntent || '—'}</dd>
+              <dt className="text-muted-foreground">Buying intent</dt>
+              <dd className="font-medium capitalize text-foreground">{selected.buyingIntent || '—'}</dd>
             </div>
             {contact?.id === selected.id && (
               <>
                 <div className="flex justify-between gap-3">
-                  <dt className="text-[#68766d]">Chats with us</dt>
-                  <dd className="font-medium text-[#12211a]">{contact.profile.history.conversations}</dd>
+                  <dt className="text-muted-foreground">Chats with us</dt>
+                  <dd className="font-medium text-foreground">{contact.profile.history.conversations}</dd>
                 </div>
                 {contact.profile.contact?.company && (
                   <div className="flex justify-between gap-3">
-                    <dt className="text-[#68766d]">Company</dt>
-                    <dd className="font-medium text-[#12211a]">{contact.profile.contact.company}</dd>
+                    <dt className="text-muted-foreground">Company</dt>
+                    <dd className="font-medium text-foreground">{contact.profile.contact.company}</dd>
                   </div>
                 )}
               </>
@@ -395,14 +395,14 @@ export default function MyChats({
         {(selected?.tags || []).length > 0 && (
           <div className="mt-3 flex flex-wrap gap-2">
             {selected!.tags!.map((t) => (
-              <span key={t} className="rounded-full bg-[#dff0e4] px-2.5 py-1 text-xs font-semibold text-[#005c46]">{t}</span>
+              <span key={t} className="rounded-full bg-ember-soft px-2.5 py-1 text-xs font-semibold text-primary">{t}</span>
             ))}
           </div>
         )}
         <button
           type="button"
           onClick={onOpenLead}
-          className="mt-4 min-h-11 w-full rounded-xl border border-[#005c46] text-sm font-semibold text-[#005c46] hover:bg-[#eef5ef]"
+          className="mt-4 min-h-11 w-full rounded-xl border border-primary text-sm font-semibold text-primary hover:bg-ember-soft"
         >
           Open lead record
         </button>

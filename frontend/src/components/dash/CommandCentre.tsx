@@ -280,7 +280,7 @@ export default function CommandCentre(props: CommandInput) {
             type="button"
             onClick={() => navigate(k.href)}
             aria-label={`${k.label}: ${k.value}. ${k.sub}`}
-            className={`rounded-3xl border border-hairline bg-surface p-5 text-left shadow-soft transition hover:-translate-y-0.5 hover:shadow-lift focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${i === kpis.length - 1 ? 'col-span-2 xl:col-span-1' : ''}`}
+            className={`rounded-3xl border border-hairline bg-surface p-5 text-start shadow-soft transition hover:-translate-y-0.5 hover:shadow-lift focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${i === kpis.length - 1 ? 'col-span-2 xl:col-span-1' : ''}`}
           >
             <span className="flex items-start justify-between gap-2">
               <span className="text-[13px] font-medium text-muted-foreground">{k.label}</span>
@@ -370,7 +370,7 @@ export default function CommandCentre(props: CommandInput) {
                     type="button"
                     onClick={() => navigate(chat.href)}
                     aria-label={`${chat.label}, ${chat.status === 'needs-you' ? 'needs you' : chat.status}, ${timeAgo(chat.at)}${chat.snippet ? `: ${chat.snippet}` : ''}`}
-                    className="flex w-full min-h-11 items-center gap-3 rounded-xl px-1 py-2.5 text-left transition hover:bg-surface-2/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    className="flex w-full min-h-11 items-center gap-3 rounded-xl px-1 py-2.5 text-start transition hover:bg-surface-2/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >
                     <span aria-hidden="true" className="grid size-9 shrink-0 place-items-center rounded-full bg-ember-soft text-xs font-bold text-accent-foreground">
                       {initials(chat.label)}
@@ -413,7 +413,7 @@ export default function CommandCentre(props: CommandInput) {
                   <button
                     type="button"
                     onClick={() => navigate(row.href)}
-                    className="flex w-full min-h-11 items-center gap-3 rounded-xl px-1 py-2.5 text-left transition hover:bg-surface-2/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    className="flex w-full min-h-11 items-center gap-3 rounded-xl px-1 py-2.5 text-start transition hover:bg-surface-2/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >
                     <span className="min-w-0 flex-1">
                       <span className="block truncate text-sm font-semibold"><bdi>{row.label}</bdi></span>
@@ -486,7 +486,7 @@ export default function CommandCentre(props: CommandInput) {
                   <button
                     type="button"
                     onClick={() => navigate(alert.href)}
-                    className="flex w-full min-h-11 items-start gap-2.5 rounded-xl px-1 py-2 text-left transition hover:bg-surface-2/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    className="flex w-full min-h-11 items-start gap-2.5 rounded-xl px-1 py-2 text-start transition hover:bg-surface-2/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >
                     <span className={`mt-0.5 shrink-0 rounded-full px-2 py-0.5 text-[11px] font-bold ${alert.kind === 'handoff' || alert.kind === 'unanswered' ? 'bg-warning-300/30 text-foreground' : 'bg-ember-soft text-accent-foreground'}`}>
                       {alertTag(alert.kind)}
@@ -504,7 +504,7 @@ export default function CommandCentre(props: CommandInput) {
                   <button
                     type="button"
                     onClick={() => navigate(alert.href)}
-                    className="flex w-full min-h-11 items-start gap-2.5 rounded-xl px-1 py-2 text-left text-sm transition hover:bg-surface-2/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    className="flex w-full min-h-11 items-start gap-2.5 rounded-xl px-1 py-2 text-start text-sm transition hover:bg-surface-2/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >
                     <span aria-hidden="true" className={alert.level === 'action' ? 'text-primary' : 'text-muted-foreground'}>
                       {alert.level === 'good' ? '✓' : alert.level === 'action' ? '●' : '○'}

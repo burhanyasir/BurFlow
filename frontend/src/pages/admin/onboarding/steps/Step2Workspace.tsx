@@ -30,7 +30,7 @@ export function Step2Workspace({ data, onChange, onCreateWorkspace }: Props) {
   return (
     <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} className="max-w-xl mx-auto py-4">
       <h2 className="text-2xl font-bold text-foreground mb-2">Tell BurFlow about your business</h2>
-      <p className="text-sm text-muted-foreground mb-8">These details brief your autonomous AI sales agent — who you sell to, what you offer, and the website it learns from.</p>
+      <p className="text-sm text-muted-foreground mb-8">These details brief your autonomous AI sales agent — who you serve, what you offer, and the website it learns from.</p>
 
       <div className="space-y-5">
         <div>
@@ -50,7 +50,7 @@ export function Step2Workspace({ data, onChange, onCreateWorkspace }: Props) {
             value={data.website}
             onChange={e => onChange('website', e.target.value)}
           />
-          <p className="text-xs text-muted-foreground mt-1">This website becomes your sales agent's source of truth for products, pricing, and qualification — carried into the next step automatically.</p>
+          <p className="text-xs text-muted-foreground mt-1">This website becomes your sales agent's source of truth for what you offer, pricing, and qualification — carried into the next step automatically.</p>
         </div>
 
         <div>

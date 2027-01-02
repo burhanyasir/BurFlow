@@ -55,7 +55,7 @@ export function DashboardTable<T>({
   onRetry, emptyState, errorState, skeleton, rowKey, className, ...props
 }: DashboardTableProps<T>) {
   return (
-    <div className={cn('overflow-hidden rounded-2xl border border-hairline bg-surface shadow-soft', className)} {...props}>
+    <div className={cn('overflow-hidden rounded-3xl border border-hairline bg-surface shadow-soft', className)} {...props}>
       {loading ? (
         skeleton || <TableSkeleton columns={columns.length} />
       ) : error ? (
@@ -85,7 +85,7 @@ export function DashboardTable<T>({
                   <th
                     key={col.key}
                     className={cn(
-                      'px-4 py-3 text-left text-[11px] font-medium uppercase tracking-wider text-muted-foreground',
+                      'px-4 py-3 text-start text-[11px] font-medium uppercase tracking-wider text-muted-foreground',
                       col.sortable && 'cursor-pointer select-none hover:text-foreground',
                       col.hideOnMobile && 'hidden sm:table-cell',
                       col.headerClassName,

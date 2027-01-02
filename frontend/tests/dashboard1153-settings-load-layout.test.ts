@@ -65,5 +65,5 @@ test('dashboard header cannot clip the search box at its top edge', () => {
   assert.doesNotMatch(shell, /flex h-14 items-center/);
   assert.match(shell, /flex min-h-14 items-center gap-2[^"]*py-2/);
   assert.match(shell, /sm:min-h-16/);
-  assert.match(shell, /relative ml-auto hidden w-full min-w-0 max-w-sm shrink sm:block/);
+  assert.match(shell, /relative ms-auto hidden w-full min-w-0 max-w-sm shrink sm:block/);
 });

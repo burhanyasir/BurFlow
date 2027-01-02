@@ -331,6 +331,7 @@ export default function DashboardPage() {
   return (
     <DashboardLayout>
       <PageHead
+        variant="plain"
         title="Command centre"
         sub={`\u2068${workspaceName}\u2069, last 7 days`}
         actions={
@@ -359,7 +360,7 @@ export default function DashboardPage() {
           <Skeleton className="h-72 rounded-3xl border border-hairline" />
         </div>
       ) : showEmpty ? (
-        <div className="space-y-6">
+        <div className="space-y-4">
           <EmptyState
             icon={<MessageSquare className="size-6" />}
             title="Your results will appear here"

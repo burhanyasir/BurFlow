@@ -17,7 +17,7 @@ export function StickyCta() {
       }`}
     >
       <div className="flex items-center gap-3">
-        <p className="hidden min-w-0 flex-1 text-xs min-[400px]:block leading-tight text-muted-foreground">
+        <p className="min-w-0 flex-1 text-xs leading-tight text-muted-foreground max-[399px]:hidden">
           Free scan · one snippet to install
           <span className="block font-semibold text-foreground">No card required</span>
         </p>
