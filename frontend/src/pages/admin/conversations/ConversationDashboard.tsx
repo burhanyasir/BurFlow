@@ -172,7 +172,7 @@ export default function ConversationDashboard() {
     <DashboardLayout>
       <div className="space-y-6">
         <PageHead
-          title="Conversations"
+          title="Live chats"
           sub="Every chat with a visitor. Chats marked “Waiting for you” need a person to reply."
           actions={canExportDashboardData(user?.role) ? (
             <DashButton variant="ghost" disabled={exporting} onClick={handleExportConversations}>
