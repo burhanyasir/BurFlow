@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, Fragment } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { Badge } from '../../../components/ui/Badge';
 import { DashboardLayout } from '../../../components/dashboard';
 import { LeadDetailPanel, MobilePipeline, PipelineBoard, type LeadPatch, type TeamMemberOption } from './crm-board';
@@ -231,6 +231,13 @@ function ScoreReasons({ reasons, className }: { reasons?: string[] | null; class
 
 export default function LeadInboxPage() {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  useEffect(() => {
+    if (searchParams.get('view') === 'orders') navigate('/dashboard/requests', { replace: true });
+  }, [searchParams, navigate]);
+  const [viewMode, setViewMode] = useState<'action' | 'pipeline'>('action');
+  const [groupShown, setGroupShown] = useState<Record<string, number>>({});
+  const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({});
   const { user } = useAuth();
   const { kind } = useBusinessKind();
   const isStore = kind === 'store';
@@ -396,7 +403,7 @@ export default function LeadInboxPage() {
   }, []);
 
   useEffect(() => { loadLeads(); }, [loadLeads]);
-  useEffect(() => { loadBookings(); }, [loadBookings]);
+  // Bookings/demos live on /dashboard/requests now; Leads no longer loads them.
 
   const handleStage = async (leadId: string | undefined, stage: string) => {
     if (!leadId) return;
@@ -582,6 +589,100 @@ export default function LeadInboxPage() {
     ? leads.find(l => l.sessionId === selectedSessionId) || null
     : null;
   const contactsShown = contactsExpanded ? visibleLeads : visibleLeads.slice(0, 50);
+  // No-mess action list: actionable = email or phone. Sort overdue
+  // first, then score, then most recently updated.
+  const hasContact = (l: LeadSummary) => !!(l.email || l.phone);
+  const isClosed = (l: LeadSummary) => ['won', 'lost'].includes(l.crm?.stage || '');
+  const isReady = (l: LeadSummary) => l.crm?.stage === 'qualified' || l.crm?.stage === 'proposal'
+    || l.qualificationStatus === 'sales_qualified';
+  const sortAction = (rows: LeadSummary[]) => [...rows].sort((a, b) => {
+    const oa = followUpState(a, now) === 'overdue' ? 0 : 1;
+    const ob = followUpState(b, now) === 'overdue' ? 0 : 1;
+    if (oa !== ob) return oa - ob;
+    const sa = a.scoring?.decayedScore ?? a.leadScore ?? 0;
+    const sb = b.scoring?.decayedScore ?? b.leadScore ?? 0;
+    if (sb !== sa) return sb - sa;
+    return new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime();
+  });
+  const openLeads = visibleLeads.filter(l => !isClosed(l));
+  const needsNow = sortAction(openLeads.filter(l => hasContact(l)
+    && (followUpState(l, now) === 'overdue' || followUpState(l, now) === 'today')));
+  const readyGroup = sortAction(openLeads.filter(l => hasContact(l) && !needsNow.includes(l) && isReady(l)));
+  const contactGroup = sortAction(openLeads.filter(l => hasContact(l) && !needsNow.includes(l) && !readyGroup.includes(l)));
+  const unnamed = sortAction(openLeads.filter(l => !hasContact(l) && !l.name && !l.company));
+  const chattedNoContact = sortAction(openLeads.filter(l => !hasContact(l) && (l.name || l.company)));
+  const closedGroup = sortAction(visibleLeads.filter(isClosed));
+  const summaryCards = [
+    { label: 'Ready to contact', value: readyGroup.length + needsNow.filter(isReady).length },
+    { label: 'Overdue follow-ups', value: openLeads.filter(l => followUpState(l, now) === 'overdue').length },
+    { label: 'With contact details', value: openLeads.filter(hasContact).length },
+    { label: 'No contact details yet', value: openLeads.filter(l => !hasContact(l)).length },
+  ];
+  const leadRow = (lead: LeadSummary, compact = false) => {
+    const mailto = lead.email ? safeMailtoHref(lead.email) : null;
+    const tel = lead.phone ? safeTelHref(lead.phone) : null;
+    const overdue = followUpState(lead, now) === 'overdue';
+    return (
+      <li key={lead.sessionId} className={compact
+        ? 'flex flex-wrap items-center justify-between gap-2 border-b border-hairline py-2 last:border-0'
+        : 'rounded-2xl border border-hairline bg-surface-2/60 p-4'}>
+        <div className="min-w-0">
+          <p className="font-semibold text-foreground">
+            <bdi>{lead.name || lead.company || lead.email || lead.phone || 'Visitor'}</bdi>
+            {overdue && <span className="ms-2 text-xs font-bold text-error-500">Overdue</span>}
+          </p>
+          <p className="mt-0.5 text-sm text-muted-foreground">
+            {[plainStage(lead.funnelStage, kind), lead.crm?.stage ? stageLabel(lead.crm.stage) : null,
+              `Score ${Math.round(lead.scoring?.decayedScore ?? lead.leadScore ?? 0)}`,
+              lead.crm?.nextFollowUpAt ? `Follow-up ${followUpLabel(lead.crm.nextFollowUpAt, now)}` : null,
+            ].filter(Boolean).join(' · ')}
+          </p>
+          {!compact && (lead.email || lead.phone) && (
+            <p className="mt-0.5 truncate text-xs text-muted-foreground" dir="auto">{lead.email || lead.phone}</p>
+          )}
+        </div>
+        <div className="flex flex-wrap gap-2">
+          {tel && <a href={tel} className="inline-flex min-h-11 items-center rounded-full border border-hairline px-4 text-sm font-semibold">Call</a>}
+          {mailto && <a href={mailto} className="inline-flex min-h-11 items-center rounded-full border border-hairline px-4 text-sm font-semibold">Email</a>}
+          <button type="button" onClick={() => setSelectedSessionId(lead.sessionId)}
+            className="inline-flex min-h-11 items-center rounded-full bg-primary px-4 text-sm font-semibold text-primary-foreground">
+            Open chat
+          </button>
+        </div>
+      </li>
+    );
+  };
+  const actionGroup = (id: string, title: string, rows: LeadSummary[], collapsed = false, compact = false) => {
+    if (rows.length === 0) return null;
+    const shownCount = groupShown[id] ?? 10;
+    const open = collapsed ? !!openGroups[id] : true;
+    return (
+      <section key={id} aria-label={title} className="mt-5">
+        {collapsed ? (
+          <button type="button" aria-expanded={open}
+            onClick={() => setOpenGroups(g => ({ ...g, [id]: !g[id] }))}
+            className="flex min-h-11 w-full items-center justify-between rounded-2xl border border-hairline bg-surface-2/60 px-4 text-start text-sm font-bold">
+            {title} <span aria-hidden>{open ? '−' : '+'}</span>
+          </button>
+        ) : (
+          <h3 className="text-sm font-bold tracking-tight">{title} <span className="text-muted-foreground">({rows.length})</span></h3>
+        )}
+        {open && (
+          <>
+            <ul className={compact ? 'mt-2 px-2' : 'mt-3 space-y-3'}>
+              {rows.slice(0, shownCount).map(l => leadRow(l, compact))}
+            </ul>
+            {rows.length > shownCount && (
+              <button type="button" onClick={() => setGroupShown(g => ({ ...g, [id]: shownCount + 10 }))}
+                className="mt-2 inline-flex min-h-11 items-center px-2 text-sm font-semibold text-primary hover:underline">
+                Show more ({rows.length - shownCount} more)
+              </button>
+            )}
+          </>
+        )}
+      </section>
+    );
+  };
   const clearBoardFilters = () => {
     setSearch(''); setStageFilter(''); setTagFilter(''); setAssignedFilter('');
     setFollowUpFilter('any'); setOverdueOnly(false);
@@ -595,22 +696,6 @@ export default function LeadInboxPage() {
           sub={`${total} ${isStore ? `customer${total === 1 ? '' : 's'}` : `lead${total === 1 ? '' : 's'}`} across 5 stages${qualifiedTotal !== null ? ` · ${qualifiedTotal} ready to contact` : ''}${bookingVisible ? ` — ${bookingRequestsLabel(kind).toLowerCase()} and follow-ups in one place.` : ''}`}
           actions={(
             <span className="flex flex-wrap items-center gap-2">
-              {/* No staff create-contact endpoint exists yet (POST /leads
-                  is the public capture route) — honest disabled state
-                  instead of a button that invents a contact. The reason
-                  is visible text, not a title tooltip: a disabled button
-                  cannot take focus and touch never shows title. */}
-              <span className="flex flex-col items-start gap-1">
-                <DashButton
-                  disabled
-                  title="Adding contacts manually is not connected yet — contacts appear here when someone leaves their details in chat."
-                >
-                  Add contact
-                </DashButton>
-                <span className="max-w-64 text-xs text-white/70">
-                  Adding contacts manually is not connected yet — contacts appear here when someone leaves their details in chat.
-                </span>
-              </span>
               {canExportDashboardData(user?.role) && (
                 <DashButton variant="ghost" disabled={exporting} onClick={handleExportLeads}>
                   {exporting ? 'Exporting…' : 'Export CSV'}
@@ -637,9 +722,28 @@ export default function LeadInboxPage() {
           </div>
         )}
 
+        {!leadsLoading && !leadsError && (
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4" aria-label="Lead summary">
+            {summaryCards.map(c => (
+              <div key={c.label} className="rounded-2xl border border-hairline bg-surface p-4">
+                <p className="text-2xl font-bold tabular-nums">{c.value}</p>
+                <p className="mt-0.5 text-xs text-muted-foreground">{c.label}</p>
+              </div>
+            ))}
+          </div>
+        )}
         <Panel>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-[15px] font-bold tracking-tight">CRM</h2>
+            <div className="flex rounded-full border border-hairline p-1" role="tablist" aria-label="Lead view">
+              {(['action', 'pipeline'] as const).map(m => (
+                <button key={m} type="button" role="tab" aria-selected={viewMode === m}
+                  onClick={() => setViewMode(m)}
+                  className={`min-h-11 rounded-full px-4 text-sm font-semibold ${viewMode === m ? 'bg-primary text-primary-foreground' : 'text-muted-foreground'}`}>
+                  {m === 'action' ? 'Action list' : 'Pipeline'}
+                </button>
+              ))}
+            </div>
             <span className="text-xs tabular-nums text-muted-foreground">
               {visibleLeads.length} shown{boardFiltered ? ' with these filters' : ''}
             </span>
@@ -772,225 +876,43 @@ export default function LeadInboxPage() {
                 )}
               />
             ) : (
-              <>
-                <PipelineBoard
-                  groups={pipelineGroups}
-                  members={members}
-                  now={now}
-                  peopleLabel={isStore ? 'customers' : 'leads'}
-                  onOpen={lead => setSelectedSessionId(lead.sessionId)}
-                />
-                <MobilePipeline
-                  groups={pipelineGroups}
-                  members={members}
-                  now={now}
-                  peopleLabel={isStore ? 'customers' : 'leads'}
-                  stage={stageFilter}
-                  onStage={setStageFilter}
-                  onOpen={lead => setSelectedSessionId(lead.sessionId)}
-                />
-
-                <div className="mt-6 flex flex-wrap items-center justify-between gap-2">
-                  <h3 className="text-base font-bold tracking-tight">Contacts</h3>
-                  {visibleLeads.length > 50 && (
-                    <button
-                      type="button"
-                      onClick={() => setContactsExpanded(v => !v)}
-                      className="inline-flex min-h-11 items-center rounded-full px-3 text-sm font-semibold text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-                    >
-                      {contactsExpanded ? 'Show fewer' : `View all ${visibleLeads.length}`}
-                    </button>
+              viewMode === 'pipeline' ? (
+                <>
+                  <PipelineBoard
+                    groups={pipelineGroups}
+                    members={members}
+                    now={now}
+                    peopleLabel={isStore ? 'customers' : 'leads'}
+                    onOpen={lead => setSelectedSessionId(lead.sessionId)}
+                  />
+                  <MobilePipeline
+                    groups={pipelineGroups}
+                    members={members}
+                    now={now}
+                    peopleLabel={isStore ? 'customers' : 'leads'}
+                    stage={stageFilter}
+                    onStage={setStageFilter}
+                    onOpen={lead => setSelectedSessionId(lead.sessionId)}
+                  />
+                  {unnamed.length > 0 && actionGroup('unnamed-pipe',
+                    `${unnamed.length} unnamed visitors — no contact details yet`, unnamed, true, true)}
+                </>
+              ) : (
+                <div>
+                  {actionGroup('needs', 'Needs you now', needsNow)}
+                  {actionGroup('ready', 'Ready to contact', readyGroup)}
+                  {actionGroup('contact', 'Has contact details', contactGroup)}
+                  {needsNow.length + readyGroup.length + contactGroup.length === 0 && (
+                    <p className="mt-4 text-sm text-muted-foreground">
+                      Nobody you can contact directly yet — visitors below have not left contact details.
+                    </p>
                   )}
+                  {actionGroup('chatted', `Chatted, no contact details (${chattedNoContact.length})`, chattedNoContact, true, true)}
+                  {actionGroup('unnamed',
+                    `${unnamed.length} unnamed visitors — no contact details yet`, unnamed, true, true)}
+                  {actionGroup('closed', `Closed (${closedGroup.length})`, closedGroup, true, true)}
                 </div>
-
-                {/* Mobile contact cards */}
-                <div className="mt-3 space-y-3 md:hidden">
-                  {contactsShown.map(lead => (
-                    <div key={lead.sessionId} className="rounded-2xl border border-hairline bg-surface-2/60 p-4">
-                      <div className="flex flex-wrap items-start justify-between gap-2">
-                        <div className="min-w-0">
-                          <Link
-                            to={`/dashboard/conversations/${lead.sessionId}`}
-                            className="rounded text-sm font-semibold text-foreground hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-                          >
-                            <bdi>{lead.name || lead.company || 'Unnamed lead'}</bdi>
-                          </Link>
-                          <p className="font-mono text-xs text-muted-foreground">{lead.turnCount} messages</p>
-                        </div>
-                        <Badge variant={statusVariant(lead.status || 'new')} size="sm">{plainStatus(lead.status || 'new')}</Badge>
-                      </div>
-                      <div className="mt-2 text-xs">
-                        {lead.email ? (
-                          <a href={safeMailtoHref(lead.email)} className="block break-all rounded py-0.5 text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">{lead.email}</a>
-                        ) : (
-                          <span className="block text-muted-foreground">No email</span>
-                        )}
-                        {lead.phone ? (
-                          <a href={safeTelHref(lead.phone)} className="block rounded py-0.5 text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">{lead.phone}</a>
-                        ) : (
-                          <span className="block text-muted-foreground">No phone</span>
-                        )}
-                      </div>
-                      <div className="mt-3 flex flex-wrap items-center gap-1.5">
-                        <Badge variant="info" size="sm">{plainWords(lead.persona)}</Badge>
-                        <Badge variant={qualificationVariant(lead.qualificationStatus)} size="sm">{plainQualification(lead.qualificationStatus)}</Badge>
-                        {lead.buyingIntentDetected && <span className="text-xs font-semibold text-success-500">{intentLabel(kind)}</span>}
-                      </div>
-                      <dl className="mt-3 grid grid-cols-2 gap-2 text-xs">
-                        <div>
-                          <dt className="font-medium text-muted-foreground">Stage</dt>
-                          <dd className="mt-0.5 text-foreground">{stageLabel(lead.crm?.stage)} · {plainStage(lead.funnelStage, kind)}</dd>
-                        </div>
-                        <div>
-                          <dt className="font-medium text-muted-foreground">Interest / value</dt>
-                          <dd className="mt-0.5 text-foreground">
-                            AI {lead.scoring ? lead.scoring.decayedScore : lead.leadScore}
-                            {lead.scoring?.value ? ` · ${formatMoney(lead.scoring.value.amount, lead.scoring.value.currency)} ${lead.scoring.value.basis === 'recorded_revenue' ? 'recorded' : 'expected'}` : ' · No value recorded'}
-                          </dd>
-                        </div>
-                        <div>
-                          <dt className="font-medium text-muted-foreground">Assigned to</dt>
-                          <dd className="mt-0.5 break-all text-foreground">{assigneeLabel(lead, members) || lead.owner || 'Unassigned'}</dd>
-                        </div>
-                        <div>
-                          <dt className="font-medium text-muted-foreground">Follow-up</dt>
-                          <dd className={`mt-0.5 ${followUpState(lead, now) === 'overdue' ? 'font-semibold text-error-500' : 'text-foreground'}`}>
-                            {followUpLabel(lead.crm?.nextFollowUpAt, now) || 'None'}
-                          </dd>
-                        </div>
-                      </dl>
-                      <ScoreReasons reasons={lead.scoring?.reasons} className="mt-2 text-xs text-muted-foreground" />
-                      <div className="mt-3 flex gap-2">
-                        <label className="sr-only" htmlFor={`stage-mobile-${lead.sessionId}`}>Stage for {lead.name || lead.company || 'lead'}</label>
-                        <select
-                          id={`stage-mobile-${lead.sessionId}`}
-                          className="min-h-11 flex-1 rounded-full border border-hairline bg-surface px-3 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary"
-                          value={lead.crm?.stage || 'new'}
-                          onChange={e => handleStage(lead.leadId, e.target.value)}
-                        >
-                          <option value="new">New</option>
-                          <option value="contacted">Contacted</option>
-                          <option value="qualified">Qualified</option>
-                          <option value="proposal">Proposal sent</option>
-                          <option value="won">Won</option>
-                          <option value="lost">Lost</option>
-                        </select>
-                        <DashButton variant="ghost" onClick={() => setSelectedSessionId(lead.sessionId)}>Details</DashButton>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-
-                <div className="mt-3 hidden overflow-x-auto md:block">
-                  <table className="w-full text-sm">
-                    <thead>
-                      <tr className="border-b border-hairline">
-                        <th className="text-start py-2 font-medium text-muted-foreground">Name</th>
-                        <th className="text-start py-2 font-medium text-muted-foreground">Email</th>
-                        <th className="text-start py-2 font-medium text-muted-foreground">Stage</th>
-                        <th className="text-start py-2 font-medium text-muted-foreground">Tag</th>
-                        <th className="text-start py-2 font-medium text-muted-foreground">Follow-up</th>
-                        <th className="text-start py-2 font-medium text-muted-foreground">Owner</th>
-                        <th className="text-start py-2 font-medium text-muted-foreground">Interest / value</th>
-                        <th className="text-right py-2 font-medium text-muted-foreground">Actions</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {contactsShown.map(lead => (
-                        <tr
-                          key={lead.sessionId}
-                          className="cursor-pointer border-b border-hairline hover:bg-surface-2/60"
-                          onClick={() => setSelectedSessionId(lead.sessionId)}
-                        >
-                          <td className="py-3 text-foreground">
-                            <Link
-                              to={`/dashboard/conversations/${lead.sessionId}`}
-                              onClick={e => e.stopPropagation()}
-                              className="rounded font-medium hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-                            >
-                              <bdi>{lead.name || lead.company || 'Unnamed lead'}</bdi>
-                            </Link>
-                            <div className="text-xs text-muted-foreground">
-                              {plainWords(lead.persona)} · {plainStage(lead.funnelStage, kind)} · {lead.turnCount} messages
-                              {lead.buyingIntentDetected ? ` · ${intentLabel(kind)}` : ''}
-                            </div>
-                            <ScoreReasons reasons={lead.scoring?.reasons} className="max-w-[240px] text-xs text-muted-foreground" />
-                          </td>
-                          <td className="py-3 text-foreground/80">
-                            {lead.email ? (
-                              <a href={safeMailtoHref(lead.email)} className="block break-all hover:underline" onClick={e => e.stopPropagation()}>{lead.email}</a>
-                            ) : (
-                              <span className="block text-muted-foreground">No email</span>
-                            )}
-                            {lead.phone ? (
-                              <a href={safeTelHref(lead.phone)} className="flex min-h-6 items-center text-xs text-muted-foreground hover:underline" onClick={e => e.stopPropagation()}>{lead.phone}</a>
-                            ) : (
-                              <span className="block text-xs text-muted-foreground">No phone</span>
-                            )}
-                          </td>
-                          <td className="py-3">
-                            <Badge variant={statusVariant(lead.status || 'new')} size="sm">{stageLabel(lead.crm?.stage)}</Badge>
-                            <div className="mt-1">
-                              <Badge variant={qualificationVariant(lead.qualificationStatus)} size="sm">{plainQualification(lead.qualificationStatus)}</Badge>
-                            </div>
-                          </td>
-                          <td className="py-3 text-foreground/80">
-                            {lead.crm?.tags?.length ? lead.crm.tags.map((tag, i) => (
-                              <span key={i} className="mb-1 me-1 inline-flex rounded-full bg-ember-soft px-2 py-0.5 text-[11px] font-semibold text-foreground/80">
-                                <bdi>{tag}</bdi>
-                              </span>
-                            )) : <span className="text-muted-foreground">—</span>}
-                          </td>
-                          <td className={`py-3 ${followUpState(lead, now) === 'overdue' ? 'font-semibold text-error-500' : 'text-foreground/80'}`}>
-                            {followUpLabel(lead.crm?.nextFollowUpAt, now) || 'None'}
-                          </td>
-                          <td className="py-3 text-foreground/80">
-                            {assigneeLabel(lead, members) || lead.owner || 'Unassigned'}
-                          </td>
-                          <td
-                            className="py-3 text-foreground/80"
-                            title={lead.scoring ? lead.scoring.reasons.map((reason) => `\u2068${reason}\u2069`).join(' · ') : undefined}
-                          >
-                            <div className="font-medium">
-                              AI {lead.scoring ? lead.scoring.decayedScore : lead.leadScore}
-                              {lead.scoring && lead.scoring.decayedScore !== lead.scoring.score
-                                ? <span className="text-xs text-muted-foreground"> (was {lead.scoring.score}, quiet for {lead.scoring.daysSinceActivity} days)</span>
-                                : null}
-                            </div>
-                            <div className="text-xs text-muted-foreground">
-                              {lead.scoring?.value
-                                ? `${formatMoney(lead.scoring.value.amount, lead.scoring.value.currency)} ${lead.scoring.value.basis === 'recorded_revenue' ? 'recorded' : 'expected'}`
-                                : 'No value recorded'}
-                            </div>
-                          </td>
-                          <td className="py-3 text-right">
-                            <div className="flex justify-end gap-1" onClick={e => e.stopPropagation()}>
-                              <select
-                                aria-label={`Stage for \u2068${lead.name || lead.company || 'lead'}\u2069`}
-                                className="min-h-11 rounded-full border border-hairline bg-surface px-3 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary"
-                                value={lead.crm?.stage || 'new'}
-                                onChange={e => handleStage(lead.leadId, e.target.value)}
-                              >
-                                <option value="new">New</option>
-                                <option value="contacted">Contacted</option>
-                                <option value="qualified">Qualified</option>
-                                <option value="proposal">Proposal sent</option>
-                                <option value="won">Won</option>
-                                <option value="lost">Lost</option>
-                              </select>
-                            </div>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-                {!contactsExpanded && visibleLeads.length > 50 && (
-                  <p className="mt-2 text-xs text-muted-foreground">
-                    Showing 50 of {visibleLeads.length} contacts — View all above for the rest.
-                  </p>
-                )}
-              </>
+              )
             )}
 
             {leads.length < total && !leadsLoading && !leadsError && (
@@ -1013,251 +935,6 @@ export default function LeadInboxPage() {
             onPatch={handleLeadPatch}
           />
         )}
-
-        {bookingVisible && (
-        <Panel>
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="text-[15px] font-bold tracking-tight">{bookingRequestsLabel(kind)}</h2>
-              <DashButton
-                variant="ghost"
-                onClick={() => downloadIcs('/leads/bookings/calendar.ics?status=confirmed', 'burflow-bookings.ics')}
-              >
-                Download confirmed {kind === 'saas' ? 'demos' : 'bookings'} (calendar file)
-              </DashButton>
-            </div>
-            <div className="mt-3">
-            <p className="text-sm text-muted-foreground mb-3">
-              Requests from your website chat. Each one still needs your team to confirm with the visitor — nothing here is confirmed automatically.
-              Confirming uses your browser timezone ({Intl.DateTimeFormat().resolvedOptions().timeZone}) for the calendar file and reminders — check it matches the visitor's.
-            </p>
-            {bookingsTruncated && (
-              <div role="status" className="mb-3 rounded-2xl border border-hairline bg-ember-soft px-3 py-2 text-xs text-foreground">
-                Showing requests from your most recent leads only — older requests past the scan limit are not included in this list.
-              </div>
-            )}
-            {remindersError && (
-              <div role="alert" className="mb-3 flex flex-wrap items-center gap-3 rounded-2xl border border-hairline bg-ember-soft px-3 py-2 text-xs text-foreground">
-                <span>Reminders could not be loaded — this does not mean none are scheduled.</span>
-                <DashButton variant="ghost" size="sm" onClick={loadBookings}>Retry</DashButton>
-              </div>
-            )}
-            {(reminders.length > 0 || remindersTruncated) && (
-              <div className="mb-3 rounded-2xl border border-hairline bg-surface-2/60 px-3 py-2 text-xs text-foreground/80">
-                <span className="font-medium text-foreground">Reminders ({remindersTruncated ? `at least ${reminders.length}` : reminders.length}):</span>{' '}
-                {reminders.slice(0, 4).map(r => `${r.offsetMinutes >= 60 ? `${r.offsetMinutes / 60} hours` : `${r.offsetMinutes} minutes`} before, due ${r.dueAtUtc ? new Date(r.dueAtUtc).toLocaleString() : `${r.dueLocal.replace('T', ' ')} (no timezone)`} by ${plainWords(r.channel).toLowerCase()} — ${plainReminderStatus(r.status)}`).join(' \u00b7 ')}
-                {reminders.length > 4 ? ` \u00b7 +${reminders.length - 4} more` : ''}
-                {remindersTruncated && (
-                  <span className="block mt-1">This reminder list covers your newest leads only — older reminders past the scan limit are not included.</span>
-                )}
-                {reminderNote && <span className="block mt-1">{reminderNote}</span>}
-              </div>
-            )}
-            {bookingsLoading ? (
-              <div className="space-y-3" aria-label={`Loading ${bookingRequestsLabel(kind).toLowerCase()}`}>
-                {Array.from({ length: 3 }).map((_, i) => (
-                  <div key={i} className="h-16 animate-pulse rounded-2xl border border-hairline bg-surface-2/60" />
-                ))}
-              </div>
-            ) : bookingsError ? (
-              <div role="alert" className="flex flex-col items-center gap-3 py-8 text-center">
-                <AlertTriangle className="size-8 text-error-500" />
-                <p className="text-sm text-muted-foreground">Could not load {bookingRequestsLabel(kind).toLowerCase()}: {bookingsError}</p>
-                <DashButton variant="ghost" onClick={loadBookings}>Retry</DashButton>
-              </div>
-            ) : bookings.length === 0 ? (
-              <EmptyState
-                icon={<CalendarClock className="size-6" />}
-                title={`No ${bookingRequestsLabel(kind).toLowerCase()} yet`}
-                body={kind === 'saas'
-                  ? 'Demo requests from your website chat will appear here for your team to confirm.'
-                  : kind === 'booking'
-                    ? 'Booking requests from your website chat will appear here for your team to confirm.'
-                    : 'Requests from your website chat will appear here for your team to confirm.'}
-                actions={<DashButton onClick={() => navigate('/dashboard/widget')}>Check website chat</DashButton>}
-              />
-            ) : (
-              <>
-              {/* Mobile booking cards */}
-              <div className="space-y-3 md:hidden">
-                {bookings.map(booking => {
-                  const badge = BOOKING_BADGE[booking.status] || BOOKING_BADGE.requested;
-                  const busy = bookingActionId === booking.id;
-                  return (
-                    <div key={booking.id} className="rounded-2xl border border-hairline bg-surface-2/60 p-4">
-                      <div className="flex flex-wrap items-start justify-between gap-2">
-                        <div className="min-w-0">
-                          <p className="text-sm font-semibold capitalize text-foreground">{plainWords(booking.kind || 'Booking')} — {booking.name || '—'}</p>
-                          <ContactLinks booking={booking} />
-                        </div>
-                        <Badge variant={badge.variant} size="sm">{badge.label}</Badge>
-                      </div>
-                      <dl className="mt-3 grid grid-cols-2 gap-2 text-xs">
-                        <div>
-                          <dt className="font-medium text-muted-foreground">Preferred</dt>
-                          <dd className="mt-0.5 text-foreground">{booking.date || '—'}{booking.time ? ` at ${booking.time}` : ''}</dd>
-                        </div>
-                        <div>
-                          <dt className="font-medium text-muted-foreground">Service</dt>
-                          <dd className="mt-0.5 text-foreground">{booking.service || '—'}{booking.partySize ? ` · Party of ${booking.partySize}` : ''}</dd>
-                        </div>
-                      </dl>
-                      {booking.qualification && Object.entries(booking.qualification).filter(([k, v]) => v && !(k === 'notes' && v === 'skipped')).length > 0 && (
-                        <p className="mt-2 text-xs text-muted-foreground">
-                          {formatQualification(booking.qualification)}
-                        </p>
-                      )}
-                      <BookingActions
-                        booking={booking}
-                        busy={busy}
-                        rescheduleOpen={rescheduleId === booking.id}
-                        onStatus={handleBookingStatus}
-                        onToggleReschedule={() => (rescheduleId === booking.id ? setRescheduleId(null) : openReschedule(booking))}
-                        onDownloadIcs={() => downloadIcs(`/leads/bookings/${encodeURIComponent(booking.id)}/calendar.ics`, `burflow-booking-${booking.id}.ics`)}
-                      />
-                      {rescheduleId === booking.id && canReschedule(booking) && (
-                        <RescheduleForm
-                          booking={booking}
-                          busy={busy}
-                          date={rescheduleDate}
-                          time={rescheduleTime}
-                          error={rescheduleError}
-                          onDate={setRescheduleDate}
-                          onTime={setRescheduleTime}
-                          onSave={() => handleReschedule(booking)}
-                          onCancel={() => setRescheduleId(null)}
-                        />
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-              <div className="hidden md:block">
-              <div className="overflow-x-auto">
-                <table className="w-full text-sm">
-                  <thead>
-                    <tr className="border-b border-hairline">
-                      <th className="text-start py-2 font-medium text-muted-foreground">Request</th>
-                      <th className="text-start py-2 font-medium text-muted-foreground">Visitor</th>
-                      <th className="text-start py-2 font-medium text-muted-foreground">Preferred</th>
-                      <th className="text-start py-2 font-medium text-muted-foreground">Service</th>
-                      {shouldShowPartyColumn(bookings) && <th className="text-start py-2 font-medium text-muted-foreground">Party</th>}
-                      <th className="text-start py-2 font-medium text-muted-foreground">Status</th>
-                      <th className="text-right py-2 font-medium text-muted-foreground">Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {bookings.map(booking => {
-                      const badge = BOOKING_BADGE[booking.status] || BOOKING_BADGE.requested;
-                      const busy = bookingActionId === booking.id;
-                      return (
-                        <Fragment key={booking.id}>
-                        <tr className="border-b border-hairline">
-                          <td className="py-3 text-foreground">{plainWords(booking.kind || 'Booking')}</td>
-                          <td className="py-3 text-foreground/80">
-                            <div className="font-medium">{booking.name || '—'}</div>
-                            <ContactLinks booking={booking} />
-                          </td>
-                          <td className="py-3 text-foreground/80">{booking.date || '—'}{booking.time ? ` at ${booking.time}` : ''}</td>
-                          <td className="py-3 text-foreground/80">
-                            <div>{booking.service || '—'}</div>
-                            {booking.qualification && Object.entries(booking.qualification).filter(([k, v]) => v && !(k === 'notes' && v === 'skipped')).length > 0 && (
-                              <div className="text-xs text-muted-foreground">
-                                {formatQualification(booking.qualification)}
-                              </div>
-                            )}
-                          </td>
-                          {shouldShowPartyColumn(bookings) && <td className="py-3 text-foreground/80">{booking.partySize ? `Party of ${booking.partySize}` : '—'}</td>}
-                          <td className="py-3"><Badge variant={badge.variant} size="sm">{badge.label}</Badge></td>
-                          <td className="py-3">
-                            <BookingActions
-                              booking={booking}
-                              busy={busy}
-                              rescheduleOpen={rescheduleId === booking.id}
-                              onStatus={handleBookingStatus}
-                              onToggleReschedule={() => (rescheduleId === booking.id ? setRescheduleId(null) : openReschedule(booking))}
-                              onDownloadIcs={() => downloadIcs(`/leads/bookings/${encodeURIComponent(booking.id)}/calendar.ics`, `burflow-booking-${booking.id}.ics`)}
-                            />
-                          </td>
-                        </tr>
-                        {rescheduleId === booking.id && canReschedule(booking) && (
-                          <tr className="border-b border-hairline">
-                            <td colSpan={shouldShowPartyColumn(bookings) ? 7 : 6} className="px-3 py-3">
-                              <RescheduleForm
-                                booking={booking}
-                                busy={busy}
-                                date={rescheduleDate}
-                                time={rescheduleTime}
-                                error={rescheduleError}
-                                onDate={setRescheduleDate}
-                                onTime={setRescheduleTime}
-                                onSave={() => handleReschedule(booking)}
-                                onCancel={() => setRescheduleId(null)}
-                              />
-                            </td>
-                          </tr>
-                        )}
-                        </Fragment>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-              </div>
-              </>
-            )}
-            </div>
-        </Panel>
-        )}
-
-        <Panel>
-          <h2 className="text-[15px] font-bold tracking-tight">{recordDealActionLabel(kind)}</h2>
-          <div className="mt-3">
-            <p className="text-sm text-muted-foreground mb-3">
-              When a lead turns into a {recordedDealNoun(kind, 1)}, record the value here. Only recorded values count under Results. You can also set an expected value for open leads — it is labelled as an estimate and never counts as a {recordedDealNoun(kind, 1)}.
-            </p>
-            <div className="flex flex-wrap items-end gap-2">
-              <label className="text-xs text-foreground/80">
-                Lead
-                <select
-                  className="mt-1 block min-h-11 min-w-52 rounded-full border border-hairline bg-surface px-4 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary"
-                  value={revenueLeadId}
-                  onChange={e => setRevenueLeadId(e.target.value)}
-                >
-                  <option value="">Select a lead\u2026</option>
-                  {leads.filter(l => l.leadId).map(l => (
-                    <option key={l.leadId} value={l.leadId} dir="auto">{l.name || l.email || l.sessionId.slice(0, 8)}</option>
-                  ))}
-                </select>
-              </label>
-              <label className="text-xs text-foreground/80">
-                Amount
-                <input
-                  className="mt-1 block min-h-11 w-32 rounded-full border border-hairline bg-surface px-4 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary"
-                  inputMode="decimal" placeholder="2500" value={revenueAmount}
-                  onChange={e => setRevenueAmount(e.target.value)}
-                />
-              </label>
-              <label className="text-xs text-foreground/80">
-                Currency
-                <input
-                  className="mt-1 block min-h-11 w-20 rounded-full border border-hairline bg-surface px-4 text-sm uppercase text-foreground focus:outline-none focus:ring-2 focus:ring-primary"
-                  maxLength={3} value={revenueCurrency}
-                  onChange={e => setRevenueCurrency(e.target.value)}
-                />
-              </label>
-              <DashButton disabled={revenueSaving} onClick={handleRecordRevenue}>
-                {revenueSaving ? 'Saving\u2026' : 'Record revenue'}
-              </DashButton>
-              <DashButton variant="ghost" disabled={revenueSaving} onClick={handleSetExpectedValue}>
-                Set expected value
-              </DashButton>
-            </div>
-            {leads.length > 0 && leads.every(l => !l.leadId) && (
-              <p className="mt-2 text-xs text-muted-foreground">No leads on this page can be selected yet.</p>
-            )}
-            {revenueMessage && <p className="mt-2 text-xs text-foreground/80" role="status">{revenueMessage}</p>}
-          </div>
-        </Panel>
 
       </div>
     </DashboardLayout>

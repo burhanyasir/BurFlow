@@ -30,9 +30,11 @@ export type LeadPatch = {
   assignedToUserId?: string | null;
   nextFollowUpAt?: string | null;
   activityNote?: string;
+  revenue?: { amount: number; currency: string };
+  expectedValue?: { amount: number; currency: string };
 };
 
-const CARD_CAP = 20;
+const CARD_CAP = 10;
 
 function needLine(lead: LeadSummary): string | null {
   if (lead.buyingIntentReason) return lead.buyingIntentReason;
@@ -305,6 +307,20 @@ export function LeadDetailPanel({ lead, members, membersError, now, onClose, onP
   const [busy, setBusy] = useState<string | null>(null);
   const [note, setNote] = useState('');
   const [tagDraft, setTagDraft] = useState('');
+  const [valueAmount, setValueAmount] = useState('');
+  const [valueCurrency, setValueCurrency] = useState('USD');
+  const [valueMsg, setValueMsg] = useState<string | null>(null);
+  const saveValue = async (kind: 'revenue' | 'expectedValue') => {
+    const amount = Number(valueAmount);
+    if (!Number.isFinite(amount) || amount <= 0) { setValueMsg('Enter an amount greater than 0.'); return; }
+    if (!/^[A-Za-z]{3}$/.test(valueCurrency.trim())) { setValueMsg('Currency must be a 3-letter code, e.g. USD.'); return; }
+    setValueMsg(null);
+    try {
+      await run(kind, { [kind]: { amount, currency: valueCurrency.trim().toUpperCase() } } as LeadPatch);
+      setValueAmount('');
+      setValueMsg(kind === 'revenue' ? 'Recorded — counts under Results.' : 'Expected value saved as a team estimate.');
+    } catch { setValueMsg('That did not save. Try again.'); }
+  };
   const name = leadDisplayName(lead);
   const stage = lead.crm?.stage || 'new';
   const next = nextStage(stage);
@@ -503,6 +519,17 @@ export function LeadDetailPanel({ lead, members, membersError, now, onClose, onP
                   ? `${formatMoney(value.amount, value.currency)} ${value.basis === 'recorded_revenue' ? 'recorded' : 'expected'}`
                   : 'No value recorded'}
               </p>
+              <div className="flex flex-wrap items-end gap-2">
+                <label className="text-xs">Amount
+                  <input className="mt-1 block min-h-11 w-28 rounded-full border border-hairline bg-surface px-3 text-sm" inputMode="decimal" placeholder="2500" value={valueAmount} onChange={e => setValueAmount(e.target.value)} />
+                </label>
+                <label className="text-xs">Currency
+                  <input className="mt-1 block min-h-11 w-20 rounded-full border border-hairline bg-surface px-3 text-sm uppercase" maxLength={3} value={valueCurrency} onChange={e => setValueCurrency(e.target.value)} />
+                </label>
+                <button type="button" disabled={busy !== null || !lead.leadId} onClick={() => saveValue('revenue')} className="min-h-11 rounded-full bg-primary px-4 text-sm font-semibold text-primary-foreground disabled:opacity-50">Record revenue</button>
+                <button type="button" disabled={busy !== null || !lead.leadId} onClick={() => saveValue('expectedValue')} className="min-h-11 rounded-full border border-hairline px-4 text-sm font-semibold disabled:opacity-50">Set expected</button>
+              </div>
+              {valueMsg && <p className="mt-2 text-xs" role="status">{valueMsg}</p>}
             </div>
           </section>
           {membersError && (

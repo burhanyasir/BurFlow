@@ -310,7 +310,7 @@ export async function fetchLeads(
 
 export async function updateLeadCrm(
   leadId: string,
-  patch: { stage?: string; tags?: string[]; assignedToUserId?: string | null; nextFollowUpAt?: string | null; activityNote?: string },
+  patch: { stage?: string; tags?: string[]; assignedToUserId?: string | null; nextFollowUpAt?: string | null; activityNote?: string; revenue?: { amount: number; currency: string }; expectedValue?: { amount: number; currency: string } },
 ): Promise<void> {
   await fetchJson(`/leads/${encodeURIComponent(leadId)}`, {
     method: 'PATCH',
