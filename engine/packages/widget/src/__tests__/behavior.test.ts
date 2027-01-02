@@ -368,3 +368,57 @@ describe('proactive playbook A/B', () => {
     tracker.stop();
   });
 });
+
+describe('bought attribution cart link (groupE jan2)', () => {
+  function cartCalls(fetchMock: any): any[] {
+    return fetchMock.mock.calls.filter((c: any[]) => String(c[0]).includes('/cart/update.js'));
+  }
+
+  it('Shopify /cart/add click stamps burflow_session = behavior sessionKey, once', async () => {
+    const fetchMock = mockFetchOk();
+    vi.stubGlobal('fetch', fetchMock);
+    document.body.innerHTML = '<form action="/cart/add" method="post"><button id="buy" name="add">Add</button></form>';
+    const tracker = new BehaviorTracker({
+      apiUrl: 'https://api.example', tenantId: 't1', getToken: () => 'tok',
+      isEngaged: () => false, onProactive: vi.fn(),
+    });
+    tracker.start();
+    document.getElementById('buy')!.click();
+    document.getElementById('buy')!.click();
+    await tracker.flush();
+    await Promise.resolve();
+    const carts = cartCalls(fetchMock);
+    expect(carts).toHaveLength(1);
+    const behaviorBody = JSON.parse(fetchMock.mock.calls.find((c: any[]) => String(c[0]).includes('api.example'))[1].body);
+    expect(JSON.parse(carts[0][1].body)).toEqual({ attributes: { burflow_session: behaviorBody.sessionKey } });
+    tracker.stop();
+  });
+
+  it('label-only add (non-Shopify) and consent-denied never touch the cart', async () => {
+    const fetchMock = mockFetchOk();
+    vi.stubGlobal('fetch', fetchMock);
+    document.body.innerHTML = '<button id="buy">Add to cart</button>';
+    const tracker = new BehaviorTracker({
+      apiUrl: '', tenantId: 't1', getToken: () => 'tok',
+      isEngaged: () => false, onProactive: vi.fn(),
+    });
+    tracker.start();
+    document.getElementById('buy')!.click();
+    await tracker.flush();
+    expect(cartCalls(fetchMock)).toHaveLength(0);
+    tracker.stop();
+
+    window.sessionStorage.clear();
+    (window as any).BurFlowConsent = 'denied';
+    document.body.innerHTML = '<form action="/cart/add"><button id="buy2" name="add">Add</button></form>';
+    const denied = new BehaviorTracker({
+      apiUrl: '', tenantId: 't1', getToken: () => 'tok',
+      isEngaged: () => false, onProactive: vi.fn(),
+    });
+    denied.start();
+    document.getElementById('buy2')!.click();
+    await denied.flush();
+    expect(cartCalls(fetchMock)).toHaveLength(0);
+    denied.stop();
+  });
+});

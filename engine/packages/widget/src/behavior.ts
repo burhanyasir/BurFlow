@@ -519,6 +519,7 @@ export class BehaviorTracker {
   private exitFired = false;
   private pageExitSent = false;
   private sessionKey: string;
+  private cartLinkAttempted = false;
   private flushScheduled = false;
   private flushing = false;
   private flushAgain = false;
@@ -703,6 +704,13 @@ export class BehaviorTracker {
       if (pageType === 'cart') this.emit({ type: 'cart_view', path: this.currentPath, pageType });
       if (pageType === 'checkout') this.emit({ type: 'checkout_view', path: this.currentPath, pageType });
     }
+    // Cart/checkout on a Shopify storefront: link the cart to this
+    // visitor session so the eventual order can be attributed
+    // (bought signal). Shopify-global gated so non-Shopify stores
+    // never get a stray /cart/update.js request.
+    if ((pageType === 'cart' || pageType === 'checkout') && (window as any).Shopify) {
+      this.linkCartSession();
+    }
     this.armHesitation(pageType);
   }
 
@@ -841,8 +849,42 @@ export class BehaviorTracker {
     ) {
       const pageType = classifyBehaviorPath(this.currentPath);
       this.emit({ type: 'add_to_cart', path: this.currentPath, pageType });
+      // A /cart/add form/link is a Shopify storefront signal: stamp
+      // the cart attribute now, while the cart is being created, so
+      // the order that follows carries burflow_session into the
+      // order feed (shopify-order-bridge reads note_attributes).
+      if (isCartAddTarget) this.linkCartSession();
     }
   };
+
+  /**
+   * Bought attribution writer (groupE jan2). The dashboard connect
+   * copy and the Shopify order bridge both assume a `burflow_session`
+   * cart attribute, but nothing ever wrote it — linkedOrders could
+   * only ever read zero. Consent-granted only (same gate as every
+   * signal), same-origin Shopify cart API, fire-and-forget, once
+   * per tab session per session key. The value is the same opaque
+   * random session key already sent with behavior events; the
+   * server stores only its tenant-scoped hash. Failure is silent:
+   * attribution is best-effort and must never break shopping.
+   */
+  private linkCartSession(): void {
+    if (!this.allowed() || this.cartLinkAttempted) return;
+    const flagKey = `burflow_cart_attr_${this.opts.tenantId || 'site'}`;
+    if (storageGet(flagKey) === this.sessionKey) return;
+    this.cartLinkAttempted = true;
+    try {
+      fetch('/cart/update.js', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        keepalive: true,
+        body: JSON.stringify({ attributes: { burflow_session: this.sessionKey } }),
+      }).then((res) => {
+        if (res && res.ok) storageSet(flagKey, this.sessionKey);
+      }).catch(() => { /* best-effort */ });
+    } catch { /* best-effort */ }
+  }
 
   private onMouseLeave = (event: MouseEvent): void => {
     if (this.exitFired || event.clientY > 0) return;
