@@ -68,7 +68,7 @@ test('agent workspace has no hardcoded hex colours', () => {
 
 test('owner panel split into pages with clear nav, powers kept', () => {
   const owner = read('src/pages/admin/owner/OwnerAdminPanel.tsx');
-  for (const page of ['overview', 'businesses', 'usage', 'plans', 'health', 'flags', 'audit', 'inbox']) {
+  for (const page of ['overview', 'businesses', 'usage', 'plans', 'health', 'flags', 'announcements', 'audit', 'inbox']) {
     assert.match(owner, new RegExp(`id: '${page}'`), page);
   }
   assert.match(owner, /aria-label="Owner pages"/);
@@ -81,7 +81,7 @@ test('owner panel split into pages with clear nav, powers kept', () => {
   const powers = read('src/pages/admin/owner/OwnerPowers.tsx');
   assert.match(powers, /section\?: 'all' \| 'health' \| 'usage' \| 'plans'/);
   const admin = read('src/pages/admin/owner/AdminCommandCentre.tsx');
-  assert.match(admin, /section\?: 'all' \| 'tenants' \| 'flags' \| 'audit'/);
+  assert.match(admin, /section\?: 'all' \| 'tenants' \| 'flags' \| 'announcements' \| 'audit'/);
 });
 
 test('mobile tables become stacked cards, banner actions readable', () => {

@@ -43,7 +43,7 @@ import {
   LayoutGrid,
   BarChart3,
   Activity,
-  Flag,
+  Flag, Megaphone,
   ListChecks,
 } from 'lucide-react';
 
@@ -579,11 +579,11 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
   // was a mess). Deep-linkable ?view=…, legacy ?view=inbox and
   // ?search=… (Signups "Manage business") keep working: search
   // lands on Businesses.
-  type OwnerView = 'overview' | 'businesses' | 'usage' | 'plans' | 'health' | 'flags' | 'audit' | 'inbox';
+  type OwnerView = 'overview' | 'businesses' | 'usage' | 'plans' | 'health' | 'flags' | 'announcements' | 'audit' | 'inbox';
   const [view, setViewState] = useState<OwnerView>(() => {
     const params = new URLSearchParams(window.location.search);
     const v = params.get('view');
-    if (v === 'inbox' || v === 'businesses' || v === 'usage' || v === 'plans' || v === 'health' || v === 'flags' || v === 'audit') return v;
+    if (v === 'inbox' || v === 'businesses' || v === 'usage' || v === 'plans' || v === 'health' || v === 'flags' || v === 'announcements' || v === 'audit') return v;
     if (params.get('search')) return 'businesses';
     return 'overview';
   });
@@ -1122,10 +1122,11 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
     { id: 'overview', label: 'Overview', icon: LayoutGrid, sub: 'Businesses, revenue, waiting and health in one place.' },
     { id: 'businesses', label: 'Businesses', icon: Building2, sub: 'Every business owner, their plan, usage and powers.' },
     { id: 'usage', label: 'Usage', icon: BarChart3, sub: 'Visitor activity, chat limits, LLM cost and churn risk.' },
-    { id: 'plans', label: 'Plans & billing', icon: CreditCard, sub: 'Plan requests and payments that need matching.' },
-    { id: 'health', label: 'Health', icon: Activity, sub: 'System, checkout and business-information health.' },
-    { id: 'flags', label: 'Flags', icon: Flag, sub: 'Announcements and feature flags.' },
-    { id: 'audit', label: 'Audit', icon: ListChecks, sub: 'Recorded owner and platform actions.' },
+    { id: 'plans', label: 'Plans and Billing', icon: CreditCard, sub: 'Plan requests and payments that need matching.' },
+    { id: 'health', label: 'System Health', icon: Activity, sub: 'System, checkout and business-information health.' },
+    { id: 'flags', label: 'Feature Flags', icon: Flag, sub: 'Turn features on for a few businesses first.' },
+    { id: 'announcements', label: 'Announcements', icon: Megaphone, sub: 'Messages shown to business owners.' },
+    { id: 'audit', label: 'Audit Log', icon: ListChecks, sub: 'Every staff action, newest first.' },
     { id: 'inbox', label: 'Support & payments', icon: Inbox, sub: 'Support tickets and payment proofs waiting for you.' },
   ];
   const pageMeta = OWNER_PAGES.find((pg) => pg.id === view) ?? OWNER_PAGES[0];
@@ -1451,7 +1452,7 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
             owner with per-tenant powers (kill switch, read-only
             snapshot, rescan, quota/plan override), announcement,
             feature flags, audit log and CSV export. */}
-        {!loading && (view === 'businesses' || view === 'flags' || view === 'audit') && (
+        {!loading && (view === 'businesses' || view === 'flags' || view === 'announcements' || view === 'audit') && (
           <AdminCommandCentre
             key={view}
             section={view === 'businesses' ? 'tenants' : view}
