@@ -1,6 +1,6 @@
 // Team4 2026-12-23 10:32 PKT — Modal/Drawer accessible name/description.
-// Both dialogs are live dashboard surfaces (KbGapConvertModal,
-// WebsiteScannerModal pass title+description), but role="dialog" carried
+// The dialog is a live dashboard surface (WebsiteScannerModal
+// passes title+description), but role="dialog" carried
 // aria-label={title} duplicating the visible <h2> (SR hears the title
 // twice / heading not the name source), the description <p> was never
 // linked via aria-describedby (not announced on open), a whitespace-only

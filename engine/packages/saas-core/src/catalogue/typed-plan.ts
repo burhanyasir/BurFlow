@@ -66,13 +66,20 @@ export type PlanIntent =
   | 'greeting' | 'price' | 'quantity-total' | 'compare'
   | 'plan-pricing' | 'policy' | 'hours' | 'contact'
   | 'availability' | 'sizing' | 'features' | 'how-it-works'
-  | 'booking' | 'lead-capture' | 'general-info' | 'out-of-scope';
+  | 'booking' | 'lead-capture' | 'general-info' | 'out-of-scope'
+  // Attribute yes/no about a NAMED product/service ("is the
+  // cooling vest waterproof, can my dog swim in it?", hunt
+  // 21:53 PKT 2027-01-02). Bound to that record only: the
+  // executor answers from its own title/description or states
+  // honestly that the listing does not say — another product's
+  // attribute (the waterproof seat cover) is never substituted.
+  | 'attribute';
 
 export const PLAN_INTENTS: readonly PlanIntent[] = [
   'greeting', 'price', 'quantity-total', 'compare', 'plan-pricing',
   'policy', 'hours', 'contact', 'availability', 'sizing',
   'features', 'how-it-works', 'booking', 'lead-capture',
-  'general-info', 'out-of-scope',
+  'general-info', 'out-of-scope', 'attribute',
 ];
 
 /** Bounds from §3.2/§3.3/§3.6 — executor input stays bounded. */
@@ -416,6 +423,10 @@ export function intentAllowedByCapability(
       // Service fees (clinic), menu prices, plan prices and product
       // prices are all 'price'; the record kinds decide reachability.
       return hasOfferKind;
+    case 'attribute':
+      // An attribute ask binds a named product/service record;
+      // a tenant listing neither has nothing to bind it to.
+      return kinds.includes('product') || kinds.includes('service');
     case 'quantity-total':
       return t.productQuote || t.menu;
     case 'plan-pricing':

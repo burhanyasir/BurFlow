@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
-import { AuthLayout } from './AuthLayout';
+import { AuthLayout, authButtonClass, authInputClass, authLabelClass, authLinkClass } from './AuthLayout';
 import { authClient } from '../../lib/auth-client';
 import { useToast } from '../../components/ui/Toast';
 
@@ -37,12 +37,12 @@ export default function ForgotPasswordPage() {
     return (
       <AuthLayout title="Check your email" subtitle="If that email is registered, we've sent a reset link.">
         <div className="text-center space-y-4">
-          <div className="inline-flex items-center justify-center h-12 w-12 rounded-full bg-[var(--color-success-100)] text-[var(--color-success-600)]">
+          <div className="inline-flex items-center justify-center h-12 w-12 rounded-full bg-ember-soft text-primary">
             <svg className="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" /></svg>
           </div>
-          <p className="text-sm text-[var(--color-neutral-500)]">Didn't receive the email? Check your spam folder or</p>
-          <button onClick={() => setSent(false)} className="text-sm text-[var(--color-accent-600)] hover:text-[var(--color-accent-700)] font-medium">try again</button>
-          <p className="text-sm text-[var(--color-neutral-500)]"><Link to="/login" className="text-[var(--color-accent-600)] hover:text-[var(--color-accent-700)] font-medium">Back to login</Link></p>
+          <p className="text-sm text-muted-foreground">Didn't receive the email? Check your spam folder or</p>
+          <button onClick={() => setSent(false)} className={`text-sm ${authLinkClass}`}>try again</button>
+          <p className="text-sm text-muted-foreground"><Link to="/login" className={authLinkClass}>Back to login</Link></p>
         </div>
       </AuthLayout>
     );
@@ -52,24 +52,24 @@ export default function ForgotPasswordPage() {
     <AuthLayout title="Reset your password" subtitle="Enter your email and we'll send you a reset link.">
       <form onSubmit={handleSubmit} className="space-y-4">
         <div>
-          <label htmlFor="forgot-email" className="block text-sm font-medium text-[var(--color-neutral-900)] mb-1.5">Email</label>
+          <label htmlFor="forgot-email" className={`${authLabelClass} mb-1.5`}>Email</label>
           <input
             id="forgot-email"
             type="email"
             value={email}
             onChange={e => setEmail(e.target.value)}
-            className="h-10 w-full rounded-lg border border-[var(--color-neutral-200)] bg-[var(--color-neutral-100)] px-3 text-sm text-[var(--color-neutral-900)] placeholder:text-[var(--color-neutral-500)] focus:outline-none focus:ring-2 focus:ring-[var(--color-accent-600)] focus:border-[var(--color-accent-600)]"
+            className={authInputClass}
             placeholder="you@company.com"
             autoComplete="email"
             aria-invalid={!!errors.email}
             aria-describedby={errors.email ? 'forgot-email-error' : undefined}
           />
-          {errors.email && <p id="forgot-email-error" role="alert" className="mt-1 text-sm text-[var(--color-error-500)]">{errors.email}</p>}
+          {errors.email && <p id="forgot-email-error" role="alert" className="mt-1 text-sm text-destructive">{errors.email}</p>}
         </div>
         <button
           type="submit"
           disabled={loading}
-          className="w-full h-10 inline-flex items-center justify-center rounded-lg bg-[var(--color-accent-600)] text-white text-sm font-medium hover:bg-[var(--color-accent-700)] transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+          className={`${authButtonClass} w-full`}
         >
           {loading ? (
             <span className="flex items-center gap-2">
@@ -78,8 +78,8 @@ export default function ForgotPasswordPage() {
             </span>
           ) : 'Send reset link'}
         </button>
-        <p className="text-center text-sm text-[var(--color-neutral-500)]">
-          <Link to="/login" className="text-[var(--color-accent-600)] hover:text-[var(--color-accent-700)] font-medium">Back to login</Link>
+        <p className="text-center text-sm text-muted-foreground">
+          <Link to="/login" className={authLinkClass}>Back to login</Link>
         </p>
       </form>
     </AuthLayout>

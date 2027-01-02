@@ -22,9 +22,13 @@ const here = dirname(fileURLToPath(import.meta.url));
 const read = (rel: string) => readFileSync(join(here, '..', rel), 'utf8');
 
 test('knowledge gaps: visitor question block is dir=auto (truncate follows direction)', () => {
-  const src = read('src/pages/admin/knowledge/KnowledgeDashboard.tsx');
-  assert.match(src, /<p dir="auto" className="truncate text-sm font-medium">\{group\.question\}<\/p>/);
-  assert.doesNotMatch(src, /<p className="truncate text-sm font-medium">\{group\.question\}<\/p>/, 'raw visitor question remains');
+  // Knowledge page now count+links to /dashboard/unanswered; the
+  // visitor-question list itself lives on UnansweredDashboard.
+  const src = read('src/pages/admin/unanswered/UnansweredDashboard.tsx');
+  assert.match(src, /<p dir="auto" className="break-words text-sm font-medium">\{q\.question\}<\/p>/, 'mobile question dir=auto');
+  assert.match(src, /<p dir="auto" className="max-w-\[280px\] truncate text-sm" title=\{q\.question\}>\{q\.question\}<\/p>/, 'desktop truncated question dir=auto');
+  assert.match(src, /<p dir="auto" className="mt-1\.5 text-xs italic text-muted-foreground">/, 'cluster question pattern dir=auto');
+  assert.doesNotMatch(src, /<p className="(break-words|max-w-\[280px\] truncate)[^"]*">\{q\.question\}<\/p>/, 'raw visitor question remains');
 });
 
 test('knowledge tester: query + excerpt dir=auto, chunk title bdi, textarea dir=auto', () => {

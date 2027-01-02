@@ -1,38 +1,23 @@
-import { useState, useEffect, useCallback, useRef, useId, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { cn } from '../../../utils/cn';
-import { nextMenuIndex, menuOpenFocusIndex } from '../../../hooks/menuKeyboardCore';
 import { useTheme } from '../../../theme/ThemeProvider';
 import OwnerInbox from './OwnerInbox';
 import OwnerPowers from './OwnerPowers';
 import AdminCommandCentre from './AdminCommandCentre';
-import { BigNumber, DayBars, Donut, HBar, UsageBar } from '../../../components/dash/charts';
+import { BigNumber, DayBars, Donut, HBar } from '../../../components/dash/charts';
 import { API_BASE } from '../../../lib/api-client';
 import { ownerFetchJson } from '../../../lib/owner-fetch-core';
 import { isOwnerSessionError } from '../../../lib/owner-session-core';
-import { usageHistoryCoverageNote } from '../../../lib/visitor-insights-core';
 import { ownerCommandView, ownerOpsView, type OwnerOpsInput } from '../../../lib/owner-command-centre-core';
-import { ownerTenantsQuery, ownerTenantListFiltered, ownerTenantListCoverageNote, type OwnerTenantListFilters } from '../../../lib/owner-powers-core';
 import {
   Crown,
   Building2,
   Users,
   CreditCard,
-  Search,
-  ChevronDown,
-  ChevronUp,
-  Mail,
   CheckCircle,
   XCircle,
   AlertTriangle,
-  Trash2,
-  PenLine,
-  Shield,
-  Zap,
-  Pause,
-  RotateCcw,
-  TrendingUp,
   X,
-  Timer,
   LogOut,
   Eye,
   Loader2,
@@ -75,10 +60,6 @@ function humanise(value: string | null | undefined): string {
 
 function planLabel(plan: string | null | undefined): string {
   return PLAN_OPTIONS.find((p) => p.id === plan)?.label || humanise(plan);
-}
-
-function statusLabel(status: string | null | undefined): string {
-  return STATUS_OPTIONS.find((s) => s.id === status)?.label || humanise(status);
 }
 
 function requestStatusLabel(status: string | null | undefined): string {
@@ -144,78 +125,6 @@ interface PlatformStats {
   generatedAt?: string;
 }
 
-interface PlanLimits {
-  conversations: number;
-  documents: number;
-  knowledgeBases: number;
-  teamMembers: number;
-  apiCalls: number;
-  storageMb: number;
-  widgets: number;
-  analytics: boolean;
-  customBranding: boolean;
-  prioritySupport: boolean;
-}
-
-interface TenantDetail {
-  tenant: {
-    id: string;
-    name: string;
-    slug: string;
-    plan: string;
-    subscriptionStatus: string;
-    subscriptionPeriodEnd: string | null;
-    customDomain?: string;
-    notificationEmail?: string;
-    createdAt: string;
-    updatedAt?: string;
-  };
-  owner: {
-    id: string;
-    email: string;
-    name: string;
-    emailVerified: boolean;
-  } | null;
-  subscription: {
-    plan: string;
-    status: string;
-    currentPeriodStart: string | null;
-    currentPeriodEnd: string | null;
-    trialStart: string | null;
-    trialEnd: string | null;
-    cancelledAt: string | null;
-  } | null;
-  planLimits: {
-    conversations: number;
-    documents: number;
-    knowledgeBases: number;
-    teamMembers: number;
-  };
-  usage: {
-    currentMonth: number;
-    history: { period: string; messagesUsed: number; tokensUsed?: number; costUsd?: number }[];
-    historyTotal?: number;
-  };
-  stats: {
-    totalConversations: number;
-    activeConversations: number;
-    totalLeads: number;
-    totalKnowledgeBases: number;
-    totalDocuments: number;
-    documentsByStatus: Record<string, number>;
-    teamMembers: number;
-    apiKeys: number;
-  };
-  teamMembers: {
-    id: string;
-    userId?: string;
-    email: string;
-    name: string;
-    role: string;
-    joinedAt?: string;
-  }[];
-}
-
 function ownerFetch<T>(path: string, init?: RequestInit): Promise<T> {
   const token = localStorage.getItem('owner_token');
   // Bounded one-shot reads via the shared core (lat0832): GET/HEAD
@@ -228,27 +137,6 @@ function ownerFetch<T>(path: string, init?: RequestInit): Promise<T> {
       ...init?.headers,
     },
   });
-}
-
-function planBadgeClasses(plan: string): string {
-  switch (plan) {
-    case 'starter': return 'bg-info-300/20 text-info-300 border-info-300/30';
-    case 'pro': return 'bg-purple-500/20 text-purple-300 border-purple-500/30';
-    case 'advanced': return 'bg-primary/20 text-primary border-primary/30';
-    default: return 'bg-surface-2 text-muted-foreground border-hairline';
-  }
-}
-
-function statusBadgeClasses(status: string): string {
-  switch (status) {
-    case 'active': return 'bg-success/20 text-success border-success/30';
-    case 'trialing': return 'bg-info-300/20 text-info-300 border-info-300/30';
-    case 'past_due': return 'bg-primary/20 text-primary border-primary/30';
-    case 'cancelled': return 'bg-error-300/20 text-error-300 border-error-300/30';
-    case 'expired': return 'bg-error-300/20 text-error-300 border-error-300/30';
-    case 'paused': return 'bg-surface-2 text-muted-foreground border-hairline';
-    default: return 'bg-surface-2 text-muted-foreground border-hairline';
-  }
 }
 
 function formatDate(dateStr: string | null): string {
@@ -285,7 +173,7 @@ function useToast() {
 
 function ToastContainer({ toasts, onRemove }: { toasts: { id: number; message: string; type: string }[]; onRemove: (id: number) => void }) {
   return (
-    <div className="fixed bottom-6 right-6 z-50 flex flex-col gap-2" role="status" aria-live="polite">
+    <div className="fixed bottom-6 end-6 z-50 flex flex-col gap-2" role="status" aria-live="polite">
       {toasts.map((t) => (
         <div
           key={t.id}
@@ -429,145 +317,6 @@ function LoginView({ onLogin }: { onLogin: (user: OwnerUser) => void }) {
   );
 }
 
-// Single-choice menu button (Plan / Status per tenant row), APG menu
-// pattern. Before this, both dropdowns were bare buttons: no
-// expanded/haspopup state, no Escape/outside close, current value only
-// bold + check icon, and selecting unmounted the focused option so
-// focus dropped to <body> under the confirm() dialog. Trigger aria-label
-// (passed in) names the tenant + current value — every row otherwise
-// announces an identical "Plan"/"Status".
-function OwnerChoiceMenu<T extends string>({
-  label,
-  icon,
-  ariaLabel,
-  menuLabel,
-  options,
-  currentId,
-  open,
-  onOpenChange,
-  onSelect,
-  disabled,
-}: {
-  label: string;
-  icon?: ReactNode;
-  ariaLabel: string;
-  menuLabel: string;
-  options: { id: T; label: string }[];
-  currentId: string;
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  onSelect: (id: T) => void;
-  disabled?: boolean;
-}) {
-  const rootRef = useRef<HTMLDivElement>(null);
-  const triggerRef = useRef<HTMLButtonElement>(null);
-  const itemRefs = useRef<(HTMLButtonElement | null)[]>([]);
-  const pendingFocusRef = useRef<number | null>(null);
-  const menuId = useId().replace(/:/g, '');
-  const currentIndex = options.findIndex((o) => o.id === currentId);
-
-  useEffect(() => {
-    if (!open) return;
-    if (pendingFocusRef.current !== null) {
-      itemRefs.current[pendingFocusRef.current]?.focus();
-      pendingFocusRef.current = null;
-    }
-    const onPointerDown = (e: MouseEvent) => {
-      if (rootRef.current && !rootRef.current.contains(e.target as Node)) onOpenChange(false);
-    };
-    // Escape unmounts the focused menu item; without restoring focus
-    // to the trigger it drops to <body> (WCAG 2.4.3). Outside click
-    // deliberately does not steal focus.
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') { onOpenChange(false); triggerRef.current?.focus(); }
-    };
-    document.addEventListener('mousedown', onPointerDown);
-    document.addEventListener('keydown', onKey);
-    return () => {
-      document.removeEventListener('mousedown', onPointerDown);
-      document.removeEventListener('keydown', onKey);
-    };
-  }, [open, onOpenChange]);
-
-  const onRootKeyDown = (e: ReactKeyboardEvent) => {
-    if (e.key === 'Tab' && open) {
-      // Menu pattern: Tab closes and moves on. Re-home focus to the
-      // trigger first (no preventDefault) so the browser tabs onward
-      // from there instead of from the unmounting menu item.
-      onOpenChange(false);
-      triggerRef.current?.focus();
-      return;
-    }
-    if (!open) {
-      const idx = menuOpenFocusIndex(e.key, currentIndex, options.length);
-      if (idx !== null) {
-        e.preventDefault();
-        pendingFocusRef.current = idx;
-        onOpenChange(true);
-      }
-      return;
-    }
-    const activeIndex = itemRefs.current.indexOf(document.activeElement as HTMLButtonElement | null);
-    const next = nextMenuIndex(e.key, activeIndex, options.length);
-    if (next !== null) {
-      e.preventDefault();
-      itemRefs.current[next]?.focus();
-    }
-  };
-
-  return (
-    <div ref={rootRef} className="relative" onKeyDown={onRootKeyDown}>
-      <button
-        type="button"
-        ref={triggerRef}
-        onClick={() => onOpenChange(!open)}
-        disabled={disabled}
-        aria-haspopup="menu"
-        aria-expanded={open}
-        aria-controls={menuId}
-        aria-label={ariaLabel}
-        className="flex min-h-11 items-center gap-1 rounded-lg border border-hairline bg-surface-2 px-3 text-xs font-medium transition hover:bg-surface-2 disabled:opacity-50"
-      >
-        {icon} {label} <ChevronDown className="size-3" aria-hidden="true" />
-      </button>
-      {open && (
-        <div
-          id={menuId}
-          role="menu"
-          aria-label={menuLabel}
-          className="absolute end-0 top-full z-20 mt-1 w-40 overflow-hidden rounded-xl border border-hairline bg-surface shadow-lift"
-        >
-          {options.map((option, i) => {
-            const isCurrent = currentId === option.id;
-            return (
-              <button
-                key={option.id}
-                type="button"
-                ref={(el) => { itemRefs.current[i] = el; }}
-                role="menuitemradio"
-                aria-checked={isCurrent}
-                tabIndex={-1}
-                onClick={() => {
-                  onOpenChange(false);
-                  triggerRef.current?.focus();
-                  onSelect(option.id);
-                }}
-                className={cn(
-                  "flex w-full items-center gap-2 px-3 py-2 text-sm transition hover:bg-surface-2",
-                  isCurrent && "font-semibold text-primary",
-                )}
-              >
-                {isCurrent && <CheckCircle className="size-3" aria-hidden="true" />}
-                {option.label}
-              </button>
-            );
-          })}
-        </div>
-      )}
-    </div>
-  );
-}
-
 // ─── Admin Panel View ─────────────────────────────────────────────────
 function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => void }) {
   const { toasts, addToast, removeToast } = useToast();
@@ -595,51 +344,30 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
     window.history.replaceState(null, '', url);
     window.scrollTo({ top: 0 });
   }, []);
-  const [tenants, setTenants] = useState<TenantSummary[]>([]);
-  // Charts/attention fallbacks read the unfiltered newest-100 list;
-  // the business list below is server-filtered (dash1453-dec29), so
-  // filtering must never shrink the charts.
+  // Charts/attention read the unfiltered newest-100 list; the ONE
+  // business list (AdminCommandCentre) runs its own server search,
+  // so filtering there must never shrink the charts.
   const [chartTenants, setChartTenants] = useState<TenantSummary[]>([]);
   // Total beside the chart rows, from the same response — seeds
-  // OwnerPowers' pickers so they skip an identical mount fetch
-  // (dash2353).
+  // OwnerPowers' pickers and AdminCommandCentre so they skip an
+  // identical mount fetch (dash2353).
   const [chartTotal, setChartTotal] = useState<number | null>(null);
-  const [tenantsLoading, setTenantsLoading] = useState(false);
-  const tenantsSeq = useRef(0);
   const [platformStats, setPlatformStats] = useState<PlatformStats | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  // Deep link from Signups ("Manage business") lands pre-filtered.
-  const [search, setSearch] = useState(() => new URLSearchParams(window.location.search).get('search') || '');
-  const [planFilter, setPlanFilter] = useState('');
-  const [statusFilter, setStatusFilter] = useState('');
-  const [sortBy, setSortBy] = useState('newest');
-  // Filters actually sent to the server (dash1453-dec29). The list
-  // caps at 100 rows; searching/filtering/sorting only the loaded
-  // page made older businesses unreachable here even though
-  // GET /owner/tenants scans every tenant (dash1753).
-  const [applied, setApplied] = useState<OwnerTenantListFilters>(() => ({
-    search: (new URLSearchParams(window.location.search).get('search') || '').trim(),
+  // Seed for AdminCommandCentre's search/status: deep link from
+  // Signups ("Manage business", ?search=) and in-panel jumps
+  // (busiest business, payment-overdue). The nonce remounts the
+  // list for a new jump; typing inside it stays its own state.
+  const [businessSeed, setBusinessSeed] = useState(() => ({
+    search: new URLSearchParams(window.location.search).get('search') || '',
+    status: '',
+    nonce: 0,
   }));
-  const appliedRef = useRef(applied);
-  const [selectedTenantId, setSelectedTenantId] = useState<string | null>(null);
-  const [tenantDetail, setTenantDetail] = useState<TenantDetail | null>(null);
-  const [detailLoading, setDetailLoading] = useState(false);
-  const [detailError, setDetailError] = useState<string | null>(null);
-  const [tenantsTotal, setTenantsTotal] = useState<number | null>(null);
-  const [actionLoading, setActionLoading] = useState<string | null>(null);
-
-  const [extendDays, setExtendDays] = useState<Record<string, string>>({});
-  const [overridePlan, setOverridePlan] = useState<Record<string, PlanId>>({});
-  const [overrideExpiry, setOverrideExpiry] = useState<Record<string, string>>({});
-  const [renameValue, setRenameValue] = useState<Record<string, string>>({});
-  const [showRename, setShowRename] = useState<string | null>(null);
-  const [showDeleteConfirm, setShowDeleteConfirm] = useState<string | null>(null);
-  const [showPlanDropdown, setShowPlanDropdown] = useState<string | null>(null);
-  const [showStatusDropdown, setShowStatusDropdown] = useState<string | null>(null);
-  const [confirmCancel, setConfirmCancel] = useState<string | null>(null);
-  const [showManage, setShowManage] = useState<string | null>(null);
-  const [tenantsOk, setTenantsOk] = useState<boolean | null>(null);
+  const jumpToBusinesses = useCallback((seed: { search?: string; status?: string }) => {
+    setBusinessSeed((prev) => ({ search: '', status: '', ...seed, nonce: prev.nonce + 1 }));
+    setView('businesses');
+  }, [setView]);
   const [chartOk, setChartOk] = useState<boolean | null>(null);
   const [statsOk, setStatsOk] = useState<boolean | null>(null);
 
@@ -664,41 +392,18 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
   const [inboxWaiting, setInboxWaiting] = useState<{ tickets: number; payments: number } | null>(null);
   const [inboxWaitingError, setInboxWaitingError] = useState(false);
 
-  const loadTenants = useCallback(async (filters: OwnerTenantListFilters) => {
-    const seq = ++tenantsSeq.current;
-    setTenantsLoading(true);
-    try {
-      const res = await ownerFetch<{ tenants: TenantSummary[]; total: number }>(ownerTenantsQuery(filters));
-      if (seq !== tenantsSeq.current) return true;
-      setTenants(res.tenants || []);
-      setTenantsTotal(typeof res.total === 'number' ? res.total : null);
-      setTenantsOk(true);
-      return true;
-    } catch {
-      if (seq !== tenantsSeq.current) return true;
-      setTenantsOk(false);
-      return false;
-    } finally {
-      if (seq === tenantsSeq.current) setTenantsLoading(false);
-    }
-  }, []);
-
   const loadData = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const filters = appliedRef.current;
-      const listIsChartList = !ownerTenantListFiltered(filters);
       const token = localStorage.getItem('owner_token');
-      const [chartRes, statsRes, listOk, inboxRes] = await Promise.all([
+      const [chartRes, statsRes, inboxRes] = await Promise.all([
         ownerFetch<{ tenants: TenantSummary[]; total: number }>('/tenants?limit=100')
           .then((v) => ({ status: 'fulfilled' as const, value: v }))
           .catch((reason) => ({ status: 'rejected' as const, reason })),
         ownerFetch<PlatformStats>('/overview')
           .then((v) => ({ status: 'fulfilled' as const, value: v }))
           .catch((reason) => ({ status: 'rejected' as const, reason })),
-        // Unfiltered, the chart fetch IS the list fetch.
-        listIsChartList ? Promise.resolve<boolean | null>(null) : loadTenants(filters),
         ownerFetchJson<{ ticketsWaitingTotal?: number; paymentsWaitingTotal?: number }>(
           `${API_BASE}/support/inbox`,
           { headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) } },
@@ -725,47 +430,23 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
       if (chartRes.status === 'fulfilled') {
         setChartTenants(chartRes.value.tenants || []);
         setChartTotal(typeof chartRes.value.total === 'number' ? chartRes.value.total : null);
-        if (listIsChartList && !ownerTenantListFiltered(appliedRef.current)) {
-          setTenants(chartRes.value.tenants || []);
-          setTenantsTotal(typeof chartRes.value.total === 'number' ? chartRes.value.total : null);
-          setTenantsOk(true);
-        }
-      } else if (listIsChartList) {
-        setTenantsOk(false);
       }
       if (statsRes.status === 'fulfilled') setPlatformStats(statsRes.value);
       // A failed load must never look like "no businesses" or zero numbers.
       const failed = [
-        (chartRes.status === 'rejected' || listOk === false) ? 'the business list' : null,
+        chartRes.status === 'rejected' ? 'the business list' : null,
         statsRes.status === 'rejected' ? 'the headline numbers' : null,
       ].filter(Boolean);
       if (failed.length) {
         setError(`Could not load ${failed.join(' and ')}. Anything missing below is a loading problem, not a zero — retry before acting.`);
       }
     } catch (err: any) {
-      setTenantsOk(false); setChartOk(false); setStatsOk(false);
+      setChartOk(false); setStatsOk(false);
       setError(err.message || 'Failed to load owner data');
     } finally {
       setLoading(false);
     }
-  }, [loadTenants, onLogout]);
-
-  // Search/filter/sort go to the server (debounced for typing);
-  // a stale response never overwrites a newer query.
-  useEffect(() => {
-    const next: OwnerTenantListFilters = { search: search.trim(), plan: planFilter, status: statusFilter, sort: sortBy };
-    const current = appliedRef.current;
-    if (next.search === (current.search || '') && next.plan === (current.plan || '')
-      && next.status === (current.status || '') && next.sort === (current.sort || 'newest')) return;
-    const timer = setTimeout(() => {
-      appliedRef.current = next;
-      setApplied(next);
-      void loadTenants(next).then((ok) => {
-        if (!ok) setError('Could not load the business list. Anything missing below is a loading problem, not a zero — retry before acting.');
-      });
-    }, 300);
-    return () => clearTimeout(timer);
-  }, [search, planFilter, statusFilter, sortBy, loadTenants]);
+  }, [onLogout]);
 
   const loadRequests = useCallback(async (status?: string) => {
     setRequestsLoading(true);
@@ -790,162 +471,6 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
 
   useEffect(() => { loadData(); }, [loadData]);
   useEffect(() => { loadRequests(); }, [loadRequests]);
-
-  const detailSeq = useRef(0);
-  const loadDetail = useCallback(async (tenantId: string) => {
-    // Sequence guard (same class as OwnerPowers visitors): a slow
-    // business A landing after B was opened showed A's plan/owner
-    // under B's row.
-    const seq = ++detailSeq.current;
-    // Select first: setting the selection only after the fetch meant
-    // the loading skeleton could never render and a failed detail was
-    // a toast with no in-place error or retry.
-    setSelectedTenantId(tenantId);
-    setDetailError(null);
-    setTenantDetail((prev) => (prev?.tenant?.id === tenantId ? prev : null));
-    setDetailLoading(true);
-    try {
-      const detail = await ownerFetch<TenantDetail>(`/tenants/${tenantId}`);
-      if (seq !== detailSeq.current) return;
-      setTenantDetail(detail);
-    } catch (err: any) {
-      if (seq !== detailSeq.current) return;
-      setDetailError(err.message || 'Could not load this business');
-      addToast(err.message || 'Could not load this business', 'error');
-    } finally {
-      if (seq === detailSeq.current) setDetailLoading(false);
-    }
-  }, [addToast]);
-
-  const closeDetail = () => {
-    detailSeq.current++;
-    setSelectedTenantId(null);
-    setTenantDetail(null);
-    setDetailError(null);
-  };
-
-  const runAction = async (
-    tenantId: string,
-    actionKey: string,
-    apiCall: () => Promise<void>,
-    successMsg: string,
-  ) => {
-    setActionLoading(actionKey);
-    try {
-      await apiCall();
-      addToast(successMsg, 'success');
-      await loadData();
-      if (selectedTenantId === tenantId) await loadDetail(tenantId);
-    } catch (err: any) {
-      addToast(err.message || 'Action failed', 'error');
-    } finally {
-      setActionLoading(null);
-    }
-  };
-
-  const handlePlanChange = (tenantId: string, plan: PlanId) => {
-    setShowPlanDropdown(null);
-    const tenant = tenants.find((t) => t.id === tenantId);
-    if (tenant && tenant.plan === plan) return;
-    if (!window.confirm(`Move \u2068${tenant?.name || 'this business'}\u2069 to the ${planLabel(plan)} plan now? Their limits change straight away, their payment state becomes Active, and a new 30-day period starts today.`)) return;
-    runAction(tenantId, `plan-${tenantId}`, () =>
-      ownerFetch(`/tenants/${tenantId}/plan`, { method: 'POST', body: JSON.stringify({ plan }) }),
-      `Plan changed to ${planLabel(plan)}`,
-    );
-  };
-
-  const handleStatusChange = (tenantId: string, status: SubStatus) => {
-    setShowStatusDropdown(null);
-    const tenant = tenants.find((t) => t.id === tenantId);
-    if (tenant && tenant.subscriptionStatus === status) return;
-    if (!window.confirm(`Set \u2068${tenant?.name || 'this business'}\u2069 to "${statusLabel(status)}" now?`)) return;
-    runAction(tenantId, `status-${tenantId}`, () =>
-      ownerFetch(`/tenants/${tenantId}/status`, { method: 'POST', body: JSON.stringify({ status }) }),
-      `Payment state changed to ${statusLabel(status)}`,
-    );
-  };
-
-  const handleExtend = (tenantId: string) => {
-    const days = parseInt(extendDays[tenantId], 10);
-    if (isNaN(days) || days <= 0 || days > 365) {
-      addToast('Enter a number of days between 1 and 365', 'error');
-      return;
-    }
-    const tenant = tenants.find((t) => t.id === tenantId);
-    if (!window.confirm(`Add ${days} day${days === 1 ? '' : 's'} to \u2068${tenant?.name || 'this business'}\u2069's current period?`)) return;
-    runAction(tenantId, `extend-${tenantId}`, () =>
-      ownerFetch(`/tenants/${tenantId}/extend`, { method: 'POST', body: JSON.stringify({ days }) }),
-      `Extended by ${days} days`,
-    );
-    setExtendDays((prev) => ({ ...prev, [tenantId]: '' }));
-  };
-
-  // Plan override: set plan + explicit expiry in one action. Unlike the
-  // Plan menu (same-plan re-select is a no-op) and Add days (never
-  // reactivates status), this revives an expired/cancelled tenant —
-  // e.g. a demo tenant whose period ended and chat now 429s.
-  const handlePlanOverride = (tenantId: string) => {
-    const tenant = tenants.find((t) => t.id === tenantId);
-    const plan = overridePlan[tenantId] || (tenant?.plan as PlanId) || 'advanced';
-    const expiry = overrideExpiry[tenantId];
-    if (!expiry) {
-      addToast('Choose the date the override runs until', 'error');
-      return;
-    }
-    // End of the chosen day, so "until 15 Jan" covers 15 Jan.
-    const expiresAt = new Date(`${expiry}T23:59:59`);
-    if (isNaN(expiresAt.getTime()) || expiresAt.getTime() <= Date.now()) {
-      addToast('Override expiry must be a future date', 'error');
-      return;
-    }
-    if (!window.confirm(`Set ${tenant?.name || 'this business'} to the ${planLabel(plan)} plan until ${expiry}? Their limits change straight away.`)) return;
-    runAction(tenantId, `override-${tenantId}`, () =>
-      ownerFetch(`/tenants/${tenantId}/plan-override`, {
-        method: 'POST',
-        body: JSON.stringify({ plan, expiresAt: expiresAt.toISOString() }),
-      }),
-      `${planLabel(plan)} override applied until ${expiry}`,
-    );
-  };
-
-  const handleCancel = (tenantId: string) => {
-    setConfirmCancel(null);
-    runAction(tenantId, `cancel-${tenantId}`, () =>
-      ownerFetch(`/tenants/${tenantId}/cancel`, { method: 'POST' }),
-      'Subscription cancelled',
-    );
-  };
-
-  const handleReactivate = (tenantId: string) => {
-    const tenant = tenants.find((t) => t.id === tenantId);
-    if (!window.confirm(`Restart \u2068${tenant?.name || 'this business'}\u2069 on the ${tenant && tenant.plan !== 'free' ? planLabel(tenant.plan) : 'Starter'} plan for 30 days?`)) return;
-    runAction(tenantId, `reactivate-${tenantId}`, () =>
-      ownerFetch(`/tenants/${tenantId}/reactivate`, { method: 'POST' }),
-      'Subscription reactivated',
-    );
-  };
-
-  const handleRename = (tenantId: string) => {
-    const name = renameValue[tenantId]?.trim();
-    if (!name) {
-      addToast('Please enter a name', 'error');
-      return;
-    }
-    setShowRename(null);
-    runAction(tenantId, `rename-${tenantId}`, () =>
-      ownerFetch(`/tenants/${tenantId}/rename`, { method: 'POST', body: JSON.stringify({ name }) }),
-      'Business renamed',
-    );
-  };
-
-  const handleDelete = (tenantId: string) => {
-    setShowDeleteConfirm(null);
-    if (selectedTenantId === tenantId) closeDetail();
-    runAction(tenantId, `delete-${tenantId}`, () =>
-      ownerFetch(`/tenants/${tenantId}`, { method: 'DELETE' }),
-      'Business deleted',
-    );
-  };
 
   const handleAddTenant = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1011,16 +536,6 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
     }
   };
 
-  // Server already searched/filtered/sorted every tenant
-  // (dash1453-dec29); the page shows the shipped page as-is.
-  const filteredTenants = tenants;
-  const appliedFiltered = ownerTenantListFiltered(applied);
-  const tenantCoverageNote = !tenantsLoading
-    ? ownerTenantListCoverageNote(tenants.length, tenantsTotal, appliedFiltered)
-    : null;
-
-  const isBusy = (key: string) => actionLoading === key;
-
   // "Needs your attention" — counts come only from data already loaded
   // above. If a load failed, we say so instead of claiming all clear.
   const scrollToId = (id: string) => {
@@ -1064,12 +579,12 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
     title: paymentOverdue === 1 ? 'business has a payment overdue' : 'businesses have a payment overdue',
     detail: 'Their plan payment is late. Open the list filtered to just these businesses.',
     actionLabel: 'See those businesses',
-    onAction: () => { setStatusFilter('past_due'); scrollToId('owner-businesses'); },
+    onAction: () => jumpToBusinesses({ status: 'past_due' }),
   });
   if (failedFiles > 0) attentionItems.push({
     key: 'failed-files', count: failedFiles,
     title: failedFiles === 1 ? 'business file failed to load' : 'business files failed to load',
-    detail: 'Their agent cannot use those files until they are added again. The business cards below show which ones failed.',
+    detail: 'Their agent cannot use those files until they are added again. The business list shows which ones failed.',
     actionLabel: 'See businesses',
     onAction: () => scrollToId('owner-businesses'),
   });
@@ -1361,7 +876,7 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
                 {cc.topBusinesses.length === 0
                   ? <p className="mt-3 text-sm text-muted-foreground">No business has had a visitor chat yet.</p>
                   : <ul className="mt-2 space-y-1">{cc.topBusinesses.map((t) => (
-                    <li key={t.id}><button type="button" onClick={() => { setSearch(t.id); scrollToId('owner-businesses'); }} className="flex min-h-11 w-full items-center justify-between gap-3 rounded-xl px-2 text-start text-sm transition hover:bg-surface">
+                    <li key={t.id}><button type="button" onClick={() => jumpToBusinesses({ search: t.id })} className="flex min-h-11 w-full items-center justify-between gap-3 rounded-xl px-2 text-start text-sm transition hover:bg-surface">
                       <span className="min-w-0 truncate font-semibold"><bdi>{t.name}</bdi></span>
                       <span className="shrink-0 tabular-nums text-muted-foreground">{t.conversations.toLocaleString()} chats{t.sharePct !== null ? ` · ${t.sharePct}%` : ''}</span>
                     </button></li>))}</ul>}
@@ -1378,7 +893,7 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
           const ops = ov.ops;
           const nm = <p className="mt-3 text-sm text-muted-foreground">Not measured yet.</p>;
           const bizBtn = (id: string, name: string | null, right: string) => (
-            <button type="button" onClick={() => { setSearch(id); scrollToId('owner-businesses'); }} className="flex min-h-11 w-full items-center justify-between gap-3 rounded-xl px-2 text-start text-sm transition hover:bg-surface">
+            <button type="button" onClick={() => jumpToBusinesses({ search: id })} className="flex min-h-11 w-full items-center justify-between gap-3 rounded-xl px-2 text-start text-sm transition hover:bg-surface">
               <span className="min-w-0 truncate font-semibold"><bdi>{name || 'Business'}</bdi></span>
               <span className="shrink-0 tabular-nums text-muted-foreground">{right}</span>
             </button>);
@@ -1437,30 +952,6 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
             </div>
           </section>);
         })()}
-
-        {!loading && (view === 'health' || view === 'usage' || view === 'plans') && (
-          <OwnerPowers
-            key={view}
-            section={view}
-            notify={addToast}
-            initialTenants={chartOk ? { tenants: chartTenants, total: chartTotal } : null}
-            onShowPastDue={() => { setStatusFilter('past_due'); setView('businesses'); }}
-          />
-        )}
-
-        {/* Admin Command Centre A+B: Table/Grid over every business
-            owner with per-tenant powers (kill switch, read-only
-            snapshot, rescan, quota/plan override), announcement,
-            feature flags, audit log and CSV export. */}
-        {!loading && (view === 'businesses' || view === 'flags' || view === 'announcements' || view === 'audit') && (
-          <AdminCommandCentre
-            key={view}
-            section={view === 'businesses' ? 'tenants' : view}
-            notify={addToast}
-            initialTenants={chartOk ? { tenants: chartTenants, total: chartTotal } : null}
-            onChanged={() => { void loadData(); }}
-          />
-        )}
 
         {/* Subscription Requests */}
         {view === 'plans' && !loading && (
@@ -1522,6 +1013,123 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
               </div>
             )}
           </div>
+        )}
+
+        {!loading && (view === 'health' || view === 'usage' || view === 'plans') && (
+          <OwnerPowers
+            key={view}
+            section={view}
+            notify={addToast}
+            initialTenants={chartOk ? { tenants: chartTenants, total: chartTotal } : null}
+            onShowPastDue={() => jumpToBusinesses({ status: 'past_due' })}
+          />
+        )}
+
+        {/* Add a business — kept above the ONE business list
+            (AdminCommandCentre below); its own duplicate
+            search/list was removed 2027-01-02. */}
+        {view === 'businesses' && !loading && (
+          <div id="owner-businesses" className="flex scroll-mt-24 flex-wrap items-center justify-between gap-3">
+            <p className="text-sm text-muted-foreground">Open a business in the list below to see its plan, payment state and how much it is using — or add one yourself.</p>
+            <button
+              type="button"
+              aria-expanded={showAddTenant}
+              onClick={() => setShowAddTenant(!showAddTenant)}
+              className="flex h-12 items-center justify-center gap-2 rounded-xl border border-primary/30 bg-primary/10 px-5 text-sm font-semibold text-primary transition hover:bg-primary/20"
+            >
+              <Building2 className="size-4" />
+              Add a business
+            </button>
+          </div>
+        )}
+        {/* Add Tenant Form */}
+        {view === 'businesses' && showAddTenant && (
+          <form onSubmit={handleAddTenant} className="rounded-2xl border border-primary/30 bg-surface p-6">
+            <h3 className="mb-1 font-display text-[15px] font-bold tracking-tight">Add a business</h3>
+            <p className="mb-4 text-sm text-muted-foreground">Creates their account for them. They sign in with the email and password you set here.</p>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <div className="space-y-1.5">
+                <label htmlFor="owner-create-tenant-name" className="text-xs font-medium text-muted-foreground">Business name</label>
+                <input
+                  id="owner-create-tenant-name"
+                  dir="auto"
+                  type="text"
+                  value={addTenantName}
+                  onChange={(e) => setAddTenantName(e.target.value)}
+                  placeholder="Acme Corp"
+                  className="min-h-11 w-full rounded-full border border-hairline bg-surface px-4 text-sm text-foreground placeholder:text-muted-foreground transition focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <label htmlFor="owner-create-owner-email" className="text-xs font-medium text-muted-foreground">Business owner's email</label>
+                <input
+                  id="owner-create-owner-email"
+                  type="email"
+                  value={addTenantEmail}
+                  onChange={(e) => setAddTenantEmail(e.target.value)}
+                  placeholder="admin@acme.com"
+                  autoComplete="off"
+                  className="min-h-11 w-full rounded-full border border-hairline bg-surface px-4 text-sm text-foreground placeholder:text-muted-foreground transition focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <label htmlFor="owner-create-tenant-password" className="text-xs font-medium text-muted-foreground">Password</label>
+                <input
+                  id="owner-create-tenant-password"
+                  type="password"
+                  value={addTenantPassword}
+                  onChange={(e) => setAddTenantPassword(e.target.value)}
+                  placeholder="At least 8 characters"
+                  autoComplete="new-password"
+                  className="min-h-11 w-full rounded-full border border-hairline bg-surface px-4 text-sm text-foreground placeholder:text-muted-foreground transition focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <label htmlFor="owner-create-tenant-plan" className="text-xs font-medium text-muted-foreground">Plan</label>
+                <select
+                  id="owner-create-tenant-plan"
+                  value={addTenantPlan}
+                  onChange={(e) => setAddTenantPlan(e.target.value as PlanId)}
+                  className="min-h-11 w-full rounded-full border border-hairline bg-surface px-4 text-sm text-foreground transition focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
+                >
+                  {PLAN_OPTIONS.map((p) => (
+                    <option key={p.id} value={p.id}>{p.label}</option>
+                  ))}
+                </select>
+              </div>
+            </div>
+            <div className="mt-4 flex items-center gap-2">
+              <button
+                type="submit"
+                disabled={addTenantLoading}
+                className="flex h-10 items-center justify-center gap-2 rounded-xl bg-primary px-5 text-sm font-semibold text-primary-foreground transition hover:bg-primary/90 disabled:opacity-50"
+              >
+                {addTenantLoading ? "Creating…" : "Create business"}
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowAddTenant(false)}
+                className="h-10 rounded-xl border border-hairline px-5 text-sm text-muted-foreground transition hover:bg-surface-2 hover:text-foreground"
+              >
+                Cancel
+              </button>
+            </div>
+          </form>
+        )}
+        {/* Admin Command Centre A+B: Table/Grid over every business
+            owner with per-tenant powers (kill switch, read-only
+            snapshot, rescan, quota/plan override), announcement,
+            feature flags, audit log and CSV export. */}
+        {!loading && (view === 'businesses' || view === 'flags' || view === 'announcements' || view === 'audit') && (
+          <AdminCommandCentre
+            key={`${view}-${businessSeed.nonce}`}
+            section={view === 'businesses' ? 'tenants' : view}
+            initialSearch={view === 'businesses' ? businessSeed.search : ''}
+            initialStatus={view === 'businesses' ? businessSeed.status : ''}
+            notify={addToast}
+            initialTenants={chartOk ? { tenants: chartTenants, total: chartTotal } : null}
+            onChanged={() => { void loadData(); }}
+          />
         )}
 
         {/* Headline numbers + charts. A failed load shows a dash, never zero. */}
@@ -1701,7 +1309,7 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
                   <ul className="mt-1 space-y-1">
                     {(platformStats.topTenants ?? []).filter((t) => t.conversations > 0).map((t) => (
                       <li key={t.id}>
-                        <button type="button" onClick={() => { setSearch(t.id); scrollToId('owner-businesses'); }} className="flex min-h-11 w-full items-center justify-between gap-3 rounded-xl px-2 text-start text-sm transition hover:bg-surface-2">
+                        <button type="button" onClick={() => jumpToBusinesses({ search: t.id })} className="flex min-h-11 w-full items-center justify-between gap-3 rounded-xl px-2 text-start text-sm transition hover:bg-surface-2">
                           <span className="min-w-0 truncate font-semibold"><bdi>{t.name}</bdi></span>
                           <span className="shrink-0 tabular-nums text-muted-foreground">{t.conversations.toLocaleString()} chats</span>
                         </button>
@@ -1716,621 +1324,9 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
           </>
         )}
 
-        {/* Search + Add Tenant */}
-        {view === 'businesses' && !loading && (
-          <div id="owner-businesses" className="scroll-mt-24 space-y-2">
-          <div>
-            <h2 className="font-display text-[15px] font-bold tracking-tight">Businesses</h2>
-            <p className="mt-1 text-sm text-muted-foreground">Open a business to see its plan, payment state and how much it is using.{tenantCoverageNote ? ` ${tenantCoverageNote}` : ''}{tenantsLoading ? ' Updating…' : ''}</p>
-          </div>
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
-            <div className="relative flex-1">
-              <Search className="pointer-events-none absolute start-4 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-              <label htmlFor="owner-tenant-search" className="sr-only">Search businesses by name, owner email, or ID</label>
-              <input
-                id="owner-tenant-search"
-                dir="auto"
-                type="search"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search businesses by name, owner email, or ID…"
-                className="h-12 w-full rounded-xl border border-hairline bg-surface-2 ps-11 pe-4 text-sm text-foreground placeholder:text-muted-foreground transition focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
-              />
-              {search && (
-                <button type="button" aria-label="Clear business search" onClick={() => setSearch("")} className="absolute end-1 top-1/2 grid size-11 -translate-y-1/2 place-items-center rounded-full text-muted-foreground hover:text-foreground">
-                  <X className="size-4" />
-                </button>
-              )}
-            </div>
-            <select value={planFilter} onChange={(e) => setPlanFilter(e.target.value)} aria-label="Filter by plan" className="h-12 rounded-full border border-hairline bg-surface px-4 text-sm text-foreground focus:border-primary focus:outline-none">
-              <option value="">All plans</option>
-              {PLAN_OPTIONS.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}
-            </select>
-            <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} aria-label="Filter by payment state" className="h-12 rounded-full border border-hairline bg-surface px-4 text-sm text-foreground focus:border-primary focus:outline-none">
-              <option value="">All payment states</option>
-              {STATUS_OPTIONS.map((st) => <option key={st.id} value={st.id}>{st.label}</option>)}
-            </select>
-            <select value={sortBy} onChange={(e) => setSortBy(e.target.value)} aria-label="Sort businesses" className="h-12 rounded-full border border-hairline bg-surface px-4 text-sm text-foreground focus:border-primary focus:outline-none">
-              <option value="newest">Newest</option>
-              <option value="conversations">Most conversations</option>
-              <option value="leads">Most leads</option>
-              <option value="usage">Most chats this month</option>
-              <option value="name">Name</option>
-            </select>
-            <button
-              onClick={() => setShowAddTenant(!showAddTenant)}
-              className="flex h-12 items-center justify-center gap-2 rounded-xl border border-primary/30 bg-primary/10 px-5 text-sm font-semibold text-primary transition hover:bg-primary/20"
-            >
-              <Building2 className="size-4" />
-              Add a business
-            </button>
-          </div>
-          </div>
-        )}
-        {/* Add Tenant Form */}
-        {view === 'businesses' && showAddTenant && (
-          <form onSubmit={handleAddTenant} className="rounded-2xl border border-primary/30 bg-surface p-6">
-            <h3 className="mb-1 font-display text-[15px] font-bold tracking-tight">Add a business</h3>
-            <p className="mb-4 text-sm text-muted-foreground">Creates their account for them. They sign in with the email and password you set here.</p>
-            <div className="grid gap-4 sm:grid-cols-2">
-              <div className="space-y-1.5">
-                <label htmlFor="owner-create-tenant-name" className="text-xs font-medium text-muted-foreground">Business name</label>
-                <input
-                  id="owner-create-tenant-name"
-                  dir="auto"
-                  type="text"
-                  value={addTenantName}
-                  onChange={(e) => setAddTenantName(e.target.value)}
-                  placeholder="Acme Corp"
-                  className="min-h-11 w-full rounded-full border border-hairline bg-surface px-4 text-sm text-foreground placeholder:text-muted-foreground transition focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
-                />
-              </div>
-              <div className="space-y-1.5">
-                <label htmlFor="owner-create-owner-email" className="text-xs font-medium text-muted-foreground">Business owner's email</label>
-                <input
-                  id="owner-create-owner-email"
-                  type="email"
-                  value={addTenantEmail}
-                  onChange={(e) => setAddTenantEmail(e.target.value)}
-                  placeholder="admin@acme.com"
-                  autoComplete="off"
-                  className="min-h-11 w-full rounded-full border border-hairline bg-surface px-4 text-sm text-foreground placeholder:text-muted-foreground transition focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
-                />
-              </div>
-              <div className="space-y-1.5">
-                <label htmlFor="owner-create-tenant-password" className="text-xs font-medium text-muted-foreground">Password</label>
-                <input
-                  id="owner-create-tenant-password"
-                  type="password"
-                  value={addTenantPassword}
-                  onChange={(e) => setAddTenantPassword(e.target.value)}
-                  placeholder="At least 8 characters"
-                  autoComplete="new-password"
-                  className="min-h-11 w-full rounded-full border border-hairline bg-surface px-4 text-sm text-foreground placeholder:text-muted-foreground transition focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
-                />
-              </div>
-              <div className="space-y-1.5">
-                <label htmlFor="owner-create-tenant-plan" className="text-xs font-medium text-muted-foreground">Plan</label>
-                <select
-                  id="owner-create-tenant-plan"
-                  value={addTenantPlan}
-                  onChange={(e) => setAddTenantPlan(e.target.value as PlanId)}
-                  className="min-h-11 w-full rounded-full border border-hairline bg-surface px-4 text-sm text-foreground transition focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
-                >
-                  {PLAN_OPTIONS.map((p) => (
-                    <option key={p.id} value={p.id}>{p.label}</option>
-                  ))}
-                </select>
-              </div>
-            </div>
-            <div className="mt-4 flex items-center gap-2">
-              <button
-                type="submit"
-                disabled={addTenantLoading}
-                className="flex h-10 items-center justify-center gap-2 rounded-xl bg-primary px-5 text-sm font-semibold text-primary-foreground transition hover:bg-primary/90 disabled:opacity-50"
-              >
-                {addTenantLoading ? "Creating…" : "Create business"}
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowAddTenant(false)}
-                className="h-10 rounded-xl border border-hairline px-5 text-sm text-muted-foreground transition hover:bg-surface-2 hover:text-foreground"
-              >
-                Cancel
-              </button>
-            </div>
-          </form>
-        )}
-        {/* Tenant List */}
-        {view === 'businesses' && !loading && !tenantsLoading && filteredTenants.length === 0 && (
-          <div className="flex flex-col items-center justify-center rounded-3xl border border-hairline bg-surface shadow-soft px-4 py-14 text-center">
-            <Building2 className="mb-3 size-8 text-muted-foreground" />
-            {error && tenants.length === 0 ? (
-              <>
-                <p className="text-sm font-medium text-foreground">The business list could not be loaded.</p>
-                <p className="mt-1 max-w-md text-xs leading-relaxed text-muted-foreground">This is a loading problem, not proof that there are no businesses.</p>
-                <button type="button" onClick={loadData} className="mt-4 inline-flex min-h-11 items-center rounded-full border border-primary/30 bg-primary/10 px-4 text-sm font-semibold text-primary">Retry</button>
-              </>
-            ) : search || planFilter || statusFilter ? (
-              <>
-                <p className="text-sm font-medium text-foreground">No businesses match what you picked.</p>
-                <p className="mt-1 max-w-md text-xs leading-relaxed text-muted-foreground">Every business was searched. Try a different search, or clear the search and filters to see all businesses again.</p>
-                <button type="button" onClick={() => { setSearch(''); setPlanFilter(''); setStatusFilter(''); }} className="mt-4 inline-flex min-h-11 items-center rounded-full border border-primary/30 bg-primary/10 px-4 text-sm font-semibold text-primary">Clear search and filters</button>
-              </>
-            ) : (
-              <>
-                <p className="text-sm font-medium text-foreground">No businesses yet.</p>
-                <p className="mt-1 max-w-md text-xs leading-relaxed text-muted-foreground">When someone signs up they appear here. You can also add a business yourself, or check who signed up most recently.</p>
-                <div className="mt-4 flex flex-wrap justify-center gap-2">
-                  <button type="button" onClick={() => setShowAddTenant(true)} className="inline-flex min-h-11 items-center rounded-full border border-primary/30 bg-primary/10 px-4 text-sm font-semibold text-primary">Add a business</button>
-                  <a href="/owner/signups" className="inline-flex min-h-11 items-center rounded-full border border-hairline bg-surface px-4 text-sm font-semibold text-foreground">See new signups</a>
-                </div>
-              </>
-            )}
-          </div>
-        )}
-
-        {view === 'businesses' && !loading && filteredTenants.length > 0 && (
-          <div className="space-y-3">
-            {filteredTenants.map((t) => {
-              const isExpanded = selectedTenantId === t.id;
-              return (
-                <div key={t.id} className="space-y-3">
-                  <div
-                    className={cn(
-                      "rounded-2xl border bg-surface p-5 transition",
-                      isExpanded ? "border-primary" : "border-hairline hover:border-foreground/20",
-                    )}
-                  >
-                    <div className="flex flex-wrap items-start justify-between gap-4">
-                      <div className="min-w-0 flex-1">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <button
-                            onClick={() => (isExpanded ? closeDetail() : loadDetail(t.id))}
-                            className="text-start font-display text-base font-bold tracking-tight transition-colors hover:text-primary"
-                          >
-                            {t.name}
-                          </button>
-                          <span className={cn("inline-flex items-center rounded-full border px-2 py-0.5 text-xs font-medium", planBadgeClasses(t.plan))}>
-                            {planLabel(t.plan)} plan
-                          </span>
-                          <span className={cn("inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs font-medium", statusBadgeClasses(t.subscriptionStatus))}>
-                            <span className="size-1 rounded-full bg-current" />
-                            {statusLabel(t.subscriptionStatus)}
-                          </span>
-                        </div>
-                        <p className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
-                          <span className="flex items-center gap-1"><Mail className="size-3" /> {t.ownerEmail}</span>
-                          <span>{t.conversationsCount.toLocaleString()} visitor chats</span>
-                          <span>{t.leadsCount ?? 0} leads</span>
-                          <span>{t.documentsCount ?? 0} information {t.documentsCount === 1 ? 'file' : 'files'}{(t.failedDocuments ?? 0) > 0 ? ` · ${t.failedDocuments} failed` : ''}</span>
-                          {t.currentPeriodEnd && <span>Period ends {formatDate(t.currentPeriodEnd)}</span>}
-                        </p>
-                        {(t.usageLimit ?? 0) > 0 && (
-                          <div className="mt-3 max-w-sm">
-                            <UsageBar label="Chats this month" used={t.usageThisMonth ?? 0} total={t.usageLimit ?? 0} />
-                          </div>
-                        )}
-                      </div>
-
-                      <div className="flex items-center gap-2">
-                        <OwnerChoiceMenu
-                          label="Plan"
-                          icon={<Zap className="size-3" aria-hidden="true" />}
-                          ariaLabel={`Plan for \u2068${t.name}\u2069, currently ${planLabel(t.plan)}`}
-                          menuLabel={`Plan for \u2068${t.name}\u2069`}
-                          options={PLAN_OPTIONS}
-                          currentId={t.plan}
-                          open={showPlanDropdown === t.id}
-                          onOpenChange={(open) => { setShowPlanDropdown(open ? t.id : null); if (open) setShowStatusDropdown(null); }}
-                          onSelect={(plan) => handlePlanChange(t.id, plan)}
-                          disabled={isBusy("plan-" + t.id)}
-                        />
-
-                        <OwnerChoiceMenu
-                          label="Status"
-                          ariaLabel={`Status for \u2068${t.name}\u2069, currently ${statusLabel(t.subscriptionStatus)}`}
-                          menuLabel={`Status for \u2068${t.name}\u2069`}
-                          options={STATUS_OPTIONS}
-                          currentId={t.subscriptionStatus}
-                          open={showStatusDropdown === t.id}
-                          onOpenChange={(open) => { setShowStatusDropdown(open ? t.id : null); if (open) setShowPlanDropdown(null); }}
-                          onSelect={(status) => handleStatusChange(t.id, status)}
-                          disabled={isBusy("status-" + t.id)}
-                        />
-
-                        <button
-                          onClick={() => setShowManage(showManage === t.id ? null : t.id)}
-                          aria-expanded={showManage === t.id}
-                          className="flex min-h-11 items-center gap-1 rounded-lg border border-hairline bg-surface-2 px-3 text-xs font-medium transition hover:bg-surface-2"
-                        >
-                          Manage {showManage === t.id ? <ChevronUp className="size-3" /> : <ChevronDown className="size-3" />}
-                        </button>
-                        <button
-                          onClick={() => (isExpanded ? closeDetail() : loadDetail(t.id))}
-                          disabled={detailLoading && selectedTenantId !== t.id}
-                          className="flex min-h-11 items-center gap-1 rounded-lg border border-hairline bg-surface-2 px-3 text-xs font-medium transition hover:bg-surface-2 disabled:opacity-50"
-                        >
-                          {isExpanded ? <ChevronUp className="size-3" /> : <ChevronDown className="size-3" />}
-                          {detailLoading && selectedTenantId === t.id ? "Loading…" : isExpanded ? "Hide details" : "See details"}
-                        </button>
-                      </div>
-                    </div>
-                    {showManage === t.id && (
-                    <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-hairline pt-3">
-                      <div className="flex items-center gap-1.5">
-                        <input
-                          type="number"
-                          value={extendDays[t.id] || ""}
-                          onChange={(e) => setExtendDays((prev) => ({ ...prev, [t.id]: e.target.value }))}
-                          aria-label={`Days to add for \u2068${t.name}\u2069`}
-                          placeholder="Days"
-                          className="min-h-11 w-20 rounded-lg border border-hairline bg-surface-2 px-2 text-xs text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
-                          min="1"
-                        />
-                        <button
-                          onClick={() => handleExtend(t.id)}
-                          disabled={isBusy("extend-" + t.id)}
-                          className="flex min-h-11 items-center gap-1 rounded-lg border border-hairline bg-surface-2 px-3 text-xs font-medium transition hover:bg-surface-2 disabled:opacity-50"
-                        >
-                          <Timer className="size-3" /> Add days
-                        </button>
-                      </div>
-
-                      <div className="flex items-center gap-1.5">
-                        <select
-                          value={overridePlan[t.id] || t.plan}
-                          onChange={(e) => setOverridePlan((prev) => ({ ...prev, [t.id]: e.target.value as PlanId }))}
-                          aria-label={`Override plan for \u2068${t.name}\u2069`}
-                          className="min-h-11 rounded-lg border border-hairline bg-surface-2 px-2 text-xs text-foreground focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
-                        >
-                          {PLAN_OPTIONS.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}
-                        </select>
-                        <input
-                          type="date"
-                          value={overrideExpiry[t.id] || ""}
-                          onChange={(e) => setOverrideExpiry((prev) => ({ ...prev, [t.id]: e.target.value }))}
-                          aria-label={`Override expiry date for \u2068${t.name}\u2069`}
-                          className="min-h-11 rounded-lg border border-hairline bg-surface-2 px-2 text-xs text-foreground focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
-                        />
-                        <button
-                          onClick={() => handlePlanOverride(t.id)}
-                          disabled={isBusy("override-" + t.id)}
-                          className="flex min-h-11 items-center gap-1 rounded-lg border border-hairline bg-surface-2 px-3 text-xs font-medium transition hover:bg-surface-2 disabled:opacity-50"
-                        >
-                          <Zap className="size-3" /> Apply override
-                        </button>
-                      </div>
-
-                      {showRename === t.id ? (
-                        <div className="flex items-center gap-1.5">
-                          <input
-                            type="text"
-                            value={renameValue[t.id] || ""}
-                            onChange={(e) => setRenameValue((prev) => ({ ...prev, [t.id]: e.target.value }))}
-                            aria-label={`New name for \u2068${t.name}\u2069`}
-                            dir="auto"
-                            placeholder="New name"
-                            className="min-h-11 w-36 rounded-lg border border-hairline bg-surface-2 px-2 text-xs text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
-                            autoFocus
-                            onKeyDown={(e) => { if (e.key === "Enter") handleRename(t.id); if (e.key === "Escape") setShowRename(null); }}
-                          />
-                          <button
-                            onClick={() => handleRename(t.id)}
-                            disabled={isBusy("rename-" + t.id)}
-                            className="flex min-h-11 items-center rounded-lg border border-hairline bg-surface-2 px-3 text-xs font-medium transition hover:bg-surface-2 disabled:opacity-50"
-                          >Save</button>
-                          <button
-                            onClick={() => setShowRename(null)}
-                            className="flex min-h-11 items-center rounded-lg border border-hairline bg-surface-2 px-3 text-xs font-medium transition hover:bg-surface-2"
-                          ><X className="size-3" /></button>
-                        </div>
-                      ) : (
-                        <button
-                          onClick={() => { setShowRename(t.id); setRenameValue((prev) => ({ ...prev, [t.id]: t.name })); }}
-                          className="flex min-h-11 items-center gap-1 rounded-lg border border-hairline bg-surface-2 px-3 text-xs font-medium transition hover:bg-surface-2"
-                        >
-                          <PenLine className="size-3" /> Rename
-                        </button>
-                      )}
-
-                      {t.subscriptionStatus === "cancelled" || t.subscriptionStatus === "expired" ? (
-                        <button
-                          onClick={() => handleReactivate(t.id)}
-                          disabled={isBusy("reactivate-" + t.id)}
-                          className="flex min-h-11 items-center gap-1 rounded-lg border border-hairline bg-surface-2 px-3 text-xs font-medium transition hover:bg-surface-2 disabled:opacity-50"
-                        >
-                          <RotateCcw className="size-3" /> Restart plan
-                        </button>
-                      ) : confirmCancel === t.id ? (
-                        <div className="flex items-center gap-1.5">
-                          <span className="text-xs text-error-300">Cancel their plan?</span>
-                          <button
-                            onClick={() => handleCancel(t.id)}
-                            disabled={isBusy("cancel-" + t.id)}
-                            className="flex min-h-11 items-center rounded-lg border border-error-300/30 bg-error-300/10 px-3 text-xs font-medium text-error-300 transition hover:bg-error-300/20 disabled:opacity-50"
-                          >
-                            Yes, cancel
-                          </button>
-                          <button
-                            onClick={() => setConfirmCancel(null)}
-                            className="flex min-h-11 items-center rounded-lg border border-hairline bg-surface-2 px-3 text-xs font-medium transition hover:bg-surface-2"
-                          ><X className="size-3" /></button>
-                        </div>
-                      ) : (
-                        <button
-                          onClick={() => setConfirmCancel(t.id)}
-                          className="flex min-h-11 items-center gap-1 rounded-lg border border-hairline bg-surface-2 px-3 text-xs font-medium transition hover:bg-surface-2"
-                        >
-                          <Pause className="size-3" /> Cancel plan
-                        </button>
-                      )}
-
-                      {showDeleteConfirm === t.id ? (
-                        <div className="flex items-center gap-1.5">
-                          <span className="text-xs text-error-300">Delete this business forever?</span>
-                          <button
-                            onClick={() => handleDelete(t.id)}
-                            disabled={isBusy("delete-" + t.id)}
-                            className="flex min-h-11 items-center gap-1 rounded-lg border border-error-300/30 bg-error-300/10 px-3 text-xs font-medium text-error-300 transition hover:bg-error-300/20 disabled:opacity-50"
-                          >
-                            <Trash2 className="size-3" /> Delete
-                          </button>
-                          <button
-                            onClick={() => setShowDeleteConfirm(null)}
-                            className="flex min-h-11 items-center rounded-lg border border-hairline bg-surface-2 px-3 text-xs font-medium transition hover:bg-surface-2"
-                          ><X className="size-3" /></button>
-                        </div>
-                      ) : (
-                        <button
-                          onClick={() => setShowDeleteConfirm(t.id)}
-                          className="flex min-h-11 items-center gap-1 rounded-lg border border-hairline bg-surface-2 px-3 text-xs font-medium text-error-300 transition hover:bg-surface-2 hover:text-error-300"
-                        >
-                          <Trash2 className="size-3" /> Delete
-                        </button>
-                      )}
-                    </div>
-                    )}
-                  </div>
-
-                  {isExpanded && (
-                    <TenantDetailPanel detail={tenantDetail} loading={detailLoading} error={detailError} onRetry={() => loadDetail(t.id)} />
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        )}
         </>
         )}
       </main>
-      </div>
-    </div>
-  );
-}
-
-// ─── Tenant Detail Panel ──────────────────────────────────────────────
-function TenantDetailPanel({ detail, loading, error, onRetry }: { detail: TenantDetail | null; loading: boolean; error?: string | null; onRetry?: () => void }) {
-  if (error && !detail) {
-    return (
-      <div role="alert" className="flex flex-wrap items-center gap-3 rounded-2xl border border-error-300/20 bg-error-300/10 px-5 py-4">
-        <AlertTriangle className="size-5 shrink-0 text-error-300" />
-        <p className="min-w-0 flex-1 text-sm">This business could not be loaded ({error}). Nothing here is a zero — retry before acting.</p>
-        {onRetry && <button type="button" onClick={onRetry} className="inline-flex min-h-11 items-center rounded-full border border-hairline bg-surface px-4 text-sm font-semibold text-foreground">Retry</button>}
-      </div>
-    );
-  }
-  if (loading && !detail) {
-    return (
-      <div className="rounded-2xl border border-primary/30 bg-surface p-6 animate-pulse">
-        <div className="space-y-4">
-          {[0, 1, 2].map((i) => (
-            <div key={i} className="h-20 rounded-xl bg-surface-2" />
-          ))}
-        </div>
-      </div>
-    );
-  }
-
-  if (!detail) return null;
-
-  const sub = detail.subscription;
-  const limits = detail.planLimits;
-  const stats = detail.stats;
-
-  return (
-    <div className="rounded-2xl border border-primary/30 bg-surface p-6">
-      <div className="mb-6 flex items-center justify-between">
-        <h3 className="font-display text-[15px] font-bold tracking-tight">{detail.tenant.name}</h3>
-        <span className="break-all text-xs text-muted-foreground">Business ID: {detail.tenant.id}</span>
-      </div>
-
-      <div className="grid gap-4 lg:grid-cols-2">
-        <div className="space-y-4">
-          <div className="rounded-2xl border border-hairline bg-surface-2 p-4">
-            <h4 className="mb-3 flex items-center gap-2 text-sm font-semibold">
-              <Shield className="size-4 text-primary" /> Business owner
-            </h4>
-            <div className="space-y-2 text-sm">
-              <div className="flex justify-between">
-                <span className="text-muted-foreground">Name</span>
-                <span className="font-medium">{detail.owner?.name ?? '—'}</span>
-              </div>
-              <div className="flex justify-between">
-                <span className="text-muted-foreground">Email</span>
-                <span className="font-medium">{detail.owner?.email ?? '—'}</span>
-              </div>
-              <div className="flex justify-between">
-                <span className="text-muted-foreground">Email verified</span>
-                {detail.owner?.emailVerified ? (
-                  <span className="flex items-center gap-1 text-success"><CheckCircle className="size-3" /> Yes</span>
-                ) : (
-                  <span className="flex items-center gap-1 text-muted-foreground"><XCircle className="size-3" /> No</span>
-                )}
-              </div>
-              <div className="flex justify-between">
-                <span className="text-muted-foreground">Business created</span>
-                <span className="font-medium">{formatDate(detail.tenant.createdAt)}</span>
-              </div>
-              {detail.tenant.slug && (
-                <div className="flex justify-between gap-3">
-                  <span className="text-muted-foreground">Business address (slug)</span>
-                  <span className="break-all font-medium">{detail.tenant.slug}</span>
-                </div>
-              )}
-              {detail.tenant.customDomain && (
-                <div className="flex justify-between gap-3">
-                  <span className="text-muted-foreground">Custom domain</span>
-                  <span className="break-all font-medium">{detail.tenant.customDomain}</span>
-                </div>
-              )}
-              {detail.tenant.notificationEmail && (
-                <div className="flex justify-between gap-3">
-                  <span className="text-muted-foreground">Notification email</span>
-                  <span className="break-all font-medium">{detail.tenant.notificationEmail}</span>
-                </div>
-              )}
-            </div>
-          </div>
-
-          {sub && (
-            <div className="rounded-2xl border border-hairline bg-surface-2 p-4">
-              <h4 className="mb-3 flex items-center gap-2 text-sm font-semibold">
-                <CreditCard className="size-4 text-primary" /> Plan and payment
-              </h4>
-              <div className="space-y-2 text-sm">
-                <div className="flex justify-between">
-                  <span className="text-muted-foreground">Plan</span>
-                  <span className={cn("inline-flex items-center rounded-full border px-2 py-0.5 text-xs font-medium", planBadgeClasses(sub.plan))}>
-                    {planLabel(sub.plan)} plan
-                  </span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-muted-foreground">Payment state</span>
-                  <span className={cn("inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-xs font-medium", statusBadgeClasses(sub.status))}>
-                    <span className="size-1.5 rounded-full bg-current" />
-                    {statusLabel(sub.status)}
-                  </span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-muted-foreground">Current period starts</span>
-                  <span className="font-medium">{formatDate(sub.currentPeriodStart)}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-muted-foreground">Current period ends</span>
-                  <span className="font-medium">{formatDate(sub.currentPeriodEnd)}</span>
-                </div>
-                {sub.status === 'trialing' && (
-                  <div className="flex justify-between">
-                    <span className="text-muted-foreground">Trial ends</span>
-                    <span className="font-medium">{formatDate(sub.trialEnd)}</span>
-                  </div>
-                )}
-                {sub.cancelledAt && (
-                  <div className="flex justify-between">
-                    <span className="text-muted-foreground">Cancelled on</span>
-                    <span className="font-medium text-error-300">{formatDate(sub.cancelledAt)}</span>
-                  </div>
-                )}
-              </div>
-            </div>
-          )}
-          {limits && (
-            <div className="rounded-2xl border border-hairline bg-surface-2 p-4">
-              <h4 className="mb-3 flex items-center gap-2 text-sm font-semibold">
-                <Zap className="size-4 text-primary" /> What their plan includes
-              </h4>
-              <div className="space-y-3">
-                {[
-                  { label: "Visitor chats this month", used: detail.usage.currentMonth, limit: limits.conversations },
-                  { label: "Information files", used: detail.stats.totalDocuments, limit: limits.documents },
-                  { label: "Information collections", used: detail.stats.totalKnowledgeBases, limit: limits.knowledgeBases },
-                  { label: "Team Members", used: detail.teamMembers.length, limit: limits.teamMembers },
-                ].map(({ label, used, limit }) => (
-                  <UsageBar key={label} label={label} used={used} total={limit} />
-                ))}
-              </div>
-            </div>
-          )}
-        </div>
-
-        <div className="space-y-4">
-          <div className="rounded-2xl border border-hairline bg-surface-2 p-4">
-            <h4 className="mb-3 flex items-center gap-2 text-sm font-semibold">
-              <TrendingUp className="size-4 text-primary" /> How they are using BurFlow
-            </h4>
-              <div className="grid grid-cols-3 gap-3">
-                {[
-                  { label: "Visitor chats", value: stats.totalConversations },
-                  { label: "Leads captured", value: stats.totalLeads },
-                  { label: "Information files", value: stats.totalDocuments },
-                  { label: "Chats active now", value: stats.activeConversations },
-                  { label: "Information collections", value: stats.totalKnowledgeBases },
-                  { label: "API keys", value: stats.apiKeys },
-                ].map(({ label, value }) => (
-                  <div key={label} className="rounded-xl border border-hairline bg-surface p-3 text-center">
-                    <p className="font-display text-lg font-bold tabular-nums">{value.toLocaleString()}</p>
-                    <p className="text-xs text-muted-foreground">{label}</p>
-                  </div>
-                ))}
-              </div>
-              {((stats.documentsByStatus?.failed ?? 0) > 0 || (stats.documentsByStatus?.processing ?? 0) > 0) && (
-                <p className="mt-4 text-sm">
-                  {(stats.documentsByStatus.failed ?? 0) > 0 && (
-                    <span className="text-error-300">{stats.documentsByStatus.failed} information {stats.documentsByStatus.failed === 1 ? 'file' : 'files'} failed to load — their agent cannot use {stats.documentsByStatus.failed === 1 ? 'it' : 'them'} until added again. </span>
-                  )}
-                  {(stats.documentsByStatus.processing ?? 0) > 0 && (
-                    <span className="text-muted-foreground">{stats.documentsByStatus.processing} still processing.</span>
-                  )}
-                </p>
-              )}
-              {detail.usage.history.length > 0 && (
-                <div className="mt-5">
-                  <p className="mb-3 text-sm font-medium">Messages used per month</p>
-                  <DayBars
-                    data={[...detail.usage.history].slice(0, 12).reverse().map((h) => h.messagesUsed)}
-                    labels={[...detail.usage.history].slice(0, 12).reverse().map((h) => h.period)}
-                    height={120}
-                    emptyText="No visitor chats in this period."
-                  />
-                  {usageHistoryCoverageNote(Math.min(detail.usage.history.length, 12), detail.usage.historyTotal) && (
-                    <p className="mt-2 text-xs text-muted-foreground">{usageHistoryCoverageNote(Math.min(detail.usage.history.length, 12), detail.usage.historyTotal)}</p>
-                  )}
-                </div>
-              )}
-          </div>
-
-          {detail.teamMembers.length > 0 && (
-            <div className="rounded-2xl border border-hairline bg-surface-2 p-4">
-              <h4 className="mb-3 flex items-center gap-2 text-sm font-semibold">
-                <Users className="size-4 text-primary" /> Team Members
-              </h4>
-              <div className="space-y-2">
-                {detail.teamMembers.map((m) => (
-                  <div key={m.id} className="flex items-center justify-between rounded-xl border border-hairline bg-surface p-3">
-                    <div className="flex min-w-0 items-center gap-3">
-                      <div className="flex size-8 shrink-0 items-center justify-center rounded-full bg-surface-2 text-xs font-bold text-primary">
-                        {m.name.charAt(0).toUpperCase()}
-                      </div>
-                      <div className="min-w-0">
-                        <p className="truncate text-sm font-medium">{m.name}</p>
-                        <p className="truncate text-xs text-muted-foreground">{m.email}</p>
-                      </div>
-                    </div>
-                    <span className={cn(
-                      "inline-flex items-center rounded-full border px-2 py-0.5 text-xs font-medium",
-                      m.role === "owner" ? "bg-primary/20 text-primary border-primary/30" :
-                      m.role === "admin" ? "bg-info-300/20 text-info-300 border-info-300/30" :
-                      "bg-surface-2 text-muted-foreground border-hairline"
-                    )}>
-                      {humanise(m.role)}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-        </div>
       </div>
     </div>
   );

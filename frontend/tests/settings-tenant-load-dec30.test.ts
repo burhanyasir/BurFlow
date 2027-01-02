@@ -59,7 +59,7 @@ test('tenant sections render inline error + Retry, never an empty form', () => {
   assert.match(page, /function TenantLoadError/);
   assert.match(page, /Couldn't load your business details/);
   assert.match(page, /Couldn't load your appearance settings/);
-  assert.match(page, /Couldn't load your notification settings/);
+  assert.match(page, /Couldn't load your alert preferences/);
   assert.doesNotMatch(page, /Failed to load your business details/);
   assert.doesNotMatch(page, /Failed to load branding settings/);
   assert.doesNotMatch(page, /Failed to load notification settings/);
@@ -68,7 +68,7 @@ test('tenant sections render inline error + Retry, never an empty form', () => {
 });
 
 test('chat language selector is the first Appearance control in the chat editor', () => {
-  const appearance = widgetPage.indexOf('>Appearance</h2>');
+  const appearance = widgetPage.indexOf('>Appearance and colours</h2>');
   const locale = widgetPage.indexOf('id="widget-locale"');
   const primary = widgetPage.indexOf('id="widget-primary-color-label"');
   assert.ok(appearance !== -1 && locale > appearance, 'locale inside Appearance');

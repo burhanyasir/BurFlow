@@ -15,7 +15,7 @@ interface Props {
 
 function ChecklistItem({ done, label, desc }: { done: boolean; label: string; desc: React.ReactNode }) {
   return (
-    <div className={`flex items-start gap-3 p-3 rounded-lg ${done ? 'bg-success-300/20' : 'bg-surface-2'}`}>
+    <div className={`flex items-start gap-3 p-3 rounded-2xl ${done ? 'bg-success-300/20' : 'bg-surface-2'}`}>
       <div className={`w-6 h-6 rounded-full flex items-center justify-center shrink-0 mt-0.5 ${done ? 'bg-success-300/25' : 'bg-surface-2'}`}>
         {done ? (
           <svg className="w-3.5 h-3.5 text-success-500" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="3"><path strokeLinecap="round" strokeLinejoin="round" d="M4.5 12.75l6 6 9-13.5" /></svg>
@@ -105,7 +105,7 @@ export function Step9Success({ data, onComplete, onReset }: Props) {
         </p>
       </div>
 
-      <div className="bg-ember-soft rounded-xl border border-hairline p-6 mb-8">
+      <div className="bg-ember-soft rounded-2xl border border-hairline p-6 mb-8">
         <div className="flex flex-col gap-4 md:flex-row md:items-start md:justify-between mb-5">
           <div>
             <p className="text-xs uppercase tracking-[0.24em] text-primary">Your agent at a glance</p>
@@ -119,18 +119,18 @@ export function Step9Success({ data, onComplete, onReset }: Props) {
           </div>
         </div>
         <div className="grid gap-3 md:grid-cols-2">
-          <div className="rounded-lg bg-surface p-3 border border-hairline">
+          <div className="rounded-2xl bg-surface p-3 border border-hairline">
             <p className="text-xs uppercase tracking-[0.2em] text-muted-foreground">{idealAudienceLabel(classifyBusinessType(data.workspace.industry))}</p>
             <p className="text-sm font-medium text-foreground mt-1">{businessProfile.idealCustomer}</p>
           </div>
-          <div className="rounded-lg bg-surface p-3 border border-hairline">
+          <div className="rounded-2xl bg-surface p-3 border border-hairline">
             <p className="text-xs uppercase tracking-[0.2em] text-muted-foreground">Recommended next step</p>
             <p className="text-sm font-medium text-foreground mt-1">{businessProfile.recommendedNextAction}</p>
           </div>
         </div>
       </div>
 
-      <div className="bg-surface-2 rounded-xl p-6 mb-8">
+      <div className="bg-surface-2 rounded-2xl p-6 mb-8">
         <h3 className="text-sm font-semibold text-foreground mb-4">Setup Checklist</h3>
         <div className="space-y-2">
           {checklist.map(item => (
@@ -141,7 +141,7 @@ export function Step9Success({ data, onComplete, onReset }: Props) {
 
 
       {error && (
-        <div className="mb-6 p-3 rounded-lg bg-error-300/20 border border-error-500/30 text-sm text-error-500">
+        <div className="mb-6 p-3 rounded-2xl bg-error-300/20 border border-error-500/30 text-sm text-error-500">
           {error}
         </div>
       )}
@@ -153,7 +153,7 @@ export function Step9Success({ data, onComplete, onReset }: Props) {
             <button
               key={l.path}
               onClick={() => navigate(l.path)}
-              className="flex items-center gap-3 p-3 rounded-xl border border-hairline hover:border-primary/50 hover:bg-ember-soft transition-colors text-left"
+              className="flex items-center gap-3 p-3 rounded-2xl border border-hairline hover:border-primary/50 hover:bg-ember-soft transition-colors text-start"
             >
               <span className="text-primary">{ICONS[l.icon]}</span>
               <span className="text-sm font-medium text-foreground">{l.label}</span>

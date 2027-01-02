@@ -51,7 +51,7 @@ export function Step8FirstChat({ industry, agentId, messages, businessProfile, o
       <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} className="max-w-xl mx-auto py-4">
         <h2 className="text-2xl font-bold text-foreground mb-2">Try it out</h2>
         <p className="text-sm text-muted-foreground mb-8">Complete the earlier steps first to enable the chat test.</p>
-        <div className="bg-warning-300/20 border border-warning-500/30 rounded-xl p-6 text-center">
+        <div className="bg-warning-300/20 border border-warning-500/30 rounded-2xl p-6 text-center">
           <p className="text-sm text-warning-600">Please set up your business and install the chat first, then return here to try it.</p>
         </div>
       </motion.div>
@@ -95,7 +95,7 @@ export function Step8FirstChat({ industry, agentId, messages, businessProfile, o
               <div className={`w-7 h-7 rounded-full flex items-center justify-center text-xs font-bold shrink-0 ${m.role === 'user' ? 'bg-ember-soft text-primary' : 'bg-surface-2 text-muted-foreground'}`}>
                 {m.role === 'user' ? 'You' : 'AI'}
               </div>
-              <div className={`max-w-[80%] ${m.role === 'user' ? 'bg-primary text-white rounded-2xl rounded-tr-sm px-4 py-2.5' : 'rounded-2xl rounded-tl-sm bg-surface-2 border border-hairline p-3'}`}>
+              <div className={`max-w-[80%] ${m.role === 'user' ? 'bg-primary text-white rounded-2xl rounded-se-sm px-4 py-2.5' : 'rounded-2xl rounded-ss-sm bg-surface-2 border border-hairline p-3'}`}>
                 {m.role === 'assistant' && (
                   <div className="flex items-center gap-2 mb-1">
                     <Badge size="sm" variant="primary">Live</Badge>
@@ -108,7 +108,7 @@ export function Step8FirstChat({ industry, agentId, messages, businessProfile, o
           {sending && (
             <div className="flex items-start gap-3">
               <div className="w-7 h-7 rounded-full bg-surface-2 flex items-center justify-center text-xs text-muted-foreground">AI</div>
-              <div className="bg-surface-2 rounded-2xl rounded-tl-sm border border-hairline p-3">
+              <div className="bg-surface-2 rounded-2xl rounded-ss-sm border border-hairline p-3">
                 <div className="flex gap-1">
                   <span className="w-1.5 h-1.5 rounded-full bg-muted-foreground/50 animate-bounce" style={{ animationDelay: '0ms' }} />
                   <span className="w-1.5 h-1.5 rounded-full bg-muted-foreground/50 animate-bounce" style={{ animationDelay: '150ms' }} />
@@ -122,7 +122,7 @@ export function Step8FirstChat({ industry, agentId, messages, businessProfile, o
 
         <div className="p-3 border-t border-hairline">
           {chatError && (
-            <div className="mb-2 p-2 rounded-lg bg-error-300/20 border border-error-500/30 text-xs text-error-500">
+            <div className="mb-2 p-2 rounded-2xl bg-error-300/20 border border-error-500/30 text-xs text-error-500">
               {chatError}
             </div>
           )}
@@ -131,7 +131,7 @@ export function Step8FirstChat({ industry, agentId, messages, businessProfile, o
             <input
               id="step8-test-message"
               dir="auto"
-              className="min-h-11 min-w-0 flex-1 rounded-xl border border-hairline bg-surface px-4 py-2.5 text-sm text-foreground focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
+              className="min-h-11 min-w-0 flex-1 rounded-full border border-hairline bg-surface px-4 py-2.5 text-sm text-foreground focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
               placeholder="Type a message…"
               value={input}
               onChange={e => setInput(e.target.value)}

@@ -90,9 +90,6 @@ test('every analytics/insights surface renders the shared note', () => {
   const home = read('../src/pages/admin/dashboard/DashboardPage.tsx');
   assert.match(home, /conversationScanCoverageNote\(analyticsData, 'Chat numbers on this page'\)/);
 
-  const exec = read('../src/pages/admin/dashboard/ExecutiveDashboard.tsx');
-  assert.match(exec, /conversationScanCoverageNote\(analyticsData, 'Chat numbers on this page'\)/);
-
   const insights = read('../src/pages/admin/insights/InsightsDashboard.tsx');
   assert.match(insights, /conversationScanCoverageNote\(scanCoverage, 'Notes and trends below'\)/);
   // Scanned/total are captured from the API, not just the boolean.

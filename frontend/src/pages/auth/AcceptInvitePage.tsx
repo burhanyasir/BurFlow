@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
+import { AuthLayout, authButtonClass, authLinkClass } from './AuthLayout';
 import { apiClient } from '../../lib/api-client';
 import { useAuth } from '../../lib/auth-context';
 import { useToast } from '../../components/ui/Toast';
@@ -13,6 +14,11 @@ import { useToast } from '../../components/ui/Toast';
  * ProtectedRoute, so a signed-out invitee is sent to login/signup
  * and returned here afterwards. A sales agent lands in /agent and
  * sees only their own leads, chats, tasks and results.
+ *
+ * There is no invite-preview endpoint, so the invited role is not
+ * known until acceptance returns it — the sales-agent line is shown
+ * only when the signed-in account already carries that role, never
+ * promised to every invitee.
  */
 export default function AcceptInvitePage() {
   const { token } = useParams<{ token: string }>();
@@ -21,6 +27,7 @@ export default function AcceptInvitePage() {
   const { addToast } = useToast();
   const [accepting, setAccepting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const isSalesAgent = user?.role === 'support_agent';
 
   const handleAccept = async () => {
     if (!token || accepting) return;
@@ -41,46 +48,46 @@ export default function AcceptInvitePage() {
   };
 
   return (
-    <div className="auth-shell flex min-h-dvh items-center justify-center bg-[var(--dash-cream,#edf3ee)] px-4 py-12">
-      <div className="w-full max-w-lg rounded-3xl border border-hairline bg-surface p-6 shadow-soft sm:p-8">
-        <p className="text-xl font-extrabold tracking-tight text-primary">BurFlow</p>
-        <h1 className="mt-3 text-2xl font-extrabold tracking-tight text-foreground">
-          Join the workspace
-        </h1>
-        <p className="mt-2 text-sm leading-relaxed text-muted-foreground">
-          This link works once and expires in 48 hours. You are signed in as{' '}
-          <span className="font-semibold text-foreground">{user?.email || 'your account'}</span> —
-          the invitation only works for the exact email address it was issued to.
-          If that is not this account, sign out, sign in (or sign up) with the
-          invited email, verify it, then open the invite link again.
+    <AuthLayout
+      title="Join the workspace"
+      subtitle="This link works once and expires in 48 hours."
+      wide
+    >
+      <p className="text-sm leading-relaxed text-muted-foreground">
+        You are signed in as{' '}
+        <span className="font-semibold text-foreground">{user?.email || 'your account'}</span> —
+        the invitation only works for the exact email address it was issued to.
+        If that is not this account, sign out, sign in (or sign up) with the
+        invited email, verify it, then open the invite link again.
+      </p>
+      {user && user.emailVerified === false && (
+        <p role="alert" className="mt-4 rounded-3xl border border-warning/35 bg-warning/10 px-5 py-4 text-sm text-foreground">
+          This account's email is not verified yet. Verify it from the link in
+          your inbox, then open the invite link again.
         </p>
-        {user && user.emailVerified === false && (
-          <p role="alert" className="mt-4 rounded-3xl bg-warning-300/20 px-5 py-4 text-sm text-warning-600">
-            This account's email is not verified yet. Verify it from the link in
-            your inbox, then open the invite link again.
-          </p>
-        )}
-        {error && (
-          <p role="alert" className="mt-4 rounded-3xl bg-error-300/20 px-5 py-4 text-sm text-error-500">{error}</p>
-        )}
+      )}
+      {error && (
+        <p role="alert" className="mt-4 rounded-3xl border border-destructive/25 bg-destructive/[0.05] px-5 py-4 text-sm text-destructive">{error}</p>
+      )}
+      {isSalesAgent && (
         <p className="mt-5 text-sm font-semibold text-primary">
           As a sales agent you will see only your own leads, chats, tasks and results.
         </p>
-        <button
-          type="button"
-          onClick={handleAccept}
-          disabled={!token || accepting}
-          className="mt-3 min-h-12 w-full rounded-full bg-primary px-5 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
-        >
-          {accepting ? 'Accepting…' : 'Accept invite'}
-        </button>
-        <p className="mt-4 text-center text-sm text-muted-foreground">
-          Not ready?{' '}
-          <Link to="/agent" className="font-semibold text-primary underline">
-            Go to your workspace
-          </Link>
-        </p>
-      </div>
-    </div>
+      )}
+      <button
+        type="button"
+        onClick={handleAccept}
+        disabled={!token || accepting}
+        className={`${authButtonClass} mt-5 min-h-12 w-full`}
+      >
+        {accepting ? 'Accepting…' : 'Accept invite'}
+      </button>
+      <p className="mt-4 text-center text-sm text-muted-foreground">
+        Not ready?{' '}
+        <Link to={isSalesAgent ? '/agent' : '/dashboard'} className={authLinkClass}>
+          Go to your workspace
+        </Link>
+      </p>
+    </AuthLayout>
   );
 }

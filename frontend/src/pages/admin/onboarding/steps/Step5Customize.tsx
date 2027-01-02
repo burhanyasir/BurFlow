@@ -14,7 +14,6 @@ interface Props {
     primaryColor: string;
     position: 'right' | 'left' | 'bottom-right' | 'bottom-left';
     welcomeMessage: string;
-    placeholder: string;
     suggestedQuestions: string[];
     logo: string;
   };
@@ -22,7 +21,9 @@ interface Props {
   onChange: (field: string, value: any) => void;
 }
 
-const COLOR_PRESETS = ['#6366f1', '#3b82f6', '#06b6d4', '#10b981', '#f59e0b', '#ef4444', '#ec4899', '#8b5cf6'];
+// Same green-family presets as the widget editor (WidgetDashboard),
+// each passing WCAG AA for white text on it.
+const COLOR_PRESETS = ['#0F6E56', '#12866A', '#0B7A5C', '#0B4F3F', '#1F7A8C', '#9A5F1F', '#8A3D62', '#2E3A46'];
 
 export function Step5Customize({ industry, data, businessProfile, onChange }: Props) {
   const [questionInput, setQuestionInput] = useState('');
@@ -66,7 +67,7 @@ export function Step5Customize({ industry, data, businessProfile, onChange }: Pr
             </div>
             <Input
               label="Primary color hex"
-              placeholder="#6366f1"
+              placeholder="#006248"
               value={data.primaryColor}
               onChange={e => onChange('primaryColor', e.target.value)}
             />
@@ -91,14 +92,10 @@ export function Step5Customize({ industry, data, businessProfile, onChange }: Pr
             <p className="text-xs text-muted-foreground mt-1">This is the first message visitors see when they open the chat widget.</p>
           </div>
 
-          <div>
-            <Input
-              label="Input Placeholder"
-              value={data.placeholder}
-              onChange={e => onChange('placeholder', e.target.value)}
-            />
-            <p className="text-xs text-muted-foreground mt-1">Preview only for now — this text is not saved to the live widget yet.</p>
-          </div>
+          {/* No input-placeholder field: the widget config API has no
+              server field for it (launcherText is the launcher label,
+              a different thing), so offering it here promised a save
+              that never happened. Re-add only with a real API field. */}
 
           <div>
             <span id="step5-suggested-label" className="mb-1.5 block text-sm font-medium text-foreground">Suggested Questions</span>
@@ -117,9 +114,9 @@ export function Step5Customize({ industry, data, businessProfile, onChange }: Pr
             {data.suggestedQuestions.length > 0 && (
               <div className="space-y-1">
                 {data.suggestedQuestions.map((q, i) => (
-                  <div key={i} className="flex items-center justify-between text-sm py-1 px-2 rounded bg-surface-2">
+                  <div key={i} className="flex items-center justify-between text-sm py-1 px-3 rounded-full bg-surface-2">
                     <span className="text-foreground truncate">{q}</span>
-                    <button onClick={() => removeQuestion(i)} className="ml-2 inline-flex min-h-11 shrink-0 items-center rounded-full px-2 text-xs font-medium text-muted-foreground hover:text-error-500">Remove</button>
+                    <button onClick={() => removeQuestion(i)} className="ms-2 inline-flex min-h-11 shrink-0 items-center rounded-full px-2 text-xs font-medium text-muted-foreground hover:text-error-500">Remove</button>
                   </div>
                 ))}
               </div>
@@ -130,7 +127,7 @@ export function Step5Customize({ industry, data, businessProfile, onChange }: Pr
 
         <div>
           <p className="mb-3 text-sm font-medium text-foreground">Appearance preview</p>
-          <div className="relative rounded-xl border border-hairline bg-surface-2 h-[400px] overflow-hidden">
+          <div className="relative rounded-2xl border border-hairline bg-surface-2 h-[400px] overflow-hidden">
             <div className="absolute inset-0 flex items-center justify-center">
               <div className="text-center">
                 <svg className="w-12 h-12 mx-auto text-muted-foreground" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="1">
@@ -150,19 +147,19 @@ export function Step5Customize({ industry, data, businessProfile, onChange }: Pr
                   </div>
                 </div>
                 <div className="p-3 space-y-3 min-h-[120px]">
-                  <div className="bg-surface-2 rounded-lg rounded-tl-none p-2.5 max-w-[80%]">
+                  <div className="bg-surface-2 rounded-2xl rounded-ss-none p-2.5 max-w-[80%]">
                     <p className="text-xs text-foreground">{previewGreeting}</p>
                   </div>
                   {previewQuestions.slice(0, 2).map((q, i) => (
-                    <div key={i} className="border border-hairline rounded-lg px-2.5 py-1.5 text-xs text-muted-foreground cursor-default">
+                    <div key={i} className="border border-hairline rounded-full px-3 py-1.5 text-xs text-muted-foreground cursor-default">
                       {q}
                     </div>
                   ))}
                 </div>
                 <div className="p-3 border-t border-hairline">
                   <div className="flex gap-2">
-                    <div className="flex-1 h-7 rounded-lg border border-hairline bg-surface-2" />
-                    <button disabled title="Preview only — sending is disabled here" aria-label="Send (disabled in preview)" className="w-7 h-7 rounded-lg flex items-center justify-center text-white opacity-60 cursor-not-allowed" style={{ backgroundColor: data.primaryColor }}>
+                    <div className="flex h-8 flex-1 items-center rounded-full border border-hairline bg-surface-2 px-3 text-xs text-muted-foreground">Type your message…</div>
+                    <button disabled title="Preview only — sending is disabled here" aria-label="Send (disabled in preview)" className="w-8 h-8 shrink-0 rounded-full flex items-center justify-center text-white opacity-60 cursor-not-allowed" style={{ backgroundColor: data.primaryColor }}>
                       <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2"><path strokeLinecap="round" strokeLinejoin="round" d="M6 12L3.269 3.126A59.768 59.768 0 0121.485 12 59.77 59.77 0 013.27 20.876L5.999 12zm0 0h7.5" /></svg>
                     </button>
                   </div>

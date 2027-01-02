@@ -44,18 +44,3 @@ test('stuckDocumentsOrNull: tenant docs keep filename/status/chunk count', () =>
     { name: 'menu.pdf', status: 'embedding', chunkCount: 0 },
   ]);
 });
-
-test('Knowledge Health section renders an honest stuck row, not ready', () => {
-  const section = read('src/components/dashboard/sections/DashboardKnowledgeHealthSection.tsx');
-  assert.match(section, /stuckDocs/);
-  assert.match(section, /[Ss]tuck indexing/);
-  assert.match(section, /chunkCount/);
-  assert.match(section, /not (?:being )?used|not answering|not served/);
-});
-
-test('Executive dashboard fetches kb-status for its own tenant and passes stuck docs', () => {
-  const dash = read('src/pages/admin/dashboard/ExecutiveDashboard.tsx');
-  assert.match(dash, /\/kb-status/);
-  assert.match(dash, /stuckDocumentsOrNull/);
-  assert.match(dash, /stuckDocs=/);
-});

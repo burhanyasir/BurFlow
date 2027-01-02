@@ -35,7 +35,6 @@ test('parent pages pass the same gate so visitor.error cannot stick', () => {
   for (const p of [
     '../src/pages/admin/dashboard/DashboardPage.tsx',
     '../src/pages/admin/analytics/AnalyticsDashboard.tsx',
-    '../src/pages/admin/dashboard/ExecutiveDashboard.tsx',
   ]) {
     const src = read(p);
     assert.match(src, /canViewVisitorFunnel\(user\?\.role\)/, p);

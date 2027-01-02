@@ -19,7 +19,6 @@ import { ownerVisitorFunnelRows } from '../src/lib/business-kind-core.ts';
 
 const read = (rel: string) =>
   readFileSync(new URL(rel, import.meta.url), 'utf8');
-const executive = read('../src/pages/admin/dashboard/ExecutiveDashboard.tsx');
 const insights = read('../src/pages/admin/insights/InsightsDashboard.tsx');
 const ownerPowers = read('../src/pages/admin/owner/OwnerPowers.tsx');
 const app = read('../src/App.tsx');
@@ -38,24 +37,11 @@ test('recorded bought/visits with zero chats and zero docs is data', () => {
   assert.equal(visitorHasRecordedActivity({ totalSessions: 0 }), false);
 });
 
-test('Executive fetches visitor activity and gates empty on it', () => {
-  assert.match(executive, /useVisitorFunnel\(visitorDays, true, canViewVisitor\)/);
-  assert.match(executive, /visitorHasRecordedActivity\(visitor\.data\)/);
-  // Loading/failed visitor load never claims the welcome empty state.
-  assert.match(executive, /!visitor\.loading && !visitor\.error/);
-});
-
-test('Executive renders the visitor panel, not just KPI zeros', () => {
-  // Per-kind row gates (booking/SaaS never bought, store never
-  // booking) live inside VisitorInsights, same as Home/Results.
-  assert.match(executive, /<VisitorInsights key=\{visitorRefresh\} kind=\{kind\} compact days=\{visitorDays\} onDaysChange=\{setVisitorDays\} \/>/);
-  // Page Refresh must reload the visitor figures too (gate fetch +
-  // panel remount), not leave stale bought/visits on screen.
-  assert.match(executive, /visitor\.reload\(\)/);
-  assert.match(executive, /key=\{visitorRefresh\}/);
-});
-
-test('Executive/Insights buttons all land on real routes/handlers', () => {
+// ExecutiveDashboard removed Jan 2 with the duplicate Overview
+// page (/dashboard/executive now redirects to /dashboard); the
+// visitor-activity, Insights and OwnerPowers pins remain.
+test('Insights buttons all land on real routes/handlers; executive redirects', () => {
+  assert.match(app, /path="\/dashboard\/executive" element=\{<Navigate to="\/dashboard" replace \/>\}/);
   for (const route of [
     '/dashboard/knowledge', '/dashboard/widget', '/dashboard/conversations',
     '/dashboard/analytics', '/dashboard/billing', '/dashboard/executive',

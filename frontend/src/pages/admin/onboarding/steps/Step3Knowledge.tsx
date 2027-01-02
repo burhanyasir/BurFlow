@@ -119,7 +119,7 @@ export function Step3Knowledge({
       <h2 className="text-2xl font-bold text-foreground mb-2">Train your sales agent on your website</h2>
       <p className="text-sm text-muted-foreground mb-8">Your website is the foundation your agent learns from — what you offer, pricing, proof. Import it first, then layer documents only where you want deeper answers.</p>
       {(workspaceWebsite || workspaceIndustry) && (
-        <div className="mb-8 rounded-xl border border-hairline bg-ember-soft p-4">
+        <div className="mb-8 rounded-2xl border border-hairline bg-ember-soft p-4">
           <p className="text-xs font-semibold uppercase tracking-wide text-primary">Carried over from your workspace</p>
           <p className="mt-1 text-sm text-foreground">
             {workspaceWebsite && <span className="font-medium">{workspaceWebsite}</span>}
@@ -144,7 +144,7 @@ export function Step3Knowledge({
               {data.websites.map((url) => (
                 <div key={url} className="flex items-center justify-between text-sm py-1.5">
                   <span className="text-foreground truncate">{url}</span>
-                  <button onClick={() => onRemoveWebsite(url)} className="ml-2 inline-flex min-h-11 shrink-0 items-center rounded-full px-2 text-xs font-medium text-muted-foreground hover:text-error-500">Remove</button>
+                  <button onClick={() => onRemoveWebsite(url)} className="ms-2 inline-flex min-h-11 shrink-0 items-center rounded-full px-2 text-xs font-medium text-muted-foreground hover:text-error-500">Remove</button>
                 </div>
               ))}
               <Button size="sm" variant="secondary" onClick={handleCrawlWebsites} disabled={crawling} className="mt-2">
@@ -171,12 +171,12 @@ export function Step3Knowledge({
             </div>
           )}
           {scanError && (
-            <div role="alert" className="mt-3 p-3 rounded-lg bg-error-300/20 border border-error-500/30 text-sm text-error-500">
+            <div role="alert" className="mt-3 p-3 rounded-2xl bg-error-300/20 border border-error-500/30 text-sm text-error-500">
               {scanError}
             </div>
           )}
           {crawlSuccess && (
-            <div role="status" className="mt-3 p-3 rounded-lg bg-success-300/20 border border-success-500/30 text-sm text-success-500">
+            <div role="status" className="mt-3 p-3 rounded-2xl bg-success-300/20 border border-success-500/30 text-sm text-success-500">
               {crawlSuccess}
             </div>
           )}
@@ -203,7 +203,7 @@ export function Step3Knowledge({
           {data.files.length > 0 && (
             <div className="mt-4 space-y-2">
               {data.files.map((f) => (
-                <div key={f.id || f.name} className="flex items-center justify-between p-3 rounded-lg bg-surface-2 border border-hairline">
+                <div key={f.id || f.name} className="flex items-center justify-between p-3 rounded-2xl bg-surface-2 border border-hairline">
                   <div className="flex items-center gap-3 min-w-0 flex-1">
                     <div className={`w-2 h-2 rounded-full shrink-0 ${f.status === 'error' ? 'bg-error-500' : f.status === 'ready' ? 'bg-success-500' : 'bg-primary'}`} />
                     <div className="min-w-0 flex-1">
@@ -220,7 +220,7 @@ export function Step3Knowledge({
                     )}
                   </div>
                   {(f.status === 'pending' || f.status === 'error') && (
-                    <button onClick={() => onRemoveFile(f.name)} className="ml-2 inline-flex min-h-11 shrink-0 items-center rounded-full px-2 text-xs font-medium text-muted-foreground hover:text-error-500">Remove</button>
+                    <button onClick={() => onRemoveFile(f.name)} className="ms-2 inline-flex min-h-11 shrink-0 items-center rounded-full px-2 text-xs font-medium text-muted-foreground hover:text-error-500">Remove</button>
                   )}
                 </div>
               ))}
@@ -250,7 +250,7 @@ export function Step3Knowledge({
             </Button>
           </div>
           {faqError && (
-            <div role="alert" className="mt-2 p-3 rounded-lg bg-error-300/20 border border-error-500/30 text-sm text-error-500">
+            <div role="alert" className="mt-2 p-3 rounded-2xl bg-error-300/20 border border-error-500/30 text-sm text-error-500">
               {faqError}
             </div>
           )}

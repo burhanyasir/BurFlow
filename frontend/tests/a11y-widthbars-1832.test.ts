@@ -10,7 +10,7 @@
 // a fake 0% fill under "unavailable / — / unlimited / Scan to see" text,
 // and transitions ignored reduced-motion. Fix: width+hidden decided by
 // progressAttrs(..., decorative) — one clamp; unknown => pct null =>
-// no fill rendered. Unimported DashboardSidebar/LandingPageV2/
+// no fill rendered. Unimported LandingPageV2/
 // ProductPreview bars left alone (not live surface, note in report).
 // Source + core evidence only, no SR/device claim.
 import { test } from 'node:test';
@@ -25,9 +25,6 @@ const core: any = await import(join(here, '..', 'src/hooks/progressCore.ts'));
 
 const DECORATIVE = [
   'src/components/dash/shell.tsx',
-  'src/components/dashboard/sections/DashboardAiHealthSection.tsx',
-  'src/components/dashboard/sections/DashboardKnowledgeHealthSection.tsx',
-  'src/components/dashboard/sections/DashboardUsageBillingSection.tsx',
   'src/components/landing/scan-card.tsx',
   'src/pages/admin/knowledge/KnowledgeDashboard.tsx',
   'src/pages/admin/citations/CitationDashboard.tsx',
@@ -51,8 +48,6 @@ test('live decorative bars: progressAttrs decorative + aria-hidden, no hand widt
     assert.doesNotMatch(src, /width: `\$\{Math\.min\(/, `${rel} hand upper-only width clamp remains`);
   }
   // unknown value => no fill (pct null guard), not fake 0%
-  assert.match(read('src/components/dashboard/sections/DashboardKnowledgeHealthSection.tsx'), /coverageBar\.pct !== null/);
-  assert.match(read('src/components/dashboard/sections/DashboardUsageBillingSection.tsx'), /usageBar\.pct !== null/);
   assert.match(read('src/components/landing/scan-card.tsx'), /readinessBar\.pct !== null/);
   assert.match(read('src/components/dash/shell.tsx'), /usageBar\.pct !== null/);
 });

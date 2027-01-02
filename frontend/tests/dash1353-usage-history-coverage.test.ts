@@ -36,7 +36,8 @@ test('billing + owner pages wire shipped totals into the shared note', () => {
   const billing = read('../src/pages/admin/billing/BillingDashboard.tsx');
   assert.match(billing, /usageTotalMonths/);
   assert.match(billing, /usageHistoryCoverageNote\(/);
-  const owner = read('../src/pages/admin/owner/OwnerAdminPanel.tsx');
+  // Owner detail moved to AdminCommandCentre (duplicate list removed).
+  const owner = read('../src/pages/admin/owner/AdminCommandCentre.tsx');
   assert.match(owner, /historyTotal/);
   assert.match(owner, /usageHistoryCoverageNote\(/);
 });

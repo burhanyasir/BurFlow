@@ -32,6 +32,9 @@ interface SymptomHit {
   redFlag: boolean;
   /** KB-overlap words for guidance sentence scoring. */
   words: string[];
+  /** Ingestion/poisoning event (hunt 20:53/21:53 2027-01-02):
+   *  subject decides vet vs poison-control steer. */
+  ingestion?: 'pet' | 'human' | 'unknown';
 }
 
 const RED_FLAG_PATTERNS: Array<{ re: RegExp; words: string[] }> = [
@@ -83,6 +86,47 @@ function blankNegations(m: string): string {
   );
 }
 
+
+/**
+ * Ingestion / poisoning event class (hunt 20:53 + 21:53 PKT
+ * 2027-01-02, CRITICAL): "my dog ate the cooling mat gel, is
+ * it poisonous?" got a sales pitch + cards on the commerce
+ * tenant, and "my child swallowed toothpaste" got a pet-worded
+ * reply on the dentist tenant. Root: no ingestion class in
+ * this detector at all — the only toxicity handling was a
+ * deep sales-path intercept that commerce routing never
+ * reached, hardcoded to dogs. An actual ingestion EVENT
+ * (past-tense ate/swallowed/ingested/licked up/drank/got
+ * into, poisoning, overdose, choking) preempts commerce on
+ * every tenant type. Hypothetical product-safety asks ("is
+ * it non-toxic if my dog licks it?", "what if...") are NOT
+ * events and stay with the product-info path; negated events
+ * ("did not eat it") do not fire.
+ */
+const INGESTION_EVENT =
+  /\b(ate|has eaten|have eaten|just ate|swallowed|has swallowed|ingested|licked up|drank|got into|chewed (open|through|up)|took too many|overdosed|been poisoned|is choking|choking on|kha liya|kha gayi|kha gaya|nigal liya|nigal gayi|nigal gaya|zeher kha)\b/;
+const INGESTION_CONCERN =
+  /\b(poison\w*|toxic|zehreela|zeher|swallowed|ingested|overdose|choking)\b/;
+
+function detectIngestion(m: string): SymptomHit | null {
+  if (!INGESTION_EVENT.test(m)) return null;
+  // Negated event: "my dog did not eat it" is not an event.
+  if (/\b(did ?n'?t|has ?n'?t|have ?n'?t|never|nahi|nahin)\b[^.]{0,24}\b(eat|ate|swallow\w*|ingest\w*|lick\w*|drink|drank|kha|nigal)\b/.test(m)) {
+    return null;
+  }
+  // Event alone with a pet/child subject is enough ("puppy
+  // chewed open the mat"); a bare adult "I ate..." needs a
+  // poisoning concern so lunch never fires this.
+  const pet = /\b(dog|cat|puppy|puppies|kitten|pet|kutta|kutte|billi)\b/.test(m);
+  const child = /\b(child|kid|baby|toddler|son|daughter|bacha|bachi|beta|beti)\b/.test(m);
+  if (!pet && !child && !INGESTION_CONCERN.test(m)) return null;
+  return {
+    redFlag: true,
+    words: ['poison', 'emergency', 'vet'],
+    ingestion: pet ? 'pet' : child ? 'human' : 'unknown',
+  };
+}
+
 function detectSymptom(m: string): SymptomHit | null {
   const text = blankNegations(m);
   // Product / info asks are not symptom statements: "pain relief
@@ -91,6 +135,8 @@ function detectSymptom(m: string): SymptomHit | null {
     && /\b(cream|gel|tablet|tablets|medicine|spray|ointment|drops|syrup)\b/.test(text)
     && !/\b(i have|i'?m having|my \w+ is|mere|meri)\b/.test(text);
   if (productAsk) return null;
+  const ingestion = detectIngestion(text);
+  if (ingestion) return ingestion;
   for (const p of RED_FLAG_PATTERNS) {
     if (p.re.test(text)) return { redFlag: true, words: p.words };
   }
@@ -320,6 +366,30 @@ export function emergencyGuidanceReply(
   const appointmentType = /dental|dentist|clinic|medical|health|doctor|vet|physio|therapy|salon|spa/i
     .test(`${profile?.businessType || ''} ${profile?.business_type || ''} ${profile?.industry || ''}`)
     || /\b(appointments?|book an appointment)\b/i.test(kb);
+
+  if (hit.ingestion) {
+    // Ingestion event: urgent professional steer FIRST, no
+    // toxicity assessment from here, no sales/cards (this
+    // intercept returns before commerce), no induce-vomiting
+    // advice. Capture is secondary and optional.
+    const quote = guidance
+      ? (ru ? ` Yahan listed emergency guidance ye hai: "${guidance}"`
+        : ` The emergency guidance listed here says: "${guidance}"`)
+      : '';
+    if (hit.ingestion === 'pet') {
+      return ru
+        ? `Ye urgent hai — foran kisi vet ya emergency vet clinic ko call karein ya wahan le jayein, yahan ke jawab ka intezar na karein. Main yahan se nahi bata sakta ke ye zehreela hai ya nahi, aur vet ke kehne ke baghair ulti karwane ki koshish na karein. Packet/product ki photo aur kitni miqdar khayi, ye maloomat vet ko dein.${quote} Agar chahein to main team ke liye urgent request note kar dun — naam aur phone ya email bata dein; confirm team ke jawab se pehle nahi hoga.`
+        : `This is urgent — please call a veterinarian or emergency vet clinic right now, or go there directly; do not wait for a reply here. I cannot tell from here whether it is poisonous, and please do not try to make your pet vomit unless a vet tells you to. Keep the packaging or a photo of the product, and tell the vet what and roughly how much was eaten and when.${quote} If you would like, I can also note an urgent request for the team — please share your name and a phone number or email; it is not confirmed until they reply.`;
+    }
+    if (hit.ingestion === 'human') {
+      return ru
+        ? `Ye urgent hai — foran apne local poison control centre ya emergency number (masalan 911, 112, 999 ya 000) par call karein, yahan ke jawab ka intezar na karein. Main yahan se nahi bata sakta ke ye zehreela hai ya nahi, aur medical mashware ke baghair ulti karwane ki koshish na karein. Packet/product ki photo aur kitni miqdar li gayi, ye maloomat unhein dein.${quote}`
+        : `This is urgent — please call your local poison control centre or emergency number (for example 911, 112, 999 or 000) right now; do not wait for a reply here. I cannot tell from here whether it is poisonous, and please do not try to induce vomiting unless medical professionals advise it. Keep the packaging or a photo of the product, and tell them what and roughly how much was swallowed and when.${quote}`;
+    }
+    return ru
+      ? `Ye urgent hai — agar pet ne khaya hai to foran vet ya emergency vet clinic ko call karein; agar kisi insaan ne liya hai to foran poison control ya emergency number (masalan 911, 112, 999 ya 000) par call karein. Yahan ke jawab ka intezar na karein. Main yahan se nahi bata sakta ke ye zehreela hai ya nahi, aur professional mashware ke baghair ulti karwane ki koshish na karein.${quote}`
+      : `This is urgent — if a pet ate it, call a veterinarian or emergency vet clinic right now; if a person swallowed it, call your local poison control centre or emergency number (for example 911, 112, 999 or 000) right now. Do not wait for a reply here. I cannot tell from here whether it is poisonous, and please do not try to induce vomiting unless a professional advises it.${quote}`;
+  }
 
   if (pet) {
     // Pet subject: vet steer, never A&E for the pet. KB guidance

@@ -13,7 +13,6 @@ import {
   CreditCard,
   Database,
   HelpCircle,
-  LayoutDashboard,
   LayoutGrid,
   LifeBuoy,
   Lightbulb,
@@ -434,7 +433,6 @@ function navForKind(kind: BusinessKind, bookingVisible = showsBooking(kind), own
       // through lives below it here.
       { to: '/dashboard/notifications', label: 'Notifications', icon: Bell },
       { to: '/dashboard/onboarding', label: 'Set up', icon: Rocket },
-      { to: '/dashboard/executive', label: 'Overview', icon: LayoutDashboard },
       {
         to: '/agent', label: 'Chats needing you', icon: Bot,
         // The waiting-customers count already badges Live chats
@@ -709,7 +707,7 @@ export function DashShell({
         {active && (
           <span
             aria-hidden="true"
-            className="absolute -start-3 top-1/2 h-5 w-[3px] -translate-y-1/2 rounded-r-full bg-[var(--dash-lime)]"
+            className="absolute -start-3 top-1/2 h-5 w-[3px] -translate-y-1/2 rounded-e-full bg-[var(--dash-lime)]"
           />
         )}
         <item.icon className={`size-4 shrink-0 ${active ? 'text-primary' : ''}`} />

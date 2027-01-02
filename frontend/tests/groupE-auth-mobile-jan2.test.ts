@@ -17,8 +17,11 @@ const invite = readFileSync(join(here, '..', 'src/pages/auth/AcceptInvitePage.ts
 const settings = readFileSync(join(here, '..', 'src/pages/admin/settings/SettingsPage.tsx'), 'utf8');
 
 test('auth shell class on AuthLayout + accept-invite', () => {
-  assert.match(layout, /auth-shell min-h-screen/);
-  assert.match(invite, /auth-shell flex min-h-dvh/);
+  assert.match(layout, /auth-shell flex min-h-dvh/);
+  // Accept-invite no longer hand-rolls its shell: it renders inside
+  // AuthLayout, so the auth-shell mobile layer covers it too.
+  assert.match(invite, /import \{ AuthLayout[^}]*\} from '\.\/AuthLayout'/);
+  assert.match(invite, /<AuthLayout\b/);
 });
 
 test('mobile auth layer: 16px inputs (no iOS zoom), 44px targets', () => {

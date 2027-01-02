@@ -22,14 +22,14 @@ export function Step1Welcome({ onStart }: { onStart: () => void }) {
         <p className="text-lg text-muted-foreground mb-8">We’ll guide you from website scan to a live widget that feels helpful, grounded, and ready to convert visitors.</p>
       </div>
 
-      <div className="rounded-2xl border border-hairline bg-surface-2 p-6 mb-8 text-left">
+      <div className="rounded-3xl border border-hairline bg-surface-2 p-6 mb-8 text-start">
         <div className="grid gap-3 sm:grid-cols-3 mb-5">
           {[
             ['Start with your website', 'BurFlow learns your products, pricing, and services from your public pages first.'],
             ['Add support context', 'Optional documents help improve answers when you want deeper coverage.'],
             ['Go live with confidence', "Make the chat yours and check it's live before you launch."],
           ].map(([title, desc]) => (
-            <div key={title} className="rounded-xl bg-surface p-3 border border-hairline">
+            <div key={title} className="rounded-2xl bg-surface p-3 border border-hairline">
               <p className="text-sm font-semibold text-foreground">{title}</p>
               <p className="mt-1 text-xs leading-5 text-muted-foreground">{desc}</p>
             </div>
@@ -41,7 +41,7 @@ export function Step1Welcome({ onStart }: { onStart: () => void }) {
               <span className="w-6 h-6 rounded-full bg-ember-soft text-primary flex items-center justify-center text-xs font-bold shrink-0">{item.num}</span>
               <div className="flex-1 min-w-0">
                 <span className="text-foreground">{item.title}</span>
-                <span className="text-xs text-muted-foreground ml-2">{item.desc}</span>
+                <span className="text-xs text-muted-foreground ms-2">{item.desc}</span>
               </div>
               <span className="text-xs text-muted-foreground shrink-0">{item.time}</span>
             </div>
@@ -50,7 +50,7 @@ export function Step1Welcome({ onStart }: { onStart: () => void }) {
         <p className="text-xs text-muted-foreground mt-4 text-center">Estimated total: <strong>~5 minutes</strong> · Progress auto-saved · You can leave and return anytime</p>
       </div>
 
-      <div className="bg-ember-soft border border-hairline rounded-xl p-4 mb-8 text-left">
+      <div className="bg-ember-soft border border-hairline rounded-2xl p-4 mb-8 text-start">
         <p className="text-sm text-primary">
           <strong>What matters most:</strong> start with your website, keep the experience simple, and let the widget guide visitors toward the next best action.
         </p>
@@ -58,7 +58,7 @@ export function Step1Welcome({ onStart }: { onStart: () => void }) {
 
       <button
         onClick={onStart}
-        className="inline-flex items-center gap-2 px-8 py-3 rounded-xl bg-primary text-primary-foreground font-semibold hover:bg-primary/90 transition-colors shadow-soft"
+        className="inline-flex items-center gap-2 px-8 py-3 rounded-full bg-primary text-primary-foreground font-semibold hover:bg-primary/90 transition-colors shadow-soft"
       >
         Get Started
         <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2"><path strokeLinecap="round" strokeLinejoin="round" d="M13 7l5 5m0 0l-5 5m5-5H6" /></svg>

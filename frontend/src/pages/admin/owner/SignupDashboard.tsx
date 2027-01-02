@@ -333,7 +333,7 @@ export default function SignupDashboard() {
                   <th scope="col" className="hidden pb-3 pe-4 md:table-cell">Business / website</th>
                   <th scope="col" className="hidden pb-3 pe-4 sm:table-cell">Signed up</th>
                   <th scope="col" className="pb-3 pe-4">Where they are</th>
-                  <th scope="col" className="pb-3 text-right">Next step</th>
+                  <th scope="col" className="pb-3 text-end">Next step</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-hairline">
@@ -400,7 +400,7 @@ export default function SignupDashboard() {
                         <span className="mt-1 block text-xs text-muted-foreground">{item.website ? 'Website given' : 'No website given'}{planAtSignup(item) ? ` · ${planAtSignup(item)}` : ''}</span>
                         <span className="mt-1 block text-xs text-muted-foreground">{currentState(item)}{item.emailVerified === false ? ' · email not verified yet' : ''}</span>
                       </td>
-                      <td className="py-3 text-right">
+                      <td className="py-3 text-end">
                         <div className="flex flex-wrap items-center justify-end gap-1.5">
                           {safeWebsiteHref(item.website) && (
                             <a

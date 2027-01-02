@@ -82,7 +82,6 @@ export interface OnboardingData {
     primaryColor: string;
     position: 'right' | 'left' | 'bottom-right' | 'bottom-left';
     welcomeMessage: string;
-    placeholder: string;
     suggestedQuestions: string[];
     logo: string;
   };
@@ -110,7 +109,6 @@ const defaultData: OnboardingData = {
   custom: {
     primaryColor: '#006248', position: 'bottom-right',
     welcomeMessage: 'Hi! What brings you here today?',
-    placeholder: 'Ask about pricing, plans, or booking a demo...',
     suggestedQuestions: [], logo: '',
   },
   embed: { agentId: '', widgetToken: null, snippet: null, widgetVerified: false, verifySkipped: false },
@@ -193,7 +191,6 @@ export function useOnboardingState() {
       const completed = prev.completedSteps.includes(step) ? prev.completedSteps : [...prev.completedSteps, step];
       // Advance to the next step, but never past the final (success) step.
       const next = { ...prev, completedSteps: completed, currentStep: Math.min(step + 1, STEPS.length - 1) };
-      console.log('[Onboarding] Step', step, 'completed, advancing to step', next.currentStep);
       persist(next);
       return next;
     });
@@ -599,8 +596,9 @@ export function useOnboardingState() {
     if (touched.has('welcomeMessage')) payload.greeting = data.custom.welcomeMessage;
     if (touched.has('suggestedQuestions')) payload.starterOptions = data.custom.suggestedQuestions;
     if (touched.has('logo') && data.custom.logo) payload.logoUrl = data.custom.logo;
-    // placeholder has no server field yet — it is preview-only and is
-    // never sent (least of all as launcherText).
+    // No input-placeholder field exists here or on the server
+    // (launcherText is the launcher label) — Step 5 does not offer
+    // one, so nothing unsavable is promised.
     await apiClient.put('/widget/config', payload);
   }, [data.custom, data.customTouched, data.workspace.tenantId]);
 

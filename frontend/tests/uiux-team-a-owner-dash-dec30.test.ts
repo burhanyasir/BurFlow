@@ -26,20 +26,16 @@ import { fileURLToPath } from 'node:url';
 const here = dirname(fileURLToPath(import.meta.url));
 const read = (rel: string) => readFileSync(join(here, '..', rel), 'utf8');
 const home = read('src/pages/admin/dashboard/DashboardPage.tsx');
-const exec = read('src/pages/admin/dashboard/ExecutiveDashboard.tsx');
 const results = read('src/pages/admin/analytics/AnalyticsDashboard.tsx');
 const charts = read('src/components/dash/charts.tsx');
 const ui = read('src/components/dash/ui.tsx');
 const visitor = read('src/components/dash/VisitorInsights.tsx');
 
-test('visitor behaviour is a first-row panel on Home; visitor panel precedes KPI cards on Executive and Results', () => {
+test('visitor behaviour is a first-row panel on Home; visitor panel precedes KPI cards on Results', () => {
   const centre = readFileSync(new URL('../src/components/dash/CommandCentre.tsx', import.meta.url), 'utf8');
   assert.ok(home.indexOf('<CommandCentre') !== -1, 'Home renders the Command centre');
   assert.ok(centre.indexOf('title="Visitor behaviour"') < centre.indexOf('title={recentTitle}'),
     'visitor behaviour panel precedes recent outcomes on Home');
-  assert.ok(exec.indexOf('<VisitorInsights key={visitorRefresh} kind={kind} compact />\n            </DashboardSection>\n\n            {/* Section 1') !== -1
-    || exec.lastIndexOf('<VisitorInsights') < exec.indexOf('{kpiMetrics.map'),
-    'Executive: visitors before KPI section');
   assert.ok(results.indexOf('<VisitorInsights') < results.indexOf('label="Chats"'),
     'Results: visitors before the four numbers');
 });

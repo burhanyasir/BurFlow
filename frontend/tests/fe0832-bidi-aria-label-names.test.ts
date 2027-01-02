@@ -90,7 +90,8 @@ test('lead inbox: lead name/company isolated in stage label', () => {
 });
 
 test('owner admin: tenant name isolated in days/rename labels', () => {
-  const s = read('src/pages/admin/owner/OwnerAdminPanel.tsx');
+  // Tenant list/powers moved to AdminCommandCentre 2027-01-02.
+  const s = read('src/pages/admin/owner/AdminCommandCentre.tsx');
   assert.doesNotMatch(s, /aria-label=\{`(Days to add|New name) for \$\{t\.name\}`\}/,
     'tenant name still plain-interpolated');
   assert.match(s, isolated('Days to add for ', 't\\.name'), 'days label isolated');

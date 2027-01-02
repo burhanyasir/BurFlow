@@ -43,11 +43,14 @@ export function isKnownSettingsTabParam(param: string | null | undefined): boole
  * handlers keep working. Everyday settings come first; developer tools
  * sit under "Advanced".
  */
+// 'Notifications' keeps its tab id/slug (?tab=notifications) for
+// existing links; it only ever controlled lead alerts, so it is
+// labelled 'Alert preferences' everywhere the owner sees it.
 export const SETTINGS_TAB_LABELS: Record<SettingsTab, string> = {
   'Workspace': 'Your business',
   'Branding': 'Appearance',
   'Team Members': 'Team',
-  'Notifications': 'Notifications',
+  'Notifications': 'Alert preferences',
   'Billing': 'Billing',
   'Security': 'Security',
   'Accessibility': 'Accessibility',

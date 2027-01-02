@@ -32,7 +32,7 @@ function HelpPanel({ stepId, industry }: { stepId: string; industry?: string }) 
   };
 
   return (
-    <div className="mb-6 rounded-2xl border border-hairline bg-ember-soft p-4">
+    <div className="mb-6 rounded-3xl border border-hairline bg-ember-soft p-4">
       <div className="flex items-start gap-3">
         <HelpCircle aria-hidden="true" className="mt-0.5 size-5 shrink-0 text-primary" />
         <div className="min-w-0">
@@ -131,12 +131,6 @@ export function OnboardingPage() {
   };
 
   const handleNext = async () => {
-    console.log('[Onboarding] handleNext clicked, step:', state.data.currentStep, 'knowledge:', {
-      files: state.data.knowledge.files.length,
-      faqs: state.data.knowledge.faqs,
-      websites: state.data.knowledge.websites,
-      completedSteps: state.data.completedSteps,
-    });
     if (state.data.currentStep === 1) {
       // Always persist Step 2 edits: signup auto-creates the tenant,
       // so "tenant exists" must not skip saving name/website/industry.
@@ -179,11 +173,11 @@ export function OnboardingPage() {
 
   if (!authLoading && !canRun) {
     return (
-      <div className="dash-shell min-h-screen bg-background text-foreground">
-        <div className="sticky top-0 z-10 border-b border-hairline bg-surface">
+      <div className="dash-shell min-h-screen bg-[var(--dash-cream)] text-foreground">
+        <div className="sticky top-0 z-10 bg-[var(--dash-banner)] text-white shadow-soft">
           <div className="max-w-5xl mx-auto px-4 py-3 flex items-center gap-3">
-            <span className="font-display text-lg font-bold tracking-tight text-foreground">BurFlow</span>
-            <span className="rounded-full bg-ember-soft px-2.5 py-1 text-xs font-semibold text-primary">Onboarding</span>
+            <span className="font-display text-lg font-bold tracking-tight text-white">BurFlow</span>
+            <span className="rounded-full bg-[var(--dash-lime)] px-2.5 py-1 text-xs font-bold text-[var(--dash-banner)]">Onboarding</span>
           </div>
         </div>
         <div className="dash-main max-w-5xl mx-auto px-4 py-4 sm:py-6">
@@ -204,12 +198,12 @@ export function OnboardingPage() {
   }
 
   return (
-    <div className="dash-shell min-h-screen bg-background text-foreground">
-      <div className="sticky top-0 z-10 border-b border-hairline bg-surface">
+    <div className="dash-shell min-h-screen bg-[var(--dash-cream)] text-foreground">
+      <div className="sticky top-0 z-10 bg-[var(--dash-banner)] text-white shadow-soft">
         <div className="max-w-5xl mx-auto px-4 py-3 flex items-center justify-between">
           <div className="flex items-center gap-3">
-            <span className="font-display text-lg font-bold tracking-tight text-foreground">BurFlow</span>
-            <span className="rounded-full bg-ember-soft px-2.5 py-1 text-xs font-semibold text-primary">Onboarding</span>
+            <span className="font-display text-lg font-bold tracking-tight text-white">BurFlow</span>
+            <span className="rounded-full bg-[var(--dash-lime)] px-2.5 py-1 text-xs font-bold text-[var(--dash-banner)]">Onboarding</span>
           </div>
           {state.data.currentStep > 1 && state.data.currentStep < 9 && (
             <button
@@ -224,14 +218,14 @@ export function OnboardingPage() {
                   state.resetOnboarding();
                 }
               }}
-              className="inline-flex min-h-11 items-center rounded-full px-3 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground"
+              className="inline-flex min-h-11 items-center rounded-full px-3 text-sm font-medium text-white/80 transition-colors hover:text-white"
             >
               Start Over
             </button>
           )}
         </div>
-        <div className="h-1.5 bg-surface-2" {...progressBar.attrs}>
-          <div className="h-full bg-primary motion-safe:transition-all motion-safe:duration-500 motion-safe:ease-out" style={{ width: `${progressBar.pct ?? 0}%` }} />
+        <div className="h-1.5 bg-white/15" {...progressBar.attrs}>
+          <div className="h-full bg-[var(--dash-lime)] motion-safe:transition-all motion-safe:duration-500 motion-safe:ease-out" style={{ width: `${progressBar.pct ?? 0}%` }} />
         </div>
       </div>
 
@@ -252,21 +246,21 @@ export function OnboardingPage() {
                       aria-current={isActive ? 'step' : undefined}
                       aria-label={`Step ${displayNum + 1} of ${STEPS.length}: ${step.label}${isCompleted ? ' (completed)' : ''}`}
                       onClick={() => (isCompleted || isActive) && state.goToStep(step.step)}
-                      className={`flex min-h-11 w-full items-center gap-3 rounded-xl px-3 py-2 text-left text-sm transition-colors ${
-                        isActive ? 'bg-ember-soft font-semibold text-primary' :
+                      className={`flex min-h-11 w-full items-center gap-3 rounded-2xl px-3 py-2 text-start text-sm transition-colors ${
+                        isActive ? 'bg-[var(--dash-banner)] font-semibold text-white shadow-soft' :
                         isCompleted ? 'text-muted-foreground hover:bg-surface-2 hover:text-foreground' :
                         'cursor-not-allowed text-muted-foreground/70'
                       }`}
                     >
                       <span aria-hidden="true" className={`flex size-6 shrink-0 items-center justify-center rounded-full text-xs font-bold ${
-                        isActive ? 'bg-primary text-primary-foreground' :
+                        isActive ? 'bg-[var(--dash-lime)] text-[var(--dash-banner)]' :
                         isCompleted ? 'bg-success-300/25 text-success-500' :
                         'bg-surface-2 text-muted-foreground'
                       }`}>
                         {isCompleted && !isActive ? <Check className="size-3.5" /> : displayNum + 1}
                       </span>
                       <span className="truncate">{step.label}</span>
-                      {step.time && <span className="ml-auto text-xs text-muted-foreground">{step.time}</span>}
+                      {step.time && <span className="ms-auto text-xs opacity-70">{step.time}</span>}
                     </button>
                   );
                 })}

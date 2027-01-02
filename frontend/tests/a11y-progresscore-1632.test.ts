@@ -19,15 +19,15 @@ const read = (rel: string) => readFileSync(join(here, '..', rel), 'utf8');
 const core: any = await import(join(here, '..', 'src/hooks/progressCore.ts'));
 
 const MIGRATED = [
-  'src/components/dashboard/knowledge/BrandIntelligenceCard.tsx',
-  'src/components/dashboard/knowledge/ScanProgressCard.tsx',
   'src/components/landing/scan-card.tsx',
   'src/pages/admin/billing/BillingDashboard.tsx',
   'src/pages/admin/conversations/ConversationDetailPage.tsx',
   'src/pages/admin/insights/InsightsDashboard.tsx',
   'src/pages/admin/knowledge/KnowledgeDashboard.tsx',
   'src/pages/admin/onboarding/OnboardingPage.tsx',
-  'src/pages/admin/settings/SettingsPage.tsx',
+  // SettingsPage dropped 2027-01-02: its duplicate plan/usage bars
+  // were removed in the billing dedupe (billing page above is the
+  // one usage surface, still pinned); settings renders no bar.
 ];
 
 function walk(dir: string, out: string[] = []): string[] {
@@ -39,10 +39,12 @@ function walk(dir: string, out: string[] = []): string[] {
   return out;
 }
 
-test('no hand-written role="progressbar" left in src; all 9 files use progressAttrs', () => {
+test('no hand-written role="progressbar" left in src; all migrated files use progressAttrs', () => {
   const srcDir = join(here, '..', 'src');
   const raw = walk(srcDir).filter((p) => /role="progressbar"/.test(readFileSync(p, 'utf8')));
   assert.deepEqual(raw, [], `raw progressbars remain: ${raw.join(', ')}`);
+  assert.doesNotMatch(read('src/pages/admin/settings/SettingsPage.tsx'),
+    /aria-valuenow=|role="progressbar"/, 'settings must not hand-write a bar');
   for (const rel of MIGRATED) {
     assert.match(read(rel), /progressAttrs\(/, `${rel} must decide via progressCore`);
     assert.doesNotMatch(read(rel), /aria-valuenow=/, `${rel} must not hand-write aria-valuenow`);

@@ -39,7 +39,7 @@ export function Step7Verify({ industry, verified, skipped, snippet, website, onV
       <p className="text-sm text-muted-foreground mb-8">Confirm the install code is on your site so your agent can start answering visitors, capturing leads, and {classifyBusinessType(industry) === 'saas' ? 'taking demo requests' : classifyBusinessType(industry) === 'booking' ? 'taking booking requests' : classifyBusinessType(industry) === 'store' ? 'capturing orders and sign-ups' : 'helping visitors take the next step'}. Continue unlocks only when this check passes — or when you explicitly skip.</p>
 
       <div className="space-y-6">
-        <div className="bg-surface-2 rounded-xl p-4 border border-hairline">
+        <div className="bg-surface-2 rounded-2xl p-4 border border-hairline">
           <h4 className="text-sm font-semibold text-foreground mb-2">Before you check</h4>
           <ul className="space-y-2 text-xs text-muted-foreground">
             <li className="flex items-start gap-2">
@@ -57,7 +57,7 @@ export function Step7Verify({ industry, verified, skipped, snippet, website, onV
           </ul>
         </div>
 
-        <div className="rounded-xl border border-hairline p-6">
+        <div className="rounded-2xl border border-hairline p-6">
           <label className="block text-sm font-medium text-foreground mb-1.5" htmlFor="verify-site-url">
             Website where you added the install code
           </label>
@@ -66,7 +66,7 @@ export function Step7Verify({ industry, verified, skipped, snippet, website, onV
             value={siteUrl}
             onChange={e => setSiteUrl(e.target.value)}
             placeholder="https://your-website.com"
-            className="w-full rounded-lg border border-hairline px-3 py-2 text-sm mb-4 outline-none focus:border-primary"
+            className="min-h-11 w-full rounded-full border border-hairline bg-surface px-4 text-sm mb-4 outline-none transition placeholder:text-muted-foreground focus:border-primary/40 focus:ring-2 focus:ring-ring"
           />
           <p className="text-xs text-muted-foreground mb-4">
             We fetch this page and check it contains your BurFlow install code. That proves the code is published on the page — please also open the site and confirm the chat button actually appears, since theme scripts or consent blockers can still stop it showing.
@@ -83,7 +83,7 @@ export function Step7Verify({ industry, verified, skipped, snippet, website, onV
           </div>
 
           {verified && (
-            <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} className="mt-4 p-4 rounded-xl bg-success-300/20 border border-success-500/30">
+            <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} className="mt-4 p-4 rounded-2xl bg-success-300/20 border border-success-500/30">
               <div className="flex items-center gap-3">
                 <div className="w-10 h-10 rounded-full bg-success-300/25 flex items-center justify-center">
                   <svg className="w-5 h-5 text-success-500" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2">
@@ -99,7 +99,7 @@ export function Step7Verify({ industry, verified, skipped, snippet, website, onV
           )}
 
           {!verified && attempts > 0 && !verifying && (
-            <div className="mt-4 p-3 rounded-lg bg-warning-300/20 border border-warning-500/30">
+            <div className="mt-4 p-3 rounded-2xl bg-warning-300/20 border border-warning-500/30">
               <p className="text-sm text-warning-600">
                 Chat not found yet. This could mean:
               </p>
@@ -113,7 +113,7 @@ export function Step7Verify({ industry, verified, skipped, snippet, website, onV
           )}
 
           {error && (
-            <div className="mt-4 p-3 rounded-lg bg-error-300/20 border border-error-500/30 text-sm text-error-500">
+            <div className="mt-4 p-3 rounded-2xl bg-error-300/20 border border-error-500/30 text-sm text-error-500">
               {error}
               <p className="text-xs mt-1">If the problem persists, check that your website is publicly accessible and the install code is correctly placed before the &lt;/body&gt; tag.</p>
             </div>
@@ -121,7 +121,7 @@ export function Step7Verify({ industry, verified, skipped, snippet, website, onV
         </div>
 
         {!verified && (
-          <div className="rounded-xl border border-dashed border-hairline p-4">
+          <div className="rounded-2xl border border-dashed border-hairline p-4">
             {skipped ? (
               <p className="text-sm text-muted-foreground">
                 Skipped for now — your install is <span className="font-semibold">not checked yet</span>. You can continue and check later from the dashboard once the install code is published.
@@ -138,7 +138,7 @@ export function Step7Verify({ industry, verified, skipped, snippet, website, onV
         )}
 
         {snippet && !verified && (
-          <details className="rounded-xl border border-hairline">
+          <details className="rounded-2xl border border-hairline">
             <summary className="px-4 py-3 text-sm font-medium text-foreground cursor-pointer hover:bg-surface-2">
               Show install code
             </summary>

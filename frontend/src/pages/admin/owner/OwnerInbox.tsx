@@ -297,7 +297,7 @@ export default function OwnerInbox() {
       )}
       <div className="flex min-h-0 flex-1 overflow-hidden">
       {/* Sidebar / list: full width on mobile until an item is opened */}
-      <div className={cn('shrink-0 overflow-y-auto border-hairline md:w-72 md:border-r', hasSelection ? 'hidden md:block' : 'w-full')}>
+      <div className={cn('shrink-0 overflow-y-auto border-hairline md:w-72 md:border-e', hasSelection ? 'hidden md:block' : 'w-full')}>
         <div className="p-4">
           <h2 className="font-display text-base font-bold tracking-tight flex items-center gap-2">
             <Inbox className="size-4 text-warning-300" /> Needs your reply
@@ -551,7 +551,7 @@ export default function OwnerInbox() {
                 </p>
               )}
               {ticketMessages.map(m => (
-                <div key={m.id} className={cn('max-w-[92%] sm:max-w-[80%] rounded-2xl px-4 py-3', m.sender_type === 'owner' ? 'ml-auto bg-primary/10 border border-primary/20' : 'bg-surface-2 border border-hairline')}>
+                <div key={m.id} className={cn('max-w-[92%] sm:max-w-[80%] rounded-2xl px-4 py-3', m.sender_type === 'owner' ? 'ms-auto bg-primary/10 border border-primary/20' : 'bg-surface-2 border border-hairline')}>
                   <p className="text-xs font-medium mb-1">{m.sender_type === 'owner' ? 'You' : m.sender_email}</p>
                   <p dir="auto" className="text-sm whitespace-pre-wrap">{m.content}</p>
                   {safeImageUrl(m.attachment_url) && (
@@ -600,7 +600,7 @@ export default function OwnerInbox() {
                 </p>
               )}
               {convMessages.map(m => (
-                <div key={m.id} className={cn('max-w-[92%] sm:max-w-[80%] rounded-2xl px-4 py-3', m.role === 'user' ? 'bg-surface-2 border border-hairline' : m.sender === 'agent' ? 'ml-auto bg-warning-300/10 border border-warning-300/20' : 'ml-auto bg-primary/10 border border-primary/20')}>
+                <div key={m.id} className={cn('max-w-[92%] sm:max-w-[80%] rounded-2xl px-4 py-3', m.role === 'user' ? 'bg-surface-2 border border-hairline' : m.sender === 'agent' ? 'ms-auto bg-warning-300/10 border border-warning-300/20' : 'ms-auto bg-primary/10 border border-primary/20')}>
                   <p className="text-xs font-medium mb-1">{m.role === 'user' ? 'Visitor' : m.sender === 'agent' ? 'You (human reply)' : 'BurFlow agent'}</p>
                   <p dir="auto" className="text-sm whitespace-pre-wrap">{m.content}</p>
                   <p className="text-xs text-muted-foreground/60 mt-1">{fmtDate(m.created_at)}</p>

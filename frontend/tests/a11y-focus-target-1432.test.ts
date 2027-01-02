@@ -73,11 +73,7 @@ test('no translucent focus ring classes (alpha-blended rings fall below 3:1 in l
 
 test('dashboard icon-only buttons meet WCAG 2.5.8 target size minimum 24x24', () => {
   const read = (rel: string) => readFileSync(join(SRC, rel), 'utf8');
-  // Filter chip clear button was h-4 w-4 (16px).
-  const filterBar = read('components/dashboard/DashboardFilterBar.tsx');
-  assert.ok(!filterBar.includes('flex h-4 w-4 items-center justify-center rounded-full'),
-    'filter clear button is 16px');
-  assert.ok(filterBar.includes('size-6'), 'filter clear button is not 24px (size-6)');
+  // (DashboardFilterBar clear-button pin removed with that dead component, 2027-01-02.)
   // Toast dismiss was a bare 16px icon with no padding.
   const toast = read('components/ui/Toast.tsx');
   assert.ok(toast.includes('size-6 shrink-0 place-items-center'),

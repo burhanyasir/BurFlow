@@ -196,7 +196,9 @@ export type {
   PlanRejectionReason, RejectedSubrequest, CapabilityResponseFacet,
   PlanValidation, PlanValidationContext,
 } from './catalogue/typed-plan';
-export { executePlan } from './catalogue/typed-executor';
+export {
+  executePlan, ATTRIBUTE_CONCEPTS, attributeConceptsInText,
+} from './catalogue/typed-executor';
 // Typed claim-ledger verifier + §3.6 failure seam (Phase 3 slice
 // B jan1): pure, renderer-agnostic, nothing in chat path yet.
 export {
@@ -210,6 +212,7 @@ export type {
 export type {
   ExecutorCapabilities, ExecutorContext, ClaimOperand, Claim,
   QuotePart, QuoteResult, PricedOption, PriceResult, PolicyResult,
+  AttributeConcept, AttributeVerdict, AttributeResult,
   PlanPricingEntry, PlanPricingResult, BookingResult, ListingOption,
   ListingEntry, ListingResult, NonAnswerKind,
   NonAnswerResult, SubResult, BasketResult, DeclineEvent,

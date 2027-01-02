@@ -1,9 +1,7 @@
 import { useState, useEffect, useCallback, useRef, type KeyboardEvent, type ReactNode } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { DashboardLayout } from '../../../components/dashboard';
-import { Badge } from '../../../components/premium/Badge';
-import { Skeleton } from '../../../components/premium/Skeleton';
-import { PageHead, Panel, DashButton } from '../../../components/dash/ui';
+import { PageHead, Panel, DashButton, Chip, Skeleton } from '../../../components/dash/ui';
 import { AlertTriangle, ClipboardList, KeyRound, Link2, Users } from 'lucide-react';
 import { Input } from '../../../components/ui/Input';
 import { Select } from '../../../components/ui/Select';
@@ -13,7 +11,6 @@ import { useToast } from '../../../components/ui/Toast';
 import { useAuth } from '../../../lib/auth-context';
 import { canRemoveTeamMember } from '../../../lib/owner-powers-core';
 import { cn } from '../../../utils/cn';
-import { progressAttrs } from '../../../hooks/progressCore';
 import { safeHexColor, safeImageUrl } from '../../../lib/branding-safe';
 import {
   SETTINGS_LANGUAGE_OPTIONS, settingsLanguageChoice,
@@ -125,23 +122,6 @@ interface Webhook {
   consecutiveFailures?: number;
 }
 
-interface Invoice {
-  // API rows carry paidAt/periodStart, not `date` (rendering `date`
-  // showed "Invalid Date").
-  id: string; paidAt?: string | null; periodStart?: string; amount: number; currency: string; status: string;
-}
-
-interface CurrentPlan {
-  // Mirrors GET /billing/current (planId/planName are canonical; name/price/
-  // interval are display fields the API also returns).
-  planId?: string; planName?: string;
-  id?: string; name?: string; price?: number; currency?: string; interval?: string;
-  whopMembershipId?: string | null;
-  status?: string; currentPeriodEnd?: string | null; cancelledAt?: string | null;
-  features: string[];
-  conversationsLimit: number; conversationsUsed: number;
-  documentsLimit: number; documentsUsed: number;
-}
 
 interface AuditLog {
   id: string; timestamp: string; user: string; action: string;
@@ -270,14 +250,14 @@ export default function SettingsPage() {
   return (
     <DashboardLayout>
       <div className="mx-auto max-w-6xl">
-        <PageHead title="Settings" sub="Your business details, appearance, team, notifications, billing and security — with advanced tools at the end if you ever need them." />
+        <PageHead title="Settings" sub="Your business details, appearance, team, alert preferences, billing and security — with advanced tools at the end if you ever need them." />
 
         <div className="mb-8">
           <div className="flex flex-wrap gap-x-1 gap-y-1 border-b border-hairline pb-px" role="tablist" aria-label="Settings sections">
             {SETTINGS_TAB_GROUPS.map((group) => (
               <div key={group.label ?? 'everyday'} className="flex flex-wrap items-end gap-x-1 gap-y-1">
                 {group.label && (
-                  <span aria-hidden="true" className="mb-2.5 ml-3 mr-1 border-l border-hairline ps-4 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                  <span aria-hidden="true" className="mb-2.5 ms-3 me-1 border-s border-hairline ps-4 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
                     {group.label}
                   </span>
                 )}
@@ -384,7 +364,7 @@ function WorkspaceSection() {
       </SettingsCardHeader>
       <SettingsCardContent>
         {loading ? (
-          <div className="space-y-3 max-w-xl">{[1, 2, 3].map(i => <Skeleton key={i} variant="text" className="!h-10" />)}</div>
+          <div className="space-y-3 max-w-xl">{[1, 2, 3].map(i => <Skeleton key={i} className="h-10" />)}</div>
         ) : loadError ? (
           <TenantLoadError title="Couldn't load your business details" kind={loadError} onRetry={load} />
         ) : (
@@ -413,8 +393,8 @@ function BrandingSection() {
   const { tenant, loading: authLoading } = useAuth();
   const [companyName, setCompanyName] = useState('');
   const [logoUrl, setLogoUrl] = useState('');
-  const [primaryColor, setPrimaryColor] = useState('#A8244B');
-  const [secondaryColor, setSecondaryColor] = useState('#C94F72');
+  const [primaryColor, setPrimaryColor] = useState('#006248');
+  const [secondaryColor, setSecondaryColor] = useState('#12866A');
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<TenantLoadErrorKind | null>(null);
   const loadFailed = loadError !== null;
@@ -469,11 +449,11 @@ function BrandingSection() {
   return (
     <SettingsCard padding="lg">
       <SettingsCardHeader>
-        <SettingsCardTitle>Appearance</SettingsCardTitle>
+        <SettingsCardTitle>Company name, logo and colours</SettingsCardTitle>
       </SettingsCardHeader>
       <SettingsCardContent>
         {loading ? (
-          <div className="space-y-3 max-w-xl">{[1, 2, 3].map(i => <Skeleton key={i} variant="text" className="!h-10" />)}</div>
+          <div className="space-y-3 max-w-xl">{[1, 2, 3].map(i => <Skeleton key={i} className="h-10" />)}</div>
         ) : loadError ? (
           <TenantLoadError title="Couldn't load your appearance settings" kind={loadError} onRetry={load} />
         ) : (
@@ -493,7 +473,7 @@ function BrandingSection() {
               <label htmlFor="settings-primary-color" className="text-sm font-medium text-foreground">Primary Color</label>
               <div className="flex items-center gap-3 mt-1.5">
                 <input id="settings-primary-color" type="color" value={primaryColor} onChange={e => setPrimaryColor(e.target.value)}
-                  className="h-10 w-14 rounded-xl border border-hairline bg-transparent cursor-pointer" />
+                  className="h-10 w-14 shrink-0 cursor-pointer rounded-full border border-hairline bg-transparent p-1" />
                 <span className="text-sm text-muted-foreground font-mono">{primaryColor}</span>
               </div>
             </div>
@@ -501,12 +481,15 @@ function BrandingSection() {
               <label htmlFor="settings-secondary-color" className="text-sm font-medium text-foreground">Secondary Color</label>
               <div className="flex items-center gap-3 mt-1.5">
                 <input id="settings-secondary-color" type="color" value={secondaryColor} onChange={e => setSecondaryColor(e.target.value)}
-                  className="h-10 w-14 rounded-xl border border-hairline bg-transparent cursor-pointer" />
+                  className="h-10 w-14 shrink-0 cursor-pointer rounded-full border border-hairline bg-transparent p-1" />
                 <span className="text-sm text-muted-foreground font-mono">{secondaryColor}</span>
               </div>
             </div>
           </div>
-          <p className="text-xs text-muted-foreground">Logo and colours show in the chat window on your website. A colour set on the “Chat on your website” page takes priority over the primary colour here; the secondary colour is the chat accent.</p>
+          {/* Kept in Settings (not just a link out): company name, logo
+              and the secondary colour have no equivalent control on
+              the widget page, so linking away would lose them. */}
+          <p className="text-xs text-muted-foreground">Logo and colours show in the chat window on your website. A colour set on the <Link to="/dashboard/widget" className="font-semibold text-primary hover:underline">“Chat on your website” page</Link> takes priority over the primary colour here; the secondary colour is the chat accent.</p>
           <DashButton onClick={handleSave} loading={saving} disabled={loadFailed}>Save Branding</DashButton>
         </div>
         )}
@@ -592,7 +575,7 @@ function TeamMembersSection() {
     return (
       <SettingsCard padding="lg">
         <SettingsCardHeader><SettingsCardTitle>Team</SettingsCardTitle></SettingsCardHeader>
-        <SettingsCardContent><div className="space-y-3">{[1, 2, 3].map(i => <Skeleton key={i} variant="text" className="!h-12" />)}</div></SettingsCardContent>
+        <SettingsCardContent><div className="space-y-3">{[1, 2, 3].map(i => <Skeleton key={i} className="h-12" />)}</div></SettingsCardContent>
       </SettingsCard>
     );
   }
@@ -657,10 +640,10 @@ function TeamMembersSection() {
                     <td className="py-3 pe-4 text-foreground font-medium">{m.name}</td>
                     <td className="py-3 pe-4 text-muted-foreground">{m.email}</td>
                     <td className="py-3 pe-4">
-                      <Badge variant={m.role === 'admin' ? 'premium' : m.role === 'viewer' ? 'neutral' : 'info'}>{m.role === 'support_agent' ? 'Sales agent' : m.role}</Badge>
+                      <Chip tone={m.role === 'admin' ? 'primary' : 'neutral'}>{m.role === 'support_agent' ? 'Sales agent' : m.role}</Chip>
                     </td>
                     <td className="py-3 pe-4">
-                      <Badge variant={m.status === 'active' ? 'success' : 'warning'} dot>{m.status}</Badge>
+                      <Chip tone={m.status === 'active' ? 'success' : 'warning'}><span aria-hidden="true" className="size-1.5 rounded-full bg-current" />{m.status}</Chip>
                     </td>
                     <td className="py-3 pe-4 text-muted-foreground text-xs">{new Date(m.joinedAt).toLocaleDateString()}</td>
                     <td className="py-3">
@@ -786,7 +769,7 @@ function ApiKeysSection() {
     return (
       <SettingsCard padding="lg">
         <SettingsCardHeader><SettingsCardTitle>API Keys</SettingsCardTitle></SettingsCardHeader>
-        <SettingsCardContent><div className="space-y-3">{[1, 2].map(i => <Skeleton key={i} variant="text" className="!h-16" />)}</div></SettingsCardContent>
+        <SettingsCardContent><div className="space-y-3">{[1, 2].map(i => <Skeleton key={i} className="h-16" />)}</div></SettingsCardContent>
       </SettingsCard>
     );
   }
@@ -859,10 +842,10 @@ function ApiKeysSection() {
                   <tr key={k.id} className="border-b border-hairline hover:bg-surface-2/50 transition-colors">
                     <td className="py-3 pe-4 text-foreground">{k.name}</td>
                     <td className="py-3 pe-4 text-muted-foreground font-mono text-xs">{k.prefix}...</td>
-                    <td className="py-3 pe-4"><div className="flex gap-1 flex-wrap">{k.permissions.map(p => <Badge key={p} variant="neutral" size="sm">{p}</Badge>)}</div></td>
+                    <td className="py-3 pe-4"><div className="flex gap-1 flex-wrap">{k.permissions.map(p => <Chip key={p} tone="neutral">{p}</Chip>)}</div></td>
                     <td className="py-3 pe-4 text-muted-foreground text-xs">{new Date(k.createdAt).toLocaleDateString()}</td>
                     <td className="py-3 pe-4 text-muted-foreground text-xs">{k.lastUsedAt ? new Date(k.lastUsedAt).toLocaleDateString() : '—'}</td>
-                    <td className="py-3 pe-4"><Badge variant={k.status === 'active' ? 'success' : 'error'} dot size="sm">{k.status}</Badge></td>
+                    <td className="py-3 pe-4"><Chip tone={k.status === 'active' ? 'success' : 'danger'}><span aria-hidden="true" className="size-1.5 rounded-full bg-current" />{k.status}</Chip></td>
                     <td className="py-3"><div className="flex flex-wrap gap-1">
                       <DashButton size="sm" variant="ghost" onClick={() => { if (window.confirm('Rotate this key? The old key stops working immediately.')) handleRotate(k.id); }}>Rotate</DashButton>
                       <DashButton size="sm" variant="ghost" onClick={() => { if (window.confirm('Revoke this key? Integrations using it will stop.')) handleRevoke(k.id); }}>Revoke</DashButton>
@@ -975,7 +958,7 @@ function WebhooksSection() {
     return (
       <SettingsCard padding="lg">
         <SettingsCardHeader><SettingsCardTitle>Webhooks</SettingsCardTitle></SettingsCardHeader>
-        <SettingsCardContent><div className="space-y-3">{[1, 2].map(i => <Skeleton key={i} variant="text" className="!h-16" />)}</div></SettingsCardContent>
+        <SettingsCardContent><div className="space-y-3">{[1, 2].map(i => <Skeleton key={i} className="h-16" />)}</div></SettingsCardContent>
       </SettingsCard>
     );
   }
@@ -1050,8 +1033,8 @@ function WebhooksSection() {
                 {webhooks.map(wh => (
                   <tr key={wh.id} className="border-b border-hairline hover:bg-surface-2/50 transition-colors">
                     <td className="py-3 pe-4 text-foreground font-mono text-xs max-w-[200px] truncate">{wh.url}</td>
-                    <td className="py-3 pe-4"><div className="flex gap-1 flex-wrap">{wh.events.map(ev => <Badge key={ev} variant="info" size="sm">{ev}</Badge>)}</div></td>
-                    <td className="py-3 pe-4"><Badge variant={wh.isActive ? 'success' : 'neutral'} dot size="sm">{wh.isActive ? 'Active' : 'Inactive'}</Badge></td>
+                    <td className="py-3 pe-4"><div className="flex gap-1 flex-wrap">{wh.events.map(ev => <Chip key={ev} tone="neutral">{ev}</Chip>)}</div></td>
+                    <td className="py-3 pe-4"><Chip tone={wh.isActive ? 'success' : 'neutral'}><span aria-hidden="true" className="size-1.5 rounded-full bg-current" />{wh.isActive ? 'Active' : 'Inactive'}</Chip></td>
                     <td className="py-3 pe-4 text-muted-foreground text-xs">{wh.lastSuccessAt ? new Date(wh.lastSuccessAt).toLocaleDateString() : '—'}</td>
                     <td className="py-3 pe-4 text-muted-foreground text-xs">{wh.consecutiveFailures ?? 0}</td>
                     <td className="py-3 pe-4 text-muted-foreground text-xs">{new Date(wh.createdAt).toLocaleDateString()}</td>
@@ -1071,208 +1054,36 @@ function WebhooksSection() {
   );
 }
 
+/**
+ * Billing lives on its own page (/dashboard/billing): current plan,
+ * usage, plan changes/checkout, Whop subscription management and
+ * payment history/invoices are all there. This tab used to duplicate
+ * a read-only subset of it, so it now links to the real page instead
+ * of showing a second, weaker copy. The tab itself stays so existing
+ * ?tab=billing links keep landing somewhere honest.
+ */
 function BillingSection() {
-  const { addToast } = useToast();
-  const [plan, setPlan] = useState<CurrentPlan | null>(null);
-  const [invoices, setInvoices] = useState<Invoice[]>([]);
-  const [planError, setPlanError] = useState<string | null>(null);
-  const [invoicesError, setInvoicesError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
-
-  const loadData = useCallback(async () => {
-    setLoading(true);
-    try {
-      const [planRes, invRes] = await Promise.allSettled([
-        apiClient.get<CurrentPlan>('/billing/current'),
-        apiClient.get<{ invoices: Invoice[] }>('/billing/payment-history'),
-      ]);
-      // allSettled never rejects — surface each failure instead of
-      // rendering "No active plan" / "No invoices yet" on an error.
-      if (planRes.status === 'fulfilled') { setPlan(planRes.value); setPlanError(null); }
-      else setPlanError(planRes.reason?.message || 'Failed to load your current plan');
-      if (invRes.status === 'fulfilled') { setInvoices(invRes.value.invoices || []); setInvoicesError(null); }
-      else setInvoicesError(invRes.reason?.message || 'Failed to load invoices');
-    } finally {
-      setLoading(false);
-    }
-  }, [addToast]);
-
-  useEffect(() => { loadData(); }, [loadData]);
-
-  if (loading) {
-    return (
-      <SettingsCard padding="lg">
-        <SettingsCardHeader><SettingsCardTitle>Billing</SettingsCardTitle></SettingsCardHeader>
-        <SettingsCardContent><div className="space-y-4">{[1, 2, 3].map(i => <Skeleton key={i} variant="text" />)}</div></SettingsCardContent>
-      </SettingsCard>
-    );
-  }
-
-  const usagePct = (used: number, limit: number) => limit > 0 ? Math.min(Math.round((used / limit) * 100), 100) : 0;
-  const conversationsBar = plan ? progressAttrs(usagePct(plan.conversationsUsed, plan.conversationsLimit), 100, 'Conversations used') : null;
-  const documentsBar = plan ? progressAttrs(usagePct(plan.documentsUsed, plan.documentsLimit), 100, 'Documents used') : null;
-
-  // Real subscription management: ask the API for a Whop customer-portal
-  // session. Workspaces without a Whop subscription land on the billing
-  // page instead of a dead route.
-  const handleManageSubscription = async () => {
-    try {
-      const res = await apiClient.post<{ url?: string }>('/billing/manage', {});
-      if (res.url) {
-        window.open(res.url, '_blank', 'noopener');
-        return;
-      }
-      throw new Error('No portal URL returned');
-    } catch (err: any) {
-      // Only a missing subscription (404) means "nothing to manage";
-      // permission/server failures must not be misreported as that.
-      if (err?.status === 404) {
-        addToast('No online subscription to manage yet — opening billing.', 'info');
-        window.location.href = '/dashboard/billing';
-      } else {
-        addToast(err?.message || 'Could not open subscription management. Please try again shortly.', 'error');
-      }
-    }
-  };
-
   return (
-    <div className="space-y-4">
-      <SettingsCard padding="lg">
-        <SettingsCardHeader>
-          <SettingsCardTitle>Current Plan</SettingsCardTitle>
-        </SettingsCardHeader>
-        <SettingsCardContent>
-          {plan ? (
-            <div className="space-y-5">
-              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-hairline bg-ember-soft p-4">
-                <div>
-                  <h3 className="text-xl font-bold text-foreground">{plan.planName || plan.name || 'Free'}</h3>
-                  <p className="text-2xl font-bold text-foreground mt-1">
-                    {typeof plan.price === 'number' ? `$${plan.price}` : '—'}
-                    <span className="text-sm font-normal text-muted-foreground">/{plan.interval || 'month'}</span>
-                  </p>
-                  <p className="text-sm text-muted-foreground mt-1">Powering your autonomous AI sales agent</p>
-                  {plan.status && (
-                    <p className="text-sm text-muted-foreground mt-1 capitalize">
-                      Status: {plan.status.replace(/_/g, ' ')}
-                      {plan.currentPeriodEnd && !Number.isNaN(new Date(plan.currentPeriodEnd).getTime())
-                        ? ` · ${plan.status === 'cancelled' || plan.status === 'expired' ? 'period ended' : 'period ends / renews'} ${new Date(plan.currentPeriodEnd).toLocaleDateString()}`
-                        : ''}
-                    </p>
-                  )}
-                </div>
-                <Badge variant="premium" size="md">Current</Badge>
-              </div>
-
-              <div>
-                <h4 className="text-sm font-medium text-muted-foreground mb-3">Features</h4>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  {plan.features.map((f, i) => (
-                    <div key={i} className="flex items-center gap-2 text-sm text-foreground/80">
-                      <svg aria-hidden="true" className="h-4 w-4 shrink-0 text-success-500" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" /></svg>
-                      {f}
-                    </div>
-                  ))}
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <div className="flex justify-between text-sm mb-1.5">
-                    <span className="text-muted-foreground">Conversations</span>
-                    <span className="text-foreground">{plan.conversationsUsed} / {plan.conversationsLimit}</span>
-                  </div>
-                  <div className="h-2 overflow-hidden rounded-full bg-surface-2" {...conversationsBar?.attrs}>
-                    <div className="h-full rounded-full bg-primary motion-safe:transition-all" style={{ width: `${conversationsBar?.pct ?? 0}%` }} />
-                  </div>
-                </div>
-                <div>
-                  <div className="flex justify-between text-sm mb-1.5">
-                    <span className="text-muted-foreground">Documents</span>
-                    <span className="text-foreground">{plan.documentsUsed} / {plan.documentsLimit}</span>
-                  </div>
-                  <div className="h-2 overflow-hidden rounded-full bg-surface-2" {...documentsBar?.attrs}>
-                    <div className="h-full rounded-full bg-primary motion-safe:transition-all" style={{ width: `${documentsBar?.pct ?? 0}%` }} />
-                  </div>
-                </div>
-              </div>
-
-              <div className="pt-2">
-                <DashButton variant="secondary" size="sm" onClick={handleManageSubscription}>
-                  Manage Subscription
-                </DashButton>
-              </div>
-              <div className="pt-2">
-                <p className="text-sm text-muted-foreground text-center">
-                  {plan.whopMembershipId
-                    ? 'Payment details are managed securely in the Whop customer portal.'
-                    : 'No payment method on file — you will be asked at checkout when you upgrade.'}
-                </p>
-              </div>
-            </div>
-          ) : planError ? (
-            <div className="space-y-3">
-              <p className="text-muted-foreground text-sm">Couldn’t load your current plan — {planError}</p>
-              <DashButton variant="secondary" size="sm" onClick={loadData}>Retry</DashButton>
-            </div>
-          ) : (
-            <p className="text-muted-foreground text-sm">No active plan found.</p>
-          )}
-        </SettingsCardContent>
-      </SettingsCard>
-
-      <SettingsCard padding="lg">
-        <SettingsCardHeader>
-          <SettingsCardTitle>Payment Method</SettingsCardTitle>
-        </SettingsCardHeader>
-        <SettingsCardContent>
-          <p className="text-sm text-muted-foreground">
-            {plan?.whopMembershipId
-              ? 'Your card is held by Whop, our payment provider — use Manage Subscription above to view or update it. We never store card details.'
-              : 'No payment method on file. When you upgrade, checkout is handled securely by Whop.'}
-          </p>
-        </SettingsCardContent>
-      </SettingsCard>
-
-      <SettingsCard padding="lg">
-        <SettingsCardHeader>
-          <SettingsCardTitle>Invoices</SettingsCardTitle>
-        </SettingsCardHeader>
-        <SettingsCardContent>
-          {invoicesError ? (
-            <div className="space-y-3">
-              <p className="text-muted-foreground text-sm">Couldn’t load invoices — {invoicesError}</p>
-              <DashButton variant="secondary" size="sm" onClick={loadData}>Retry</DashButton>
-            </div>
-          ) : invoices.length === 0 ? (
-            <p className="text-muted-foreground text-sm">No invoices yet.</p>
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full min-w-[640px] text-sm text-foreground" aria-label="Invoices">
-                <thead>
-                  <tr className="border-b border-hairline text-start text-muted-foreground text-xs uppercase tracking-wider">
-                    <th scope="col" className="py-3 pe-4 font-medium">Date</th>
-                    <th scope="col" className="py-3 pe-4 font-medium">Amount</th>
-                    <th scope="col" className="py-3 pe-4 font-medium">Status</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {invoices.map(inv => (
-                    <tr key={inv.id} className="border-b border-hairline">
-                      <td className="py-3 pe-4 text-foreground">{(() => { const d = new Date(inv.paidAt || inv.periodStart || ''); return Number.isNaN(d.getTime()) ? '—' : d.toLocaleDateString(); })()}</td>
-                      <td className="py-3 pe-4 text-foreground">{inv.currency} {typeof inv.amount === 'number' ? inv.amount.toFixed(2) : '—'}</td>
-                      <td className="py-3 pe-4">
-                        <Badge variant={inv.status === 'paid' ? 'success' : inv.status === 'pending' ? 'warning' : 'error'} size="sm">{inv.status}</Badge>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </SettingsCardContent>
-      </SettingsCard>
-    </div>
+    <SettingsCard padding="lg">
+      <SettingsCardHeader>
+        <SettingsCardTitle>Plan, payments and invoices</SettingsCardTitle>
+      </SettingsCardHeader>
+      <SettingsCardContent>
+        <p className="max-w-xl text-sm text-muted-foreground">
+          Your current plan, usage, upgrades, subscription management and
+          payment history all live on the billing page — one place, with
+          the full controls, instead of a copy here.
+        </p>
+        <div className="mt-4">
+          <Link
+            to="/dashboard/billing"
+            className="inline-flex min-h-11 items-center justify-center rounded-full bg-primary px-5 text-sm font-semibold text-primary-foreground shadow-soft transition hover:-translate-y-0.5 hover:shadow-lift focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+          >
+            Open billing
+          </Link>
+        </div>
+      </SettingsCardContent>
+    </SettingsCard>
   );
 }
 
@@ -1387,9 +1198,9 @@ function NotificationsSection() {
       await saveMergedSettings(tenant.id, () => ({
         emailLeadAlerts, slackWebhookUrl: slackWebhookUrl.trim(),
       }));
-      addToast('Notification settings saved', 'success');
+      addToast('Alert preferences saved', 'success');
     } catch {
-      addToast('Failed to save notification settings', 'error');
+      addToast('Failed to save alert preferences', 'error');
     } finally {
       setSaving(false);
     }
@@ -1397,12 +1208,12 @@ function NotificationsSection() {
 
   return (
     <SettingsCard padding="lg">
-      <SettingsCardHeader><SettingsCardTitle>Notifications</SettingsCardTitle></SettingsCardHeader>
+      <SettingsCardHeader><SettingsCardTitle>Alert preferences</SettingsCardTitle></SettingsCardHeader>
       <SettingsCardContent>
         {loading ? (
-          <div className="space-y-3 max-w-xl">{[1, 2, 3].map(i => <Skeleton key={i} variant="text" className="!h-10" />)}</div>
+          <div className="space-y-3 max-w-xl">{[1, 2, 3].map(i => <Skeleton key={i} className="h-10" />)}</div>
         ) : loadError ? (
-          <TenantLoadError title="Couldn't load your notification settings" kind={loadError} onRetry={load} />
+          <TenantLoadError title="Couldn't load your alert preferences" kind={loadError} onRetry={load} />
         ) : (
         <div className="space-y-4 max-w-xl">
           <div className="flex items-center justify-between gap-4">
@@ -1420,7 +1231,7 @@ function NotificationsSection() {
             onChange={e => setSlackWebhookUrl(e.target.value)}
             placeholder="https://hooks.slack.com/services/..." />
 
-          <DashButton onClick={handleSave} loading={saving} disabled={loadFailed}>Save Notification Settings</DashButton>
+          <DashButton onClick={handleSave} loading={saving} disabled={loadFailed}>Save alert preferences</DashButton>
         </div>
         )}
       </SettingsCardContent>
@@ -1570,7 +1381,7 @@ function AuditLogsSection() {
         </div>
 
         {loading ? (
-          <div className="space-y-3">{[1, 2, 3, 4, 5].map(i => <Skeleton key={i} variant="text" className="!h-10" />)}</div>
+          <div className="space-y-3">{[1, 2, 3, 4, 5].map(i => <Skeleton key={i} className="h-10" />)}</div>
         ) : loadFailed && logs.length === 0 ? (
           <SettingsEmpty icon={<AlertTriangle className="size-6" />} title="Couldn't load audit logs" description="This is a loading error, not an empty log. Retry to see workspace activity."
             primaryAction={{ label: 'Retry', onClick: loadLogs }} />
@@ -1594,7 +1405,7 @@ function AuditLogsSection() {
                     <tr key={log.id} className="border-b border-hairline hover:bg-surface-2/50 transition-colors">
                       <td className="py-3 pe-4 text-muted-foreground text-xs whitespace-nowrap">{new Date(log.timestamp).toLocaleString()}</td>
                       <td className="py-3 pe-4 text-foreground">{log.user}</td>
-                      <td className="py-3 pe-4"><Badge variant="neutral" size="sm">{log.action}</Badge></td>
+                      <td className="py-3 pe-4"><Chip tone="neutral">{log.action}</Chip></td>
                       <td className="py-3 pe-4 text-muted-foreground text-xs font-mono">{log.resource}</td>
                       <td className="py-3 text-muted-foreground text-xs max-w-[200px] truncate">{log.details}</td>
                     </tr>
@@ -1685,7 +1496,7 @@ function DangerZoneSection() {
                   Permanently delete this workspace and all its data. This action cannot be undone.
                 </p>
               </div>
-              <div className="shrink-0 sm:ml-4">
+              <div className="shrink-0 sm:ms-4">
                 {confirmDelete ? (
                   <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
                     <label htmlFor="settings-delete-workspace-confirm" className="sr-only">Enter your password to confirm workspace deletion (Google sign-in without a password: type your account email)</label>
@@ -1716,7 +1527,7 @@ function DangerZoneSection() {
                   conversations, leads and knowledge base data. This action cannot be undone.
                 </p>
               </div>
-              <div className="shrink-0 sm:ml-4">
+              <div className="shrink-0 sm:ms-4">
                 {confirmAccountDelete ? (
                   <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
                     <label htmlFor="settings-delete-account-confirm" className="sr-only">Enter your password to confirm account deletion (Google sign-in without a password: type your account email)</label>

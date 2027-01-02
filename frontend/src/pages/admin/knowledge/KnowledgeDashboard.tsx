@@ -10,9 +10,8 @@ import { canManageWorkspaceConfig } from '../../../lib/owner-powers-core';
 import { useToast } from '../../../components/ui/Toast';
 import { cn } from '../../../utils/cn';
 import { progressAttrs } from '../../../hooks/progressCore';
-import { AlertTriangle, BookPlus, CheckCircle2, ChevronLeft, ChevronRight, Clock, FileText, Globe, HelpCircle, RefreshCw, Search, Sparkles, Trash2, Upload } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, ChevronLeft, ChevronRight, Clock, FileText, Globe, HelpCircle, RefreshCw, Search, Sparkles, Trash2, Upload } from 'lucide-react';
 import { WebsiteScannerModal } from '../../../components/dashboard/knowledge/WebsiteScannerModal';
-import { KbGapConvertModal } from '../../../components/dashboard/knowledge/KbGapConvertModal';
 import { KnowledgeTesterPanel } from '../../../components/dashboard/knowledge/KnowledgeTesterPanel';
 import { CatalogueConflictsPanel } from '../../../components/dashboard/knowledge/CatalogueConflictsPanel';
 import type { WebsiteScan, UnansweredGap } from '../../../components/dashboard/knowledge/types';
@@ -161,7 +160,6 @@ export default function KnowledgeDashboard() {
   const [confirmBulkDelete, setConfirmBulkDelete] = useState(false);
   const [gaps, setGaps] = useState<UnansweredGap[]>([]);
   const [gapsLoading, setGapsLoading] = useState(false);
-  const [convertGap, setConvertGap] = useState<UnansweredGap | null>(null);
   const pageSize = 20;
 
   const loadDocs = useCallback(async () => {
@@ -786,38 +784,34 @@ export default function KnowledgeDashboard() {
             )}
           </div>
 
-          <div className="mt-5 space-y-2">
+          {/* Count + link only: the full queue (and Add answer) lives
+              on /dashboard/unanswered — listing every question here
+              duplicated that page and buried the documents. */}
+          <div className="mt-5">
             {gapsLoading ? (
-              [0, 1, 2].map(i => (
-                <div key={i} className="h-16 animate-pulse rounded-xl border border-hairline bg-surface-2/60" />
-              ))
+              <div className="h-16 animate-pulse rounded-xl border border-hairline bg-surface-2/60" aria-busy="true" />
             ) : gapsError ? (
               <ErrorBanner message={gapsError} onRetry={loadGaps} />
-            ) : gapGroups.length === 0 ? (
-              <div className="rounded-xl border border-dashed border-hairline px-4 py-8 text-center">
-                <HelpCircle className="mx-auto size-5 text-muted-foreground" />
-                <p className="mt-2 text-sm font-medium">Nothing unanswered</p>
-                <p className="mt-0.5 text-xs text-muted-foreground">
-                  Questions appear here when your agent cannot answer them from your business info.
-                </p>
-              </div>
             ) : (
-              gapGroups.map(group => (
-                <div key={group.key} className="flex items-center gap-3 rounded-xl border border-hairline bg-surface-2/60 p-3">
-                  <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-warning-300/25 text-warning-500">
-                    <HelpCircle className="size-4" />
-                  </span>
-                  <div className="min-w-0 flex-1">
-                    <p dir="auto" className="truncate text-sm font-medium">{group.question}</p>
-                    <p className="mt-0.5 text-xs text-muted-foreground">
-                      asked {group.count} {group.count === 1 ? 'time' : 'times'} · last {formatWhen(group.lastAsked)}
-                    </p>
-                  </div>
-                  <DashButton onClick={() => setConvertGap(gaps.find(g => g.id === group.id) || null)}>
-                    <BookPlus className="size-4" /> Add answer
-                  </DashButton>
-                </div>
-              ))
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-hairline bg-surface-2/60 p-4">
+                <p className="text-sm">
+                  {gaps.length === 0 ? (
+                    <span className="font-medium">Nothing unanswered</span>
+                  ) : (
+                    <>
+                      <span className="font-semibold tabular-nums">{gaps.length}</span>{' '}
+                      unanswered question{gaps.length === 1 ? '' : 's'}
+                      {gapGroups.length !== gaps.length
+                        ? <> (<span className="tabular-nums">{gapGroups.length}</span> distinct)</>
+                        : null}{' '}
+                      waiting for an answer.
+                    </>
+                  )}
+                </p>
+                <DashButton onClick={() => navigate('/dashboard/unanswered')}>
+                  Open unanswered questions
+                </DashButton>
+              </div>
             )}
           </div>
         </Panel>
@@ -892,11 +886,6 @@ export default function KnowledgeDashboard() {
         )}
       </div>
       <WebsiteScannerModal open={scanModalOpen} onClose={() => setScanModalOpen(false)} onStarted={handleScanStarted} defaultUrl={scanUrlParam || undefined} />
-      <KbGapConvertModal
-        gap={convertGap}
-        onClose={() => setConvertGap(null)}
-        onConverted={() => { loadGaps(); loadDocs(); loadMonitoring(); }}
-      />
     </DashboardLayout>
   );
 }

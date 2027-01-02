@@ -320,7 +320,7 @@ function AllowedDomainsPanel({ initial }: { initial?: WidgetSecurityFields | nul
           onClick={togglePause}
           className={cn('relative h-7 w-12 shrink-0 rounded-full transition-colors disabled:opacity-60', widgetPaused ? 'bg-error-500' : 'bg-surface-2 border border-hairline')}
         >
-          <span className={cn('absolute top-1/2 size-5 -translate-y-1/2 rounded-full bg-white shadow-soft transition-all', widgetPaused ? 'left-[calc(100%-1.375rem)]' : 'left-0.5')} />
+          <span className={cn('absolute top-1/2 size-5 -translate-y-1/2 rounded-full bg-white shadow-soft transition-all', widgetPaused ? 'start-[calc(100%-1.375rem)]' : 'start-0.5')} />
         </button>
       </div>
     </Panel>
@@ -658,8 +658,8 @@ export default function WidgetDashboard() {
 
           <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
             <Panel>
-              <h2 className="text-[15px] font-bold tracking-tight">Appearance</h2>
-              <p className="mt-1 text-sm text-muted-foreground">Chat language first — Arabic and Urdu switch the chat to a right-to-left (RTL) layout — then brand colour and where the chat button sits.</p>
+              <h2 className="text-[15px] font-bold tracking-tight">Appearance and colours</h2>
+              <p className="mt-1 text-sm text-muted-foreground">Chat language first — Arabic and Urdu switch the chat to a right-to-left (RTL) layout — then brand colour, where the chat button sits, and how the chat matches your website's colours.</p>
               <div className="mt-6 space-y-5">
                 <div>
                   <label htmlFor="widget-locale" className="mb-2 block text-xs font-semibold uppercase tracking-wider text-muted-foreground">Chat language — Arabic/Urdu are right-to-left (RTL)</label>
@@ -736,7 +736,7 @@ export default function WidgetDashboard() {
                             className="flex-1 accent-[var(--color-primary)]"
                             aria-label={`${channel} channel`}
                           />
-                          <span className="w-8 shrink-0 text-right font-mono text-xs tabular-nums text-muted-foreground">{value}</span>
+                          <span className="w-8 shrink-0 text-end font-mono text-xs tabular-nums text-muted-foreground">{value}</span>
                         </label>
                       );
                     })}
@@ -748,13 +748,13 @@ export default function WidgetDashboard() {
                     <option value="right">Right</option><option value="left">Left</option>
                   </select>
                 </div>
-              </div>
-            </Panel>
-
-            <Panel>
-              <h2 className="text-[15px] font-bold tracking-tight">Colours and branding</h2>
-              <p className="mt-1 text-sm text-muted-foreground">Control how the chat matches your website's brand colours.</p>
-              <div className="mt-6 space-y-5">
+                {/* Colours/branding merged into this one Appearance
+                    section — it was a second panel editing the same
+                    chat look, split across the grid from Preview. */}
+                <div className="border-t border-hairline pt-5">
+                  <h3 className="text-sm font-bold tracking-tight">Colours and branding</h3>
+                  <p className="mt-1 text-sm text-muted-foreground">Control how the chat matches your website's brand colours.</p>
+                </div>
                 <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-hairline bg-surface-2/60 p-4">
                   <div className="min-w-0">
                     <p className="text-sm font-semibold">Auto-detect theme from my website</p>
@@ -767,7 +767,7 @@ export default function WidgetDashboard() {
                     onClick={() => setAutoDetectTheme(v => !v)}
                     className={cn('relative h-7 w-12 shrink-0 rounded-full transition-colors', autoDetectTheme ? 'bg-primary' : 'bg-surface-2 border border-hairline')}
                   >
-                    <span className={cn('absolute top-1/2 size-5 -translate-y-1/2 rounded-full bg-white shadow-soft transition-all', autoDetectTheme ? 'left-[calc(100%-1.375rem)]' : 'left-0.5')} />
+                    <span className={cn('absolute top-1/2 size-5 -translate-y-1/2 rounded-full bg-white shadow-soft transition-all', autoDetectTheme ? 'start-[calc(100%-1.375rem)]' : 'start-0.5')} />
                   </button>
                 </div>
 
@@ -896,7 +896,7 @@ export default function WidgetDashboard() {
                   onClick={() => setAutoOpen(v => !v)}
                   className={cn('relative h-7 w-12 shrink-0 rounded-full transition-colors', autoOpen ? 'bg-primary' : 'bg-surface-2 border border-hairline')}
                 >
-                  <span className={cn('absolute top-1/2 size-5 -translate-y-1/2 rounded-full bg-white shadow-soft transition-all', autoOpen ? 'left-[calc(100%-1.375rem)]' : 'left-0.5')} />
+                  <span className={cn('absolute top-1/2 size-5 -translate-y-1/2 rounded-full bg-white shadow-soft transition-all', autoOpen ? 'start-[calc(100%-1.375rem)]' : 'start-0.5')} />
                 </button>
               </div>
               {autoOpen && (

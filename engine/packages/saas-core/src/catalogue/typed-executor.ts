@@ -310,10 +310,36 @@ export interface ListingResult extends SubResultBase {
   budgetNone?: boolean;
 }
 
+/**
+ * Attribute yes/no about one named product/service (hunt
+ * 21:53 PKT 2027-01-02). Per asked concept the verdict is
+ * 'stated' only when THAT record's own title/description
+ * states it (statement quoted verbatim, negation included),
+ * else 'not-stated' — the honest unknown. No other record is
+ * ever consulted: the waterproof seat cover cannot answer for
+ * the cooling vest.
+ */
+export interface AttributeVerdict {
+  concept: string;
+  /** Adjective phrase for templates ("waterproof"). */
+  label: string;
+  labelRu: string;
+  verdict: 'stated' | 'not-stated';
+  /** Verbatim sentence/title from the bound record, or null. */
+  statement: string | null;
+}
+
+export interface AttributeResult extends SubResultBase {
+  kind: 'attribute';
+  recordId: string;
+  title: string;
+  verdicts: AttributeVerdict[];
+}
+
 export type SubResult =
   | QuoteResult | PriceResult | PolicyResult
   | PlanPricingResult | ListingResult | BookingResult
-  | NonAnswerResult;
+  | AttributeResult | NonAnswerResult;
 
 // ─── Basket aggregate ────────────────────────────────────────────
 // One quote per product line + a basket total only when every
@@ -1719,12 +1745,244 @@ function listingResult(
   };
 }
 
+// ─── Attribute yes/no bound to the named record ──────────────────
+//
+// Closed attribute-concept class (hunt 21:53 PKT 2027-01-02):
+// the visitor asks whether a NAMED product/service has a
+// property (waterproof, swim, washable, chew-proof, …). Legacy
+// answered from tenant-wide knowledge text, so "waterproof"
+// anywhere in the catalogue (the seat cover) substituted for
+// the vest and no direct answer was bound to the named
+// product. Here the concept words only NAME the facet; the
+// verdict comes solely from the bound record's own
+// title/description sentences. Ask words and evidence words
+// differ where visitors ask by use ("can my dog swim in it")
+// but listings state a property ("waterproof") — swim stays
+// its own concept so a waterproof statement is never dressed
+// as a swimming guarantee; the renderer quotes, never says
+// "yes" on the record's behalf.
+
+export interface AttributeConcept {
+  key: string;
+  label: string;
+  labelRu: string;
+  /** Visitor ask phrases (lowercase, hyphen/space variants). */
+  ask: string[];
+  /** Phrases that state the property in a listing. */
+  evidence: string[];
+}
+
+export const ATTRIBUTE_CONCEPTS: readonly AttributeConcept[] = [
+  { key: 'waterproof', label: 'waterproof', labelRu: 'waterproof',
+    ask: ['waterproof', 'water proof'],
+    evidence: ['waterproof', 'water proof', 'water-resistant',
+      'water resistant'] },
+  { key: 'swim', label: 'suitable for swimming',
+    labelRu: 'swimming ke liye theek',
+    ask: ['swim', 'swimming', 'pool'],
+    evidence: ['swim', 'swimming'] },
+  { key: 'washable', label: 'washable', labelRu: 'washable',
+    ask: ['washable', 'machine wash', 'can i wash', 'wash it',
+      'wash kar'],
+    evidence: ['washable', 'machine-washable', 'machine washable',
+      'hand wash', 'hand-wash'] },
+  { key: 'chew-proof', label: 'chew-proof', labelRu: 'chew-proof',
+    ask: ['chew-proof', 'chew proof', 'chew resistant',
+      'chew-resistant', 'chew through'],
+    evidence: ['chew-proof', 'chew proof', 'chew-resistant',
+      'chew resistant'] },
+  { key: 'non-toxic', label: 'non-toxic', labelRu: 'non-toxic',
+    ask: ['non-toxic', 'non toxic', 'toxic', 'safe to lick'],
+    evidence: ['non-toxic', 'non toxic', 'toxin-free'] },
+  { key: 'vegan', label: 'vegan', labelRu: 'vegan',
+    ask: ['vegan'], evidence: ['vegan'] },
+  { key: 'gluten-free', label: 'gluten-free', labelRu: 'gluten-free',
+    ask: ['gluten-free', 'gluten free'],
+    evidence: ['gluten-free', 'gluten free'] },
+  { key: 'halal', label: 'halal', labelRu: 'halal',
+    ask: ['halal'], evidence: ['halal'] },
+  { key: 'organic', label: 'organic', labelRu: 'organic',
+    ask: ['organic'], evidence: ['organic'] },
+  { key: 'sugar-free', label: 'sugar-free', labelRu: 'sugar-free',
+    ask: ['sugar-free', 'sugar free'],
+    evidence: ['sugar-free', 'sugar free'] },
+  { key: 'bpa-free', label: 'BPA-free', labelRu: 'BPA-free',
+    ask: ['bpa-free', 'bpa free'], evidence: ['bpa-free', 'bpa free'] },
+  { key: 'adjustable', label: 'adjustable', labelRu: 'adjustable',
+    ask: ['adjustable'], evidence: ['adjustable'] },
+  { key: 'rechargeable', label: 'rechargeable',
+    labelRu: 'rechargeable',
+    ask: ['rechargeable'], evidence: ['rechargeable'] },
+  { key: 'foldable', label: 'foldable', labelRu: 'foldable',
+    ask: ['foldable'], evidence: ['foldable'] },
+  { key: 'removable', label: 'removable', labelRu: 'removable',
+    ask: ['removable'], evidence: ['removable'] },
+  { key: 'breathable', label: 'breathable', labelRu: 'breathable',
+    ask: ['breathable'], evidence: ['breathable'] },
+  { key: 'insulated', label: 'insulated', labelRu: 'insulated',
+    ask: ['insulated'], evidence: ['insulated'] },
+  { key: 'leak-proof', label: 'leak-proof', labelRu: 'leak-proof',
+    ask: ['leak-proof', 'leak proof'],
+    evidence: ['leak-proof', 'leak proof'] },
+  { key: 'scratch-resistant', label: 'scratch-resistant',
+    labelRu: 'scratch-resistant',
+    ask: ['scratch-resistant', 'scratch resistant', 'scratch-proof'],
+    evidence: ['scratch-resistant', 'scratch resistant',
+      'scratch-proof'] },
+  { key: 'stain-resistant', label: 'stain-resistant',
+    labelRu: 'stain-resistant',
+    ask: ['stain-resistant', 'stain resistant', 'stain-proof'],
+    evidence: ['stain-resistant', 'stain resistant', 'stain-proof'] },
+  { key: 'heat-resistant', label: 'heat-resistant',
+    labelRu: 'heat-resistant',
+    ask: ['heat-resistant', 'heat resistant', 'heat-proof'],
+    evidence: ['heat-resistant', 'heat resistant', 'heat-proof'] },
+  { key: 'microwave-safe', label: 'microwave-safe',
+    labelRu: 'microwave-safe',
+    ask: ['microwave-safe', 'microwave safe', 'microwave'],
+    evidence: ['microwave-safe', 'microwave safe'] },
+  { key: 'dishwasher-safe', label: 'dishwasher-safe',
+    labelRu: 'dishwasher-safe',
+    ask: ['dishwasher-safe', 'dishwasher safe', 'dishwasher'],
+    evidence: ['dishwasher-safe', 'dishwasher safe'] },
+  { key: 'freezer-safe', label: 'freezer-safe',
+    labelRu: 'freezer-safe',
+    ask: ['freezer-safe', 'freezer safe', 'freezer'],
+    evidence: ['freezer-safe', 'freezer safe'] },
+  { key: 'windproof', label: 'windproof', labelRu: 'windproof',
+    ask: ['windproof'], evidence: ['windproof'] },
+  { key: 'rust-proof', label: 'rust-proof', labelRu: 'rust-proof',
+    ask: ['rust-proof', 'rust proof'],
+    evidence: ['rust-proof', 'rust proof'] },
+  { key: 'unbreakable', label: 'unbreakable', labelRu: 'unbreakable',
+    ask: ['unbreakable', 'shatterproof', 'shatter-proof'],
+    evidence: ['unbreakable', 'shatterproof', 'shatter-proof'] },
+];
+
+function phraseInText(phrase: string, textLower: string): boolean {
+  const escaped = phrase.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    .replace(/[\s-]+/g, '[\\s-]+');
+  return new RegExp(`\\b${escaped}\\b`).test(textLower);
+}
+
+/** Attribute concepts a text asks about, in table order. */
+export function attributeConceptsInText(
+  text: string,
+): AttributeConcept[] {
+  const lower = ` ${(text ?? '').toLowerCase()} `;
+  return ATTRIBUTE_CONCEPTS.filter(
+    (c) => c.ask.some((phrase) => phraseInText(phrase, lower)));
+}
+
+/**
+ * The bound record's own sentence stating a concept, or null.
+ * Title counts (a title is the listing's own statement);
+ * description sentences are quoted whole so a negated
+ * statement ("not waterproof") renders its negation, never a
+ * bare "yes". Duplicate records of the same product may each
+ * carry part of the description — same product, so any of
+ * them may state it; a different product never may.
+ */
+function attributeStatement(
+  group: TypedRecord[], concept: AttributeConcept,
+): string | null {
+  for (const record of group) {
+    if (isQuarantinedDuplicate(record, group[0])) continue;
+    const description = (record as ProductRecord).description ?? null;
+    const sentences = description
+      ? description.split(/(?<=[.!?])\s+|\n+/)
+        .map((s) => s.trim()).filter(Boolean)
+      : [];
+    for (const sentence of sentences) {
+      const lower = sentence.toLowerCase();
+      if (concept.evidence.some((p) => phraseInText(p, lower))) {
+        return sentence.slice(0, 300);
+      }
+    }
+    const titleLower = record.title.toLowerCase();
+    if (concept.evidence.some((p) => phraseInText(p, titleLower))) {
+      return record.title;
+    }
+  }
+  return null;
+}
+
+function attributeResult(
+  sub: PlanSubrequest,
+  byId: Map<string, TypedRecord>,
+  now: string,
+  ledger: Ledger,
+): SubResult {
+  const concepts = attributeConceptsInText(sub.span?.text ?? '');
+  if (!concepts.length) {
+    return nonAnswer(sub, 'handoff-team', 'attribute-concept-missing');
+  }
+  const { known, wanted } = resolveCandidates(
+    sub, byId, ['product', 'service']);
+  if (!known.length) {
+    return nonAnswer(sub, 'handoff-team', 'unknown-candidate');
+  }
+  if (!wanted.length) {
+    return nonAnswer(sub, 'handoff-team', 'candidate-kind-mismatch');
+  }
+  // Same binding discipline as commerce: duplicates of one
+  // product group together; distinct products need a unique
+  // span binding or the visitor clarifies — the attribute is
+  // never answered for a guessed product.
+  const clusters = duplicateClusters(wanted)
+    .map((g) => [...g].sort(recordTrustCompare));
+  let group: TypedRecord[];
+  if (clusters.length === 1) {
+    group = clusters[0];
+  } else {
+    const bound = bindBySpan(clusters.map((g) => g[0]), sub.span?.text);
+    if (!bound) {
+      return nonAnswer(
+        sub, 'clarify-ambiguous', 'ambiguous-binding',
+        clusters.map((g) => g[0]),
+      );
+    }
+    group = clusters.find((g) => g[0].id === bound.id)!;
+  }
+  const primary = group[0];
+  const block = groundingBlock(primary, now);
+  if (block) return nonAnswer(sub, block.kind, block.reason, [primary]);
+  const conflicted = group.find((r) => r.status === 'conflict'
+    && !isQuarantinedDuplicate(r, primary));
+  if (conflicted) {
+    return nonAnswer(sub, 'clarify-conflict', 'record-conflict', [primary]);
+  }
+
+  const claimIds = [ledger.add({
+    subrequestId: sub.id, recordId: primary.id, field: 'title',
+    value: primary.title,
+  })];
+  const verdicts: AttributeVerdict[] = concepts.map((concept) => {
+    const statement = attributeStatement(group, concept);
+    claimIds.push(ledger.add({
+      subrequestId: sub.id, recordId: primary.id,
+      field: `attribute.${concept.key}`,
+      value: statement ?? 'not-stated',
+    }));
+    return {
+      concept: concept.key, label: concept.label,
+      labelRu: concept.labelRu,
+      verdict: statement ? 'stated' as const : 'not-stated' as const,
+      statement,
+    };
+  });
+  return {
+    kind: 'attribute', subrequestId: sub.id, intent: sub.intent,
+    recordId: primary.id, title: primary.title, verdicts, claimIds,
+  };
+}
+
 // ─── Executor entry point ────────────────────────────────────────
 
 const SLICE_INTENTS: ReadonlySet<string> = new Set([
   'price', 'quantity-total', 'policy', 'plan-pricing',
   'general-info', 'features', 'how-it-works', 'compare',
-  'booking',
+  'booking', 'attribute',
 ]);
 
 export function executePlan(
@@ -1771,6 +2029,7 @@ export function executePlan(
       r.kind === 'quote' || r.kind === 'price'
       || r.kind === 'policy' || r.kind === 'plan-pricing'
       || r.kind === 'listing' || r.kind === 'booking-request'
+      || r.kind === 'attribute'
     ))
     .map((r) => ({
       subrequestId: r.subrequestId, intent: r.intent, reason: r.reason,
@@ -1793,7 +2052,8 @@ function executeSubrequest(
   if (result.kind !== 'quote' && result.kind !== 'price'
     && result.kind !== 'policy' && result.kind !== 'plan-pricing'
     && result.kind !== 'listing'
-    && result.kind !== 'booking-request') {
+    && result.kind !== 'booking-request'
+    && result.kind !== 'attribute') {
     ledger.rollback(mark);
   }
   return result;
@@ -1867,6 +2127,8 @@ function executeSubrequestInner(
       return listingResult(sub, byId, now, ledger);
     case 'booking':
       return bookingResult(sub, byId, now, ledger);
+    case 'attribute':
+      return attributeResult(sub, byId, now, ledger);
     default:
       return nonAnswer(sub, 'handoff-team', 'unsupported-intent-phase2');
   }

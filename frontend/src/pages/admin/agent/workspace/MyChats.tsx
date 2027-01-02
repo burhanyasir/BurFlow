@@ -7,6 +7,7 @@ import {
 } from '../../../../services/agent-api';
 import { fetchClosedChats, fetchClosedChatMessages, type ClosedChat } from './agent-workspace-api';
 import { initials } from './agent-workspace-core';
+import { ErrorBanner, Skeleton } from '../../../../components/dash/ui';
 
 type ChatFilter = 'all' | 'needs' | 'ai' | 'closed';
 
@@ -49,7 +50,11 @@ export default function MyChats({
   const [draft, setDraft] = useState('');
   const [busy, setBusy] = useState(false);
   const [closed, setClosed] = useState<ClosedChat[]>([]);
+  const [closedLoading, setClosedLoading] = useState(false);
+  const [closedError, setClosedError] = useState<string | null>(null);
   const [closedThread, setClosedThread] = useState<{ id: string; messages: SessionMessage[] } | null>(null);
+  const [closedThreadError, setClosedThreadError] = useState<string | null>(null);
+  const [threadLoading, setThreadLoading] = useState(false);
   const threadEndRef = useRef<HTMLDivElement | null>(null);
   const selectedRef = useRef<string | null>(null);
 
@@ -62,6 +67,9 @@ export default function MyChats({
   });
 
   const loadThread = useCallback(async (id: string) => {
+    // Only the first load (no messages on screen yet) shows the
+    // skeleton; the 5s poll refreshes silently behind the thread.
+    setThreadLoading((prev) => prev || selectedRef.current === id);
     try {
       const loaded = await fetchMessages(id);
       if (selectedRef.current === id) {
@@ -72,13 +80,28 @@ export default function MyChats({
       if (selectedRef.current === id) {
         setThreadError(err?.message || 'This chat could not be loaded.');
       }
+    } finally {
+      if (selectedRef.current === id) setThreadLoading(false);
+    }
+  }, []);
+
+  const loadClosed = useCallback(async () => {
+    setClosedLoading(true);
+    setClosedError(null);
+    try {
+      setClosed(await fetchClosedChats());
+    } catch (err: any) {
+      // An error is not an empty list — say so, with a retry.
+      setClosedError(err?.message || 'Closed chats could not be loaded.');
+    } finally {
+      setClosedLoading(false);
     }
   }, []);
 
   useEffect(() => {
     if (filter !== 'closed') return;
-    fetchClosedChats().then(setClosed).catch(() => setClosed([]));
-  }, [filter]);
+    void loadClosed();
+  }, [filter, loadClosed]);
 
   useEffect(() => {
     if (!selectedId || filter === 'closed') return;
@@ -111,13 +134,19 @@ export default function MyChats({
     setSelectedId(c.id);
     selectedRef.current = c.id;
     setClosedThread(null);
+    setClosedThreadError(null);
+    setThreadLoading(true);
     try {
       const res = await fetchClosedChatMessages(c.id);
       if (selectedRef.current === c.id) {
         setClosedThread({ id: c.id, messages: res.messages as SessionMessage[] });
       }
-    } catch {
-      addToast('This closed chat could not be loaded', 'error');
+    } catch (err: any) {
+      if (selectedRef.current === c.id) {
+        setClosedThreadError(err?.message || 'This closed chat could not be loaded.');
+      }
+    } finally {
+      if (selectedRef.current === c.id) setThreadLoading(false);
     }
   };
 
@@ -173,7 +202,7 @@ export default function MyChats({
           value={search}
           onChange={(e) => setSearch(e.target.value)}
           placeholder="Search chats"
-          className="mt-3 min-h-11 w-full rounded-xl border border-hairline px-3 text-sm outline-none focus:border-primary"
+          className="mt-3 min-h-11 w-full rounded-full border border-hairline bg-surface px-4 text-sm outline-none focus:border-primary"
         />
         <div className="mt-3 flex flex-wrap gap-2" role="group" aria-label="Filter chats">
           {FILTERS.map((f) => (
@@ -194,14 +223,22 @@ export default function MyChats({
         </div>
         <ul className="mt-3 divide-y divide-hairline">
           {filter === 'closed' ? (
-            closed.length === 0 ? (
+            closedLoading ? (
+              <li className="space-y-2 py-3" role="status" aria-label="Loading closed chats">
+                {[1, 2, 3].map((i) => <Skeleton key={i} className="h-14" />)}
+              </li>
+            ) : closedError ? (
+              <li className="py-3">
+                <ErrorBanner message={closedError} onRetry={() => void loadClosed()} />
+              </li>
+            ) : closed.length === 0 ? (
               <li className="py-6 text-sm text-muted-foreground">No closed chats yet.</li>
             ) : closed.map((c) => (
               <li key={c.id}>
                 <button
                   type="button"
                   onClick={() => selectClosed(c)}
-                  className={`flex min-h-11 w-full items-center gap-3 rounded-xl px-2 py-3 text-start hover:bg-surface-2 ${selectedId === c.id ? 'bg-ember-soft' : ''}`}
+                  className={`flex min-h-11 w-full items-center gap-3 rounded-2xl px-2 py-3 text-start hover:bg-surface-2 ${selectedId === c.id ? 'bg-ember-soft' : ''}`}
                 >
                   <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-ember-soft text-xs font-bold text-primary">✓</span>
                   <span className="min-w-0">
@@ -230,7 +267,7 @@ export default function MyChats({
                   type="button"
                   onClick={() => select(s)}
                   aria-current={selectedId === s.id || undefined}
-                  className={`flex min-h-11 w-full items-center gap-3 rounded-xl px-2 py-3 text-start hover:bg-surface-2 ${selectedId === s.id ? 'bg-ember-soft' : ''}`}
+                  className={`flex min-h-11 w-full items-center gap-3 rounded-2xl px-2 py-3 text-start hover:bg-surface-2 ${selectedId === s.id ? 'bg-ember-soft' : ''}`}
                 >
                   <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-ember-soft text-xs font-bold text-primary">
                     {initials(displayName(s))}
@@ -261,13 +298,35 @@ export default function MyChats({
               {filter === 'closed' ? 'Closed chat' : <bdi>{selected ? displayName(selected) : 'Chat'}</bdi>}
             </h2>
             {threadError && filter !== 'closed' && (
-              <p role="alert" className="mt-3 rounded-xl bg-destructive/10 px-3 py-2 text-sm text-destructive">
-                {threadError}
-              </p>
+              <ErrorBanner
+                className="mt-3"
+                message={threadError}
+                onRetry={() => { if (selectedId) void loadThread(selectedId); }}
+              />
+            )}
+            {closedThreadError && filter === 'closed' && (
+              <ErrorBanner
+                className="mt-3"
+                message={closedThreadError}
+                onRetry={() => {
+                  const c = closed.find((x) => x.id === selectedId);
+                  if (c) void selectClosed(c);
+                }}
+              />
             )}
             <div className="mt-4 flex-1 space-y-3 overflow-y-auto pe-1">
-              {messages.length === 0 ? (
-                <p className="text-sm text-muted-foreground">No messages in this chat yet.</p>
+              {messages.length === 0 && threadLoading ? (
+                <div className="space-y-3" role="status" aria-label="Loading messages">
+                  <Skeleton className="h-12 w-3/5" />
+                  <Skeleton className="ms-auto h-12 w-2/5" />
+                  <Skeleton className="h-12 w-1/2" />
+                </div>
+              ) : messages.length === 0 ? (
+                <p className="text-sm text-muted-foreground">
+                  {threadError || closedThreadError
+                    ? 'Messages could not be loaded — use Retry above.'
+                    : 'No messages in this chat yet.'}
+                </p>
               ) : messages.map((m) => {
                 const visitor = m.role === 'user';
                 const human = m.sender === 'agent';
@@ -300,7 +359,7 @@ export default function MyChats({
                     type="button"
                     disabled={busy}
                     onClick={() => act(() => releaseTakeover(selected.id), 'Handed back — the AI agent is replying again')}
-                    className="min-h-11 shrink-0 rounded-xl border border-primary px-4 text-sm font-semibold text-primary disabled:opacity-50"
+                    className="min-h-11 shrink-0 rounded-full border border-primary px-4 text-sm font-semibold text-primary disabled:opacity-50"
                   >
                     Hand back
                   </button>
@@ -309,7 +368,7 @@ export default function MyChats({
                     type="button"
                     disabled={busy || selected.sessionState === 'closed'}
                     onClick={() => act(() => initiateTakeover(selected.id), 'You are replying now — AI answers are paused')}
-                    className="min-h-11 shrink-0 rounded-xl border border-primary px-4 text-sm font-semibold text-primary disabled:opacity-50"
+                    className="min-h-11 shrink-0 rounded-full border border-primary px-4 text-sm font-semibold text-primary disabled:opacity-50"
                   >
                     Take over
                   </button>
@@ -323,13 +382,13 @@ export default function MyChats({
                   onChange={(e) => setDraft(e.target.value)}
                   onKeyDown={(e) => { if (e.key === 'Enter') send(); }}
                   placeholder={mine ? 'Write a reply' : 'Take over to reply yourself'}
-                  className="min-h-11 min-w-0 flex-1 rounded-xl border border-hairline px-3 text-sm outline-none focus:border-primary disabled:bg-surface-2"
+                  className="min-h-11 min-w-0 flex-1 rounded-full border border-hairline bg-surface px-4 text-sm outline-none focus:border-primary disabled:bg-surface-2"
                 />
                 <button
                   type="button"
                   disabled={busy || !mine || !draft.trim()}
                   onClick={send}
-                  className="min-h-11 shrink-0 rounded-xl bg-[var(--dash-sidebar)] px-5 text-sm font-semibold text-white disabled:opacity-50"
+                  className="min-h-11 shrink-0 rounded-full bg-[var(--dash-sidebar)] px-5 text-sm font-semibold text-white disabled:opacity-50"
                 >
                   Send
                 </button>
@@ -402,7 +461,7 @@ export default function MyChats({
         <button
           type="button"
           onClick={onOpenLead}
-          className="mt-4 min-h-11 w-full rounded-xl border border-primary text-sm font-semibold text-primary hover:bg-ember-soft"
+          className="mt-4 min-h-11 w-full rounded-full border border-primary text-sm font-semibold text-primary hover:bg-ember-soft"
         >
           Open lead record
         </button>

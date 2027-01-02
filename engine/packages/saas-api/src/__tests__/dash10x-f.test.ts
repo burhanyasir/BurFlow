@@ -140,16 +140,8 @@ describe('settings invite link + webhook secret', () => {
 });
 
 describe('agent mobile + funnel stack', () => {
-  it('agent inbox shows one pane at a time on mobile with a back control', () => {
-    const page = read('pages/admin/agent/AgentInboxPage.tsx');
-    expect(page).toContain("selected ? 'hidden md:flex' : 'flex'");
-    expect(page).toContain("selected ? 'flex' : 'hidden md:flex'");
-    // Current back control: mobile-only, clears the selection.
-    expect(page).toContain('aria-label="Back to chat list"');
-    expect(page).toContain('onClick={() => setSelectedId(null)}');
-    expect(page).toContain('md:hidden');
-    expect(page).toContain('100dvh');
-  });
+  // (AgentInboxPage mobile-pane pin removed with that dead page, 2027-01-02;
+  // the live agent surface is pages/admin/agent/workspace/.)
   it('one visitor funnel, rows stack on small screens', () => {
     // AnalyticsDashboard no longer renders its own funnel rows;
     // VisitorInsights owns the one visitor funnel (no second funnel

@@ -1,7 +1,8 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
 import {
   tasksFromLeads, performanceFromLeads, type AgentLead,
-} from '../src/pages/admin/agent/workspace/agent-workspace-core';
+} from '../src/pages/admin/agent/workspace/agent-workspace-core.ts';
 
 const NOW = new Date('2027-01-01T12:00:00');
 
@@ -41,7 +42,7 @@ describe('agent workspace tasks', () => {
       lead({ id: 'd', crm: { stage: 'won', nextFollowUpAt: '2027-01-01T09:00:00' } }),
       lead({ id: 'e' }),
     ], NOW);
-    expect(tasks.map((t) => [t.leadId, t.bucket])).toEqual([
+    assert.deepEqual(tasks.map((t) => [t.leadId, t.bucket]), [
       ['a', 'overdue'], ['b', 'today'], ['c', 'coming'],
     ]);
   });
@@ -57,7 +58,7 @@ describe('agent workspace tasks', () => {
         },
       }),
     ], NOW);
-    expect(tasks[0].title).toBe('Send Tom his quote');
+    assert.equal(tasks[0].title, 'Send Tom his quote');
   });
 });
 
@@ -74,7 +75,7 @@ describe('agent workspace performance', () => {
         },
       }),
     ], 'a@test.com', NOW);
-    expect(perf.followUpsDoneThisWeek).toBe(1);
+    assert.equal(perf.followUpsDoneThisWeek, 1);
   });
 
   it('won this week + value from recorded/expected only', () => {
@@ -89,10 +90,10 @@ describe('agent workspace performance', () => {
       }),
       lead({ id: 'open', crm: { stage: 'contacted' } }),
     ], 'a@test.com', NOW);
-    expect(perf.wonThisWeek).toBe(1);
-    expect(perf.wonValueLabel).toBe('USD 240');
-    expect(perf.openLeads).toBe(1);
-    expect(perf.recentWins.map((l) => l.id)).toEqual(['w1']);
-    expect(perf.activityPerDay).toHaveLength(7);
+    assert.equal(perf.wonThisWeek, 1);
+    assert.equal(perf.wonValueLabel, 'USD 240');
+    assert.equal(perf.openLeads, 1);
+    assert.deepEqual(perf.recentWins.map((l) => l.id), ['w1']);
+    assert.equal(perf.activityPerDay.length, 7);
   });
 });

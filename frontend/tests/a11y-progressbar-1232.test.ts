@@ -88,9 +88,7 @@ test('wiring: Progress uses core, callers label, other dashboard bars named/clam
 
   // 16:32 follow-up: these three hand-written bars moved onto progressCore
   // too (a11y-progresscore-1632) — same intent, core decides name/clamp.
-  const brand = read('src/components/dashboard/knowledge/BrandIntelligenceCard.tsx');
-  assert.match(brand, /progressAttrs\(confidence, 100, 'Brand confidence'\)/, 'confidence bar named via core');
-
+  // (BrandIntelligenceCard pin removed with that dead component, 2027-01-02.)
   const scan = read('src/components/landing/scan-card.tsx');
   assert.match(scan, /progressAttrs\(Math\.round\(progress\), 100, 'Website scan progress'\)/, 'landing scan bar named via core');
 

@@ -45,9 +45,3 @@ test('owner inbox: both human-reply textareas dir=auto (labels kept)', () => {
   assert.match(src, /htmlFor="owner-ticket-reply"/, 'ticket label kept');
   assert.match(src, /htmlFor="owner-conv-reply"/, 'conversation label kept');
 });
-
-test('agent inbox: reply-to-visitor textarea dir=auto (label kept)', () => {
-  const src = read('src/pages/admin/agent/AgentInboxPage.tsx');
-  assert.match(src, /<textarea\s+id="agent-reply"\s+dir="auto"/);
-  assert.match(src, /htmlFor="agent-reply"/, 'agent label kept');
-});

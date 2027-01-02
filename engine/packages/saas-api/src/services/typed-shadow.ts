@@ -47,6 +47,7 @@
 //   words. Phase 4 should move that rule into the renderer.
 
 import {
+  attributeConceptsInText,
   buildCandidateSupply,
   contentTokensOf,
   executePlan,
@@ -56,6 +57,7 @@ import {
   runGuardedTypedTurn,
   uncoveredContentTokens,
   validateTypedPlan,
+  type AttributeConcept,
   type CapabilityResponseFacet,
   type ExecutorOutput,
   type PlanSpan,
@@ -147,6 +149,10 @@ export const TYPED_SERVABLE_SEGMENT_KINDS: ReadonlySet<string> =
     // Booking request intake (jan2): starts the flow behind the
     // chat, honestly not-confirmed, fields collected next.
     'booking-request',
+    // Attribute verdict bound to the named record (stated
+    // quote or honest not-stated) — servable, or the legacy
+    // substitution it fixes would stand on canary tenants.
+    'attribute',
   ]);
 
 export interface TypedCanaryProductCard {
@@ -1196,6 +1202,45 @@ const ABSORB_WORDS = new Set([
  * Build a validator-shaped plan from candidate records only.
  * Exported for tests; the shadow runner is the production caller.
  */
+
+/**
+ * Safety preemption (hunt 20:53/21:53 PKT 2027-01-02,
+ * CRITICAL): the typed canary replaces the legacy answer
+ * whole, so a safety/emergency message must never be
+ * typed-served — legacy owns the urgent steer (emergency
+ * intercept). The planner emits an out-of-scope plan for
+ * this class; its decline segment is non-servable, so the
+ * canary serve gate leaves the legacy safety reply standing
+ * and no sales card can overwrite it. Hypothetical
+ * product-safety info asks ("is it non-toxic if my dog
+ * licks it?") are not events and stay typed-eligible.
+ */
+const SAFETY_PREEMPT_RE = new RegExp([
+  // Ingestion / poisoning event (past-tense event verbs).
+  String.raw`\b(ate|has eaten|swallowed|ingested|licked up|drank|got into|chewed (open|through|up)|took too many|overdosed|been poisoned|is choking|choking on|kha liya|nigal liya|zeher kha)\b`,
+  // Red-flag / urgent symptoms (mirrors emergency intercept).
+  String.raw`\bchest (pain|pressure|tightness)\b`,
+  String.raw`\b(can'?t|cannot|unable to|difficulty|trouble) breathe\b|\bshortness of breath\b`,
+  String.raw`\b(severe|intense|unbearable|excruciating)\b[^.]{0,30}\b(pain|ache|toothache)\b`,
+  String.raw`\b(pain|ache|toothache)\b[^.]{0,40}\b(swelling|swollen|fever|bleeding)\b`,
+  String.raw`\b(bleeding heavily|heavy bleeding|still bleeding|vomiting blood|coughing up blood)\b`,
+  String.raw`\b(severe )?allergic reaction\b|\banaphyla\w*\b`,
+  String.raw`\b(unconscious|not breathing|seizure|fainted|collapsed|passed out)\b`,
+  String.raw`\bknocked[\s-]?out\b[^.]{0,25}\btooth\b`,
+  String.raw`\b(shadeed dard|seene mein dard|saans nahi aa raha|tez bukhar)\b`,
+].join('|'), 'i');
+
+export function isSafetyPreemptMessage(message: string): boolean {
+  const m = (message || '').toLowerCase();
+  if (!SAFETY_PREEMPT_RE.test(m)) return false;
+  // Negated ingestion event is not an event.
+  if (/\b(did ?n'?t|has ?n'?t|never|nahi|nahin)\b[^.]{0,24}\b(eat|ate|swallow\w*|ingest\w*|lick\w*|kha|nigal)\b/.test(m)
+    && !/\b(chest pain|severe|bleeding|allergic|choking|seizure|unconscious)\b/.test(m)) {
+    return false;
+  }
+  return true;
+}
+
 export function buildDeterministicTypedPlan(input: {
   message: string;
   records: TypedRecord[];
@@ -1212,6 +1257,24 @@ export function buildDeterministicTypedPlan(input: {
   // or plan-pricing facet in the same message disables the
   // shortcut so no facet is silently swallowed by the span.
   const wordSet = new Set(tokens.map((t) => t.lower));
+  // Safety first, before any listing/commerce binding: an
+  // emergency message plans out-of-scope so the canary can
+  // never replace the legacy urgent steer with sales.
+  if (isSafetyPreemptMessage(message)) {
+    const content = contentTokensOf(message);
+    const span = content.length
+      ? spanOf(message, content[0].start, content[content.length - 1].end)
+      : spanOf(message, 0, Math.max(1, message.length));
+    return {
+      version: 1, language,
+      subrequests: [{
+        id: 's1', span, intent: 'out-of-scope', candidateIds: [],
+        quantity: null, variant: null, policyTopic: null,
+        bookingKind: null, negated: false, confidence: 0.95,
+      }],
+      unresolvedSpans: [],
+    };
+  }
   // Bound records + negation scope, computed once: the listing
   // shortcut and the facet flow must agree on what is negated.
   const earlyMatches = matchRecords(message, tokens, records);
@@ -1517,6 +1580,80 @@ export function buildDeterministicTypedPlan(input: {
       return [tokens[a].start, tokens[b].end] as const;
     })()
     : null;
+  // Attribute yes/no about a named product/service (hunt
+  // 21:53 PKT 2027-01-02): "Is the cooling vest waterproof?
+  // Can my dog swim in it?" Legacy answered with another
+  // product's attribute line (waterproof seat cover) + the
+  // vest price. Typed had no attribute class at all, so the
+  // vest bound as a price ask and the attribute words tailed
+  // as an unresolved handoff — canary fell back to legacy.
+  // Class fix: an attribute-concept word in the same clause
+  // as a named commerce record (or a pronoun clause beside
+  // exactly one named record) converts that record's
+  // subrequest to intent 'attribute', span covering the
+  // concept clause(s); the executor verdicts from that
+  // record alone. A price/buy word or another facet anchor
+  // in the concept clause keeps the existing intent (the
+  // attribute facet then stays unresolved, never guessed).
+  const attributeInfo = (() => {
+    const concepts = attributeConceptsInText(message);
+    if (!concepts.length) return null;
+    // Concept token anchors by phrase position, so multiword
+    // asks ("machine wash", "chew through") anchor too.
+    const lowerMessage = message.toLowerCase();
+    const conceptIdxs = [...new Set(concepts.flatMap((concept: AttributeConcept) =>
+      concept.ask.flatMap((phrase: string) => {
+        const re = new RegExp(`\\b${
+          phrase.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+            .replace(/[\s-]+/g, '[\\s-]+')}\\b`, 'g');
+        return [...lowerMessage.matchAll(re)].map((hit) =>
+          tokens.findIndex((t) => t.end > (hit.index ?? 0)));
+      })))]
+      .filter((i) => i >= 0)
+      .sort((a, b) => a - b);
+    if (!conceptIdxs.length) return null;
+    const conceptClauses = conceptIdxs.map(
+      (i) => clauseRange(message, tokens, i));
+    const inConceptClause = (idx: number) => conceptClauses.some(
+      ([a, b]) => idx >= a && idx <= b);
+    const priceClass = new Set([
+      'price', 'cost', 'total', 'buy', 'order', 'purchase',
+      'checkout', 'kitna', 'kitne', 'kitni', 'charges',
+    ]);
+    if (tokens.some((t, i) => inConceptClause(i)
+      && priceClass.has(t.lower))) return null;
+    if (facets.some((f) => f.anchorIdxs.some(inConceptClause))) {
+      return null;
+    }
+    const commerce = matches.filter((m) =>
+      (m.record.kind === 'product' || m.record.kind === 'service')
+      && m.quantity === null
+      && !negationByMatch.get(m)?.negated);
+    if (!commerce.length) return null;
+    const inClause = commerce.filter((m) => {
+      const idx = tokens.findIndex((t) => t.start >= m.spanStart);
+      return idx >= 0 && inConceptClause(idx);
+    });
+    const targets = inClause.length ? inClause
+      : commerce.length === 1 ? commerce : [];
+    if (!targets.length) return null;
+    const spanStart = Math.min(
+      ...targets.map((m) => m.spanStart),
+      ...conceptIdxs.map((i) => tokens[i].start));
+    const spanEnd = Math.max(
+      ...targets.map((m) => m.spanEnd),
+      ...conceptIdxs.map((i) => tokens[i].end));
+    return {
+      match: targets[0],
+      candidateIds: [...new Set(
+        targets.flatMap((m) => m.records.map((r) => r.id)))].slice(0, 5),
+      anchors: [...new Set([
+        ...conceptIdxs,
+        tokens.findIndex((t) => t.start >= targets[0].spanStart),
+      ])].filter((i) => i >= 0).sort((a, b) => a - b),
+      spanStart, spanEnd,
+    };
+  })();
   for (const m of matches) {
     if (sizingClauseBounds && m.quantity === null
       && (m.record.kind === 'product' || m.record.kind === 'service')
@@ -1543,6 +1680,15 @@ export function buildDeterministicTypedPlan(input: {
         candidateIds: m.records.slice(0, 5).map((r) => r.id),
         negated: true,
       });
+      continue;
+    }
+    if (attributeInfo && m === attributeInfo.match) {
+      push(
+        spanOf(message, attributeInfo.spanStart, attributeInfo.spanEnd),
+        'attribute',
+        { candidateIds: attributeInfo.candidateIds },
+        attributeInfo.anchors,
+      );
       continue;
     }
     const span = spanOf(message, m.spanStart, m.spanEnd);
@@ -1699,7 +1845,7 @@ export function buildDeterministicTypedPlan(input: {
   // matches absorb only contiguous intent/question tokens.
   const FACET_EXPAND_INTENTS = new Set([
     'policy', 'booking', 'sizing', 'plan-pricing', 'out-of-scope',
-    'features', 'general-info',
+    'features', 'general-info', 'attribute',
   ]);
   const orderedSubs = [...subrequests]
     .sort((a, b) => a.span.start - b.span.start);
