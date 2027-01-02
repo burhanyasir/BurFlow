@@ -300,6 +300,35 @@ const CHIP_LABELS: Record<string, ChipLabelMap> = {
   'Opening hours': { es: 'Horario de apertura', fr: 'Horaires d’ouverture', de: 'Öffnungszeiten', ru: 'Часы работы', arabic: 'ساعات العمل', urdu: 'کھلنے کے اوقات', 'roman-urdu': 'Opening hours kya hain?' },
   'Opening Hours': { es: 'Horario de apertura', fr: 'Horaires d’ouverture', de: 'Öffnungszeiten', ru: 'Часы работы', arabic: 'ساعات العمل', urdu: 'کھلنے کے اوقات', 'roman-urdu': 'Opening hours kya hain?' },
   'What do you offer?': { es: '¿Qué ofrecen?', fr: 'Que proposez-vous ?', de: 'Was bieten Sie an?', ru: 'Что вы предлагаете?', arabic: 'ماذا تقدمون؟', urdu: 'آپ کیا پیش کرتے ہیں؟', 'roman-urdu': 'Aap kya offer karte hain?' },
+  // GroupC jan2: labels the capability starters + chat feature
+  // flows actually emit were missing from this exact-match map, so
+  // an Arabic turn rendered a half-English chip row (unknown
+  // labels pass through). Every starter/feature label below is
+  // emitted verbatim by tenant-grounding starters or chat.ts
+  // feature options; payloads stay English routing keys.
+  'Best sellers': { arabic: 'الأكثر مبيعاً؟', urdu: 'سب سے بہترین کیا ہے؟', 'roman-urdu': 'Sab se best kya hai?' },
+  'Shade & skin help': { arabic: 'مساعدة الدرجة والبشرة', urdu: 'شیڈ اور جلد کی مدد', 'roman-urdu': 'Shade aur skin help' },
+  'Delivery & assembly': { arabic: 'التوصيل والتجميع؟', urdu: 'ڈیلیوری اور اسمبلی؟', 'roman-urdu': 'Delivery aur assembly?' },
+  'Dimensions & materials': { arabic: 'الأبعاد والمواد؟', urdu: 'سائز اور مواد؟', 'roman-urdu': 'Size aur material?' },
+  'View the menu': { arabic: 'عرض القائمة', urdu: 'مینیو دیکھیں', 'roman-urdu': 'Menu dikhao' },
+  'Make a reservation': { arabic: 'احجز طاولة', urdu: 'ٹیبل بک کریں', 'roman-urdu': 'Table reserve karo' },
+  'Delivery options': { arabic: 'خيارات التوصيل؟', urdu: 'ڈیلیوری کے آپشنز؟', 'roman-urdu': 'Delivery hoti hai?' },
+  'View listings': { arabic: 'عرض العقارات', urdu: 'لسٹنگز دیکھیں', 'roman-urdu': 'Listings dikhao' },
+  'Schedule a viewing': { arabic: 'احجز معاينة', urdu: 'معائنہ بک کریں', 'roman-urdu': 'Viewing book karo' },
+  'Rentals & prices': { arabic: 'الإيجارات والأسعار', urdu: 'کرایہ اور قیمتیں', 'roman-urdu': 'Rent aur prices batao' },
+  'Areas covered': { arabic: 'المناطق المشمولة؟', urdu: 'کن علاقوں میں سروس ہے؟', 'roman-urdu': 'Konse areas hain?' },
+  'View courses': { arabic: 'عرض الدورات', urdu: 'کورسز دیکھیں', 'roman-urdu': 'Courses batao' },
+  'Book counselling': { arabic: 'احجز استشارة', urdu: 'مشاورت بک کریں', 'roman-urdu': 'Counselling book karo' },
+  'Fees & admission': { arabic: 'الرسوم والقبول', urdu: 'فیس اور داخلہ؟', 'roman-urdu': 'Fees aur admission?' },
+  'Class timings': { arabic: 'مواعيد الحصص؟', urdu: 'کلاس کے اوقات؟', 'roman-urdu': 'Class timings kya hain?' },
+  'Get a quote': { arabic: 'اطلب عرض سعر', urdu: 'قیمت کا تخمینہ لیں', 'roman-urdu': 'Quote batao' },
+  'Talk to the team': { arabic: 'تحدث إلى الفريق', urdu: 'ٹیم سے بات کریں', 'roman-urdu': 'Team se baat karo' },
+  'Take the quiz': { arabic: 'ابدأ الاختبار القصير', urdu: 'مختصر کوئز لیں', 'roman-urdu': 'Chhota quiz lo' },
+  'Cancel my order': { arabic: 'إلغاء طلبي', urdu: 'میرا آرڈر منسوخ کریں', 'roman-urdu': 'Mera order cancel karo' },
+  'Check another item': { arabic: 'تحقق من منتج آخر', urdu: 'کوئی اور چیز دیکھیں', 'roman-urdu': 'Koi aur cheez check karo' },
+  'Watch Demo': { arabic: 'شاهد العرض', urdu: 'ڈیمو دیکھیں', 'roman-urdu': 'Demo dekho' },
+  'Get started free': { arabic: 'ابدأ مجانًا', urdu: 'مفت شروع کریں', 'roman-urdu': 'Free start karo' },
+  'Integrations?': { arabic: 'التكاملات؟', urdu: 'انٹیگریشنز؟', 'roman-urdu': 'Integrations kya hain?' },
 };
 
 export function localizeChipLabel(label: string, lang: ChipLanguage): string {
@@ -3984,6 +4013,22 @@ export function relevantProductCards(
   // slot fills with the next distinct product.
   const ordered = dedupeDisplayCards([...bound, ...scored.map((s) => s.card)], 3)
     .map((card) => {
+      // GroupC jan2 (hunt 23:53 bandana row): the shown record can
+      // be a photo-less duplicate (Whop/prose twin) while the
+      // feed record of the SAME product — same base title, same
+      // pack/bundle form — carries the scanned photo but scored
+      // outside the 3-card row, so dedupe never merged them and
+      // the card rendered a letter placeholder. Fill only from a
+      // form-compatible same-base sibling in the pool; a different
+      // product's photo is never borrowed.
+      if (!card.imageUrl) {
+        const base = baseProductTitle(card.title || '');
+        const donor = base ? cards.find((c) => c !== card && c.imageUrl
+          && baseProductTitle(c.title || '') === base
+          && isBundleForm(c.title || '') === isBundleForm(card.title || '')
+          && packSizeOf(c.title || '') === packSizeOf(card.title || '')) : undefined;
+        if (donor?.imageUrl) card = { ...card, imageUrl: donor.imageUrl };
+      }
       // Narrow the card price to the form asked for: a single-vest
       // ask must not headline the A$59.95–A$99.95 variant range,
       // and a 2-pack ask headlines the pack variant price.
