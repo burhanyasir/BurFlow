@@ -344,6 +344,13 @@ function ActionInboxBell({
               ))}
             </ul>
           )}
+          <button
+            type="button"
+            onClick={() => { setOpen(false); navigate('/dashboard/notifications'); }}
+            className="flex min-h-11 w-full items-center justify-center border-t border-hairline px-4 text-sm font-semibold text-primary transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            Open notifications
+          </button>
           {inbox && (total > visibleItems.length || truncated) && (
             <p className="border-t border-hairline px-4 py-2 text-center text-[11px] text-muted-foreground">
               Showing {visibleItems.length} of {truncated ? `at least ${total}` : total}
@@ -425,6 +432,7 @@ function navForKind(kind: BusinessKind, bookingVisible = showsBooking(kind), own
     more: [
       // One Set up entry (the guide); the website-chat page it walks
       // through lives below it here.
+      { to: '/dashboard/notifications', label: 'Notifications', icon: Bell },
       { to: '/dashboard/onboarding', label: 'Set up', icon: Rocket },
       { to: '/dashboard/executive', label: 'Overview', icon: LayoutDashboard },
       {

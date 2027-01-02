@@ -20,25 +20,25 @@ export function AuthLayout({
   showTrustBadges?: boolean;
 }) {
   return (
-    <div className="auth-shell min-h-screen flex flex-col items-center justify-center bg-background px-4 py-12">
+    <div className="auth-shell flex min-h-screen flex-col items-center justify-center bg-[var(--dash-cream)] px-4 py-12">
       <div className="w-full max-w-sm">
-        <div className="text-center mb-8">
-          <Link to="/" className="inline-flex items-center gap-2 font-bold text-lg text-foreground">
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg wine-gradient">
-              <Sparkles className="h-4 w-4 text-white" />
-            </div>
-            BurFlow
-          </Link>
-        </div>
-
-        <div className="glass-strong rounded-2xl p-6 md:p-8">
-          <h1 className="text-xl font-semibold text-foreground text-center">{title}</h1>
-          {subtitle && (
-            <p className="mt-2 text-sm text-muted-foreground text-center leading-relaxed">
-              {subtitle}
-            </p>
-          )}
-          <div className="mt-6">{children}</div>
+        {/* Command Centre format (Claude agent-invite screen): dark-green
+            banner block, lime accent, white card below. Login, signup,
+            reset and invite all share this shell. */}
+        <div className="overflow-hidden rounded-3xl border border-hairline bg-surface shadow-soft">
+          <div className="bg-[var(--dash-banner)] px-6 py-6 text-white sm:px-8">
+            <Link to="/" className="inline-flex min-h-11 items-center gap-2 font-display text-xl font-bold tracking-tight text-white">
+              <span className="grid size-9 place-items-center rounded-xl bg-[var(--dash-lime)] text-[var(--dash-banner)]">
+                <Sparkles className="size-4" aria-hidden="true" />
+              </span>
+              BurFlow
+            </Link>
+            <h1 className="mt-4 text-2xl font-bold leading-tight tracking-tight">{title}</h1>
+            {subtitle && (
+              <p className="mt-1 text-sm leading-relaxed text-white/80">{subtitle}</p>
+            )}
+          </div>
+          <div className="px-6 py-6 sm:px-8">{children}</div>
         </div>
 
         {showTrustBadges && (

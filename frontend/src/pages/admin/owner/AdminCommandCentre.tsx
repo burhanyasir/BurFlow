@@ -240,7 +240,7 @@ function snapshotRows(data: unknown, prefix = '', depth = 0, out: [string, strin
 
 export default function AdminCommandCentre({ notify, initialTenants, onChanged, section = 'all' }: {
   /** Owner page split: businesses+powers / announcement+flags / audit. */
-  section?: 'all' | 'tenants' | 'flags' | 'audit';
+  section?: 'all' | 'tenants' | 'flags' | 'announcements' | 'audit';
   notify: (msg: string, kind: 'success' | 'error') => void;
   /** Parent's unfiltered newest-100 list, so first paint needs no
    *  duplicate fetch. Null when that load failed. */
@@ -860,7 +860,7 @@ export default function AdminCommandCentre({ notify, initialTenants, onChanged, 
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="flex items-center gap-2 font-display text-[15px] font-bold tracking-tight">
-            <ShieldAlert className="size-5 text-primary" /> {section === 'flags' ? 'Announcements & feature flags' : section === 'audit' ? 'Audit log' : 'Admin Command Centre'}
+            <ShieldAlert className="size-5 text-primary" /> {section === 'flags' ? 'Feature Flags' : section === 'announcements' ? 'Announcements' : section === 'audit' ? 'Audit Log' : section === 'tenants' ? 'Businesses' : 'Admin Command Centre'}
           </h2>
           <p className="mt-0.5 text-xs text-muted-foreground">
             Har business owner ek jagah — usage, knowledge, leads, bought, health aur saari powers.
@@ -1033,8 +1033,8 @@ export default function AdminCommandCentre({ notify, initialTenants, onChanged, 
       </div>
 
       </>)}
-      {/* Announcement composer */}
-      {(section === 'all' || section === 'flags') && (<div id="owner-announcement" className="mt-8 scroll-mt-24 rounded-2xl bg-surface-2 p-4 sm:p-5">
+      {/* Announcement composer — Claude admin screen 07, its own page */}
+      {(section === 'all' || section === 'announcements') && (<div id="owner-announcement" className="mt-8 scroll-mt-24 rounded-2xl bg-surface-2 p-4 sm:p-5">
         <h3 className="flex items-center gap-2 text-sm font-bold">
           <Megaphone className="size-4 text-primary" /> Announcement
         </h3>

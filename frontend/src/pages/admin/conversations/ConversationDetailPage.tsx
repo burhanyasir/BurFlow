@@ -176,6 +176,14 @@ export default function ConversationDetailPage() {
           <div className="min-w-0">
             {backLink}
             <h1 className="mt-3 text-2xl font-bold tracking-tight">Conversation detail</h1>
+            {sessionId ? (
+              <Link
+                to={`/dashboard/visitors/${sessionId}`}
+                className="mt-2 inline-flex min-h-11 items-center rounded-full border border-hairline bg-surface px-4 text-sm font-semibold text-primary transition hover:border-foreground/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+              >
+                Visitor detail — journey, transcript &amp; consent
+              </Link>
+            ) : null}
             <p className="mt-1 flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
               <span className="font-mono text-xs">{sessionId?.slice(0, 8)}…</span>
               <span>· {data.turns.length} messages</span>
