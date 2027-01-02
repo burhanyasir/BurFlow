@@ -1485,7 +1485,7 @@ export function createOwnerAdminRoutes(
       res.json({
         globalFlags: KNOWN_ENV_FLAGS.map((f) => ({ key: f.key, value: f.read(), readOnly: true })),
         tenantOverrides: overrides,
-        note: 'Global flags are env-controlled and read-only here. Per-tenant overrides are stored state; a feature honours one only where its code reads it. typed_plan_mode value (off|shadow|live) IS honoured: tenant > env > off, with live fail-safing to shadow until the Phase 4 canary.',
+        note: 'Global flags are env-controlled and read-only here. Per-tenant overrides are stored state; a feature honours one only where its code reads it. typed_plan_mode value (off|shadow|live) IS honoured: tenant > env > off. Tenant live is the canary serve switch for that tenant only (typed answer serves when grounded/clarify, legacy otherwise); env live still fail-safes to shadow for everyone. Set tenant shadow/off to kill the canary next turn.',
       });
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'Owner feature flags list failed');

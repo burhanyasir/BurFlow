@@ -271,6 +271,7 @@ const STRINGS: Record<RendererLocale, T> = {
     clarifyWhich: 'Which one do you mean — {titles}?',
     clarifyQuantity: 'How many would you like?',
     clarifyGeneric: 'Could you tell me a bit more so I give you the right answer?',
+    negatedAck: 'Understood — I will not include that one. What would you like instead?',
     clarifyConflict: 'I found conflicting listed prices for {title}, so I will not quote a number until the team confirms the correct one.',
     clarifyConflictGeneric: 'I found conflicting listed information, so I will not quote a number until the team confirms the correct one.',
     handoff: 'I cannot confirm that from the listed information. Leave your contact details and the team will follow up.',
@@ -323,6 +324,7 @@ const STRINGS: Record<RendererLocale, T> = {
     clarifyWhich: 'Aap kis ki baat kar rahe hain — {titles}?',
     clarifyQuantity: 'Kitni tadaad chahiye?',
     clarifyGeneric: 'Thori aur tafseel bata dein taake sahi jawab de sakoon?',
+    negatedAck: 'Theek hai — woh shamil nahi karunga. Us ke bajaye kya chahiye?',
     clarifyConflict: '{title} ki listed qeematein aapas mein mukhtalif hain, is liye team ke confirm karne tak number nahi bata sakta.',
     clarifyConflictGeneric: 'Listed maloomat mein ikhtilaf hai, is liye team ke confirm karne tak number nahi bata sakta.',
     handoff: 'Listed maloomat se yeh confirm nahi kar sakta. Apna rabta number chhor dein, team follow up kar legi.',
@@ -752,6 +754,8 @@ function renderNonAnswer(
     case 'clarify-ambiguous':
       if (result.titles.length > 1) {
         text = fill(ctx.t.clarifyWhich, { titles: result.titles.join(', ') });
+      } else if (result.reason === 'negated-ask') {
+        text = ctx.t.negatedAck;
       } else if (result.reason === 'quantity-not-stated'
         || result.reason === 'quantity-invalid') {
         text = ctx.t.clarifyQuantity;

@@ -1,6 +1,6 @@
 import { Router, Request, Response } from 'express';
 import Database from 'better-sqlite3';
-import type { SqlDatabase } from '@conversation-engine/saas-core';
+import type { AsyncSqlDatabase, SqlDatabase } from '@conversation-engine/saas-core';
 import {
   KnowledgePipeline, ContentNormalizer, ContentChunker,
   createEmbeddingProviderFromEnv,
@@ -11,7 +11,7 @@ import {
 import { SourceType, ParsedDocument } from '@conversation-engine/knowledge-pipeline';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { validateId, validationError, validateRequiredString, LABEL_MAX } from '../middleware/validate';
-import { UnansweredQuestionRepository, BrandExtractor, WidgetConfigRepository, SubscriptionRepository, assertPublicUrl, SsrfBlockedError, KNOWLEDGE_GAP_LIST_MAX } from '@conversation-engine/saas-core';
+import { UnansweredQuestionRepository, BrandExtractor, WidgetConfigRepository, SubscriptionRepository, assertPublicUrl, SsrfBlockedError, KNOWLEDGE_GAP_LIST_MAX, syncTypedRecordsFromTexts, syncTypedRecordsFromTextsAsync } from '@conversation-engine/saas-core';
 import { checkPlanLimit, refuseIfOverPlanLimit } from '../utils/plan-enforcement';
 import Groq from 'groq-sdk';
 import { INSTRUCTION_HIERARCHY, quarantineUntrusted, hasInstructionInjection, usableBrainApiKey, usableModelName } from '@conversation-engine/conversation-orchestrator';
@@ -62,6 +62,69 @@ export interface KnowledgeRouteDeps {
    * passes it, and a missing subscription row enforces as free.
    */
   subRepo?: SubscriptionRepository;
+  /**
+   * Async pool (group D jan2): owner-entry typed-record sync writes
+   * batched/async when wired, mirroring the scanner callback in
+   * index.ts. Omitted (SQLite/local/tests) falls back to the sync
+   * writer on `db`.
+   */
+  asyncDb?: AsyncSqlDatabase | null;
+  /**
+   * Override seam for the owner-entry typed sync (tests). Production
+   * leaves this unset and the real syncTypedRecordsFromTexts[Async]
+   * runs with sourceKind 'owner-entry'.
+   */
+  syncOwnerTypedRecords?: (tenantId: string, content: string) => Promise<void> | void;
+}
+
+/**
+ * Owner knowledge entry -> typed records (gate-fix E, 2027-01-02).
+ *
+ * Typed minting previously ran only inside the website scanner over
+ * crawled page text, so an owner pasting labelled blocks
+ * (`Feature:`/`Statement:`, `Plan:`, `Policy:` ...) into Knowledge
+ * upload/FAQ/convert minted nothing — KB chunks only. This wires the
+ * same extractor->store sync the scanner uses, with sourceKind
+ * 'owner-entry' (confidence 1.0, ownerApproved, stale-exempt across
+ * rescans: manually entered facts are owner-approved by definition).
+ *
+ * Discipline mirrors the scanner seam:
+ * - tenant-scoped: tenantId comes from the authenticated session at
+ *   every call site, never the body;
+ * - mode gate unchanged: syncTypedRecordsFromTexts[Async] resolves
+ *   tenant override > BURFLOW_TYPED_PLAN_MODE > off, and off is a
+ *   strict no-op (rollback stays a flag flip);
+ * - unlabelled prose mints nothing (extractor has no prose mining);
+ * - fail-safe: a typed-sync error is logged and swallowed — it must
+ *   never fail the owner's upload, which already enqueued fine.
+ */
+export async function syncOwnerEntryTypedRecords(
+  deps: KnowledgeRouteDeps,
+  tenantId: string,
+  content: string,
+): Promise<void> {
+  try {
+    if (deps.syncOwnerTypedRecords) {
+      await deps.syncOwnerTypedRecords(tenantId, content);
+      return;
+    }
+    const sources = [{ text: content }];
+    const opts = { sourceKind: 'owner-entry' as const };
+    const result = deps.asyncDb
+      ? await syncTypedRecordsFromTextsAsync(deps.asyncDb, tenantId, sources, opts)
+      : syncTypedRecordsFromTexts(deps.db, tenantId, sources, opts);
+    if (result.written > 0) {
+      createContextLogger(logger).info(
+        { tenantId, written: result.written, records: result.records, mode: result.mode },
+        'Owner-entry typed records synced',
+      );
+    }
+  } catch (err) {
+    createContextLogger(logger).warn(
+      { err, tenantId },
+      'Owner-entry typed sync failed (upload unaffected)',
+    );
+  }
 }
 
 const VALID_SOURCE_TYPES = new Set<string>(['pdf', 'docx', 'text', 'markdown', 'html', 'faq', 'url']);
@@ -713,7 +776,15 @@ export function createKnowledgeRoutes(deps: KnowledgeRouteDeps): Router {
         release,
       );
 
+      // Capture queue status at enqueue (response semantics as
+      // before); the awaited typed sync below must not let
+      // background processing advance it first.
       const status = pipeline.getQueueStatus(docId);
+
+      // Labelled blocks in owner-entered text mint typed records
+      // (owner-entry); fail-safe, never fails the upload.
+      await syncOwnerEntryTypedRecords(deps, req.user.tenantId, content);
+
       res.status(202).json({
         documentId: docId,
         status: status?.status || 'queued',
@@ -773,6 +844,13 @@ export function createKnowledgeRoutes(deps: KnowledgeRouteDeps): Router {
         release,
       );
 
+      // Capture queue status at enqueue (see /upload).
+      const queuedStatus = pipeline.getQueueStatus(docId);
+
+      // Labelled blocks in the owner's answer mint typed records
+      // (owner-entry); fail-safe, never fails the convert.
+      await syncOwnerEntryTypedRecords(deps, tenantId, content);
+
       // Resolve this gap plus any unresolved duplicates of the same question
       // so the gap list stays clean after the FAQ lands in the knowledge base.
       // listByTenant is one bounded page now, so page through every
@@ -794,11 +872,10 @@ export function createKnowledgeRoutes(deps: KnowledgeRouteDeps): Router {
         resolvedCount++;
       }
 
-      const status = pipeline.getQueueStatus(docId);
       res.json({
         success: true,
         documentId: docId,
-        status: status?.status || 'queued',
+        status: queuedStatus?.status || 'queued',
         resolvedCount,
       });
     } catch (err: any) {
@@ -846,7 +923,11 @@ export function createKnowledgeRoutes(deps: KnowledgeRouteDeps): Router {
         content,
         release,
       );
+      // Capture queue status at enqueue (see /upload).
       const status = pipeline.getQueueStatus(docId);
+      // Labelled blocks in owner-entered text mint typed records
+      // (owner-entry); fail-safe, never fails the upload.
+      await syncOwnerEntryTypedRecords(deps, req.user.tenantId, content);
       res.status(202).json({
         documentId: docId,
         status: status?.status || 'queued',

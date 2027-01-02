@@ -1077,6 +1077,9 @@ const knowledgeDeps = {
     embeddingDimension: resolveEmbeddingDimension(process.env.EMBEDDING_DIMENSION),
   unansweredRepo,
   widgetConfigRepo,
+  // Gate-fix E jan2: owner-entry typed sync writes on the async
+  // pool when wired (same seam as the scanner callback above).
+  asyncDb,
 };
 app.use('/api/knowledge', createRateLimit({ windowMs: 60_000, max: 30 }));
 app.use('/api/knowledge', auth, tenantGuard, createKnowledgeRoutes(knowledgeDeps));

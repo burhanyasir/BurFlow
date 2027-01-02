@@ -72,7 +72,9 @@ import type { DataSourceStore } from '../services/db-connector';
 import {
   decideCatalogueLiveAnswer, type CatalogueLiveRow,
 } from '../services/catalogue-live';
-import { runTypedShadowTurn } from '../services/typed-shadow';
+import {
+  runTypedCanaryTurn, runTypedShadowTurn, TYPED_CANARY_TIMEOUT_MS,
+} from '../services/typed-shadow';
 import { resolveTypedPlanMode, type TypedRecord } from '@conversation-engine/saas-core';
 import { capabilityConfigFromProfile } from '@conversation-engine/core-types';
 
@@ -473,17 +475,19 @@ export interface LeadCaptureOptions {
   catalogueRows?: (tenantId: string) =>
     Promise<CatalogueLiveRow[]> | CatalogueLiveRow[];
   /**
-   * Real tenant typed records for the typed-plan shadow
-   * (spec §3/§5.6). Consulted only when BURFLOW_TYPED_PLAN_MODE
-   * is shadow/live (live fail-safes to shadow until the Phase 4
-   * canary); mode off never calls this. Shadow measurement only:
-   * the legacy answer is sent unchanged whatever it returns.
+   * Real tenant typed records for the typed-plan shadow/canary
+   * (spec §3/§5.6). Consulted only when the resolved mode is
+   * shadow/live; mode off never calls this. Env live measures
+   * only (shadow); ONLY a per-tenant override of 'live' may
+   * serve the typed answer (canary, jan2), and only when the
+   * serve gate passes — otherwise legacy is sent unchanged.
    */
   typedRecords?: (tenantId: string) =>
     Promise<TypedRecord[]> | TypedRecord[];
   /** Per-tenant typed-plan mode override value (migration 031,
    *  flag_key='typed_plan_mode'); wins over the env mode. Absent
-   *  or failing = env > default(off), exactly as before. */
+   *  or failing = env > default(off). 'live' here is the canary
+   *  switch (and shadow/off the kill switch), read per turn. */
   typedPlanModeOverride?: (tenantId: string) =>
     Promise<string | null> | string | null;
   /** Sync DB handle for competitor-parity features (order lookup,
@@ -2524,42 +2528,99 @@ export function createChatRoutes(
         } catch { /* catalogue gate is best-effort, never fails the turn */ }
       }
 
-      // Typed-plan shadow (spec §3/§5.6): measure the typed path
-      // beside legacy, log the diff, send legacy unchanged.
+      // Typed-plan shadow/canary (spec §3/§5.6, canary jan2).
       // Mode resolves tenant override (migration 031) > env >
-      // default(off), fire-and-forget after the final legacy text
-      // is set, so visitor latency and reply bytes are untouched.
-      // Off = records not loaded, typed path not invoked (the
-      // only cost is the async override lookup when wired).
-      // Live fail-safes to shadow until the Phase 4 canary,
-      // from env or tenant alike (see typed-shadow.ts).
+      // default(off). Shadow and env-live measure fire-and-forget
+      // beside legacy exactly as before (env live can NEVER
+      // serve). ONLY a tenant override of 'live' runs the typed
+      // path on the response path, bounded, before the final
+      // answer is sent: a verified grounded typed reply (clarify
+      // included) replaces legacy text/cards/options whole; any
+      // typed error/timeout/handoff leaves legacy byte-identical.
+      // Shadow diff logging is retained on canary turns too.
+      // Kill switch: override back to shadow/off, next turn.
       if (leadOptions?.typedRecords) {
-        const shadowTenantId = tenantId!;
-        const shadowMessage = normalizedText;
-        const shadowLegacy = String((pipelineResult as any).response || '');
-        void (async () => {
-          let tenantOverride: string | null = null;
+        const typedTenantId = tenantId!;
+        const typedMessage = normalizedText;
+        const typedLegacy = String((pipelineResult as any).response || '');
+        // The override decides serving, so it is read on-path —
+        // but bounded: a slow/failed lookup reads as "no
+        // override" (env mode, never serve), never stalls a turn.
+        let tenantOverride: string | null = null;
+        if (leadOptions.typedPlanModeOverride) {
+          let overrideTimer: ReturnType<typeof setTimeout> | undefined;
           try {
-            tenantOverride = leadOptions.typedPlanModeOverride
-              ? await leadOptions.typedPlanModeOverride(shadowTenantId)
-              : null;
+            tenantOverride = await Promise.race([
+              Promise.resolve()
+                .then(() => leadOptions.typedPlanModeOverride!(typedTenantId)),
+              new Promise<null>((resolve) => {
+                overrideTimer = setTimeout(() => resolve(null), 300);
+              }),
+            ]);
           } catch { tenantOverride = null; }
-          if (resolveTypedPlanMode({ tenantOverride }) === 'off') return;
-          const kbText = ((kb as KnowledgeBaseProvider)
-            .getBusinessKnowledge?.(shadowTenantId) || '').slice(0, 60_000);
-          const capability = capabilityConfigFromProfile(
-            resolveCapabilityProfile(businessProfile, kbText));
-          await runTypedShadowTurn({
-            message: shadowMessage,
-            legacyAnswer: shadowLegacy,
-            tenantId: shadowTenantId,
-            capability,
-            tenantOverride,
-            records: () => leadOptions.typedRecords!(shadowTenantId),
-            log: (record) => createContextLogger(logger).info(
-              { ...record, traceId }, 'Typed plan shadow'),
-          });
-        })().catch(() => { /* shadow never fails the turn */ });
+          finally { if (overrideTimer) clearTimeout(overrideTimer); }
+        }
+        if (resolveTypedPlanMode({ tenantOverride }) !== 'off') {
+          // Capability/KB read stays off the response path for
+          // shadow turns (as before); only tenant-live pays it
+          // in-turn, where the typed answer may be served.
+          const typedInput = () => {
+            const kbText = ((kb as KnowledgeBaseProvider)
+              .getBusinessKnowledge?.(typedTenantId) || '').slice(0, 60_000);
+            return {
+              message: typedMessage,
+              legacyAnswer: typedLegacy,
+              tenantId: typedTenantId,
+              capability: capabilityConfigFromProfile(
+                resolveCapabilityProfile(businessProfile, kbText)),
+              tenantOverride,
+              records: () => leadOptions.typedRecords!(typedTenantId),
+            };
+          };
+          const tenantLive = typeof tenantOverride === 'string'
+            && tenantOverride.trim().toLowerCase() === 'live';
+          const remainingMs = turnBudgetMs - (Date.now() - startTime);
+          if (tenantLive && remainingMs > 100) {
+            try {
+              const canary = await runTypedCanaryTurn({
+                ...typedInput(),
+                timeoutMs: Math.min(TYPED_CANARY_TIMEOUT_MS, remainingMs),
+                log: (record) => createContextLogger(logger).info(
+                  { ...record, traceId }, 'Typed plan canary'),
+              });
+              if (canary.served && canary.answer) {
+                (pipelineResult as any).response = canary.answer.text;
+                (pipelineResult as any).productCards =
+                  canary.answer.productCards;
+                (pipelineResult as any).suggestedOptions =
+                  canary.answer.suggestedOptions;
+                (pipelineResult as any).quickReplies = [];
+                (pipelineResult as any).citations = [];
+                (pipelineResult as any).uiState =
+                  { buttons: [], suggestedActions: [] };
+                const firstCta = canary.answer.ctas[0];
+                (pipelineResult as any).cta =
+                  !canary.answer.productCards.length && firstCta
+                    ? {
+                        primaryCTA: firstCta.kind,
+                        label: firstCta.label,
+                        link: firstCta.url,
+                      }
+                    : null;
+              }
+            } catch { /* canary never fails the turn; legacy stands */ }
+          } else {
+            // Shadow / env-live / no turn budget left: measure
+            // beside legacy, send legacy unchanged.
+            void Promise.resolve()
+              .then(() => runTypedShadowTurn({
+                ...typedInput(),
+                log: (record) => createContextLogger(logger).info(
+                  { ...record, traceId }, 'Typed plan shadow'),
+              }))
+              .catch(() => { /* shadow never fails the turn */ });
+          }
+        }
       }
 
       const {
