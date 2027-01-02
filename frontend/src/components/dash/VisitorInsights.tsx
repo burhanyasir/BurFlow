@@ -59,7 +59,7 @@ function OrderFeedConnect({ navigate, canManageApiKeys }: {
     return (
       <details className="mt-4 rounded-2xl border border-hairline p-4">
         <summary className="flex min-h-11 cursor-pointer items-center rounded-lg text-sm font-bold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background">
-          Connect your store orders so “Bought” counts real sales
+          Store orders: not connected yet — tap for setup
         </summary>
         <p className="mt-3 text-sm text-muted-foreground">
           A workspace owner or admin can connect this in Settings → API Keys.
@@ -72,7 +72,7 @@ function OrderFeedConnect({ navigate, canManageApiKeys }: {
   return (
         <details className="mt-4 rounded-2xl border border-hairline p-4">
           <summary className="flex min-h-11 cursor-pointer items-center rounded-lg text-sm font-bold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background">
-            Connect your store orders so “Bought” counts real sales
+            Store orders: not connected yet — tap for setup
           </summary>
           <ol className="mt-3 list-decimal space-y-2 ps-5 text-sm text-muted-foreground">
             <li>

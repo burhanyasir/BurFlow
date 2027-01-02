@@ -257,6 +257,13 @@ export default function AnalyticsDashboard() {
         />
       ) : (
         <div className="space-y-4">
+          <div role="status" className="rounded-2xl border border-hairline bg-ember-soft px-4 py-3 text-sm">
+            <strong>{totalChats.toLocaleString()} chats</strong>
+            {visits != null ? <> · <strong>{visits.toLocaleString()}</strong> website visits in {visitor.data?.days ?? visitorDays} days</> : null}
+            {revenue ? <> · <strong>{revenue.funnel.leads.toLocaleString()}</strong> {store ? 'customers & sign-ups' : 'new leads'}</> : null}
+            {topCurrency ? <> · <strong>{formatRecordedMoney(topCurrency.assistedRevenue, topCurrency.currency)}</strong> recorded</> : null}
+            <span className="block text-xs text-muted-foreground">Visitor journey first below. To record a sale, open the lead in CRM and use its Value section.</span>
+          </div>
           {conversationScanCoverageNote(data, 'Chat-quality numbers below') && (
             <div role="alert" className="rounded-2xl border border-warning/50 bg-warning/10 px-4 py-3 text-sm font-medium text-warning-600">
               {conversationScanCoverageNote(data, 'Chat-quality numbers below')}
@@ -275,20 +282,13 @@ export default function AnalyticsDashboard() {
           <VisitorInsights kind={kind} days={visitorDays} onDaysChange={setVisitorDays} />
 
           {/* The four numbers that matter */}
-          <div className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
+          <div className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-3">
             <BigNumber
               label="Chats"
               value={totalChats.toLocaleString()}
               trend={!capped ? <TrendChip current={last7} previous={prev7} /> : undefined}
             >
               <Sub>{last7} in the last 7 days{capped ? ` · from the most recent ${sessions.length} loaded` : ''}</Sub>
-            </BigNumber>
-            <BigNumber
-              label={`Website visits · ${visitor.data?.days ?? visitorDays} days`}
-              value={visits != null ? visits.toLocaleString() : '—'}
-              trend={visits != null ? <TrendChip current={visits} previous={prevVisits} /> : undefined}
-            >
-              <Sub>{!canViewVisitor ? 'Available with staff access' : visitor.error ? 'Visit tracking unavailable right now' : 'People who came to your site'}</Sub>
             </BigNumber>
             <BigNumber
               label={store ? 'Customers & sign-ups' : 'New leads'}
@@ -310,8 +310,8 @@ export default function AnalyticsDashboard() {
                   : revenue && revenue.funnel.recordedDeals > 0
                     ? `${revenue.funnel.recordedDeals} ${recordedDealNoun(kind, revenue.funnel.recordedDeals)}${revenue.funnel.revenueCoveragePct != null ? ` · ${revenue.funnel.revenueCoveragePct}% of ${store ? 'customers' : 'leads'}` : ''}${revenue.currencies.length > 1 ? ` · plus ${revenue.currencies.slice(1).map((c) => formatRecordedMoney(c.assistedRevenue, c.currency)).join(', ')}` : ''}`
                     : revenue?.truncated
-                      ? `None recorded in the newest leads loaded — older leads are not included · add one in Leads → ${recordDealActionLabel(kind)}`
-                      : `None recorded yet — add one in Leads → ${recordDealActionLabel(kind)}`}
+                      ? `None recorded in the newest leads loaded — older leads are not included · record it from the lead's Value section in CRM`
+                      : `None recorded yet — record it from the lead's Value section in CRM`}
               </Sub>
               {revenueError && (
                 <button type="button" onClick={loadRevenue} className="mt-1 inline-flex min-h-6 items-center text-[13px] font-semibold underline underline-offset-2">
@@ -324,6 +324,8 @@ export default function AnalyticsDashboard() {
           {/* Resolution analytics (Intercom-style): only chats with
               an explicit resolve stamp count — quiet chats do not
               inflate the rate. */}
+          <details className="rounded-3xl border border-hairline bg-surface p-4">
+            <summary className="flex min-h-11 cursor-pointer items-center text-[15px] font-bold tracking-tight">Chat quality &amp; resolution</summary>
           <Section
             title="Chats resolved"
             sub={resolution?.sampled ? 'From the most recent 5,000 chats' : 'Closed by your agent or your team'}
@@ -352,6 +354,8 @@ export default function AnalyticsDashboard() {
               </div>
             )}
           </Section>
+
+          </details>
 
           {/* Main chart */}
           <Section
@@ -443,6 +447,8 @@ export default function AnalyticsDashboard() {
 
           {/* Where recorded revenue came from — only when there is some */}
           {salesBySource.length > 0 && (
+            <details className="rounded-3xl border border-hairline bg-surface p-4">
+              <summary className="flex min-h-11 cursor-pointer items-center text-[15px] font-bold tracking-tight">Revenue detail</summary>
             <Section title={`Where recorded ${recordedDealNoun(kind, 2)} came from`} sub="Recorded values only — nothing estimated">
               <div className="space-y-3.5">
                 {salesBySource.map((row, i) => (
@@ -457,6 +463,7 @@ export default function AnalyticsDashboard() {
                 ))}
               </div>
             </Section>
+            </details>
           )}
 
           <p className="text-xs text-muted-foreground">

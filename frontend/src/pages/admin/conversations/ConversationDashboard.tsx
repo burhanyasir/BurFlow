@@ -121,8 +121,17 @@ export default function ConversationDashboard() {
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [page, setPage] = useState(1);
-  const [activeFilter, setActiveFilter] = useState<FilterStatus>('all');
+  const page = Math.max(1, Number(searchParams.get('page')) || 1);
+  const filterParam = searchParams.get('filter');
+  const [activeFilter, setActiveFilter] = useState<FilterStatus>(
+    filterParam === 'active' || filterParam === 'handoff_requested' || filterParam === 'completed' ? filterParam : 'all');
+  const [filterChosen, setFilterChosen] = useState(!!filterParam);
+  const setPage = (next: number | ((p: number) => number)) => {
+    const value = typeof next === 'function' ? next(page) : next;
+    const params = new URLSearchParams(searchParams);
+    if (value > 1) params.set('page', String(value)); else params.delete('page');
+    setSearchParams(params);
+  };
   const pageSize = 20;
 
   const fetchConversations = useCallback(async () => {
@@ -142,6 +151,12 @@ export default function ConversationDashboard() {
   }, [page, activeFilter, query]);
 
   useEffect(() => { fetchConversations(); }, [fetchConversations]);
+  useEffect(() => {
+    if (!filterChosen && !loading && activeFilter === 'all'
+      && conversations.some(c => c.status === 'escalated')) {
+      setActiveFilter('handoff_requested');
+    }
+  }, [filterChosen, loading, activeFilter, conversations]);
   useEffect(() => { setSearchInput(query); setPage(1); }, [query]);
 
   const submitSearch = () => {
@@ -151,9 +166,13 @@ export default function ConversationDashboard() {
   const clearSearch = () => { setSearchInput(''); setSearchParams({}); };
 
   const handleFilterChange = useCallback((filter: FilterStatus) => {
+    setFilterChosen(true);
     setActiveFilter(filter);
-    setPage(1);
-  }, []);
+    const params = new URLSearchParams(searchParams);
+    if (filter !== 'all') params.set('filter', filter); else params.delete('filter');
+    params.delete('page');
+    setSearchParams(params);
+  }, [searchParams, setSearchParams]);
   const clearSearchAndFilters = () => { clearSearch(); handleFilterChange('all'); };
 
   const todayCount = conversations.filter(c => {
@@ -191,29 +210,11 @@ export default function ConversationDashboard() {
           </div>
         )}
 
-        <div className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-3">
-          <StatCard
-            icon={<MessageSquare className="size-4" />}
-            label="Conversations today"
-            value={String(todayCount)}
-            hint="Started today, on this page"
-          />
-          <StatCard
-            icon={<Users className="size-4" />}
-            label="Waiting for you"
-            value={String(handoffCount)}
-            hint="Asked for a person, on this page"
-          />
-          <div className="col-span-2 min-w-0 xl:col-span-1">
-            <StatCard
-              icon={<Clock className="size-4" />}
-              label="Avg messages / conversation"
-              value={String(avgMessages)}
-              hint="Across the current page"
-            />
+        {!loading && !error && handoffCount > 0 && (
+          <div role="status" className="rounded-2xl border border-hairline bg-ember-soft px-4 py-3 text-sm">
+            <strong>{handoffCount}</strong> chat{handoffCount === 1 ? '' : 's'} waiting for you on this page — longest waiting first.
           </div>
-        </div>
-
+        )}
         <form
           className="flex flex-wrap items-center gap-2"
           onSubmit={(e) => { e.preventDefault(); submitSearch(); }}
@@ -294,7 +295,7 @@ export default function ConversationDashboard() {
               <span className="rounded-full bg-ember-soft px-3 py-1 text-xs font-semibold">{total}</span>
             </div>
             <div className="mt-4 space-y-3">
-              {conversations.map((conv) => (
+              {[...conversations].sort((a, b) => (a.status === 'escalated' ? 0 : 1) - (b.status === 'escalated' ? 0 : 1) || new Date(a.startedAt).getTime() - new Date(b.startedAt).getTime()).map((conv) => (
                 <Link
                   key={conv.id}
                   to={`/dashboard/conversations/${conv.id}`}
